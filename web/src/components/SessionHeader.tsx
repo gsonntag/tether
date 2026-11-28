@@ -158,7 +158,7 @@ export function SessionHeader({
           onSwitch={(source) => void call(rpc(runnerId, "setSessionSource", { sessionId: session.id, source }))}
           onRetryThrottled={canSetRetryThrottled ? (on) => void call(rpc(runnerId, "setRetryThrottled", { sessionId: session.id, on })) : undefined}
         />
-        {editingFallback && <FallbackChainDialog runnerId={runnerId} sessionId={session.id} onClose={() => setEditingFallback(false)} />}
+        {editingFallback && <FallbackChainDialog runnerId={runnerId} sessionId={session.id} state={state} onClose={() => setEditingFallback(false)} />}
         {nextBilling && <span className={`t-chip t-chip-info t-next-source${isApiBilling(nextBilling) ? " t-next-api" : ""}`} title={`${nextBillingLabel} from the next start`}>Next: {nextBillingLabel}</span>}
         <div className="t-chip-options">
         {isChild ? (

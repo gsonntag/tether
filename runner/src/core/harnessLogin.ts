@@ -4,7 +4,7 @@ import { CSWAP_RELOGIN } from "../adapters/claude/cswap";
 import { isAccountSource, type AccountSource } from "../../../shared/credentials";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { normalizedOrganization, type HarnessAccount, type HarnessLoginFlow, type HarnessLoginStatus } from "../../../shared/harnessLogin";
+import { type HarnessAccount, type HarnessLoginFlow, type HarnessLoginStatus } from "../../../shared/harnessLogin";
 import { HARNESS_LABELS, type HarnessId } from "../../../shared/transcript";
 import { AcpClient } from "../adapters/acp/client";
 import { acpArgv, reader } from "../adapters/antigravity/store";

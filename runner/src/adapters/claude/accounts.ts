@@ -126,7 +126,7 @@ export class ClaudeAccounts {
       if (!identity) return [];
       let order = identity.createdAt;
       if (order === undefined) {
-        try { order = lstatSync(join(this.dir(source), ".tether-account.json")).mtimeMs; } catch { order = 0; }
+        try { order = lstatSync(join(this.dir(source as AccountSource), ".tether-account.json")).mtimeMs; } catch { order = 0; }
       }
       return [{ name, order, source: source as AccountSource, identity }];
     });

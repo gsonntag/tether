@@ -46,7 +46,7 @@ const settled = async (t: ReturnType<typeof setup>, want: (s: any) => boolean) =
   throw new Error("never settled");
 };
 
-function setup({ ticked = true, key = true, now = Date.now, claudeAccounts }: { ticked?: boolean; key?: boolean; now?: () => number; claudeAccounts?: (dir: string) => ClaudeAccounts } = {}) {
+function setup({ ticked = true, key = true, now = Date.now, claudeAccounts, probe }: { ticked?: boolean; key?: boolean; now?: () => number; claudeAccounts?: (dir: string) => ClaudeAccounts; probe?: (source: AccountSource) => Promise<HarnessLoginStatus> } = {}) {
   const base = "/tmp/claude-1001/auto/unit";
   mkdirSync(base, { recursive: true });
   const dir = mkdtempSync(join(base, "core-")), file = join(dir, "runner.json");
@@ -57,7 +57,7 @@ function setup({ ticked = true, key = true, now = Date.now, claudeAccounts }: { 
   const prefs = new Prefs(file, 0);
   const core = new SessionCore({ adapters: [adapter], now, bus: new EventBus<CoreEvents>(), send: () => true, prefs, epoch: "auto", log: () => {} });
   const accounts = claudeAccounts?.(dir);
-  const live = new LiveControl(core, new RequestBroker(), { credentials, idleMs: 60_000, ...(accounts ? { claudeAccounts: accounts } : {}) });
+  const live = new LiveControl(core, new RequestBroker(), { credentials, idleMs: 60_000, ...(accounts ? { claudeAccounts: accounts } : {}), ...(probe ? { probeClaudeAccount: probe } : {}) });
   cleanups.push(() => core.stop());
   if (key) credentials.set("anthropic", `fake-auto-${crypto.randomUUID()}`);
   Object.assign(adapter, { move: { modes: [{ mode: "plan", level: 0 }, { mode: "full", level: 5 }] } });
@@ -275,7 +275,7 @@ describe("the fallback chain", () => {
     process.env.CLAUDE_CONFIG_DIR = fx.shared;
     cleanups.push(() => { if (prior === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = prior; });
     fx.write([{ number: 1, email: "default@example.test", active: true }, { number: 2, email: "x@example.test" }, { number: 3, email: "y@example.test" }]);
-    const t = setup({ key: false, ticked: false, claudeAccounts: (dir) => new ClaudeAccounts(join(dir, "claude-accounts"), { cswap: { bin: fx.bin, claude: "/bin/false" } }) });
+    const t = setup({ key: false, ticked: false, claudeAccounts: (dir) => new ClaudeAccounts(join(dir, "claude-accounts"), { cswap: { bin: fx.bin, claude: "/bin/false" } }), probe: async () => ({ state: "signedIn" }) });
     await t.accounts!.refresh();
     const [x, y] = t.accounts!.list().map(({ source }) => source) as [`account:${string}`, `account:${string}`];
     t.prefs.set("claude:one", { source: x, fallbackChain: { enabled: true, steps: [{ ...steps[0]!, source: y }] } });
