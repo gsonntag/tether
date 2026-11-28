@@ -450,7 +450,7 @@ relay directly.
 
 ### Antigravity
 
-Google's coding agent, through its CLI `agy` (checked on 1.5.13). Everything goes through the
+Google's coding agent, through its CLI `agy` (checked on 1.5.19). Everything goes through the
 **Agent Client Protocol** (ACP: JSON-RPC 2.0, a message per line, over stdio) that the hidden
 `agy acp` serves. The client in `adapters/acp/` is generic, so a later ACP harness can reuse it.
 
@@ -1052,10 +1052,10 @@ event (with the message's text) and the queued message's id from `SessionActions
   `tether_sessions`, don't resend blindly). A queued question stays queued.
 - **Caps** (`caps.ts`): no messages to itself; a message carries hops (the sender's turn's + 1,
   where a turn started by the person or Tether is 0; written in its hint, `hop N.`, so a message
-  queued across a restart keeps them, and a turn's end forgets them) and the 5th in a chain is refused; 10 messages
-  per sender per 10 minutes; 3 open asks; an ask to a session that waits (directly or through others)
+  queued across a restart keeps them, and a turn's end forgets them) and the 5th in a chain is refused (no limit
+  on how many messages a sender sends); 3 open asks; an ask to a session that waits (directly or through others)
   on the asker is refused; one broadcast per 10 minutes, and none from a turn a broadcast started.
-  A message is counted (and an ask opened) right after the check, before anything waits, so calls
+  A broadcast is counted (and an ask opened) right after the check, before anything waits, so calls
   side by side can't all pass; one that doesn't go is given back.
   A refusal is the tool's error and a warning notice in the sender's transcript.
 - **Starting sessions** (`children.ts`). `tether_start {harness, prompt, source?, model?, effort?, title?,
@@ -1247,6 +1247,28 @@ Claude's usual config directory. Each extra login uses a private `CLAUDE_CONFIG_
 with links to the primary directory's projects, history and user configuration. Claude owns and
 refreshes the login in each directory. Removing an extra account deletes its directory without
 calling Claude logout. Sessions bound to the removed source need a new source before they can send.
+
+The runner also offers Claude accounts the owner set up with **cswap** (claude-swap), when it is on
+PATH or in `~/.local/bin` (`TETHER_CSWAP=0` turns this off). Discovery uses only `cswap list --json`
+(schema 1), cached for 30 seconds, at startup and whenever sources or accounts are listed. No cswap,
+or output Tether can't read, means no extra accounts. Each cswap account is an `account:<id>` source
+whose id is derived from its email and organization UUID, never its slot number, so `cswap swap` or
+`cswap move` keep it. If discovery fails (a timeout, an error, unreadable output), the accounts found before are kept and a session bound to one Tether can no longer see keeps its saved retry; it still can't start until cswap answers. cswap's active account (its default login, `~/.claude`) is skipped, as are
+accounts with the same identity as the primary login or one of Tether's own accounts. Accounts cswap
+reports as `relogin_required` or `no_credentials` are listed as unavailable with the hint "Run `cswap
+add` after logging in"; API-key slots are not listed.
+
+A cswap account runs in cswap's own per-account profile, so Tether and the owner's `cswap run` share
+one profile and one credential copy. Tether runs `cswap run <n> --share-history` (with a `claude`
+shim first on PATH that reports `CLAUDE_CONFIG_DIR` for one marker argument) when it first discovers
+the account and again before each start, so cswap creates or refreshes the profile and keeps its
+`projects/` and `history.jsonl` linked to `~/.claude`. A profile whose `projects/` isn't the shared
+one is not offered, because a fallback hop or a source change couldn't resume the conversation there.
+Tether writes nothing into the profile: the identity the terminal launcher checks is kept in the
+runner's state (`claude-accounts/.cswap/<id>.json`). Starts confirm the account with `claude auth
+status` in the profile, as for Tether's own accounts. Settings → Accounts labels these by email (with
+the organization when it isn't the personal one) and "via cswap", and hides Sign in and Remove: cswap
+manages them.
 
 The new-session picker defaults to the last selected Claude subscription when available. The source
 chip can switch accounts in place, and the SDK and tmux terminal run under the selected account.
