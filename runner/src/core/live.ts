@@ -2141,8 +2141,9 @@ export class LiveControl {
 
   private attachSessionWatcher(s: Session) {
     s.stateChanged = (changed) => {
-      if (changed.status || changed.billing || changed.nextBilling || changed.fallbackChain || changed.fallbackWaiting !== undefined ||
-        changed.switching !== undefined || changed.permissionMode || changed.model || changed.effort) {
+      if ("status" in changed || "billing" in changed || "nextBilling" in changed ||
+        "fallbackChain" in changed || "fallbackWaiting" in changed || "switching" in changed ||
+        "permissionMode" in changed || "model" in changed || "effort" in changed) {
         this.scheduleFallbackRun(s);
       }
     };
@@ -2384,7 +2385,8 @@ export class LiveControl {
     if (chain.enabled && s.state.status === "idle" && !s.sending && !s.starting && !s.carrying &&
       !this.fallingBack.has(s) && !s.provisionalHop && !s.provisional && !s.retrySuppressed &&
       chain.active !== undefined && start >= 0 && !!prefs.fallbackProgress && !prefs.nextSource && !s.state.nextBilling) {
-      const returnOrder = fallbackOrder(chain.steps.length, start, progress, now, true);
+      const returnOrder = fallbackOrder(chain.steps.length, start, progress, now, true)
+        .filter((idx) => progress.steps[idx]?.retryAt !== undefined);
       for (const idx of returnOrder) {
         if (!evals[idx]) break;
         if (evals[idx].eligible) {
@@ -2477,14 +2479,14 @@ export class LiveControl {
     const prefs = this.core.o.prefs.get(s.id);
     const rawModel = (hasSourceModels(source) ? prefs.deployment : undefined) ?? prefs.model ?? s.state.model;
     let model = rawModel && rawModel !== "default" ? rawModel : undefined;
+    const unsetModel = this.core.adapter(harness).unset?.model;
     if (hasSourceModels(source)) {
       const deployments = catalog?.sources.find((o) => o.source === source)?.deployments ?? [];
       model = (model ? resolveSourceModel(deployments, model) : undefined) ?? deployments[0]?.name ?? model ?? "";
     } else {
-      model = (model && (!catalog?.models?.models.length || catalog.models.models.some((m) => m.id === model)) ? model : undefined)
+      model = model
         ?? catalog?.models?.models[0]?.id
-        ?? this.core.adapter(harness).unset?.model
-        ?? model
+        ?? (unsetModel && unsetModel !== "default" ? unsetModel : undefined)
         ?? "";
     }
     const effort = prefs.effort ?? s.state.effort;

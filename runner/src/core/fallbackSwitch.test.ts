@@ -2026,6 +2026,26 @@ describe("PR 3: live fallbackRun status", () => {
     await waitUntil(() => s.state.fallbackChain?.active === 0 && s.state.status === "idle" && !s.sending);
     expect(s.state.fallbackRun?.current).toBe(0);
     expect(s.state.fallbackRun?.returnsOnNextMessage).toBeUndefined();
+
+    // Reviewer reproducer: earlier never-tried step [0] does NOT trigger returnsOnNextMessage when [1] (current) hops to [2].
+    const t2 = setupAccounts({ now: () => now });
+    t2.live.fallbackPublishMs = 0;
+    t2.prefs.set("claude:one", { source: "subscription", model: "sonnet", permissionMode: "plan" });
+    await t2.live.setFallbackChain("claude:one", true, [
+      { harness: "claude", source: t2.accX, model: "sonnet", permissionMode: "plan" },
+      { harness: "claude", source: "subscription", model: "sonnet", permissionMode: "plan" },
+      { harness: "claude", source: t2.accY, model: "sonnet", permissionMode: "plan" },
+    ]);
+    t2.claude.script = () =>
+      t2.claude.drivers.at(-1)!.opts.credential?.source === t2.accY ? [reply] : [(s) => at(s), limit({ resetsAt: now + 300_000 })];
+    await t2.live.send("claude:one", "start on middle step");
+    const s2 = await t2.core.open("claude:one");
+    await waitUntil(() => s2.state.fallbackChain?.active === 2 && s2.state.status === "idle" && !s2.sending);
+    expect(s2.state.fallbackRun?.returnsOnNextMessage).toBeUndefined();
+    await t2.live.send("claude:one", "stays on accY");
+    await waitUntil(() => s2.state.status === "idle" && !s2.sending);
+    expect(s2.state.fallbackChain?.active).toBe(2);
+    expect(t2.prefs.get("claude:one").source).toBe(t2.accY);
   });
 
   test("G2': publishes 'checking' on open before first refresh, mode change needs zero catalog refresh, stale in-flight refresh dropped", async () => {
