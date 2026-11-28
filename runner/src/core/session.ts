@@ -130,6 +130,8 @@ export class Session {
   overlay: OverlayNotice[] = [];
   /** a notice joined the overlay (the core keeps them in notices.json) */
   noticeAdded?: (n: OverlayNotice) => void;
+  /** notified after setState applies a non-empty patch (runner-local live subscribers) */
+  stateChanged?: (changed: Partial<LiveState>) => void;
 
   constructor(
     summary: SessionSummary,
@@ -194,6 +196,7 @@ export class Session {
     // undefined doesn't survive JSON: a cleared field travels as null and the browser drops it.
     const wire = Object.fromEntries(Object.entries(changed).map(([k, v]) => [k, v === undefined ? null : v]));
     this.emit({ type: "state", state: wire as Partial<LiveState> });
+    this.stateChanged?.(changed);
     return changed;
   }
 

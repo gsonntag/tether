@@ -7,7 +7,7 @@
 // permission requests go to the request desk (core/requests.ts), and subagents become child
 // sessions (SPEC §6a).
 
-import { FALLBACK_BACKOFF_MS, fallbackOrder, fallbackStepProblem, sameStep, type FallbackProgress, type FallbackChain, type FallbackHarness, type FallbackPresetEdit, type FallbackSetup, type FallbackStep } from "../../../shared/fallbackChain";
+import { FALLBACK_BACKOFF_MS, fallbackEligibilityStep, fallbackOrder, fallbackStepProblem, sameStep, type FallbackProgress, type FallbackChain, type FallbackHarness, type FallbackPresetEdit, type FallbackRun, type FallbackRunStep, type FallbackSetup, type FallbackSetupCurrent, type FallbackStep, type FallbackStepEvaluation } from "../../../shared/fallbackChain";
 import { LEVELS, mapMode } from "../../../shared/move";
 import { levelOf } from "./permissionLevel";
 import { Commands } from "./commands";
@@ -154,6 +154,19 @@ export class LiveControl {
   private readonly successorOf = new WeakMap<Session, Session>();
   /** Probe cache TTL (ms); configurable for tests. */
   probeCacheMs = 60_000;
+  /** Debounce delay (ms) for background fallbackRun republishes (R3'). */
+  fallbackPublishMs = 250;
+  /** Cached primary Claude subscription identity for synchronous B1 checks (G2), tagged by subscription login gen. */
+  private cachedPrimaryClaude?: { gen: number; identity?: PlanIdentity };
+  /** Raw unfiltered catalog inputs cached per (sessionId, harness) with generation guards (G2', G2'''). */
+  private rawCatalogCache = new Map<string, Map<HarnessId, {
+    gen: number;
+    data?: { unavailable: boolean; sources: SourceChoices["options"]; models?: ModelList; hasBilling: boolean };
+    inFlight?: { gen: number; promise: Promise<void> };
+  }>>();
+  /** Debounced fallbackRun publish timers and earliest-expiry timers per session (R3', G2). */
+  private fallbackPublishTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private fallbackExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** how long a cut-off session's store must be quiet before Tether continues it (tests shorten these) */
   quiet = { quietMs: 15_000, pollMs: 3_000, maxMs: 10 * 60_000 };
   /**
@@ -225,10 +238,15 @@ export class LiveControl {
     bus.on("modeChanged", ({ sessionId, to }) => {
       const s = core.sessions.get(sessionId);
       if (s && to === "terminal" && s.retry) this.cancelRetrySession(s);
+      if (s) this.scheduleFallbackRun(s);
       if (to !== "terminal" || !s || !this.restartWaits.has(sessionId)) return;
       this.endWait(s);
       if (s.state.queueHeldBy === "restart") this.queue.hold(s, "terminal", { over: true });
     });
+    core.openedHook = (s) => this.onSessionOpened(s);
+    core.planChangedHook = (harness) => this.onPlanChanged(harness);
+    core.evictedHook = (s) => this.onSessionEvicted(s);
+    this.onProbeChanged = (source) => this.onAccountProbeChanged(source);
   }
 
   // ---------------- ops ----------------
@@ -271,6 +289,7 @@ export class LiveControl {
     for (const s of this.core.sessions.values()) {
       if (s.retry && s.retry.fingerprint !== this.retryIdentity(s).fingerprint) this.cancelRetrySession(s);
     }
+    this.invalidateAllCatalogs();
   }
 
   claudeAccountInUse(source: AccountSource) {
@@ -294,6 +313,7 @@ export class LiveControl {
     this.subscriptionRevisions.set(scope, randomUUID());
     this.loginGen.set(scope, (this.loginGen.get(scope) ?? 0) + 1);
     if (harness === "claude") {
+      if (source === "subscription") this.cachedPrimaryClaude = undefined;
       if (isAccountSource(source)) {
         this.probeCache.delete(source);
         this.probeInFlight.delete(source);
@@ -306,6 +326,7 @@ export class LiveControl {
     for (const s of this.core.sessions.values()) {
       if (s.summary.harness === harness && s.retry && this.sourceOf(s) === source) this.cancelRetrySession(s);
     }
+    this.invalidateHarnessCatalogs(harness);
   }
 
   /** Reconcile before timers and queues resume. Uncertain dispatches require a person to continue. */
@@ -498,6 +519,7 @@ export class LiveControl {
     } else if (this.core.o.prefs.get(id).continues) this.core.o.prefs.set(id, { continues: undefined });
     // Running from now: starting Claude can take seconds, and Stop works meanwhile (cancelSend).
     s.setState({ error: undefined });
+    this.scheduleFallbackRun(s);
     this.status(s, "running");
     try {
       this.applyNextDeployment(s);
@@ -570,6 +592,7 @@ export class LiveControl {
       if (s.sentOut === me) s.sentOut = undefined;
       if (s.cancelSend === me) s.cancelSend = undefined;
       if (s.state.status === "idle" && !s.retry) s.lastSend = undefined;
+      if (s.state.fallbackChain) this.scheduleFallbackRun(s);
       // A send keeps a session in memory: it may go now (a start that failed).
       this.core.scheduleEvict(s);
     }
@@ -618,8 +641,7 @@ export class LiveControl {
         const prefs = this.core.o.prefs.get(s.id);
         const progress: FallbackProgress = { ...prefs.fallbackProgress, steps: { ...prefs.fallbackProgress?.steps } };
         progress.steps[snap.index] = { ...progress.steps[snap.index], retryAt: this.core.now() + FALLBACK_BACKOFF_MS, why: "error" };
-        this.core.o.prefs.set(s.id, { fallbackProgress: progress });
-        this.core.o.prefs.flush();
+        this.saveFallbackProgress(s, progress);
       } else {
         this.markSourceSwitchFailed(s);
       }
@@ -627,6 +649,7 @@ export class LiveControl {
       throw e;
     } finally {
       s.carrying = false;
+      if (!this.stopping && !s.movedTo) this.scheduleFallbackRun(s);
       this.core.unpin(s);
     }
   }
@@ -686,7 +709,10 @@ export class LiveControl {
     // What waits (scheduled messages too) goes on in the new thread, where the views go.
     await this.queue.handOver(s.id, n.id).catch((e) => this.core.log(`${s.id}: its queue stayed: ${e?.message ?? e}`));
     await this.close(s, true);
-    s.setState({ continuedIn: n.id, carried: true, nextBilling: undefined, sourceSwitchFailed: undefined });
+    s.setState({ continuedIn: n.id, carried: true, nextBilling: undefined, sourceSwitchFailed: undefined, fallbackRun: undefined });
+    this.onSessionEvicted(s);
+    this.attachSessionWatcher(n);
+    this.seedFallbackRun(n);
   }
 
   /**
@@ -735,6 +761,9 @@ export class LiveControl {
       s.movedTo = n.id;
       this.core.o.prefs.set(s.id, { blank: undefined, movedTo: n.id, pinned: undefined, pinnedRow: undefined });
       this.core.moveSides(s.id, n.id);
+      this.onSessionEvicted(s);
+      this.attachSessionWatcher(n);
+      this.seedFallbackRun(n);
       return n;
     } finally {
       this.core.unpin(s);
@@ -1275,6 +1304,11 @@ export class LiveControl {
     this.retries.stop();
     for (const timer of this.fallbackTimers.values()) clearTimeout(timer);
     this.fallbackTimers.clear();
+    for (const timer of this.fallbackPublishTimers.values()) clearTimeout(timer);
+    this.fallbackPublishTimers.clear();
+    for (const timer of this.fallbackExpiryTimers.values()) clearTimeout(timer);
+    this.fallbackExpiryTimers.clear();
+    this.rawCatalogCache.clear();
     this.queue.stop();
     this.desk.broker.freeze();
     await Promise.all([...this.core.sessions.values()].filter((s) => s.driver).map((s) => this.close(s)));
@@ -1650,8 +1684,8 @@ export class LiveControl {
     const listedExtras = harness === "claude" ? (this.opts.claudeAccounts?.list() ?? [])
       .filter(({ source }) => !this.opts.claudeAccounts?.signingIn.has(source)) : [];
     const extras = listedExtras.map(({ source }) => source);
-    const primary = harness === "claude" && login && listedExtras.length
-      ? await billing.primaryIdentity?.().catch(() => undefined)
+    const primary = harness === "claude" && login
+      ? await this.refreshPrimaryClaudeIdentity(billing)
       : undefined;
     const extraIdentities = new Map(listedExtras.map(({ source, identity }) => [source, identity]));
     const options: SourceOption[] = [...(login ? ["subscription" as const] : []), ...extras, ...billing.keys.filter(ready)].map((source) => {
@@ -1708,6 +1742,7 @@ export class LiveControl {
     if (accountBilling) this.core.o.prefs.flush();
     if (isSubscriptionSource(source) && harness === "claude") this.core.o.prefs.setLastSubscription(harness, source);
     if (!isSubscriptionSource(source)) s.setState({ retryThrottled: false });
+    this.attachSessionWatcher(s);
     return s;
   }
 
@@ -2046,36 +2081,415 @@ export class LiveControl {
     return s;
   }
 
-  async fallbackCatalog(s: Session, harness: HarnessId): Promise<FallbackHarness> {
+  private saveFallbackProgress(s: Session, progress: FallbackProgress | undefined, extra: Record<string, unknown> = {}) {
+    this.core.o.prefs.set(s.id, { fallbackProgress: progress, ...extra } as any);
+    this.core.o.prefs.flush();
+    this.scheduleFallbackRun(s);
+  }
+
+  private onSessionOpened(s: Session) {
+    this.attachSessionWatcher(s);
+    if (s.state.fallbackChain) this.seedFallbackRun(s);
+  }
+
+  private onSessionEvicted(s: Session) {
+    clearTimeout(this.fallbackPublishTimers.get(s.id));
+    this.fallbackPublishTimers.delete(s.id);
+    clearTimeout(this.fallbackExpiryTimers.get(s.id));
+    this.fallbackExpiryTimers.delete(s.id);
+    this.rawCatalogCache.delete(s.id);
+  }
+
+  private onPlanChanged(harness: HarnessId) {
+    for (const s of this.core.sessions.values()) {
+      if (s.movedTo || s.summary.parentSessionId) continue;
+      if (s.state.fallbackChain?.steps.some((st) => st.harness === harness)) {
+        this.scheduleFallbackRun(s);
+      }
+    }
+  }
+
+  private onAccountProbeChanged(source: AccountSource) {
+    for (const s of this.core.sessions.values()) {
+      if (s.movedTo || s.summary.parentSessionId) continue;
+      const entry = this.rawCatalogCache.get(s.id)?.get("claude");
+      const usesClaude = !!s.state.fallbackChain?.steps.some((st) => st.harness === "claude");
+      const inChain = !!s.state.fallbackChain?.steps.some((st) => st.harness === "claude" && st.source === source);
+      if (entry || inChain) {
+        if (entry) {
+          entry.gen++;
+          entry.data = undefined;
+          entry.inFlight = undefined;
+        }
+        if (usesClaude) void this.refreshRawCatalog(s, "claude");
+        if (inChain) this.scheduleFallbackRun(s);
+      }
+    }
+  }
+
+  private attachSessionWatcher(s: Session) {
+    s.stateChanged = (changed) => {
+      if (changed.status || changed.billing || changed.nextBilling || changed.fallbackChain || changed.fallbackWaiting !== undefined ||
+        changed.switching !== undefined || changed.permissionMode || changed.model || changed.effort) {
+        this.scheduleFallbackRun(s);
+      }
+    };
+  }
+
+  private getRawCatalogEntry(sessionId: string, harness: HarnessId) {
+    let byHarness = this.rawCatalogCache.get(sessionId);
+    if (!byHarness) {
+      byHarness = new Map();
+      this.rawCatalogCache.set(sessionId, byHarness);
+    }
+    let entry = byHarness.get(harness);
+    if (!entry) {
+      entry = { gen: 0 };
+      byHarness.set(harness, entry);
+    }
+    return entry;
+  }
+
+  private invalidateSessionHarnessCatalog(s: Session, harness: HarnessId, refreshIfUsed = true) {
+    const entry = this.rawCatalogCache.get(s.id)?.get(harness);
+    if (entry) {
+      entry.gen++;
+      entry.data = undefined;
+      entry.inFlight = undefined;
+    }
+    if (refreshIfUsed && s.state.fallbackChain?.steps.some((st) => st.harness === harness)) {
+      void this.refreshRawCatalog(s, harness);
+      this.scheduleFallbackRun(s);
+    }
+  }
+
+  private invalidateDriverCatalog(s: Session) {
+    this.invalidateSessionHarnessCatalog(s, s.summary.harness, true);
+  }
+
+  private invalidateHarnessCatalogs(harness: HarnessId) {
+    for (const s of this.core.sessions.values()) {
+      if (s.movedTo || s.summary.parentSessionId) continue;
+      this.invalidateSessionHarnessCatalog(s, harness, true);
+    }
+  }
+
+  private invalidateAllCatalogs() {
+    for (const s of this.core.sessions.values()) {
+      if (s.movedTo || s.summary.parentSessionId) continue;
+      const byHarness = this.rawCatalogCache.get(s.id);
+      if (byHarness) {
+        for (const entry of byHarness.values()) {
+          entry.gen++;
+          entry.data = undefined;
+          entry.inFlight = undefined;
+        }
+      }
+      if (s.state.fallbackChain) {
+        for (const h of new Set(s.state.fallbackChain.steps.map((st) => st.harness))) {
+          void this.refreshRawCatalog(s, h);
+        }
+        this.scheduleFallbackRun(s);
+      }
+    }
+  }
+
+  private async refreshPrimaryClaudeIdentity(billing?: { primaryIdentity?: () => Promise<PlanIdentity | undefined> }): Promise<PlanIdentity | undefined> {
+    const b = billing ?? this.core.o.adapters.find((a) => a.id === "claude")?.billing;
+    if (!b?.primaryIdentity) return undefined;
+    const gen = this.loginGenOf("claude", "subscription");
+    const identity = await b.primaryIdentity().catch(() => undefined);
+    if (this.loginGenOf("claude", "subscription") === gen) {
+      this.cachedPrimaryClaude = { gen, identity };
+    }
+    return identity;
+  }
+
+  private cachedPrimaryClaudeIdentity(): PlanIdentity | undefined {
+    const gen = this.loginGenOf("claude", "subscription");
+    return this.cachedPrimaryClaude?.gen === gen ? this.cachedPrimaryClaude.identity : undefined;
+  }
+
+  private async fetchRawCatalog(s: Session, harness: HarnessId): Promise<{ unavailable: boolean; sources: SourceChoices["options"]; models?: ModelList; hasBilling: boolean }> {
     const target = this.core.o.adapters.find((a) => a.id === harness);
-    if (!target || !await target.available().catch(() => false)) return { harness, sources: [], unavailable: true };
+    if (!target || !await target.available().catch(() => false)) {
+      return { unavailable: true, sources: [], hasBilling: !!target?.billing };
+    }
     const [choices, models] = await Promise.all([
       this.sources(harness),
       target.listModels(harness === s.summary.harness ? s.driver : undefined).catch(() => undefined),
     ]);
+    return { unavailable: false, sources: choices.options, models, hasBilling: !!target.billing };
+  }
+
+  private refreshRawCatalog(s: Session, harness: HarnessId): Promise<void> {
+    if (this.stopping || s.movedTo || this.core.sessions.get(s.id) !== s) return Promise.resolve();
+    const entry = this.getRawCatalogEntry(s.id, harness);
+    const myGen = entry.gen;
+    if (entry.inFlight && entry.inFlight.gen === myGen) return entry.inFlight.promise;
+    const promise = this.fetchRawCatalog(s, harness)
+      .then((data) => {
+        if (this.stopping || s.movedTo || this.core.sessions.get(s.id) !== s) return;
+        if (this.getRawCatalogEntry(s.id, harness) !== entry || entry.gen !== myGen) return;
+        entry.data = data;
+        this.scheduleFallbackRun(s);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (entry.inFlight?.promise === promise) entry.inFlight = undefined;
+      });
+    entry.inFlight = { gen: myGen, promise };
+    return promise;
+  }
+
+  private buildFallbackCatalog(s: Session, harness: HarnessId, raw: { unavailable: boolean; sources: SourceChoices["options"]; models?: ModelList; hasBilling: boolean }): FallbackHarness {
+    if (raw.unavailable) return { harness, sources: [], unavailable: true };
+    const target = this.core.o.adapters.find((a) => a.id === harness);
+    if (!target) return { harness, sources: [], unavailable: true };
     const own = this.core.adapter(s.summary.harness);
     const mode = this.core.o.prefs.get(s.id).permissionMode ?? s.state.permissionMode;
     const ceiling = levelOf(own, mode) ?? LEVELS.readOnly;
-    const permitted = (models?.permissionModes ?? []).flatMap(({ id }) => {
+    const permitted = (raw.models?.permissionModes ?? []).flatMap(({ id }) => {
       const level = levelOf(target, id);
       return level !== undefined && level <= ceiling ? [{ mode: id, level }] : [];
     });
     const defaultMode = permitted.find((entry) => harness === own.id && entry.mode === mode)?.mode ??
       (permitted.length ? mapMode(ceiling, permitted) : undefined);
-    const sources = target.billing ? choices.options : [{ source: "subscription" as const, billing: { kind: "plan" as const, label: `${HARNESS_LABELS[harness]} login` } }];
-    return { harness, sources, defaultMode, models: models && {
-      ...models, permissionModes: models.permissionModes.filter(({ id }) => permitted.some((entry) => entry.mode === id)),
-    } };
+    const sources = raw.hasBilling ? raw.sources : [{ source: "subscription" as const, billing: { kind: "plan" as const, label: `${HARNESS_LABELS[harness]} login` } }];
+    return {
+      harness,
+      sources,
+      defaultMode,
+      models: raw.models && {
+        ...raw.models,
+        permissionModes: raw.models.permissionModes.filter(({ id }) => permitted.some((entry) => entry.mode === id)),
+      },
+    };
+  }
+
+  async fallbackCatalog(s: Session, harness: HarnessId): Promise<FallbackHarness> {
+    const entry = this.getRawCatalogEntry(s.id, harness);
+    const gen = entry.gen;
+    const raw = await this.fetchRawCatalog(s, harness);
+    if (!this.stopping && !s.movedTo && this.core.sessions.get(s.id) === s && entry.gen === gen) {
+      entry.data = raw;
+      this.scheduleFallbackRun(s);
+    }
+    return this.buildFallbackCatalog(s, harness, raw);
+  }
+
+  private fallbackEligibility(
+    s: Session,
+    step: FallbackStep,
+    index: number,
+    catalog: FallbackHarness,
+    progress: FallbackProgress | undefined,
+    now: number,
+    opts: { plan?: PlanUsage; waking?: boolean } = {},
+  ): FallbackStepEvaluation {
+    const fullResets = isSubscriptionSource(step.source)
+      ? this.planWindows(step.harness, step.model, opts.plan).flatMap((w) =>
+        w?.resetsAt && w.resetsAt > now && w.resetsAt < 8.64e15 ? [w.resetsAt] : [])
+      : [];
+    return fallbackEligibilityStep({
+      step,
+      index,
+      catalog,
+      progress,
+      fullResets,
+      current: {
+        harness: s.summary.harness,
+        source: this.sourceOf(s),
+        model: s.state.model ?? "",
+        effort: s.state.effort,
+        permissionMode: s.state.permissionMode,
+      },
+      waking: opts.waking,
+      now,
+    });
+  }
+
+  computeFallbackRun(s: Session, now = this.core.now()): FallbackRun | undefined {
+    const chain = s.state.fallbackChain;
+    if (!chain) return undefined;
+    const prefs = this.core.o.prefs.get(s.id);
+    const progress = prefs.fallbackProgress ?? { steps: {} };
+    const harness = s.summary.harness;
+    const source = this.sourceOf(s);
+    const matchesCurrent = (step: FallbackStep) => step.harness === harness && step.source === source &&
+      step.model === s.state.model && (!step.effort || step.effort === s.state.effort) &&
+      (!step.permissionMode || step.permissionMode === s.state.permissionMode);
+    const start = chain.active !== undefined && chain.active >= 0 && chain.active < chain.steps.length
+      ? chain.active
+      : chain.steps.findIndex(matchesCurrent);
+    const current = chain.enabled && start >= 0 ? start : undefined;
+    const steps: Record<number, FallbackRunStep> = {};
+    const evals: (FallbackStepEvaluation | undefined)[] = [];
+    const byHarness = this.rawCatalogCache.get(s.id);
+
+    for (let i = 0; i < chain.steps.length; i++) {
+      const step = chain.steps[i]!;
+      const raw = byHarness?.get(step.harness)?.data;
+      const retryAt = progress.steps[i]?.retryAt;
+      const backedOff = retryAt !== undefined && retryAt > now;
+      if (!raw) {
+        evals.push(undefined);
+        steps[i] = i === current && !backedOff ? { state: "active" } : { state: "checking" };
+        continue;
+      }
+      const catalog = this.buildFallbackCatalog(s, step.harness, raw);
+      const plan = isSubscriptionSource(step.source)
+        ? (step.harness === "claude" ? this.claudePlanForSkipSync(step.source) : this.core.planFor(step.harness, step.source))
+        : undefined;
+      const ev = this.fallbackEligibility(s, step, i, catalog, progress, now, { plan });
+      evals.push(ev);
+      if (i === current && !backedOff && ev.state === "ready") {
+        steps[i] = { state: "active" };
+      } else {
+        steps[i] = {
+          state: ev.state,
+          ...(ev.until !== undefined ? { until: ev.until } : {}),
+          ...(ev.reason ? { reason: ev.reason } : {}),
+        };
+      }
+    }
+
+    let next: number | undefined;
+    if (chain.enabled) {
+      const candidateOrder = fallbackOrder(chain.steps.length, start, progress, now, false)
+        .filter((index) => index > start || progress.steps[index]?.retryAt !== undefined);
+      for (const idx of candidateOrder) {
+        const ev = evals[idx];
+        if (!ev) break;
+        if (ev.eligible) {
+          next = idx;
+          break;
+        }
+      }
+    }
+
+    let returnsOnNextMessage: number | undefined;
+    if (chain.enabled && s.state.status === "idle" && !s.sending && !s.starting && !s.carrying &&
+      !this.fallingBack.has(s) && !s.provisionalHop && !s.provisional && !s.retrySuppressed &&
+      chain.active !== undefined && start >= 0 && !!prefs.fallbackProgress && !prefs.nextSource && !s.state.nextBilling) {
+      const returnOrder = fallbackOrder(chain.steps.length, start, progress, now, true);
+      for (const idx of returnOrder) {
+        if (!evals[idx]) break;
+        if (evals[idx].eligible) {
+          returnsOnNextMessage = idx;
+          break;
+        }
+      }
+    }
+
+    const continueAt = chain.enabled && chain.continueOnReset ? prefs.fallbackResumeAt : undefined;
+    return {
+      ...(current !== undefined ? { current } : {}),
+      ...(next !== undefined ? { next } : {}),
+      steps,
+      ...(returnsOnNextMessage !== undefined ? { returnsOnNextMessage } : {}),
+      ...(continueAt !== undefined ? { continueAt } : {}),
+    };
+  }
+
+  private armFallbackExpiryTimer(s: Session, run: FallbackRun | undefined, now: number) {
+    clearTimeout(this.fallbackExpiryTimers.get(s.id));
+    this.fallbackExpiryTimers.delete(s.id);
+    if (this.stopping || !s.state.fallbackChain?.enabled || !run || s.movedTo) return;
+    const times: number[] = [];
+    for (const st of Object.values(run.steps)) {
+      if (st.until !== undefined && st.until > now) times.push(st.until);
+    }
+    const progress = this.core.o.prefs.get(s.id).fallbackProgress;
+    if (progress) {
+      for (const entry of Object.values(progress.steps)) {
+        if (entry?.retryAt !== undefined && entry.retryAt > now) times.push(entry.retryAt);
+      }
+    }
+    if (!times.length) return;
+    const earliest = Math.min(...times);
+    const delay = Math.min(2 ** 31 - 1, Math.max(0, earliest - now));
+    const timer = setTimeout(() => {
+      this.fallbackExpiryTimers.delete(s.id);
+      if (!this.stopping && this.core.sessions.get(s.id) === s && !s.movedTo) this.publishFallbackRun(s);
+    }, delay);
+    timer.unref?.();
+    this.fallbackExpiryTimers.set(s.id, timer);
+  }
+
+  publishFallbackRun(s: Session) {
+    clearTimeout(this.fallbackPublishTimers.get(s.id));
+    this.fallbackPublishTimers.delete(s.id);
+    if (this.stopping || s.movedTo || s.summary.parentSessionId || this.core.sessions.get(s.id) !== s) return;
+    const now = this.core.now();
+    const run = this.computeFallbackRun(s, now);
+    s.setState({ fallbackRun: run });
+    this.armFallbackExpiryTimer(s, run, now);
+  }
+
+  private scheduleFallbackRun(s: Session) {
+    if (this.stopping || s.movedTo || s.summary.parentSessionId) return;
+    clearTimeout(this.fallbackPublishTimers.get(s.id));
+    if (this.fallbackPublishMs <= 0) {
+      this.fallbackPublishTimers.delete(s.id);
+      this.publishFallbackRun(s);
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.fallbackPublishTimers.delete(s.id);
+      this.publishFallbackRun(s);
+    }, this.fallbackPublishMs);
+    timer.unref?.();
+    this.fallbackPublishTimers.set(s.id, timer);
+  }
+
+  private seedFallbackRun(s: Session) {
+    const chain = s.state.fallbackChain;
+    if (chain) {
+      for (const h of new Set(chain.steps.map((st) => st.harness))) {
+        if (!this.getRawCatalogEntry(s.id, h).data) {
+          void this.refreshRawCatalog(s, h);
+        }
+      }
+    }
+    this.publishFallbackRun(s);
   }
 
   async fallbackSetup(id: string): Promise<FallbackSetup> {
     const s = await this.fallbackSession(id);
     const { fallbackPresets, lastFallbackOrder } = this.core.o.prefs.fallbackOrders();
+    const harnesses = await Promise.all(this.core.o.adapters.map(({ id }) => this.fallbackCatalog(s, id)));
+    const harness = s.summary.harness;
+    const source = this.sourceOf(s);
+    const catalog = harnesses.find((h) => h.harness === harness);
+    const prefs = this.core.o.prefs.get(s.id);
+    const rawModel = (hasSourceModels(source) ? prefs.deployment : undefined) ?? prefs.model ?? s.state.model;
+    let model = rawModel && rawModel !== "default" ? rawModel : undefined;
+    if (hasSourceModels(source)) {
+      const deployments = catalog?.sources.find((o) => o.source === source)?.deployments ?? [];
+      model = (model ? resolveSourceModel(deployments, model) : undefined) ?? deployments[0]?.name ?? model ?? "";
+    } else {
+      model = (model && (!catalog?.models?.models.length || catalog.models.models.some((m) => m.id === model)) ? model : undefined)
+        ?? catalog?.models?.models[0]?.id
+        ?? this.core.adapter(harness).unset?.model
+        ?? model
+        ?? "";
+    }
+    const effort = prefs.effort ?? s.state.effort;
+    const permissionMode = prefs.permissionMode ?? s.state.permissionMode;
+    const current: FallbackSetupCurrent = {
+      harness,
+      source,
+      model,
+      ...(effort ? { effort } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
+    };
     return {
       chain: s.state.fallbackChain ?? { enabled: false, steps: lastFallbackOrder },
       saved: !!s.state.fallbackChain,
       presets: fallbackPresets,
-      harnesses: await Promise.all(this.core.o.adapters.map(({ id }) => this.fallbackCatalog(s, id))),
+      harnesses,
+      current,
     };
   }
 
@@ -2093,11 +2507,14 @@ export class LiveControl {
       s.setState(cleared);
     }
     if (!enabled || !continueOnReset || active === undefined) this.cancelFallbackTimer(id);
-    if (!enabled || JSON.stringify(old?.steps) !== JSON.stringify(order)) this.core.o.prefs.set(id, { fallbackProgress: undefined });
+    if (!enabled || JSON.stringify(old?.steps) !== JSON.stringify(order)) {
+      this.saveFallbackProgress(s, undefined);
+    }
     this.core.o.prefs.setFallbackOrder(id, chain);
     s.setState({ fallbackChain: chain });
     // Discard any in-flight provisional hop now that the chain changed (R1''', R6b'').
     if (s.provisionalHop) s.provisionalHop.abort("cancelled");
+    this.seedFallbackRun(s);
     return chain;
   }
 
@@ -2320,6 +2737,7 @@ export class LiveControl {
         };
         this.setMode(target, "live", { error: undefined, continuedIn: undefined, starting: undefined });
         this.scheduleIdle(target);
+        this.invalidateDriverCatalog(target);
       };
 
       if (!send) {
@@ -2574,12 +2992,10 @@ export class LiveControl {
         delete progress.steps[index]?.retryAt;
         delete progress.steps[index]?.why;
         const lastKey = isCredentialSource(step.source) ? step.source : isCredentialSource(this.sourceOf(origin)) ? this.sourceOf(origin) : undefined;
-        this.core.o.prefs.set(origin.id, {
+        this.saveFallbackProgress(origin, progress, {
           fallbackChain: { ...chain, active: index },
-          fallbackProgress: progress,
           ...(lastKey ? { lastKey } : {}),
         });
-        this.core.o.prefs.flush();
         origin.setState({ fallbackChain: { ...chain, active: index }, ...(lastKey ? { lastKey } : {}) });
         if (!sent.tether && origin.state.queueHeldBy !== "terminal") this.queue.release(origin);
         onCommitted();
@@ -2657,7 +3073,7 @@ export class LiveControl {
         onCommitAfterReplay: async () => {
           delete progress.steps[index]?.retryAt;
           delete progress.steps[index]?.why;
-          prefs.set(s.id, { fallbackChain: { ...chain, active: index }, fallbackProgress: progress });
+          this.saveFallbackProgress(s, progress, { fallbackChain: { ...chain, active: index } });
           onSay(`Returned to ${this.labelOf(step.harness, step.source)}.`);
           await this.replaceWith(s, old);
           old.apply({ type: "msg", msg: notice(note) });
@@ -2689,12 +3105,16 @@ export class LiveControl {
     if (prefs.get(id).fallbackResumeAt === undefined) return;
     prefs.set(id, { fallbackResumeAt: undefined });
     prefs.flush();
+    const s = this.core.sessions.get(id);
+    if (s) this.scheduleFallbackRun(s);
   }
 
   private scheduleFallbackTimer(id: string, at: number) {
     this.core.o.prefs.set(id, { fallbackResumeAt: at });
     this.core.o.prefs.flush();
     this.armFallbackTimer(id);
+    const s = this.core.sessions.get(id);
+    if (s) this.scheduleFallbackRun(s);
   }
 
   private armFallbackTimer(id: string) {
@@ -2734,8 +3154,7 @@ export class LiveControl {
       const label = this.labelOf(step.harness, step.source);
       return `${index + 1}. ${HARNESS_LABELS[step.harness]} · ${label} · ${step.model} — ${retryAt ? `retry after ${new Date(retryAt).toISOString()}` : "no reset known"}`;
     });
-    this.core.o.prefs.set(s.id, { fallbackProgress: progress });
-    this.core.o.prefs.flush();
+    this.saveFallbackProgress(s, progress);
     const text = "Used every available source.";
     s.apply({ type: "msg", msg: notice([text, ...entries].join("\n"), "warning") });
     s.setState({ error: text });
@@ -2767,22 +3186,37 @@ export class LiveControl {
       return id ? { accountId: id.accountId, email: id.email, organization: id.organization } : undefined;
     }
     if (source === "subscription") {
-      return this.core.o.adapters.find((a) => a.id === "claude")?.billing?.primaryIdentity?.().catch(() => undefined);
+      return this.refreshPrimaryClaudeIdentity();
     }
     return undefined;
   }
 
-  /** Identity-matched Claude plan usage for B1 skip decisions (R5', G4). Untagged windows are ignored. */
-  private async claudePlanForSkip(source: BillingSource): Promise<PlanUsage | undefined> {
-    const targetIdentity = await this.claudeIdentityFor(source);
+  private claudePlanByIdentity(source: BillingSource, targetIdentity: PlanIdentity | undefined): PlanUsage | undefined {
     if (!targetIdentity) return undefined;
     const direct = this.core.planEntryFor("claude", source);
     if (direct?.identity && samePlanIdentity(direct.identity, targetIdentity)) return direct.plan;
-    // Share a full window across two source IDs only when accountId, email, and normalized org all match (R5').
     for (const entry of this.core.allPlanEntries("claude")) {
       if (entry.identity && samePlanIdentity(entry.identity, targetIdentity)) return entry.plan;
     }
     return undefined;
+  }
+
+  /** Synchronous identity-matched Claude plan usage for computeFallbackRun (G2). */
+  private claudePlanForSkipSync(source: BillingSource): PlanUsage | undefined {
+    const targetIdentity = isAccountSource(source)
+      ? (() => {
+        const id = this.opts.claudeAccounts?.read(source);
+        return id ? { accountId: id.accountId, email: id.email, organization: id.organization } : undefined;
+      })()
+      : source === "subscription"
+        ? this.cachedPrimaryClaudeIdentity()
+        : undefined;
+    return this.claudePlanByIdentity(source, targetIdentity);
+  }
+
+  /** Identity-matched Claude plan usage for B1 skip decisions (R5', G4). Untagged windows are ignored. */
+  private async claudePlanForSkip(source: BillingSource): Promise<PlanUsage | undefined> {
+    return this.claudePlanByIdentity(source, await this.claudeIdentityFor(source));
   }
 
   private async waitForFallbackHandoff(s: Session, chain: FallbackChain) {
@@ -2882,7 +3316,7 @@ export class LiveControl {
             delete progress.steps[index]?.retryAt;
             delete progress.steps[index]?.why;
             if (progress.steps[start] && mover.after) progress.steps[start]!.after = mover.after;
-            this.core.o.prefs.set(s.id, { fallbackChain: { ...chain, active: index }, fallbackProgress: progress });
+            this.saveFallbackProgress(s, progress, { fallbackChain: { ...chain, active: index } });
             const from = this.labelOf(s.summary.harness, this.sourceOf(s));
             const when = resetsAt ? `, resets ${new Date(resetsAt).toISOString()}` : "";
             const link = (text: string, sessionId: string): Msg => ({ ...notice(text), link: { sessionId, label: "Open session" } });
@@ -2982,8 +3416,7 @@ export class LiveControl {
           }
         }
         if (touched) {
-          this.core.o.prefs.set(s.id, { fallbackProgress: progress });
-          this.core.o.prefs.flush();
+          this.saveFallbackProgress(s, progress);
         }
       }
       const indexes = fallbackOrder(chain.steps.length, waking ? -1 : start, progress, this.core.now(), returning && !waking)
@@ -2999,43 +3432,34 @@ export class LiveControl {
           if (!waking && !s.retrySuppressed && !this.stopping) waiting();
           return false;
         }
-        if (fallbackStepProblem(step, catalog)) {
-          // G10: back off unavailable steps even when returning so probes don't run on every message.
-          progress.steps[index] = { ...progress.steps[index], retryAt: this.core.now() + FALLBACK_BACKOFF_MS, why: "error" };
-          this.core.o.prefs.set(s.id, { fallbackProgress: progress });
-          this.core.o.prefs.flush();
-          continue;
-        }
-        if (isSubscriptionSource(step.source)) {
+        if (!fallbackStepProblem(step, catalog) && isSubscriptionSource(step.source)) {
           const planKey = `${step.harness}\0${step.source}`;
           if (!plans.has(planKey)) {
             if (step.harness === "claude") plans.set(planKey, await this.claudePlanForSkip(step.source));
             else if (step.source === "subscription") plans.set(planKey, await this.core.refreshPlan(step.harness));
             else plans.set(planKey, this.core.planFor(step.harness, step.source));
           }
-          const now = this.core.now();
-          const resets = this.planWindows(step.harness, step.model, plans.get(planKey)).flatMap((w) =>
-            w?.resetsAt && w.resetsAt > now && w.resetsAt < 8.64e15 ? [w.resetsAt] : []);
-          if (resets.length) {
-            progress.steps[index] = { ...progress.steps[index], retryAt: Math.max(...resets), why: "limit" };
-            this.core.o.prefs.set(s.id, { fallbackProgress: progress });
-            this.core.o.prefs.flush();
-            continue;
-          }
         }
-        // R2 + O6: shared sameStep compares harness and treats empty effort/mode as resolved defaults.
-        if (!waking && sameStep(
-          step,
-          { harness, source, model: s.state.model ?? "", effort: s.state.effort, permissionMode: s.state.permissionMode },
-          { effort: s.state.effort, permissionMode: catalog.defaultMode },
-        )) continue;
+        const now = this.core.now();
+        const plan = isSubscriptionSource(step.source) ? plans.get(`${step.harness}\0${step.source}`) : undefined;
+        const eligibility = this.fallbackEligibility(s, step, index, catalog, progress, now, { plan, waking });
+        if (!eligibility.eligible) {
+          if (eligibility.sameAsCurrent) continue;
+          if (eligibility.reason === "limit" && eligibility.until !== undefined) {
+            progress.steps[index] = { ...progress.steps[index], retryAt: eligibility.until, why: "limit" };
+          } else {
+            // G10: back off unavailable / problem steps even when returning so probes don't run on every message.
+            progress.steps[index] = { ...progress.steps[index], retryAt: now + FALLBACK_BACKOFF_MS, why: "error" };
+          }
+          this.saveFallbackProgress(s, progress);
+          continue;
+        }
         // Azure steps name a deployment; a Bedrock step's model resolves to one of its configured models.
         const sourceModel = step.source === "azure" ? step.model
           : step.source === "bedrock" ? resolveSourceModel(this.sourceModels(step.harness, "bedrock"), step.model) : undefined;
         if (step.source === "bedrock" && !sourceModel) {
           progress.steps[index] = { ...progress.steps[index], retryAt: this.core.now() + FALLBACK_BACKOFF_MS, why: "error" };
-          this.core.o.prefs.set(s.id, { fallbackProgress: progress });
-          this.core.o.prefs.flush();
+          this.saveFallbackProgress(s, progress);
           continue;
         }
         if (s.state.fallbackChain !== chain || this.sourceOf(s) !== source || s.retrySuppressed || this.stopping) {
@@ -3051,8 +3475,7 @@ export class LiveControl {
           }
           if (probeState === "signedOut") {
             progress.steps[index] = { ...progress.steps[index], retryAt: this.core.now() + FALLBACK_BACKOFF_MS, why: "error" };
-            this.core.o.prefs.set(s.id, { fallbackProgress: progress });
-            this.core.o.prefs.flush();
+            this.saveFallbackProgress(s, progress);
             continue;
           }
         }
@@ -3087,8 +3510,7 @@ export class LiveControl {
           } catch (e) {
             if (e instanceof FallbackStepProblemError) {
               progress.steps[index] = { ...progress.steps[index], retryAt: this.core.now() + FALLBACK_BACKOFF_MS, why: "error" };
-              this.core.o.prefs.set(s.id, { fallbackProgress: progress });
-              this.core.o.prefs.flush();
+              this.saveFallbackProgress(s, progress);
               continue;
             }
             throw e;
@@ -3128,8 +3550,7 @@ export class LiveControl {
           } catch (e) {
             if (e instanceof FallbackStepProblemError && !s.movedTo && !this.core.o.prefs.get(s.id).movedTo) {
               progress.steps[index] = { ...progress.steps[index], retryAt: this.core.now() + FALLBACK_BACKOFF_MS, why: "error" };
-              this.core.o.prefs.set(s.id, { fallbackProgress: progress });
-              this.core.o.prefs.flush();
+              this.saveFallbackProgress(s, progress);
               continue;
             }
             throw e;
@@ -3157,8 +3578,7 @@ export class LiveControl {
           } catch (e) {
             if (e instanceof FallbackStepProblemError) {
               progress.steps[index] = { ...progress.steps[index], retryAt: this.core.now() + FALLBACK_BACKOFF_MS, why: "error" };
-              this.core.o.prefs.set(s.id, { fallbackProgress: progress });
-              this.core.o.prefs.flush();
+              this.saveFallbackProgress(s, progress);
               continue;
             }
             throw e;
@@ -3183,8 +3603,7 @@ export class LiveControl {
           if (waking) this.core.o.bus.emit("fallbackStatus", { sessionId: s.id, status: "resumed" });
           delete progress.steps[index]?.retryAt;
           delete progress.steps[index]?.why;
-          this.core.o.prefs.set(s.id, { fallbackProgress: progress });
-          this.core.o.prefs.flush();
+          this.saveFallbackProgress(s, progress);
           sayRaw(hopNoticeText(index, label, verb, ` ${acted ? "The turn already acted. " : ""}Send a message to continue.`));
           waiting();
           return true;
@@ -3215,8 +3634,7 @@ export class LiveControl {
           } catch (e) {
             if (e instanceof FallbackStepProblemError) {
               progress.steps[index] = { ...progress.steps[index], retryAt: this.core.now() + FALLBACK_BACKOFF_MS, why: "error" };
-              this.core.o.prefs.set(s.id, { fallbackProgress: progress });
-              this.core.o.prefs.flush();
+              this.saveFallbackProgress(s, progress);
               continue;
             }
             throw e;
@@ -3248,9 +3666,8 @@ export class LiveControl {
               delete progress.steps[index]?.why;
               const nextChain = { ...chain, active: index };
               const sourceSettings = model ? { model, deployment } : {};
-              this.core.o.prefs.set(s.id, {
+              this.saveFallbackProgress(s, progress, {
                 fallbackChain: nextChain,
-                fallbackProgress: progress,
                 ...settings,
                 ...sourceSettings,
                 source: step.source,
@@ -3259,7 +3676,6 @@ export class LiveControl {
                 nextDeployment: undefined,
                 sourceSwitchFailed: undefined,
               });
-              this.core.o.prefs.flush();
               s.setState({
                 fallbackChain: nextChain,
                 ...settings,
@@ -3292,16 +3708,14 @@ export class LiveControl {
         } catch (e) {
           if (e instanceof FallbackStepProblemError) {
             progress.steps[index] = { ...progress.steps[index], retryAt: this.core.now() + FALLBACK_BACKOFF_MS, why: "error" };
-            this.core.o.prefs.set(s.id, { fallbackProgress: progress });
-            this.core.o.prefs.flush();
+            this.saveFallbackProgress(s, progress);
             continue;
           }
           throw e;
         }
       }
       if (returning) {
-        this.core.o.prefs.set(s.id, { fallbackProgress: progress });
-        this.core.o.prefs.flush();
+        this.saveFallbackProgress(s, progress);
         return false;
       }
       this.fallbackExhausted(s, chain, progress);
@@ -3417,6 +3831,7 @@ export class LiveControl {
     };
     this.setMode(s, "live", { error: undefined, continuedIn: undefined, starting: undefined });
     this.scheduleIdle(s);
+    this.invalidateDriverCatalog(s);
     return d;
   }
 
@@ -3432,6 +3847,7 @@ export class LiveControl {
 
   private toStored(s: Session, error?: string) {
     s.driver = undefined;
+    this.invalidateDriverCatalog(s);
     // Calls still running died with the process: failed, not spinning (as the store reads, notices.ts settleStopped).
     for (const m of s.transcript?.messages ?? [])
       for (const p of m.parts) if (p.type === "tool" && p.status === "running") s.apply({ type: "tool", msgId: m.id, toolId: p.id, patch: { status: "error" } });

@@ -132,6 +132,12 @@ export class SessionCore {
   private hide?: RegExp;
   /** a session's open requests (the request desk sets this, core/requests.ts) */
   requestsFor: (sessionId: string) => Request[] = () => [];
+  /** called after open() materializes a stored session (never inside make/keptPrefs) */
+  openedHook?: (s: Session) => void;
+  /** called when a session's plan window cache is updated or cleared */
+  planChangedHook?: (harness: HarnessId, source?: BillingSource) => void;
+  /** called when a session is evicted or dropped from memory */
+  evictedHook?: (s: Session) => void;
 
   constructor(readonly o: CoreOptions) {
     this.notices = o.notices ?? new NoticeStore();
@@ -328,7 +334,10 @@ export class SessionCore {
     if (have) return Promise.resolve(have);
     let p = this.opening.get(id);
     if (!p) {
-      p = this.make(id).finally(() => this.opening.delete(id));
+      p = this.make(id).then((s) => {
+        if (this.sessions.get(id) === s) this.openedHook?.(s);
+        return s;
+      }).finally(() => this.opening.delete(id));
       this.opening.set(id, p);
     }
     return p;
@@ -399,6 +408,7 @@ export class SessionCore {
     this.book.remove([s.id]);
     this.sessions.delete(s.id);
     this.seqs.set(s.id, s.seq);
+    this.evictedHook?.(s);
   }
 
   /** Whether a new session's store exists: its id is taken, so it can only resume. */
@@ -537,6 +547,7 @@ export class SessionCore {
         s.setState({ plan: undefined });
       }
     }
+    this.planChangedHook?.(harness, source);
   }
 
   /** The account's plan limits, the latest report, on all its sessions. */
@@ -550,6 +561,7 @@ export class SessionCore {
     for (const s of this.sessions.values()) {
       if (s.summary.harness === harness && !s.summary.parentSessionId && this.planScope(harness, this.o.prefs.get(s.id).source) === scope) s.setState({ plan });
     }
+    this.planChangedHook?.(harness, source);
   }
 
   private async readPlan(s: Session) {
@@ -609,6 +621,7 @@ export class SessionCore {
       if (s.fresh && !this.pendingHarnessLogin(s.id)) return this.dropFresh(s);
       this.sessions.delete(s.id);
       this.seqs.set(s.id, s.seq);
+      this.evictedHook?.(s);
     }, this.o.evictMs ?? 60_000);
     t.unref?.();
     this.evictTimers.set(s.id, t);
