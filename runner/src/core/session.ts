@@ -14,6 +14,38 @@ import type { SavedRetry } from "./retryPolicy";
 
 export type Emit = (sessionId: string, seq: number, event: SessionEvent) => void;
 
+export interface ProvisionalHop {
+  hopId: symbol;
+  abort: (reason?: "cancelled" | "permission") => void;
+  driver?: Driver;
+  successor?: Session;
+}
+
+export interface FallbackCarrySnapshot {
+  chain: NonNullable<LiveState["fallbackChain"]>;
+  index: number;
+  before: {
+    active?: number;
+    nextSource?: string;
+    nextFallbackSettings?: StartOpts;
+    nextModel?: string;
+    nextBilling?: LiveState["nextBilling"];
+    nextDeployment?: string;
+    lastKey?: LiveState["lastKey"];
+    sourceSwitchFailed?: boolean;
+  };
+  written: {
+    active?: number;
+    nextSource?: string;
+    nextFallbackSettings?: StartOpts;
+    nextModel?: string;
+    nextBilling?: LiveState["nextBilling"];
+    nextDeployment?: string;
+    lastKey?: LiveState["lastKey"];
+    sourceSwitchFailed?: boolean;
+  };
+}
+
 export class Session {
   retry?: SavedRetry;
   retryTimer?: ReturnType<typeof setTimeout>;
@@ -77,6 +109,19 @@ export class Session {
   turnError?: string;
   /** `!` commands running in its folder (core/shellRuns.ts): it stays in memory meanwhile */
   shellsRunning = 0;
+  /** In-flight provisional fallback hop (R1''', R1'''', R6). */
+  provisionalHop?: ProvisionalHop;
+  /** Snapshot for a deferred no-resend fallback carry so next-message failure restores & backs off (O2'). */
+  fallbackCarrySnapshot?: FallbackCarrySnapshot;
+  /** Provisional successor session: global side effects are held until replacement commit (G3''). */
+  provisional = false;
+  /** In-memory queue gate held on both original and successor across commit/handOver (Q1'). */
+  handoffGate = false;
+  /** Held global side effects while provisional (replayed or dropped at commit/discard, G3''). */
+  heldSideEffects: (() => void)[] = [];
+  /** Defer idle/limit processing on a provisional successor until replaceWith transfers fallback state. */
+  deferTurnEnd = false;
+  deferredTurnEnds: (() => void)[] = [];
   /**
    * Messages only Tether has (its notices: denials, errors, a turn cut off; ids "n-…"), each
    * after the message it followed. The store doesn't have them, so they're laid over every
@@ -85,6 +130,8 @@ export class Session {
   overlay: OverlayNotice[] = [];
   /** a notice joined the overlay (the core keeps them in notices.json) */
   noticeAdded?: (n: OverlayNotice) => void;
+  /** notified after setState applies a non-empty patch (runner-local live subscribers) */
+  stateChanged?: (changed: Partial<LiveState>) => void;
 
   constructor(
     summary: SessionSummary,
@@ -149,6 +196,7 @@ export class Session {
     // undefined doesn't survive JSON: a cleared field travels as null and the browser drops it.
     const wire = Object.fromEntries(Object.entries(changed).map(([k, v]) => [k, v === undefined ? null : v]));
     this.emit({ type: "state", state: wire as Partial<LiveState> });
+    this.stateChanged?.(changed);
     return changed;
   }
 

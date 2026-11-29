@@ -5,13 +5,15 @@ import { Icon } from "@astryxdesign/core/Icon";
 import { StopIcon } from "@heroicons/react/24/outline";
 import { isApiBilling, contextDetail, contextPercent, effortLabel, findModel, modelLabel, permissionModeLabel } from "../../../shared/labels";
 import { HARNESS_LABELS, type HarnessCapabilities, type LiveState, type ModelList, type SessionSummary } from "../../../shared/transcript";
+import { useAccountLabel } from "../accountLabel";
 import { rpc } from "../connection";
 import { openSession } from "../route";
 import type { Row } from "../sessionList";
 import { loadModels, useStore } from "../store";
 import { forkedFromTitle } from "../fork";
 import { BillingChip, useSources } from "./BillingChip";
-import { FallbackChainDialog } from "./FallbackChainDialog";
+import { FallbackChainDialog, FallbackViewerDialog } from "./FallbackChainDialog";
+import { fallbackChipDisplay } from "../fallbackStatus";
 import { ChoiceMenu } from "./ChoiceMenu";
 import { TextMeChip } from "./TextMeChip";
 import { accessOf, offersCanText } from "../runners";
@@ -19,6 +21,8 @@ import { shownStatus } from "../sessionList";
 import { StatusDot } from "./SessionRow";
 import { StartedChips, SubagentChips } from "./SubagentChips";
 import { billingForDisplay, visibleNextBilling } from "../sourceMenu";
+
+export const isFallbackViewOnly = (runner: { access?: "drive" | "view" } | undefined) => accessOf(runner) === "view";
 
 export function SessionHeader({
   runnerId,
@@ -46,16 +50,38 @@ export function SessionHeader({
 }) {
   const [editingFallback, setEditingFallback] = useState(false);
   const chain = state.fallbackChain;
-  const activeStep = chain?.active === undefined ? undefined : chain.steps[chain.active];
   const [error, setError] = useState<string>();
   const isChild = !!session.parentSessionId;
   const subagents = children.filter((c) => !c.spawned);
   const started = children.filter((c) => c.spawned);
+  const hasDom = typeof document !== "undefined" && typeof document.createElement === "function";
+  const reactiveRunner = useStore((s) => s.runners.find((r) => r.id === runnerId));
+  const runner = hasDom ? reactiveRunner : useStore.getState().runners.find((r) => r.id === runnerId);
+  const access = accessOf(runner);
   // Only where the runner takes it, for its owner, on a main session (runners.ts offersCanText).
   const textMe = useStore((s) => offersCanText(s.runners.find((r) => r.id === runnerId), session));
-  const canSetRetryThrottled = useStore((s) => accessOf(s.runners.find((r) => r.id === runnerId)) !== "view");
+  const viewOnly = isFallbackViewOnly(runner);
+  const canSetRetryThrottled = !viewOnly;
   const paid = isApiBilling(billingForDisplay(state));
   const nextBilling = visibleNextBilling(state);
+  const account = useAccountLabel(runnerId, session.harness, !isChild && !session.sideOf);
+  const fallbackChip = fallbackChipDisplay({
+    sessionHarness: session.harness,
+    chain,
+    run: state.fallbackRun,
+    fallbackWaiting: state.fallbackWaiting,
+    switching: state.switching,
+    nextBilling: state.nextBilling,
+    labelsByHarness: account.labels || account.entries ? { [session.harness]: { labels: account.labels ?? {}, entries: account.entries ?? {}, probes: account.probes ?? {} } } : {},
+    isOwner: access === "manage",
+  });
+  const billingLabelOf = (b: typeof state.nextBilling) => {
+    if (!b) return "";
+    const src = b.source ?? (b.kind === "plan" ? "subscription" : undefined);
+    return (src && account.labels?.[src]) || b.label;
+  };
+  const nextBillingLabel = nextBilling ? billingLabelOf(nextBilling) : undefined;
+  const pendingBillingLabel = state.nextBilling ? billingLabelOf(state.nextBilling) : "";
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleBusy, setTitleBusy] = useState(false);
   const titleInput = useRef<HTMLInputElement>(null);
@@ -149,8 +175,10 @@ export function SessionHeader({
           onSwitch={(source) => void call(rpc(runnerId, "setSessionSource", { sessionId: session.id, source }))}
           onRetryThrottled={canSetRetryThrottled ? (on) => void call(rpc(runnerId, "setRetryThrottled", { sessionId: session.id, on })) : undefined}
         />
-        {editingFallback && <FallbackChainDialog runnerId={runnerId} sessionId={session.id} onClose={() => setEditingFallback(false)} />}
-        {nextBilling && <span className={`t-chip t-chip-info t-next-source${isApiBilling(nextBilling) ? " t-next-api" : ""}`} title={`${nextBilling.label} from the next start`}>Next: {nextBilling.label}</span>}
+        {editingFallback && (viewOnly
+          ? <FallbackViewerDialog state={state} onClose={() => setEditingFallback(false)} />
+          : <FallbackChainDialog runnerId={runnerId} sessionId={session.id} state={state} onClose={() => setEditingFallback(false)} />)}
+        {nextBilling && <span className={`t-chip t-chip-info t-next-source${isApiBilling(nextBilling) ? " t-next-api" : ""}`} title={`${nextBillingLabel} from the next start`}>Next: {nextBillingLabel}</span>}
         <div className="t-chip-options">
         {isChild ? (
           <button type="button" className="t-chip" onClick={() => openSession(runnerId, session.parentSessionId!)}>
@@ -163,7 +191,7 @@ export function SessionHeader({
               customLabel={session.harness === "codex" && menuSource !== "bedrock" ? "Other model or deployment…" : undefined}
               value={sourcePending ? pendingPick ?? "" : current?.id ?? state.model}
               // While the TUI drives, its /model is what runs: Tether shows the last it knew.
-              label={locked ? `Set in the terminal (last seen: ${modelLabel(state.model, models?.models, state.modelResolved)})` : sourcePending ? (pendingPick ? `${menuSource ? pendingPick : modelLabel(pendingPick, models?.models)} on ${state.nextBilling!.label}` : `Model on ${state.nextBilling!.label}`) : nextTurn(modelLabel(state.model, models?.models, state.modelResolved), turn?.model, state.model)}
+              label={locked ? `Set in the terminal (last seen: ${modelLabel(state.model, models?.models, state.modelResolved)})` : sourcePending ? (pendingPick ? `${menuSource ? pendingPick : modelLabel(pendingPick, models?.models)} on ${pendingBillingLabel}` : `Model on ${pendingBillingLabel}`) : nextTurn(modelLabel(state.model, models?.models, state.modelResolved), turn?.model, state.model)}
               disabled={locked}
               choices={(menuSource ? providerModels ?? [] : models?.models ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description }))}
               onOpen={() => { if (menuSource) refreshSources(); else ensureModels(); }}
@@ -187,9 +215,17 @@ export function SessionHeader({
               onPick={(mode) => void call(rpc(runnerId, "setPermissionMode", { sessionId: session.id, mode }))}
             />}
             {/* With the choices, so on a phone it scrolls with them instead of narrowing them. */}
-            {!session.sideOf && <button type="button" className="t-chip t-fallback-chip" onClick={() => setEditingFallback(true)}>
-              Fallback chain{chain?.enabled ? activeStep && chain.active !== undefined ? ` · ${chain.active + 1}/${chain.steps.length} · ${HARNESS_LABELS[activeStep.harness]}` : " · On" : " · Off"}
-            </button>}
+            {!session.sideOf && (
+              <button
+                type="button"
+                className={`t-chip t-fallback-chip${fallbackChip.info ? " t-chip-info" : ""}${fallbackChip.api ? " t-next-api" : ""}`}
+                title={fallbackChip.title}
+                onClick={() => setEditingFallback(true)}
+              >
+                <span className="t-chip-key">Fallback</span>
+                <span>{fallbackChip.value}</span>
+              </button>
+            )}
           </>
         )}
         {textMe && <TextMeChip on={!!state.canText} onChange={(canText) => void call(rpc(runnerId, "setCanText", { sessionId: session.id, canText }))} />}

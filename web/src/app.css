@@ -2647,7 +2647,13 @@
 .t-text-me-chip:not(.t-text-me-on) { color: var(--t-muted); }
 .t-plan-line { padding: 2px 8px; font-size: 13px; color: var(--t-muted); overflow-wrap: anywhere; }
 .t-chips > .t-chip.t-next-source { flex: none; cursor: default; }
-.t-chips > .t-chip.t-next-api { color: var(--t-api); border-color: var(--t-api); font-weight: 700; }
+.t-chips .t-chip.t-next-api { color: var(--t-api); border-color: var(--t-api); font-weight: 700; }
+.t-chip.t-fallback-chip { max-width: min(260px, 100%); }
+.t-chip.t-fallback-chip > .t-chip-key { flex: none; }
+.t-chip.t-fallback-chip > :last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-chip.t-chip-info.t-fallback-chip { cursor: pointer; }
+.t-chip.t-chip-info.t-fallback-chip:hover { background: var(--color-overlay-hover); }
+@media (pointer: coarse) { .t-fallback-chip { min-height: 44px; } }
 .t-select.t-source-api {
   border-color: var(--t-api);
   box-shadow: 0 0 0 1px var(--t-api);
@@ -2882,22 +2888,6 @@
   background-color: color-mix(in srgb, var(--color-warning, #facc15) 55%, transparent);
 }
 
-.t-fallback-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.t-fallback-actions button {
-  min-width: 36px;
-  min-height: 36px;
-  border: 1px solid var(--t-border);
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-.t-fallback-actions button:disabled { opacity: .4; cursor: default; }
-
 /* Settings → Updates */
 .t-updates-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .t-updates-runner { border: 1px solid var(--t-border); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
@@ -3103,10 +3093,31 @@
   gap: 6px;
 }
 
-.t-fallback-editor { padding: 16px; max-height: 70dvh; overflow: auto; }
-.t-fallback-editor fieldset { border: 0; min-width: 0; padding: 0; display: grid; gap: 8px; justify-items: start; }
-.t-fallback-field { display: grid; gap: 4px; width: 100%; }
-.t-fallback-field > select, .t-fallback-field > input { width: 100%; }
-.t-fallback-steps { width: 100%; margin: 0; padding-inline-start: 24px; }
-.t-fallback-steps > li { padding: 8px 0; }
-.t-fallback-steps .t-fallback-field { margin-block: 6px; }
+.t-fallback-now { border: 1px solid var(--t-border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.t-fallback-steps { list-style: none; width: 100%; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.t-fallback-step { border: 1px solid var(--t-border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.t-fallback-step.on { border-left: 3px solid var(--color-accent); }
+.t-fallback-state { flex: 0 0 auto; font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--color-accent); }
+.t-fallback-state.wait { color: var(--color-warning, #ca8a04); }
+.t-fallback-state.bad { color: var(--color-text-red, var(--color-error)); }
+.t-fallback-step-head { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.t-fallback-step-toggle { flex: 1 1 auto; min-width: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; padding: 0; cursor: pointer; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.t-fallback-step-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.t-fallback-step-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 14px; }
+.t-fallback-step-plan { font-weight: 400; color: var(--t-muted); }
+.t-fallback-step-sub { font-size: 12px; color: var(--t-muted); overflow-wrap: anywhere; }
+.t-fallback-step-order { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.t-fallback-step-fields { display: flex; flex-direction: column; gap: 10px; padding-top: 8px; border-top: 1px solid var(--t-border); }
+.t-fallback-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.t-fallback-warn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--color-warning, #ca8a04); }
+.t-fallback-step-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.t-fallback-preset-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.t-fallback-preset-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.t-fallback-preset-info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.t-fallback-preset-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.t-fallback-preset-summary { font-size: 12px; color: var(--t-muted); overflow-wrap: anywhere; }
+.t-fallback-api-note { color: var(--t-api); }
+.t-fallback-remove-btn { color: var(--color-text-red, var(--color-error)); }
+.t-fallback-footer { padding: 12px 16px; border-top: 1px solid var(--t-border); }
+@media (max-width: 360px) { .t-fallback-pair { grid-template-columns: 1fr; } }
+@media (pointer: coarse) { .t-fallback-step-order button { min-width: 44px; min-height: 44px; } }

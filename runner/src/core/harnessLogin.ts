@@ -4,11 +4,11 @@ import { CSWAP_RELOGIN } from "../adapters/claude/cswap";
 import { isAccountSource, type AccountSource } from "../../../shared/credentials";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import type { HarnessAccount, HarnessLoginFlow, HarnessLoginStatus } from "../../../shared/harnessLogin";
+import { type HarnessAccount, type HarnessLoginFlow, type HarnessLoginStatus } from "../../../shared/harnessLogin";
 import { HARNESS_LABELS, type HarnessId } from "../../../shared/transcript";
 import { AcpClient } from "../adapters/acp/client";
 import { acpArgv, reader } from "../adapters/antigravity/store";
-import { claudeEnv, claudeSubscriptionStatus, clearClaudeLoginStatus } from "../adapters/claude/credentials";
+import { claudeEnv, claudeSubscriptionStatus, clearClaudeLoginStatus, normalizedOrganization } from "../adapters/claude/credentials";
 import { call as codexCall, connect as codexConnect } from "../adapters/codex/daemon";
 import { HARNESS_BINS } from "../adapters/detect";
 import { childEnv } from "../childEnv";
@@ -181,6 +181,16 @@ async function logout(harness: HarnessId) {
   }
 }
 
+export async function probeClaudeAccount(accounts: ClaudeAccounts, source: AccountSource): Promise<HarnessLoginStatus> {
+  const expected = accounts.read(source);
+  if (!expected) throw new Error("Unknown Claude account.");
+  const status = await loginStatus("claude", accounts.configDir(source));
+  return status.state === "signedIn" && (
+    status.accountId !== expected.accountId ||
+    normalizedOrganization(status.organization ?? "", status.email ?? "") !== normalizedOrganization(expected.organization, expected.email)
+  ) ? { state: "signedOut" } : status;
+}
+
 export function registerHarnessLogin(ops: OpRegistry, changed: (harness: HarnessId, source?: AccountSource) => void, prefs?: Pick<Prefs, "accountName" | "setAccountName">, accounts?: ClaudeAccounts, accountInUse?: (source: AccountSource) => boolean, releaseAccount?: (source: AccountSource) => Promise<void>) {
   const flows = new Map<string, Flow>();
   const busy = new Set<HarnessId>();
@@ -206,12 +216,9 @@ export function registerHarnessLogin(ops: OpRegistry, changed: (harness: Harness
     const displayName = prefs?.accountName(harness, status.accountId, source);
     return displayName ? { ...status, displayName } : status;
   };
-  const accountStatus = async (source: AccountSource): Promise<HarnessLoginStatus> => {
-    const expected = accounts?.read(source);
-    if (!expected) throw new Error("Unknown Claude account.");
-    const status = await loginStatus("claude", accounts!.configDir(source));
-    return status.state === "signedIn" && (status.accountId !== expected.accountId || status.organization !== expected.organization)
-      ? { state: "signedOut" } : status;
+  const accountStatus = (source: AccountSource): Promise<HarnessLoginStatus> => {
+    if (!accounts) throw new Error("Unknown Claude account.");
+    return probeClaudeAccount(accounts, source);
   };
   ops.register("harnessLoginStatus", async ({ harness }) => named(harness, await loginStatus(harness)));
   ops.register("listHarnessAccounts", async ({ harness }) => {
@@ -222,8 +229,9 @@ export function registerHarnessLogin(ops: OpRegistry, changed: (harness: Harness
     const own = await Promise.all(listed.map(async ({ source, identity }): Promise<HarnessAccount> => {
       const current = await accountStatus(source).catch((): HarnessLoginStatus => ({ state: "unknown" }));
       const status = named(harness, { state: "signedIn", ...identity, ...(current.state === "signedIn" ? current : {}) }, source);
+      const probe: HarnessAccount["probe"] = current.state === "signedIn" ? "signedIn" : current.state === "signedOut" ? "signedOut" : "unknown";
       const cswap = accounts.cswapAccount(source);
-      return { source, status, available: current.state === "signedIn", ...(cswap ? { managedBy: "cswap", ...(current.state === "signedIn" ? {} : { hint: CSWAP_RELOGIN }) } : {}) };
+      return { source, status, available: current.state === "signedIn", probe, ...(cswap ? { managedBy: "cswap", ...(current.state === "signedIn" ? {} : { hint: CSWAP_RELOGIN }) } : {}) };
     }));
     // cswap accounts Tether can't use now still show, with what to do in cswap.
     const unusable = (accounts.cswap?.accounts() ?? []).filter((a) => !listed.some(({ source }) => source === a.source) &&
