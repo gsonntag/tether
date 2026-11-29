@@ -181,6 +181,16 @@ async function logout(harness: HarnessId) {
   }
 }
 
+export async function probeClaudeAccount(accounts: ClaudeAccounts, source: AccountSource): Promise<HarnessLoginStatus> {
+  const expected = accounts.read(source);
+  if (!expected) throw new Error("Unknown Claude account.");
+  const status = await loginStatus("claude", accounts.configDir(source));
+  return status.state === "signedIn" && (
+    status.accountId !== expected.accountId ||
+    normalizedOrganization(status.organization ?? "", status.email ?? "") !== normalizedOrganization(expected.organization, expected.email)
+  ) ? { state: "signedOut" } : status;
+}
+
 export function registerHarnessLogin(ops: OpRegistry, changed: (harness: HarnessId, source?: AccountSource) => void, prefs?: Pick<Prefs, "accountName" | "setAccountName">, accounts?: ClaudeAccounts, accountInUse?: (source: AccountSource) => boolean, releaseAccount?: (source: AccountSource) => Promise<void>) {
   const flows = new Map<string, Flow>();
   const busy = new Set<HarnessId>();
@@ -206,14 +216,9 @@ export function registerHarnessLogin(ops: OpRegistry, changed: (harness: Harness
     const displayName = prefs?.accountName(harness, status.accountId, source);
     return displayName ? { ...status, displayName } : status;
   };
-  const accountStatus = async (source: AccountSource): Promise<HarnessLoginStatus> => {
-    const expected = accounts?.read(source);
-    if (!expected) throw new Error("Unknown Claude account.");
-    const status = await loginStatus("claude", accounts!.configDir(source));
-    return status.state === "signedIn" && (
-      status.accountId !== expected.accountId ||
-      normalizedOrganization(status.organization ?? "", status.email) !== normalizedOrganization(expected.organization, expected.email)
-    ) ? { state: "signedOut" } : status;
+  const accountStatus = (source: AccountSource): Promise<HarnessLoginStatus> => {
+    if (!accounts) throw new Error("Unknown Claude account.");
+    return probeClaudeAccount(accounts, source);
   };
   ops.register("harnessLoginStatus", async ({ harness }) => named(harness, await loginStatus(harness)));
   ops.register("listHarnessAccounts", async ({ harness }) => {
