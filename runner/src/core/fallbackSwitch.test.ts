@@ -1054,7 +1054,7 @@ describe("multi-account fallback hops & provisionalStart", () => {
       expect(terminalReleased).toBe(true);
     }
 
-    // 3. Abort cleanup releases the reservation and a waiting send runs on the original.
+    // 3. Abort cleanup releases the reservation; a send that waited for the hop stays queued, held "failed".
     {
       let releaseStart!: () => void;
       const startGate = new Promise<void>((r) => (releaseStart = r));
@@ -1079,9 +1079,13 @@ describe("multi-account fallback hops & provisionalStart", () => {
       await Bun.sleep(20);
       releaseStart();
       await queuedSend;
-      await waitUntil(() => t.claude.drivers.at(-1)!.sent.includes("retry on original"));
+      // The hop failed, so what waits is held as after any failed turn (it would fail the same way on
+      // the exhausted source); the next message you send releases it.
+      const s = await t.core.open("claude:one");
+      await waitUntil(() => s.state.queueHeldBy === "failed");
+      expect(s.state.queue.map((q) => q.text)).toEqual(["retry on original"]);
       expect(t.prefs.get("claude:one").source).toBe("subscription");
-      expect(t.claude.drivers.at(-1)!.sent).toEqual(["retry on original"]);
+      expect(t.claude.drivers.flatMap((d) => d.sent)).toEqual(["first"]);
     }
   });
 
@@ -2078,6 +2082,62 @@ describe("multi-account fallback hops & provisionalStart", () => {
       expect(p.nextSource).toBeUndefined();
       if (change === "permission") expect(p.fallbackProgress?.steps[0]?.retryAt).toBe(now + 10 * 60_000);
       else expect(notices(await t.core.open("codex:cx1")).length).toBe(before);
+    }
+  });
+
+  test("Round 3 review: Stop while a deferred carry's successor starts sends nothing; a message queued in the turn goes on after a no-resend switch", async () => {
+    // 1. Stop during the successor's start: the resend never reaches it.
+    {
+      let releaseStart!: () => void;
+      const startGate = new Promise<void>((r) => (releaseStart = r));
+      let starting!: () => void;
+      const onStarting = new Promise<void>((r) => (starting = r));
+      const t = setupAccounts({ codex: true });
+      t.credentials.set("openai", `fake-openai-${crypto.randomUUID()}`);
+      t.prefs.set("codex:cx1", { source: "subscription", model: "gpt", permissionMode: "read-only" });
+      await t.live.setFallbackChain("codex:cx1", true, [
+        { harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" },
+      ]);
+      t.codex!.script = () => [(s) => at(s), tool, limit()];
+      await t.live.send("codex:cx1", "acted");
+      await waitUntil(() => t.prefs.get("codex:cx1").nextSource === "openai");
+      t.live.carrier = async (_from, source) => {
+        t.codex!.addStored("c-start", []);
+        t.prefs.set("codex:c-start", { carrying: true, projectPath: "/p", source });
+        return "codex:c-start";
+      };
+      t.codex!.onStart = async (_opts, _sink, _resume, nativeId) => {
+        if (nativeId === "c-start") { starting(); await startGate; }
+      };
+      t.codex!.script = () => [reply];
+      const next = t.live.send("codex:cx1", "next message");
+      next.catch(() => {});
+      await onStarting;
+      await t.live.interrupt("codex:cx1");
+      releaseStart();
+      await expect(next).rejects.toBeInstanceOf(SendCancelled);
+      expect(t.codex!.drivers.filter((d) => d.nativeId === "c-start").flatMap((d) => d.sent)).toEqual([]);
+      expect(t.prefs.get("codex:cx1").movedTo).toBeUndefined();
+    }
+
+    // 2. A message queued during the limit turn: after the no-resend switch it drains, and takes the waiting source.
+    {
+      const t = setupAccounts({ codex: true });
+      t.credentials.set("openai", `fake-openai-${crypto.randomUUID()}`);
+      t.prefs.set("codex:cx1", { source: "subscription", model: "gpt", permissionMode: "read-only" });
+      await t.live.setFallbackChain("codex:cx1", true, [
+        { harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" },
+      ]);
+      t.live.carrier = async (_from, source) => {
+        t.codex!.addStored("c-q", []);
+        t.prefs.set("codex:c-q", { carrying: true, projectPath: "/p", source });
+        return "codex:c-q";
+      };
+      t.codex!.script = () => t.codex!.drivers.at(-1)!.nativeId === "c-q" ? [reply]
+        : [(s) => at(s), tool, async () => { await t.live.queue.add("codex:cx1", "queued during turn", []); }, limit()];
+      await t.live.send("codex:cx1", "acted");
+      await waitUntil(() => t.prefs.get("codex:cx1").movedTo === "codex:c-q");
+      expect(t.codex!.drivers.filter((d) => d.nativeId === "c-q").flatMap((d) => d.sent)).toEqual(["queued during turn"]);
     }
   });
 });

@@ -613,12 +613,18 @@ export class LiveControl {
     const chain = s.state.fallbackChain;
     const stopped = () => cancelled || !!hop && (s.retrySuppressed || this.stopping || s.state.fallbackChain !== chain);
     // R6b'': the step's permission is checked again up to the replacement; lowered meanwhile, the step backs off.
-    const allowed = () => {
+    const permitted = () => {
       const mode = this.core.o.prefs.get(s.id).nextFallbackSettings?.permissionMode;
-      if (hop && mode && !this.fallbackModeAllowed(s, mode)) throw new Error("The fallback step exceeds this session's current permissions.");
+      return !hop || !mode || this.fallbackModeAllowed(s, mode);
+    };
+    const allowed = () => {
+      if (!permitted()) throw new Error("The fallback step exceeds this session's current permissions.");
     };
     let n: Session | undefined;
+    // The hop's reservation (R6.3'): no other hop on this conversation until the carry ends.
+    let releaseLock: (() => void) | undefined;
     try {
+      if (hop) releaseLock = await this.acquireHopLock(this.hopKeys(s), hop.hopId);
       if (!o.queued && !o.tether && s.state.queueHeldBy !== "terminal") this.queue.release(s);
       const { nextModel, nextFallbackSettings } = this.core.o.prefs.get(s.id);
       if (nextFallbackSettings?.permissionMode && !this.fallbackModeAllowed(s, nextFallbackSettings.permissionMode)) {
@@ -635,7 +641,21 @@ export class LiveControl {
         if (stopped()) throw new SendCancelled();
         await this.core.load(n);
         const seen = new Set(n.transcript!.messages.map((m) => m.id));
-        await this.send(id, text, attachments, { tether: true });
+        let refused: "stopped" | "permission" | undefined;
+        try {
+          // Checked again in the same step as the hand-over (O5): a Stop, a chain edit or a lower
+          // permission during the load or the start means nothing goes out.
+          await this.send(id, text, attachments, {
+            tether: true,
+            ...(hop ? { beforeEnqueue: () => {
+              refused = stopped() ? "stopped" : !permitted() ? "permission" : undefined;
+              return !refused;
+            } } : {}),
+          });
+        } catch (e) {
+          if (refused === "permission") allowed();
+          throw e;
+        }
         await this.answered(n, seen, () => { allowed(); return stopped(); });
         // Revalidated just before the replacement (R6b''): a Stop, a chain edit or a lower permission meanwhile leaves this thread.
         if (stopped()) throw new SendCancelled();
@@ -656,8 +676,15 @@ export class LiveControl {
       if (hop) {
         if (s.provisionalHop === hop) s.provisionalHop = undefined;
         this.successorOf.delete(n);
-      }
-      await this.replaceWith(s, n);
+        // Q1': both queues gated until the handover is done, then the survivor's drains.
+        this.beginHandoffGate(s, n);
+        try {
+          await this.replaceWith(s, n);
+        } finally {
+          this.endHandoffGate(s, n);
+          this.queue.later(n.id);
+        }
+      } else await this.replaceWith(s, n);
     } catch (e) {
       const snap = s.fallbackCarrySnapshot;
       if (snap) {
@@ -681,6 +708,7 @@ export class LiveControl {
     } finally {
       if (hop && s.provisionalHop === hop) s.provisionalHop = undefined;
       if (hop && n) this.successorOf.delete(n);
+      releaseLock?.();
       s.carrying = false;
       this.core.unpin(s);
     }
@@ -1951,9 +1979,15 @@ export class LiveControl {
     s.setState({ sourceSwitchFailed: true });
   }
 
-  private assertSourceSwitchIdle(s: Session) {
-    if (s.state.mode === "terminal" || s.state.terminal || this.terminal?.blocked(s)) throw new Error(sourceSwitchBlockMessage("terminal"));
+  /** `queued`: the fallback's own switch, during which the queue is gated and goes on to the new source (Q1). */
+  private switchBlocker(s: Session, queued = false) {
     const blocker = sourceSwitchBlocker(s.state);
+    return queued && blocker === "queue" ? undefined : blocker;
+  }
+
+  private assertSourceSwitchIdle(s: Session, queued = false) {
+    if (s.state.mode === "terminal" || s.state.terminal || this.terminal?.blocked(s)) throw new Error(sourceSwitchBlockMessage("terminal"));
+    const blocker = this.switchBlocker(s, queued);
     if (blocker) throw new Error(sourceSwitchBlockMessage(blocker));
     if (s.sending || s.starting || s.carrying) throw new Error(sourceSwitchBlockMessage("turn"));
   }
@@ -1968,9 +2002,9 @@ export class LiveControl {
     if (s.summary.sideOf) throw new Error(SIDE_KEEPS.source);
     if (!s.capabilities.sourceSwitch) throw new Error("Use Move to change this session's source.");
     if (!isBillingSource(asked)) throw new Error("That isn't a source.");
-    this.assertSourceSwitchIdle(s);
+    this.assertSourceSwitchIdle(s, !!fallback);
     const choice = (await this.sources(harness)).options.find((o) => o.source === asked);
-    this.assertSourceSwitchIdle(s);
+    this.assertSourceSwitchIdle(s, !!fallback);
     if (!choice) throw new Error(`${this.labelOf(harness, asked)} isn't available.`);
     if (sourceModel && !choice.deployments?.some(({ name }) => name === sourceModel)) {
       throw new Error(asked === "azure" ? `Azure deployment ${sourceModel} isn't available.` : "That model is unavailable on the requested source.");
@@ -1984,7 +2018,7 @@ export class LiveControl {
         throw new FallbackStepProblemError("The fallback step exceeds this session's current permissions.");
       }
     }
-    const busy = sourceSwitchBlocker(s.state);
+    const busy = this.switchBlocker(s, !!fallback);
     if (busy || s.sending || s.starting || s.carrying) throw new Error(sourceSwitchBlockMessage(busy ?? "turn"));
     // Manual billing-chip switch clears active fallback step so the next message won't return over the pick (G10).
     if (!fallback) s.fallbackCarrySnapshot = undefined;
@@ -2301,6 +2335,7 @@ export class LiveControl {
       return undefined;
     };
 
+    let closing: Promise<void> | undefined;
     const abort = (reason: "cancelled" | "permission" = "cancelled") => {
       if (committed || aborted) return;
       aborted = reason;
@@ -2308,7 +2343,7 @@ export class LiveControl {
       if (driver) {
         const d = driver;
         driver = undefined;
-        void d.close().catch(() => {});
+        closing = d.close().catch(() => {});
       }
     };
 
@@ -2322,6 +2357,8 @@ export class LiveControl {
       const d = driver;
       driver = undefined;
       if (d) await d.close().catch(() => {});
+      // An abort's close finishes before the token and the reservation are released (O2').
+      await closing;
       await onAbort?.();
       const finalReason = reason ?? gateReason ?? checkGate();
       if (finalReason === "cancelled" || (err instanceof SendCancelled && finalReason !== "permission" && finalReason !== "stale")) {
@@ -2807,9 +2844,19 @@ export class LiveControl {
     const text = "Used every available source.";
     s.apply({ type: "msg", msg: notice([text, ...entries].join("\n"), "warning") });
     s.setState({ error: text });
+    this.holdAfterFailedHop(s);
     // The turn's own end (with fallbackPending) was already reported: no second turnEnded.
     this.core.o.bus.emit("fallbackStatus", { sessionId: s.id, status: "exhausted" });
     if (chain.continueOnReset && times.length) this.scheduleFallbackTimer(s.id, Math.min(...times) + this.fallbackResetDelay);
+  }
+
+  /**
+   * The turn's end skipped the queue's "failed" hold because a hop followed (Q1). The hop didn't
+   * get the session anywhere, so what waits is held as after any failed turn: it would only fail
+   * the same way on the exhausted source.
+   */
+  private holdAfterFailedHop(s: Session) {
+    if (s.state.queue.length && !s.state.queueHeld) this.queue.hold(s, "failed");
   }
 
   private canAdvanceFallback(s: Session, hit?: { resetsAt?: number }) {
@@ -3385,7 +3432,10 @@ export class LiveControl {
       } else if (!(e instanceof SendCancelled)) {
         const error = redact((e as Error)?.message ?? String(e));
         say(error, "warning");
-        if (!switchedSource) waiting(error);
+        if (!switchedSource) {
+          this.holdAfterFailedHop(s);
+          waiting(error);
+        }
       } else if (returning && s.retrySuppressed) {
         throw e;
       }
@@ -3393,8 +3443,9 @@ export class LiveControl {
     } finally {
       if (this.fallingBack.get(s) === reservation) this.fallingBack.delete(s);
       releaseHopLock?.();
-      // Q1 / Q1': wake any queue item that waited on the hop once the hop token is released.
-      if (!switchedSource) this.queue.later(s.id);
+      // Q1 / Q1': wake any queue item that waited on the hop once the hop token is released (after a
+      // no-resend switch too: the next message then takes the waiting source).
+      this.queue.later(s.id);
       this.core.unpin(s);
     }
   }
