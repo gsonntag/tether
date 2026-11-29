@@ -401,7 +401,15 @@ export class LiveControl {
     const handoff = this.handoffWaits.get(s.id)?.promise;
     if (handoff) {
       await handoff;
-      return this.sendNow(id, text, attachments, o);
+      // Behind whatever already waits (the queue drains a moment after the handoff), and queued when
+      // the survivor is busy; otherwise sent the normal way.
+      const to = await this.current(s);
+      if (to.state.queue.length || to.sending || to.starting || to.state.status !== "idle" || to.provisional || to.handoffGate || this.fallingBack.has(to)) {
+        await this.queue.add(to.id, text, attachments);
+        this.queue.later(to.id);
+        return;
+      }
+      return this.sendNow(to.id, text, attachments, o);
     }
     await this.queue.add(id, text, attachments);
   }
@@ -602,7 +610,13 @@ export class LiveControl {
     const hop: ProvisionalHop | undefined = s.fallbackCarrySnapshot && !s.provisionalHop
       ? { hopId: Symbol("fallback carry"), abort: () => { cancelled = true; } } : undefined;
     if (hop) s.provisionalHop = hop;
-    const stopped = () => cancelled || !!hop && (s.retrySuppressed || this.stopping);
+    const chain = s.state.fallbackChain;
+    const stopped = () => cancelled || !!hop && (s.retrySuppressed || this.stopping || s.state.fallbackChain !== chain);
+    // R6b'': the step's permission is checked again up to the replacement; lowered meanwhile, the step backs off.
+    const allowed = () => {
+      const mode = this.core.o.prefs.get(s.id).nextFallbackSettings?.permissionMode;
+      if (hop && mode && !this.fallbackModeAllowed(s, mode)) throw new Error("The fallback step exceeds this session's current permissions.");
+    };
     let n: Session | undefined;
     try {
       if (!o.queued && !o.tether && s.state.queueHeldBy !== "terminal") this.queue.release(s);
@@ -622,9 +636,10 @@ export class LiveControl {
         await this.core.load(n);
         const seen = new Set(n.transcript!.messages.map((m) => m.id));
         await this.send(id, text, attachments, { tether: true });
-        await this.answered(n, seen, stopped);
-        // Revalidated just before the replacement (R6b''): a Stop meanwhile leaves this thread.
+        await this.answered(n, seen, () => { allowed(); return stopped(); });
+        // Revalidated just before the replacement (R6b''): a Stop, a chain edit or a lower permission meanwhile leaves this thread.
         if (stopped()) throw new SendCancelled();
+        allowed();
       } catch (e) {
         if (hop) {
           this.successorOf.delete(n);
@@ -655,6 +670,9 @@ export class LiveControl {
         progress.steps[snap.index] = { ...progress.steps[snap.index], retryAt: this.core.now() + FALLBACK_BACKOFF_MS, why: "error" };
         this.core.o.prefs.set(s.id, { fallbackProgress: progress });
         this.core.o.prefs.flush();
+      } else if (hop && e instanceof SendCancelled) {
+        // A chain edit took the deferred carry away (and cleared what it had set): nothing to say.
+        throw e;
       } else {
         this.markSourceSwitchFailed(s);
       }
@@ -2420,6 +2438,9 @@ export class LiveControl {
             return true;
           },
           onEnqueued: () => {
+            // Discarded while the harness was taking the turn (Codex answers turn/start later): the
+            // driver is closed and nothing commits.
+            if (aborted || !driver) return;
             enqueued = true;
             committed = true;
             if (origin.provisionalHop?.hopId === hopId) origin.provisionalHop = undefined;

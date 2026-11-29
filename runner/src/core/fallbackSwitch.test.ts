@@ -2012,4 +2012,72 @@ describe("multi-account fallback hops & provisionalStart", () => {
       expect(sink.stale()).toBe(true);
     }
   });
+
+  test("Round 2 review: a send during handoff stays behind earlier queued messages; a lowered permission or chain edit during a deferred carry", async () => {
+    // 1. A queued at the original, then B sent during the handoff: the successor gets A, then B.
+    {
+      const t = setupAccounts();
+      t.claude.addStored("succ", []);
+      t.prefs.set("claude:succ", { source: "subscription", projectPath: "/p" });
+      t.claude.script = () => [reply];
+      const orig = await t.core.open("claude:one");
+      const succ = await t.core.open("claude:succ");
+      (t.live as any).fallingBack.set(orig, Symbol("hop"));
+      await t.live.send("claude:one", "A (queued during hop)");
+      (t.live as any).fallingBack.delete(orig);
+      (t.live as any).beginHandoffGate(orig, succ);
+      const sending = t.live.send("claude:one", "B (during handoff)");
+      await Bun.sleep(20);
+      orig.movedTo = succ.id;
+      t.prefs.set("claude:one", { movedTo: succ.id });
+      await t.live.queue.handOver(orig.id, succ.id);
+      (t.live as any).endHandoffGate(orig, succ);
+      t.live.queue.later(succ.id);
+      await sending;
+      await waitUntil(() => t.claude.drivers.filter((d) => d.nativeId === "succ").flatMap((d) => d.sent).length >= 2);
+      expect(t.claude.drivers.filter((d) => d.nativeId === "succ").flatMap((d) => d.sent)).toEqual(["A (queued during hop)", "B (during handoff)"]);
+    }
+
+    // 2/3. A deferred carry while the successor answers: the session's permission lowered (discarded, backed off),
+    // or the chain edited (discarded silently).
+    for (const change of ["permission", "chain"] as const) {
+      let releaseAnswer!: () => void;
+      const answerGate = new Promise<void>((r) => (releaseAnswer = r));
+      let answering!: () => void;
+      const onAnswering = new Promise<void>((r) => (answering = r));
+      let now = 90_000_000;
+      const t = setupAccounts({ codex: true, now: () => now });
+      const discarded: string[] = [];
+      t.codex!.move!.discard = async (id) => { discarded.push(id); };
+      t.credentials.set("openai", `fake-openai-${crypto.randomUUID()}`);
+      t.prefs.set("codex:cx1", { source: "subscription", model: "gpt", permissionMode: "auto" });
+      await t.live.setFallbackChain("codex:cx1", true, [
+        { harness: "codex", source: "openai", model: "gpt", permissionMode: "auto" },
+      ]);
+      t.codex!.script = () => [(s) => at(s), tool, limit()];
+      await t.live.send("codex:cx1", "acted");
+      await waitUntil(() => t.prefs.get("codex:cx1").nextSource === "openai");
+      t.live.carrier = async (_from, source) => {
+        t.codex!.addStored("c-perm", []);
+        t.prefs.set("codex:c-perm", { carrying: true, projectPath: "/p", source });
+        return "codex:c-perm";
+      };
+      t.codex!.script = () => [async () => { answering(); await answerGate; }, reply];
+      const before = notices(await t.core.open("codex:cx1")).length;
+      const next = t.live.send("codex:cx1", "next message");
+      next.catch(() => {});
+      await onAnswering;
+      if (change === "permission") await t.live.setPermissionMode("codex:cx1", "read-only");
+      else await t.live.setFallbackChain("codex:cx1", true, [{ harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" }]);
+      releaseAnswer();
+      if (change === "permission") await expect(next).rejects.toThrow("exceeds this session's current permissions");
+      else await expect(next).rejects.toBeInstanceOf(SendCancelled);
+      await waitUntil(() => discarded.includes("c-perm"));
+      const p = t.prefs.get("codex:cx1");
+      expect(p.movedTo).toBeUndefined();
+      expect(p.nextSource).toBeUndefined();
+      if (change === "permission") expect(p.fallbackProgress?.steps[0]?.retryAt).toBe(now + 10 * 60_000);
+      else expect(notices(await t.core.open("codex:cx1")).length).toBe(before);
+    }
+  });
 });
