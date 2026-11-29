@@ -13,7 +13,7 @@ the automated fake harness tests cover repeated failures and recovery determinis
    follows a successful answer. If retries exhaust, it stays paused and exactly one final failure
    notification appears. Intermediate failures produce no failure push or inbox entry.
 4. Replay a failed turn after a tool call or steer. Check it is not resent and its notice explains
-   how to continue. Plan exhaustion still uses its separate opt-in API fallback behavior.
+   how to continue. Plan exhaustion still uses its separate opt-in fallback chain behavior.
 5. Restart during a waiting countdown. Check the original budget and deadline survive and only
    one retry occurs. Restart with a saved dispatch in progress: it is not sent again. A native
    turn or terminal found on startup also prevents an automatic resend. Change a Claude session

@@ -103,6 +103,9 @@ immediately if it changes. Never accept a trust prompt. Use only Haiku and gpt-6
 - [ ] The chain starts off. Use its header pill to add, reorder and remove steps. Save, rename, load
   and delete a runner preset. Reload to check persistence, and remove a credential to see the reason
   on its saved step.
+- [ ] In phone Chromium with two real Claude accounts X then Y: force X to its limit and verify the
+  hop to Y, the step-numbered notice, the header chip showing `2 of 2 · Y`, and returning to X at the
+  next message after the reset.
 - [ ] An exhausted plan or exhausted rate-limit recovery advances to the next usable same-harness
   step and shows the chain position. The original message is sent again if the turn did no work.
 - [ ] With the chain off or while retries remain, the source stays put.

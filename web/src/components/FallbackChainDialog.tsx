@@ -23,6 +23,7 @@ import {
   stepSubline,
   stepsEqual,
   validateChainForSave,
+  viewerHarnessesFromChain,
   type LabelsByHarness,
   type StepItem,
 } from "../fallbackStatus";
@@ -142,11 +143,18 @@ export function FallbackStepList({
       {items.map(({ key, step }, index) => {
         const catalog = harnesses.find((h) => h.harness === step.harness);
         const src = resolveStepSource(step, catalog, labelsByHarness, isOwner);
-        const problem = effectiveStepProblem(step, catalog, src, hasCurrentField);
+        const runStep = showRunStatus ? fallbackRun?.steps[index] : undefined;
+        const viewerProblem = readonly && runStep?.state === "unavailable"
+          ? (runStep.reason === "signedOut"
+            ? "Signed out"
+            : runStep.reason === "permission"
+              ? "Exceeds this session's current permissions."
+              : "Unavailable on this runner.")
+          : undefined;
+        const problem = readonly ? viewerProblem : effectiveStepProblem(step, catalog, src, hasCurrentField);
         const dupOf = duplicateIndices.get(index);
         const sameAccOf = dupOf === undefined ? findSameAccountStepIndex(items, index, harnesses) : undefined;
-        const runStep = showRunStatus ? fallbackRun?.steps[index] : undefined;
-        const badge = stepStatusBadge(runStep, src.signedOut, problem);
+        const badge = stepStatusBadge(runStep, !readonly && src.signedOut, problem);
         const isExpanded = !readonly && expandedKey === key;
         const warnId = `${baseId}-warn-${index}`;
         const hasWarning = dupOf !== undefined || sameAccOf !== undefined || !!problem;
@@ -981,6 +989,68 @@ export function FallbackChainDialog({
           )}
         </Dialog>
       )}
+    </Dialog>
+  );
+}
+
+/** Read-only fallback chain viewer for view access, built from live state with zero RPC (PR 5). */
+export function FallbackViewerDialog({
+  state,
+  onClose,
+}: {
+  state: LiveState;
+  onClose: () => void;
+}) {
+  const chain = state.fallbackChain;
+  const harnesses = useMemo(() => viewerHarnessesFromChain(chain), [chain]);
+  const items = useMemo(
+    () => (chain?.steps ?? []).map((step, i): StepItem => ({ key: `view-${i}`, step })),
+    [chain],
+  );
+  return (
+    <Dialog isOpen onOpenChange={(open) => !open && onClose()} width={520} purpose="form">
+      <DialogHeader
+        title="Fallback chain"
+        subtitle="When this session hits a usage limit, it moves to the next step."
+        onOpenChange={(open) => !open && onClose()}
+      />
+      <div className="t-form" style={{ padding: 16 }}>
+        {!chain?.enabled && <div className="t-inline-status">Fallback chain is off for this session.</div>}
+        {chain?.enabled && state.fallbackRun && (
+          <FallbackNowCard
+            chain={chain}
+            run={state.fallbackRun}
+            state={state}
+            harnesses={harnesses}
+            labelsByHarness={{}}
+            isOwner={false}
+          />
+        )}
+        {chain?.enabled && !state.fallbackRun && state.fallbackWaiting && (
+          <div className="t-fallback-now" role="status">
+            <div>Waiting for background work before switching fallback step.</div>
+          </div>
+        )}
+        {items.length > 0 && (
+          <div>
+            <span className="t-field-label">Order</span>
+            <FallbackStepList
+              items={items}
+              harnesses={harnesses}
+              labelsByHarness={{}}
+              isOwner={false}
+              fallbackRun={state.fallbackRun}
+              showRunStatus={!!chain?.enabled && !!state.fallbackRun}
+              hasCurrentField={!!state.fallbackRun}
+              duplicateIndices={new Map()}
+              readonly
+            />
+          </div>
+        )}
+      </div>
+      <div className="t-dialog-actions t-fallback-footer">
+        <Button label="Close" variant="secondary" onClick={onClose} />
+      </div>
     </Dialog>
   );
 }

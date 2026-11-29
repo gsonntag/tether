@@ -1,4 +1,4 @@
-import { isAccountSource, isBillingSource, missingSourceLabel, resolveSourceModel, sourceLabel, type BillingSource, type SourceOption } from "../../shared/credentials";
+import { isAccountSource, isBillingSource, isCredentialSource, missingSourceLabel, resolveSourceModel, sourceLabel, type BillingSource, type SourceOption } from "../../shared/credentials";
 import { fallbackStepProblem, sameStep, type FallbackChain, type FallbackHarness, type FallbackRun, type FallbackRunStep, type FallbackSetup, type FallbackStep } from "../../shared/fallbackChain";
 import { effortLabel, isApiBilling, modelLabel, permissionModeLabel } from "../../shared/labels";
 import { HARNESS_LABELS, type HarnessId, type LiveState } from "../../shared/transcript";
@@ -377,5 +377,111 @@ export function buildNowSummary(
     ...(retInfo ? {
       returnLine: `Back to step ${run.returnsOnNextMessage! + 1} (${retInfo.disp.name}) at your next message.`,
     } : {}),
+  };
+}
+
+/** Synthesize minimal read-only harness catalogs from saved steps with zero RPC (PR 5 viewer / chip). */
+export function viewerHarnessesFromChain(chain: FallbackChain | undefined): FallbackHarness[] {
+  if (!chain) return [];
+  const byHarness = new Map<HarnessId, Map<BillingSource, SourceOption>>();
+  for (const step of chain.steps) {
+    let sources = byHarness.get(step.harness);
+    if (!sources) {
+      sources = new Map();
+      byHarness.set(step.harness, sources);
+    }
+    if (!sources.has(step.source)) {
+      const api = isCredentialSource(step.source);
+      sources.set(step.source, {
+        source: step.source,
+        billing: {
+          kind: api ? (step.source === "azure" || step.source === "bedrock" ? "provider" : "apiKey") : "plan",
+          label: sourceLabel(step.harness, step.source),
+          ...(isAccountSource(step.source) ? { source: step.source } : {}),
+        },
+      });
+    }
+  }
+  return Array.from(byHarness.entries(), ([harness, sources]) => ({
+    harness,
+    sources: Array.from(sources.values()),
+  }));
+}
+
+export interface FallbackChipDisplay {
+  value: string;
+  title: string;
+  info: boolean;
+  api: boolean;
+}
+
+/** Formats header chip value, classes, and tooltip from live state (falling back on older runners). */
+export function fallbackChipDisplay(input: {
+  sessionHarness: HarnessId;
+  chain?: FallbackChain;
+  run?: FallbackRun;
+  fallbackWaiting?: boolean;
+  switching?: { step: number };
+  nextBilling?: LiveState["nextBilling"];
+  labelsByHarness?: LabelsByHarness;
+  isOwner: boolean;
+}): FallbackChipDisplay {
+  const { sessionHarness, chain, run, fallbackWaiting, switching, nextBilling, labelsByHarness = {}, isOwner } = input;
+  if (!chain?.enabled) {
+    return { value: "Off", title: "Fallback chain is off.", info: false, api: false };
+  }
+
+  const harnesses = viewerHarnessesFromChain(chain);
+  const nowSummary = run
+    ? buildNowSummary(chain, run, { fallbackWaiting, nextBilling }, harnesses, labelsByHarness, isOwner)
+    : undefined;
+  const fullTitle = nowSummary
+    ? [nowSummary.headline, nowSummary.nextLine, nowSummary.returnLine, nowSummary.continueLine].filter(Boolean).join(" ")
+    : undefined;
+
+  if (fallbackWaiting || switching) {
+    return {
+      value: "Switching…",
+      title: fullTitle || "Waiting for background work before switching fallback step.",
+      info: true,
+      api: false,
+    };
+  }
+
+  if (nowSummary?.mode === "exhausted" && run) {
+    return {
+      value: run.continueAt !== undefined ? `Waiting · ${formatClock(run.continueAt)}` : "Waiting",
+      title: fullTitle || "Every fallback step is waiting.",
+      info: true,
+      api: false,
+    };
+  }
+
+  const activeIdx = run?.current ?? chain.active;
+  const activeStep = activeIdx !== undefined && activeIdx >= 0 && activeIdx < chain.steps.length
+    ? chain.steps[activeIdx]
+    : undefined;
+  if (activeStep && activeIdx !== undefined) {
+    const labelData = labelsByHarness[activeStep.harness];
+    const ownerName = isOwner ? labelData?.entries?.[activeStep.source]?.name : undefined;
+    const stepLabel = activeStep.harness !== sessionHarness
+      ? (HARNESS_LABELS[activeStep.harness] ?? activeStep.harness)
+      : (ownerName || sourceLabel(activeStep.harness, activeStep.source));
+    const value = `${activeIdx + 1} of ${chain.steps.length} · ${stepLabel}`;
+    const api = isCredentialSource(activeStep.source);
+    return {
+      value,
+      title: fullTitle || `Fallback step ${activeIdx + 1} of ${chain.steps.length}: ${stepLabel}.`,
+      info: false,
+      api,
+    };
+  }
+
+  const count = chain.steps.length;
+  return {
+    value: `On · ${count} ${count === 1 ? "step" : "steps"}`,
+    title: fullTitle || `Fallback chain enabled with ${count} ${count === 1 ? "step" : "steps"}.`,
+    info: false,
+    api: false,
   };
 }

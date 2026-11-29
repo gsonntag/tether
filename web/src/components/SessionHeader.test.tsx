@@ -10,6 +10,7 @@ import type { LiveState, SessionSummary } from "../../../shared/transcript";
 
 const { clearAccountLabelCache, seedAccountLabelCache } = await import("../accountLabel");
 const { useStore } = await import("../store");
+const { FallbackViewerDialog } = await import("./FallbackChainDialog");
 const { SessionHeader } = await import("./SessionHeader");
 
 afterEach(() => {
@@ -30,7 +31,167 @@ test("the fallback chain chip sits with the scrolling choices, not beside the so
   const chip = html.indexOf("t-fallback-chip");
   expect(options).toBeGreaterThan(-1);
   expect(chip).toBeGreaterThan(options);
-  expect(html).toContain("Fallback chain · 2/2 · Antigravity");
+  expect(html).toContain('<span class="t-chip-key">Fallback</span>');
+  expect(html).toContain("2 of 2 · Antigravity");
+});
+
+test("fallback chip displays all PR 5 states, owner vs drive labels, API styling, and older-runner fallback (G7, G11)", () => {
+  const accWork: AccountSource = "account:3f2a9c1e-1111-4222-8333-444444444444";
+  useStore.setState({
+    link: "open",
+    runners: [{ id: "r", name: "R", online: true, access: "manage", harnesses: ["claude", "codex"], projects: [] } as any],
+  });
+  seedAccountLabelCache("r", "claude", {
+    labels: { [accWork]: "Work · Max" },
+    entries: { [accWork]: { name: "Work", detail: "Max", label: "Work · Max" } },
+    probes: { [accWork]: "signedIn" },
+  });
+
+  // Off
+  const offHtml = render(session, { mode: "live", status: "idle", requests: [], queue: [] });
+  expect(offHtml).toContain("Off");
+
+  const multiSteps = [
+    { harness: "claude" as const, source: "subscription" as const, model: "opus" },
+    { harness: "claude" as const, source: accWork, model: "sonnet" },
+    { harness: "claude" as const, source: "anthropic" as const, model: "sonnet" },
+  ];
+
+  // On · 3 steps (no active step)
+  const onHtml = render(session, {
+    mode: "live",
+    status: "idle",
+    requests: [],
+    queue: [],
+    fallbackChain: { enabled: true, steps: multiSteps },
+  });
+  expect(onHtml).toContain("On · 3 steps");
+
+  // 2 of 3 · Work (owner sees account name; drive user sees opaque runner label)
+  const stepState: LiveState = {
+    mode: "live",
+    status: "idle",
+    requests: [],
+    queue: [],
+    fallbackChain: { enabled: true, active: 1, steps: multiSteps },
+    fallbackRun: { current: 1, next: 2, steps: { 0: { state: "waiting" }, 1: { state: "active" }, 2: { state: "ready" } } },
+  };
+  const ownerStepHtml = render(session, stepState);
+  expect(ownerStepHtml).toContain("2 of 3 · Work");
+  expect(ownerStepHtml).not.toContain("3f2a9c1e");
+
+  useStore.setState({
+    runners: [{ id: "r", name: "R", online: true, access: "drive", harnesses: ["claude", "codex"], projects: [] } as any],
+  });
+  const driveStepHtml = render(session, stepState);
+  expect(driveStepHtml).toContain("2 of 3 · Claude plan · 3f2a9c1e");
+  expect(driveStepHtml).not.toContain("2 of 3 · Work");
+
+  // API key active step gets t-next-api
+  const apiHtml = render(session, {
+    mode: "live",
+    status: "idle",
+    requests: [],
+    queue: [],
+    fallbackChain: { enabled: true, active: 2, steps: multiSteps },
+    fallbackRun: { current: 2, steps: { 0: { state: "waiting" }, 1: { state: "waiting" }, 2: { state: "active" } } },
+  });
+  expect(apiHtml).toContain("3 of 3 · Anthropic API key");
+  expect(apiHtml).toContain("t-fallback-chip t-next-api");
+
+  // Exhausted -> Waiting with and without continueAt
+  const continueAt = new Date(2026, 5, 1, 15, 41).getTime();
+  const waitTimeStr = new Date(continueAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const waitingTimeHtml = render(session, {
+    mode: "live",
+    status: "idle",
+    requests: [],
+    queue: [],
+    fallbackChain: { enabled: true, steps: multiSteps, continueOnReset: true },
+    fallbackRun: { continueAt, steps: { 0: { state: "waiting" }, 1: { state: "waiting" }, 2: { state: "backoff" } } },
+  });
+  expect(waitingTimeHtml).toContain(`Waiting · ${waitTimeStr}`);
+  expect(waitingTimeHtml).toContain("t-fallback-chip t-chip-info");
+
+  const waitingNoTimeHtml = render(session, {
+    mode: "live",
+    status: "idle",
+    requests: [],
+    queue: [],
+    fallbackChain: { enabled: true, steps: multiSteps },
+    fallbackRun: { steps: { 0: { state: "waiting" }, 1: { state: "waiting" }, 2: { state: "backoff" } } },
+  });
+  expect(waitingNoTimeHtml).toContain(">Waiting<");
+
+  // Switching... via fallbackWaiting and via LiveState.switching (both with and without fallbackRun for older runners)
+  const switchingHtml = render(session, {
+    mode: "live",
+    status: "idle",
+    requests: [],
+    queue: [],
+    fallbackWaiting: true,
+    fallbackChain: { enabled: true, active: 0, steps: multiSteps },
+  });
+  expect(switchingHtml).toContain("Switching…");
+  expect(switchingHtml).toContain("t-fallback-chip t-chip-info");
+
+  const provisionalHtml = render(session, {
+    mode: "live",
+    status: "idle",
+    requests: [],
+    queue: [],
+    switching: { step: 1 },
+    fallbackChain: { enabled: true, active: 0, steps: multiSteps },
+  });
+  expect(provisionalHtml).toContain("Switching…");
+});
+
+test("FallbackViewerDialog is strictly read-only, uses opaque labels, and falls back on older runners", () => {
+  const accWork: AccountSource = "account:3f2a9c1e-1111-4222-8333-444444444444";
+  seedAccountLabelCache("r", "claude", {
+    labels: { [accWork]: "Work · Max" },
+    entries: { [accWork]: { name: "Work", detail: "Max", label: "Work · Max" } },
+    probes: { [accWork]: "signedIn" },
+  });
+  const chain = {
+    enabled: true,
+    active: 0,
+    steps: [
+      { harness: "claude" as const, source: accWork, model: "opus" },
+      { harness: "claude" as const, source: "anthropic" as const, model: "sonnet" },
+    ],
+  };
+  const viewerHtml = renderToStaticMarkup(
+    <FallbackViewerDialog
+      state={{
+        mode: "live",
+        status: "idle",
+        requests: [],
+        queue: [],
+        fallbackChain: chain,
+        fallbackRun: { current: 0, next: 1, steps: { 0: { state: "active" }, 1: { state: "ready" } } },
+      }}
+      onClose={() => {}}
+    />,
+  );
+  const textOf = (html: string) => html.replace(/<[^>]+>/g, "");
+  expect(textOf(viewerHtml)).toContain("1 · Claude plan · 3f2a9c1e");
+  expect(viewerHtml).toContain("Anthropic API key");
+  expect(viewerHtml).toContain("Running step 1");
+  expect(viewerHtml).toContain("If this runs out: step 2 · Claude Code · Anthropic API key");
+  expect(viewerHtml).not.toContain("Could not load models and permissions.");
+  expect(viewerHtml).toContain(">Close<");
+  expect(viewerHtml).not.toContain("Work");
+  expect(viewerHtml).not.toContain(">Save<");
+  expect(viewerHtml).not.toContain("Add step");
+
+  // Older runner with no fallbackRun hides Now card and status tokens.
+  const olderViewerHtml = renderToStaticMarkup(
+    <FallbackViewerDialog state={{ mode: "live", status: "idle", requests: [], queue: [], fallbackChain: chain }} onClose={() => {}} />,
+  );
+  expect(olderViewerHtml).not.toContain('class="t-fallback-now"');
+  expect(olderViewerHtml).not.toContain('class="t-fallback-state');
+  expect(textOf(olderViewerHtml)).toContain("1 · Claude plan · 3f2a9c1e");
 });
 
 test("subagents and side chats have no fallback chain chip", () => {
