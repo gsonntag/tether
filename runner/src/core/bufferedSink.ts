@@ -67,6 +67,11 @@ export class BufferedSink implements Sink {
     return this.local.get(id) ?? this.fallbackMessage?.(id);
   }
 
+  /** Before commit nothing is published, and commit itself checks the generation (Q2'). */
+  stale(): boolean {
+    return !this.discarded && !!this.live?.stale?.();
+  }
+
   state(patch: Partial<Omit<LiveState, "mode" | "requests" | "queue">>) {
     if (this.discarded) return;
     if (this.live) return this.live.state(patch);

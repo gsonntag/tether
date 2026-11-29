@@ -91,7 +91,8 @@ export class ClaudeDriver implements Driver {
       planSource: () => this.credential?.source ?? "subscription",
       planIdentity: () => this.accountIdentity,
       persistPlan: (plan, source, identity) => {
-        if (this.closed) return;
+        // A late report from a login that has changed since (Q2) is never written over the new one's.
+        if (this.closed || this.sink.stale?.()) return;
         if (this.provisional) {
           this.heldPlans.push({ plan, source, identity });
         } else if (identity) {
@@ -254,7 +255,9 @@ export class ClaudeDriver implements Driver {
       keepBilling(this.nativeId, this.heldBilling);
       this.heldBilling = undefined;
     }
+    const stale = this.sink.stale?.();
     for (const { plan, source, identity } of this.heldPlans.splice(0)) {
+      if (stale) continue;
       if (identity) keepPlan(plan, source, identity);
       else if (!isAccountSource(source)) keepPlan(plan);
     }
@@ -329,8 +332,8 @@ export class ClaudeDriver implements Driver {
   async send(text: string, attachments: Attachment[] = [], _shown?: StartOpts, hooks?: SendHooks) {
     if (this.expectedAccount) await this.confirmAccount();
     if (this.closed) throw new Error("Claude Code isn't running.");
-    if (hooks?.beforeEnqueue && !(await hooks.beforeEnqueue())) throw new SendCancelled();
-    if (this.closed) throw new Error("Claude Code isn't running.");
+    // Checked and pushed in one synchronous step: nothing can change in between.
+    if (hooks?.beforeEnqueue && !hooks.beforeEnqueue()) throw new SendCancelled();
     this.interrupting = false;
     this.sink.state({ status: "running", error: undefined });
     this.push(text, attachments);

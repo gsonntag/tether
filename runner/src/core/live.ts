@@ -37,7 +37,7 @@ import type { RequestBroker } from "./broker";
 import { ReadState } from "./inbox";
 import { MessageQueue } from "./queue";
 import { RequestDesk } from "./requests";
-import { Session } from "./session";
+import { Session, type ProvisionalHop } from "./session";
 import { chosenOf, type SessionCore } from "./sessions";
 import { Transcript } from "./transcript";
 import { RetryControl } from "./retryControl";
@@ -391,6 +391,21 @@ export class LiveControl {
     return prefs.worktree?.path ? lockWorktree(prefs.worktree.path, go) : go();
   }
 
+  /**
+   * A send that reaches a session during a hop (Q1/Q1'). The queue's own drain is deferred, its item
+   * restored. A user send waits out a handoff in progress, then goes the normal way, so it follows the
+   * session to the successor; during the rest of the hop it waits in the (gated) queue, unheld.
+   */
+  private async deferForHop(s: Session, id: string, text: string, attachments: Attachment[], o: SendOpts): Promise<void> {
+    if (o.queued) throw new QueueDeferred();
+    const handoff = this.handoffWaits.get(s.id)?.promise;
+    if (handoff) {
+      await handoff;
+      return this.sendNow(id, text, attachments, o);
+    }
+    await this.queue.add(id, text, attachments);
+  }
+
   private async sendNow(id: string, text: string, attachments: Attachment[] = [], o: SendOpts = {}) {
     if (!text?.trim() && !attachments.length) throw new Error("Type a message first.");
     if (text.length > MESSAGE_TEXT_MAX) throw new Error("That message is too long.");
@@ -398,10 +413,7 @@ export class LiveControl {
     const s = await this.core.open(id);
     if (!o.fallback && !o.continuedFallback && !o.retryId) this.cancelFallbackTimer(id);
     const ownHop = (!!o.fallback && this.fallingBack.get(s) === o.fallback) || (!!o.hopId && this.ownsHopLock(s, o.hopId));
-    if (!ownHop && (this.fallingBack.has(s) || s.provisional || s.handoffGate)) {
-      if (o.queued) throw new QueueDeferred();
-      return void (await this.queue.add(id, text, attachments));
-    }
+    if (!ownHop && (this.fallingBack.has(s) || s.provisional || s.handoffGate)) return this.deferForHop(s, id, text, attachments, o);
     if (o.retryId && (s.retry?.id !== o.retryId || s.retry.phase !== "sending")) throw new SendCancelled();
     if (!o.retryId && (s.retry || this.core.o.prefs.get(id).retry)) {
       if (o.queued) throw new Error("A rate limit retry is waiting.");
@@ -475,10 +487,7 @@ export class LiveControl {
     }
     // Re-check fallback gate right at the claim point after any awaits (Round 14 note 1).
     const ownHopAtClaim = (!!o.fallback && this.fallingBack.get(s) === o.fallback) || (!!o.hopId && this.ownsHopLock(s, o.hopId));
-    if (!ownHopAtClaim && (this.fallingBack.has(s) || s.provisional || s.handoffGate)) {
-      if (o.queued) throw new QueueDeferred();
-      return void (await this.queue.add(id, text, attachments));
-    }
+    if (!ownHopAtClaim && (this.fallingBack.has(s) || s.provisional || s.handoffGate)) return this.deferForHop(s, id, text, attachments, o);
     const next = this.core.o.prefs.get(id).nextSource;
     if (next && s.state.status === "idle" && !s.sending) return this.carry(s, next, text, attachments, o);
     // Only background work runs: the main agent is free, and a steer starts its next turn.
@@ -588,6 +597,13 @@ export class LiveControl {
     if (!this.carrier) throw new Error("This runner can't change a session's source.");
     s.carrying = true;
     this.core.pin(s);
+    // A fallback's deferred carry (O2'): Stop on either thread cancels it, until the replacement.
+    let cancelled = false;
+    const hop: ProvisionalHop | undefined = s.fallbackCarrySnapshot && !s.provisionalHop
+      ? { hopId: Symbol("fallback carry"), abort: () => { cancelled = true; } } : undefined;
+    if (hop) s.provisionalHop = hop;
+    const stopped = () => cancelled || !!hop && (s.retrySuppressed || this.stopping);
+    let n: Session | undefined;
     try {
       if (!o.queued && !o.tether && s.state.queueHeldBy !== "terminal") this.queue.release(s);
       const { nextModel, nextFallbackSettings } = this.core.o.prefs.get(s.id);
@@ -595,14 +611,25 @@ export class LiveControl {
         throw new Error("The fallback step exceeds this session's current permissions.");
       }
       const id = await this.carrier(s.id, source, nextModel, nextFallbackSettings);
-      const n = await this.core.open(id);
+      n = await this.core.open(id);
+      if (hop) {
+        hop.successor = n;
+        this.successorOf.set(n, s);
+      }
       this.core.pin(n);
       try {
+        if (stopped()) throw new SendCancelled();
         await this.core.load(n);
         const seen = new Set(n.transcript!.messages.map((m) => m.id));
         await this.send(id, text, attachments, { tether: true });
-        await this.answered(n, seen);
+        await this.answered(n, seen, stopped);
+        // Revalidated just before the replacement (R6b''): a Stop meanwhile leaves this thread.
+        if (stopped()) throw new SendCancelled();
       } catch (e) {
+        if (hop) {
+          this.successorOf.delete(n);
+          await this.interrupt(n.id).catch(() => {});
+        }
         await this.close(n);
         await this.core.adapter(n.summary.harness).move?.discard?.(n.summary.nativeId).catch(() => {});
         this.core.dropFresh(n);
@@ -611,12 +638,18 @@ export class LiveControl {
         this.core.unpin(n);
       }
       s.fallbackCarrySnapshot = undefined;
+      if (hop) {
+        if (s.provisionalHop === hop) s.provisionalHop = undefined;
+        this.successorOf.delete(n);
+      }
       await this.replaceWith(s, n);
     } catch (e) {
       const snap = s.fallbackCarrySnapshot;
       if (snap) {
         s.fallbackCarrySnapshot = undefined;
         this.restoreCarrySnapshot(s, snap);
+        // Stopped: restored, with no backoff on the step (only a failure backs off).
+        if (e instanceof SendCancelled) throw e;
         const prefs = this.core.o.prefs.get(s.id);
         const progress: FallbackProgress = { ...prefs.fallbackProgress, steps: { ...prefs.fallbackProgress?.steps } };
         progress.steps[snap.index] = { ...progress.steps[snap.index], retryAt: this.core.now() + FALLBACK_BACKOFF_MS, why: "error" };
@@ -628,6 +661,8 @@ export class LiveControl {
       s.apply({ type: "msg", msg: notice(redact((e as Error)?.message ?? String(e)), "error") });
       throw e;
     } finally {
+      if (hop && s.provisionalHop === hop) s.provisionalHop = undefined;
+      if (hop && n) this.successorOf.delete(n);
       s.carrying = false;
       this.core.unpin(s);
     }
@@ -2804,14 +2839,14 @@ export class LiveControl {
   private async waitForFallbackHandoff(s: Session, chain: FallbackChain) {
     const adapter = this.core.adapter(s.summary.harness);
     const deadline = this.core.now() + this.fallbackHandoffMaxMs;
-    const initialQueueIds = new Set(s.state.queue.map((m) => m.id));
     s.setState({ fallbackWaiting: true });
     try {
       while (!s.retrySuppressed && !this.stopping && s.state.fallbackChain === chain) {
         if (s.state.mode === "terminal" || s.state.terminal || this.terminal?.blocked(s)) throw new Error("Close the terminal first.");
-        // Ignore queue entries added by a waited-on `!` shell (shellRuns.ts:454, G10').
-        const ignoreQueueIds = new Set(s.state.queue.filter((m) => !!m.shell && !initialQueueIds.has(m.id)).map((m) => m.id));
-        const blocker = sourceSwitchBlocker(s.state, ignoreQueueIds);
+        // Queued messages (a waited-on `!` shell's too, G10') don't block: the queue is gated during
+        // the hop (Q1) and goes on to the successor. "queue" is the blocker's last check.
+        const found = sourceSwitchBlocker(s.state);
+        const blocker = found === "queue" ? undefined : found;
         if (blocker === "terminal") throw new Error("Close the terminal first.");
         if (!blocker && !s.sending && !s.starting && !s.carrying && !s.state.requests.length && s.state.status === "idle" &&
           !s.driver?.busy() && !s.state.backgroundSubagents && !s.shellsRunning &&
@@ -3590,6 +3625,7 @@ export class LiveControl {
       },
       request: (r, signal) => this.desk.ask(s, redactValue(r), signal),
       // The account's, reported by what runs on its login: a key's process says nothing of the plan.
+      stale: () => isSubscriptionSource(processSource) && this.loginGenOf(s.summary.harness, processSource) !== processGen,
       plan: (p, reportIdentity) => {
         const source = processSource;
         if (!isSubscriptionSource(source)) return;

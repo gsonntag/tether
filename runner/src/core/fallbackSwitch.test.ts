@@ -1919,4 +1919,97 @@ describe("multi-account fallback hops & provisionalStart", () => {
       expect(openaiDriver.sent).toEqual(["start", "moved-first", "added-second"]);
     }
   });
+
+  test("Round 1 review: queued work doesn't stall a cross-harness hop; a send during handoff follows to the successor; Stop cancels a deferred carry; a stale process's plan isn't published", async () => {
+    // 1. A message queued during the limit turn doesn't block waitForFallbackHandoff (Q1): it goes on the successor once.
+    {
+      const t = setupAccounts({ codex: true });
+      t.live.fallbackHandoffMaxMs = 2_000;
+      t.prefs.set("codex:cx1", { source: "subscription", model: "gpt", permissionMode: "read-only" });
+      await t.live.setFallbackChain("codex:cx1", true, [
+        { harness: "claude", source: t.accY, model: "sonnet", permissionMode: "plan" },
+      ]);
+      t.live.fallbackMover = async (_id, harness, source) => {
+        t.claude.addStored("moved-q", []);
+        t.prefs.set(`${harness}:moved-q`, { source, projectPath: "/p", carrying: true });
+        return { sessionId: `${harness}:moved-q` };
+      };
+      t.codex!.script = () => [(s) => at(s), async () => { await t.live.queue.add("codex:cx1", "queued during turn", []); }, limit()];
+      t.claude.script = () => [reply];
+      const started = Date.now();
+      await t.live.send("codex:cx1", "cross");
+      await waitUntil(() => t.prefs.get("codex:cx1").movedTo === "claude:moved-q");
+      expect(Date.now() - started).toBeLessThan(1_500);
+      await waitUntil(() => (t.claude.drivers.at(-1)?.sent.length ?? 0) >= 2);
+      await Bun.sleep(30);
+      expect(t.claude.drivers.at(-1)!.sent.slice(1)).toEqual(["queued during turn"]);
+      expect((await t.core.open("codex:cx1")).state.queue).toEqual([]);
+    }
+
+    // 2. A user send to the original during handoff waits it out, then goes to the successor, not the original's queue.
+    {
+      const t = setupAccounts();
+      t.claude.addStored("succ", []);
+      t.prefs.set("claude:succ", { source: "subscription", projectPath: "/p" });
+      t.claude.script = () => [reply];
+      const orig = await t.core.open("claude:one");
+      const succ = await t.core.open("claude:succ");
+      (t.live as any).beginHandoffGate(orig, succ);
+      const sending = t.live.send("claude:one", "during handoff");
+      await Bun.sleep(20);
+      orig.movedTo = succ.id;
+      t.prefs.set("claude:one", { movedTo: succ.id });
+      (t.live as any).endHandoffGate(orig, succ);
+      await sending;
+      await waitUntil(() => t.claude.drivers.some((d) => d.nativeId === "succ" && d.sent.includes("during handoff")));
+      expect(orig.state.queue).toEqual([]);
+    }
+
+    // 3. O2': Stop on the original while a deferred no-resend carry's successor answers: discarded, snapshot restored, no backoff.
+    {
+      let releaseAnswer!: () => void;
+      const answerGate = new Promise<void>((r) => (releaseAnswer = r));
+      let answering!: () => void;
+      const onAnswering = new Promise<void>((r) => (answering = r));
+      const t = setupAccounts({ codex: true });
+      const discarded: string[] = [];
+      t.codex!.move!.discard = async (id) => { discarded.push(id); };
+      t.credentials.set("openai", `fake-openai-${crypto.randomUUID()}`);
+      t.prefs.set("codex:cx1", { source: "subscription", model: "gpt", permissionMode: "read-only" });
+      await t.live.setFallbackChain("codex:cx1", true, [
+        { harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" },
+      ]);
+      t.codex!.script = () => [(s) => at(s), tool, limit()];
+      await t.live.send("codex:cx1", "acted");
+      await waitUntil(() => t.prefs.get("codex:cx1").nextSource === "openai");
+      t.live.carrier = async (_from, source) => {
+        t.codex!.addStored("c-deferred", []);
+        t.prefs.set("codex:c-deferred", { carrying: true, projectPath: "/p", source });
+        return "codex:c-deferred";
+      };
+      t.codex!.script = () => [async () => { answering(); await answerGate; }, reply];
+      const next = t.live.send("codex:cx1", "next message");
+      await onAnswering;
+      await t.live.interrupt("codex:cx1");
+      releaseAnswer();
+      await expect(next).rejects.toBeInstanceOf(SendCancelled);
+      expect(discarded).toEqual(["c-deferred"]);
+      const p = t.prefs.get("codex:cx1");
+      expect(p.movedTo).toBeUndefined();
+      expect(p.nextSource).toBeUndefined();
+      expect(p.fallbackChain?.active).toBeUndefined();
+      expect(p.fallbackProgress?.steps[0]?.retryAt).toBeUndefined();
+      expect((await t.core.open("codex:cx1")).provisionalHop).toBeUndefined();
+    }
+
+    // 4. Q2: once the login changes, the old process's sink says it's stale, so the driver writes nothing to disk.
+    {
+      const t = setupAccounts();
+      const s = await t.core.open("claude:one");
+      const sink = (t.live as any).sink(s, t.accX, undefined, (t.live as any).loginGenOf("claude", t.accX));
+      expect(sink.stale()).toBe(false);
+      t.live.harnessLoginChanged("claude", t.accX);
+      expect(sink.stale()).toBe(true);
+    }
+  });
 });
