@@ -11,7 +11,7 @@ import type { LiveState, SessionSummary } from "../../../shared/transcript";
 const { clearAccountLabelCache, seedAccountLabelCache } = await import("../accountLabel");
 const { useStore } = await import("../store");
 const { FallbackViewerDialog } = await import("./FallbackChainDialog");
-const { SessionHeader } = await import("./SessionHeader");
+const { isFallbackViewOnly, SessionHeader } = await import("./SessionHeader");
 
 afterEach(() => {
   clearAccountLabelCache();
@@ -35,7 +35,7 @@ test("the fallback chain chip sits with the scrolling choices, not beside the so
   expect(html).toContain("2 of 2 · Antigravity");
 });
 
-test("fallback chip displays all PR 5 states, owner vs drive labels, API styling, and older-runner fallback (G7, G11)", () => {
+test("fallback chip displays all PR 5 states, owner vs drive labels, API styling, and older-runner fallback (G7, G11)", async () => {
   const accWork: AccountSource = "account:3f2a9c1e-1111-4222-8333-444444444444";
   useStore.setState({
     link: "open",
@@ -144,6 +144,12 @@ test("fallback chip displays all PR 5 states, owner vs drive labels, API styling
     fallbackChain: { enabled: true, active: 0, steps: multiSteps },
   });
   expect(provisionalHtml).toContain("Switching…");
+  expect(provisionalHtml).toContain('title="Switching to step 2…"');
+
+  // CSS ellipsis & max-width truncation on the chip value span
+  const css = await Bun.file(new URL("../app.css", import.meta.url)).text();
+  expect(css).toContain(".t-chip.t-fallback-chip { max-width:");
+  expect(css).toContain(".t-chip.t-fallback-chip > :last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }");
 });
 
 test("FallbackViewerDialog is strictly read-only, uses opaque labels, and falls back on older runners", () => {
@@ -192,6 +198,11 @@ test("FallbackViewerDialog is strictly read-only, uses opaque labels, and falls 
   expect(olderViewerHtml).not.toContain('class="t-fallback-now"');
   expect(olderViewerHtml).not.toContain('class="t-fallback-state');
   expect(textOf(olderViewerHtml)).toContain("1 · Claude plan · 3f2a9c1e");
+
+  // Access routing sends view access to the read-only viewer and drive/manage to the editor.
+  expect(isFallbackViewOnly({ access: "view" })).toBe(true);
+  expect(isFallbackViewOnly({ access: "drive" })).toBe(false);
+  expect(isFallbackViewOnly(undefined)).toBe(false);
 });
 
 test("subagents and side chats have no fallback chain chip", () => {

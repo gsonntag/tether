@@ -440,9 +440,14 @@ export function fallbackChipDisplay(input: {
     : undefined;
 
   if (fallbackWaiting || switching) {
+    const stepNum = switching ? switching.step + 1 : undefined;
     return {
       value: "Switching…",
-      title: fullTitle || "Waiting for background work before switching fallback step.",
+      title: fallbackWaiting
+        ? (fullTitle || "Waiting for background work before switching fallback step.")
+        : stepNum
+          ? `Switching to step ${stepNum}…`
+          : "Switching fallback step…",
       info: true,
       api: false,
     };

@@ -22,6 +22,8 @@ import { StatusDot } from "./SessionRow";
 import { StartedChips, SubagentChips } from "./SubagentChips";
 import { billingForDisplay, visibleNextBilling } from "../sourceMenu";
 
+export const isFallbackViewOnly = (runner: { access?: "drive" | "view" } | undefined) => accessOf(runner) === "view";
+
 export function SessionHeader({
   runnerId,
   session,
@@ -58,7 +60,8 @@ export function SessionHeader({
   const access = accessOf(runner);
   // Only where the runner takes it, for its owner, on a main session (runners.ts offersCanText).
   const textMe = useStore((s) => offersCanText(s.runners.find((r) => r.id === runnerId), session));
-  const canSetRetryThrottled = access !== "view";
+  const viewOnly = isFallbackViewOnly(runner);
+  const canSetRetryThrottled = !viewOnly;
   const paid = isApiBilling(billingForDisplay(state));
   const nextBilling = visibleNextBilling(state);
   const account = useAccountLabel(runnerId, session.harness, !isChild && !session.sideOf);
@@ -172,9 +175,9 @@ export function SessionHeader({
           onSwitch={(source) => void call(rpc(runnerId, "setSessionSource", { sessionId: session.id, source }))}
           onRetryThrottled={canSetRetryThrottled ? (on) => void call(rpc(runnerId, "setRetryThrottled", { sessionId: session.id, on })) : undefined}
         />
-        {editingFallback && (canSetRetryThrottled
-          ? <FallbackChainDialog runnerId={runnerId} sessionId={session.id} state={state} onClose={() => setEditingFallback(false)} />
-          : <FallbackViewerDialog state={state} onClose={() => setEditingFallback(false)} />)}
+        {editingFallback && (viewOnly
+          ? <FallbackViewerDialog state={state} onClose={() => setEditingFallback(false)} />
+          : <FallbackChainDialog runnerId={runnerId} sessionId={session.id} state={state} onClose={() => setEditingFallback(false)} />)}
         {nextBilling && <span className={`t-chip t-chip-info t-next-source${isApiBilling(nextBilling) ? " t-next-api" : ""}`} title={`${nextBillingLabel} from the next start`}>Next: {nextBillingLabel}</span>}
         <div className="t-chip-options">
         {isChild ? (

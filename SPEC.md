@@ -1204,9 +1204,37 @@ before switching: under the plan's name, each window the harness reported, "Week
 `account/rateLimits/read`, at most once a minute; Claude has only its latest report. The chip itself
 keeps its rule: plan % only on a plan session.
 
-**Fallback chain.** The header pill (`Fallback`) opens the editor (or a read-only viewer for view access, built from `fallbackChain` and `fallbackRun` with no RPC). New sessions start off with the runner's most recently saved order prefilled; the first deliberate edit turns the chain on automatically with an undoable note. Each step selects a harness, login or key, model, effort and permission mode (with effective duplicates blocked when saving enabled chains via `sameStep`; turning the chain off always saves). The default permission mode maps the session's current mode to the target harness, and hops check that permissions are at or below the session's level. Runner presets can be loaded, saved, renamed or deleted. The runner publishes live per-step eligibility and next/return status in `fallbackRun`, and shows why saved steps cannot run (signed out, permission, Bedrock deployment, or unavailable).
+**Fallback chain.** The header pill (`Fallback`) opens the editor (or a read-only viewer for view
+access, built from `fallbackChain` and `fallbackRun` with no RPC). New sessions start off with the
+runner's most recently saved order prefilled; the first deliberate edit turns the chain on
+automatically with a note so it can be unticked before saving. Each step selects a harness, login or
+key, model, effort and permission mode (with effective duplicates blocked when saving enabled chains;
+turning the chain off always saves). The default permission mode maps the session's current mode to
+the target harness, and hops check that permissions are at or below the session's level. Runner
+presets can be loaded, saved, renamed or deleted. The runner publishes live per-step eligibility and
+next/return status in `fallbackRun`, and shows why saved steps cannot run (signed out, permission,
+Bedrock deployment, or unavailable).
 
-A plan-exhausted signal or exhausted rate-limit recovery advances to the next usable step. Same-harness hops stage a provisional start (`switching`) and commit only once the harness accepts the turn; under R1‴, even a Claude hop with no resend starts a process in order to commit, keeping failed pre-turn startups silent and rolling back state if cancelled or interrupted. For a different harness, Tether waits for background work to finish (up to 30 minutes), then uses the Move module's native or private history-file route. The old transcript links to the new session and open views follow. The destination gets the selected model, effort and permission mode, and receives "Continue the task where it stopped" with the last user message quoted. Hop notices name the step number without leaking account IDs, and the notice includes the reset when available. The runner records the exhausted step and its reset time, or backs off for ten minutes if no reset was reported. It prefers an available higher-priority step at the next turn boundary (ignoring unverified earlier steps that never entered backoff). If it previously left that step's thread, it tries to resume that thread and points it to a private archive of the work since the handoff; if unavailable, the source switch can carry the conversation into a fresh thread. When the order is exhausted, the transcript lists the steps and their known reset or retry times. With **Continue when a limit resets** enabled, the runner persists a wakeup for one minute after the earliest retry time and sends "continue" when it can take that step. Stop and a new message cancel the pending wakeup. Push reports exhaustion and resumption without announcing intermediate fallback hops; a hop that stops and waits for a message reports the turn's failure as usual. The turn's end is reported once, exhaustion included.
+A plan-exhausted signal or exhausted rate-limit recovery advances to the next usable step.
+Same-harness hops stage a provisional process start and commit only once the harness accepts the
+turn; even a hop with no message to resend starts and commits a fresh process before completing the
+switch, keeping failed pre-turn startups silent and rolling back state if cancelled or interrupted.
+For a different harness, Tether waits for background work to finish (up to 30 minutes), then uses
+the Move module's native or private history-file route. The old transcript links to the new session
+and open views follow. The destination gets the selected model, effort and permission mode, and
+receives "Continue the task where it stopped" with the last user message quoted. Hop notices name
+the step number without leaking account IDs, and the notice includes the reset when available. The
+runner records the exhausted step and its reset time, or backs off for ten minutes if no reset was
+reported. It prefers an available higher-priority step at the next turn boundary (ignoring
+unverified earlier steps that never entered backoff). If it previously left that step's thread, it
+tries to resume that thread and points it to a private archive of the work since the handoff; if
+unavailable, the source switch can carry the conversation into a fresh thread. When the order is
+exhausted, the transcript lists the steps and their known reset or retry times. With **Continue when
+a limit resets** enabled, the runner persists a wakeup for one minute after the earliest retry time
+and sends "continue" when it can take that step. Stop and a new message cancel the pending wakeup.
+Push reports exhaustion and resumption without announcing intermediate fallback hops; a hop that
+stops and waits for a message reports the turn's failure as usual. The turn's end is reported once,
+exhaustion included.
 
 | Harness | Exhausted | Not exhausted, whatever it says |
 |---|---|---|
