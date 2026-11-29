@@ -3111,6 +3111,7 @@
 .t-fallback-preset-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .t-fallback-preset-summary { font-size: 12px; color: var(--t-muted); overflow-wrap: anywhere; }
 .t-fallback-api-note { color: var(--t-api); }
+.t-fallback-remove-btn { color: var(--color-text-red, var(--color-error)); }
 .t-fallback-footer { padding: 12px 16px; border-top: 1px solid var(--t-border); }
 @media (max-width: 360px) { .t-fallback-pair { grid-template-columns: 1fr; } }
 @media (pointer: coarse) { .t-fallback-step-order button { min-width: 44px; min-height: 44px; } }

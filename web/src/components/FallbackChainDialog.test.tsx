@@ -404,4 +404,26 @@ test("G6'' and Round 10: turning chain off ALWAYS saves even with removed accoun
     { harness: "claude", source: "anthropic", model: "sonnet" },
     { harness: "claude", source: "anthropic", model: "sonnet" },
   ]);
+
+  // UI check (G6', Round 10): with chain off, 1 complete step + 1 available draft + duplicate:
+  // both Save and Save as preset... stay enabled, draft note renders, and duplicate warning still displays.
+  seedAccess("manage");
+  const offUiSetup = makeSetup({
+    saved: true,
+    chain: {
+      enabled: false,
+      steps: [
+        { harness: "claude", source: "subscription", model: "opus", effort: "high", permissionMode: "plan" },
+        { harness: "claude", source: "subscription", model: "opus", effort: "high" },
+        { harness: "claude", source: accWork, model: "" },
+      ],
+    },
+  });
+  const offHtml = renderToStaticMarkup(
+    <FallbackChainDialog runnerId="r" sessionId="claude:a" initialSetup={offUiSetup} onClose={() => {}} />,
+  );
+  expect(offHtml).toContain("1 unfinished step won&#x27;t be saved.");
+  expect(offHtml).toContain("Same as step 1. This step would never be used.");
+  expect(offHtml).not.toMatch(/<button(?:(?!<\/button>).)*disabled=""(?:(?!<\/button>).)*Save as preset…/);
+  expect(offHtml).not.toMatch(/<button(?:(?!<\/button>).)*disabled=""(?:(?!<\/button>).)*>Save<\/span>/);
 });

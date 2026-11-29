@@ -329,10 +329,12 @@ export function buildNowSummary(
     return { st, cat, disp };
   };
 
-  if (state?.fallbackWaiting && run.next !== undefined) {
+  if (state?.fallbackWaiting) {
     return {
       mode: "waiting",
-      headline: `Waiting for background work before switching to step ${run.next + 1}. Stop to cancel.`,
+      headline: run.next !== undefined
+        ? `Waiting for background work before switching to step ${run.next + 1}. Stop to cancel.`
+        : "Waiting for background work before switching. Stop to cancel.",
     };
   }
 

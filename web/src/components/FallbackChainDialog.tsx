@@ -514,10 +514,11 @@ export function FallbackChainDialog({
     () => validateChainForSave(items, harnesses, enabled, !!setup?.current),
     [items, harnesses, enabled, setup?.current],
   );
-  const presetValidation = useMemo(
-    () => validateChainForSave(items, harnesses, true, !!setup?.current),
-    [items, harnesses, setup?.current],
-  );
+  const presetBlocked = !setup || validation.serialized.length === 0 || (enabled && (
+    validation.blockingDraftIndex !== undefined ||
+    validation.duplicateIndices.size > 0 ||
+    !!validation.olderRunnerBedrockError
+  ));
 
   const saveBlocked = !setup || busy || (enabled && (
     validation.emptyBlocked ||
@@ -531,6 +532,7 @@ export function FallbackChainDialog({
     if (!moved) return;
     noteDeliberateEdit();
     setUndoRemove(undefined);
+    setUndoPreset(undefined);
     setItems((old) => {
       const next = [...old];
       [next[index], next[index + offset]] = [next[index + offset]!, next[index]!];
@@ -545,6 +547,7 @@ export function FallbackChainDialog({
     if (!moved) return;
     noteDeliberateEdit();
     setUndoRemove(undefined);
+    setUndoPreset(undefined);
     setItems((old) => {
       const next = [...old];
       const [picked] = next.splice(index, 1);
@@ -557,6 +560,7 @@ export function FallbackChainDialog({
     const removed = items[index];
     if (!removed) return;
     noteDeliberateEdit();
+    setUndoPreset(undefined);
     setUndoRemove({ index, item: removed, stepNum: index + 1 });
     setItems((old) => old.filter((_, i) => i !== index));
     if (expandedKey === removed.key) setExpandedKey(undefined);
@@ -566,6 +570,7 @@ export function FallbackChainDialog({
     if (items.length >= 50) return;
     noteDeliberateEdit();
     setUndoRemove(undefined);
+    setUndoPreset(undefined);
     const item = makeStepItem(newStepForSource(harness, source, harnesses, setup?.current));
     setItems((old) => [...old, item]);
     setExpandedKey(item.key);
@@ -709,6 +714,7 @@ export function FallbackChainDialog({
                   onToggleExpand={(k) => setExpandedKey((old) => (old === k ? undefined : k))}
                   onUpdateStep={(k, next, note) => {
                     noteDeliberateEdit();
+                    setUndoPreset(undefined);
                     if (note) setResetNote(note);
                     setItems((old) => old.map((entry) => (entry.key === k ? { ...entry, step: next } : entry)));
                   }}
@@ -716,7 +722,7 @@ export function FallbackChainDialog({
                   onMoveToTop={moveToTop}
                   onRemove={removeStep}
                   preferredModel={setup.current?.model}
-                  duplicateIndices={enabled ? validation.duplicateIndices : new Map()}
+                  duplicateIndices={validation.duplicateIndices}
                   moveButtonRefs={moveRefs}
                 />
               )}
@@ -842,12 +848,7 @@ export function FallbackChainDialog({
                     label="Save as preset…"
                     size="sm"
                     variant="secondary"
-                    isDisabled={
-                      presetValidation.emptyBlocked ||
-                      presetValidation.blockingDraftIndex !== undefined ||
-                      presetValidation.duplicateIndices.size > 0 ||
-                      !!presetValidation.olderRunnerBedrockError
-                    }
+                    isDisabled={presetBlocked}
                     onClick={() => {
                       setPresetError(undefined);
                       setPresetName("");
@@ -884,7 +885,7 @@ export function FallbackChainDialog({
             {items.map(({ key, step }, idx) => {
               const cat = harnesses.find((h) => h.harness === step.harness);
               const src = resolveStepSource(step, cat, labelsByHarness, isOwner);
-              if (src.api) {
+              if (src.api && !src.missing) {
                 return (
                   <div key={`${key}-api-note`} className="t-inline-status t-fallback-api-note">
                     Step {idx + 1} bills your {src.name} per token.
@@ -949,7 +950,7 @@ export function FallbackChainDialog({
                 e.preventDefault();
                 if (!presetName.trim() || presetBusy) return;
                 if (presetModal.kind === "save") {
-                  void runPresetAction({ action: "save", name: presetName.trim(), steps: presetValidation.serialized });
+                  void runPresetAction({ action: "save", name: presetName.trim(), steps: validation.serialized });
                 } else {
                   void runPresetAction({ action: "rename", id: presetModal.preset.id, name: presetName.trim() });
                 }
