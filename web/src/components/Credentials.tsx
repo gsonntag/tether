@@ -4,6 +4,7 @@ import { HarnessLogin } from "./HarnessLogin";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Heading } from "@astryxdesign/core/Heading";
+import { ShowSidebarButton } from "./SidebarToggle";
 import type { CredentialSlot as Status, CredentialSource, CredentialStatus } from "../../../shared/credentials";
 import { rpc } from "../connection";
 import { useStore } from "../store";
@@ -43,7 +44,10 @@ export function Settings({ page: asked, loginTarget, runners: propRunners, role:
   const runner = pageRunners.find((r) => r.id === chosen) ?? pageRunners.find((r) => r.online) ?? pageRunners[0];
   return (
     <main className="t-settings-page">
-      <Heading level={1}>Settings</Heading>
+      <div className="t-page-title">
+        <ShowSidebarButton />
+        <Heading level={1}>Settings</Heading>
+      </div>
       <div className="t-settings-body">
       <nav className="t-settings-nav" aria-label="Settings">
         {visiblePages.map((p) => (
