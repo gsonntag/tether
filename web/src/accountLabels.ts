@@ -21,7 +21,8 @@ export const labelOf = (status: HarnessLoginStatus): string => {
 
 /** A personal account's organization is only "<email>'s Organization". */
 const personalOrg = (email: string, organization?: string) =>
-  !organization || normalizedOrganization(organization, email) === normalizedOrganization(`${email}'s Organization`, email);
+  !organization || organization.trim().toLowerCase() === email.trim().toLowerCase() ||
+  normalizedOrganization(organization, email) === normalizedOrganization(`${email}'s Organization`, email);
 
 /** A cswap account: by email, with its organization when it isn't the personal one. */
 export function cswapLabel(status: HarnessLoginStatus): string {

@@ -8,6 +8,7 @@ import type { AccountSource } from "../../shared/credentials";
 import { CURRENT_SOURCE, sourceMenu } from "./sourceMenu";
 
 const {
+  ageAccountLabelCache,
   clearAccountLabelCache,
   getCachedAccountLabels,
   invalidateAccountLabelCache,
@@ -144,10 +145,34 @@ test("a remount reads cached labels again (a rename elsewhere shows), and a fail
   await loadAccountLabels("r", "claude", false, fakeRpc);
   expect(getCachedAccountLabels("r", "claude")?.entries[acc]?.name).toBe("Work");
   name = "Renamed";
+  ageAccountLabelCache("r", "claude");
   subscribeAccountLabels("r", "claude", () => {}, fakeRpc)();
   await Bun.sleep(5);
   expect(getCachedAccountLabels("r", "claude")?.entries[acc]?.name).toBe("Renamed");
   fail = true;
   await loadAccountLabels("r", "claude", true, fakeRpc);
   expect(getCachedAccountLabels("r", "claude")?.entries[acc]?.name).toBe("Renamed");
+});
+
+test("views opening together on a warm cache share one read (G8, G11': no double probe)", async () => {
+  let calls = 0;
+  const fakeRpc: any = async (_r: string, op: string) => {
+    calls++;
+    return op === "harnessLoginStatus" ? { state: "signedIn", email: "main@co.test" } : [];
+  };
+  await loadAccountLabels("r", "claude", false, fakeRpc);
+  calls = 0;
+  // Read just now: the mounts reuse it.
+  const a = subscribeAccountLabels("r", "claude", () => {}, fakeRpc);
+  const b = subscribeAccountLabels("r", "claude", () => {}, fakeRpc);
+  await Bun.sleep(5);
+  a(); b();
+  expect(calls).toBe(0);
+  // Older than the revalidate window: the next mounts read again, once between them.
+  ageAccountLabelCache("r", "claude");
+  const c = subscribeAccountLabels("r", "claude", () => {}, fakeRpc);
+  const d = subscribeAccountLabels("r", "claude", () => {}, fakeRpc);
+  await Bun.sleep(5);
+  c(); d();
+  expect(calls).toBe(2);
 });
