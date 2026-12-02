@@ -131,3 +131,23 @@ test("sourceMenu applies owner accountLabels to options and CURRENT_SOURCE (G8)"
     { value: "subscription", label: "Personal · Max" },
   ]);
 });
+
+test("a remount reads cached labels again (a rename elsewhere shows), and a failed listing keeps what was known", async () => {
+  const acc = "account:3f2a9c1e-1111-4222-8333-444444444444";
+  let name = "Work";
+  let fail = false;
+  const fakeRpc: any = async (_r: string, op: string) => {
+    if (op === "harnessLoginStatus") return { state: "signedIn", email: "main@co.test" };
+    if (fail) throw new Error("offline");
+    return [{ source: acc, available: true, probe: "signedIn", status: { state: "signedIn", displayName: name, email: "w@co.test" } }];
+  };
+  await loadAccountLabels("r", "claude", false, fakeRpc);
+  expect(getCachedAccountLabels("r", "claude")?.entries[acc]?.name).toBe("Work");
+  name = "Renamed";
+  subscribeAccountLabels("r", "claude", () => {}, fakeRpc)();
+  await Bun.sleep(5);
+  expect(getCachedAccountLabels("r", "claude")?.entries[acc]?.name).toBe("Renamed");
+  fail = true;
+  await loadAccountLabels("r", "claude", true, fakeRpc);
+  expect(getCachedAccountLabels("r", "claude")?.entries[acc]?.name).toBe("Renamed");
+});

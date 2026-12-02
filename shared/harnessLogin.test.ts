@@ -48,6 +48,10 @@ describe("accountDisplayLabel (G9)", () => {
   });
 });
 
+test("an organization that is just the email (cswap with no organization) isn't repeated", () => {
+  expect(accountDisplayLabel({ state: "signedIn", email: "a@example.test", organization: "A@example.test" }, "x")).toEqual({ name: "a@example.test" });
+});
+
 describe("sourceLabel & missingSourceLabel (G8)", () => {
   const acc: AccountSource = "account:3f2a9c1e-1111-4222-8333-444444444444";
 

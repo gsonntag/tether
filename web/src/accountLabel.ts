@@ -56,9 +56,13 @@ function fetchAccountLabels(
   const myGen = force ? bumpGen(key) : genOf(key);
   const run = Promise.all([
     callRpc(runnerId, "harnessLoginStatus", { harness }).catch(() => undefined),
-    harness === "claude" ? callRpc(runnerId, "listHarnessAccounts", { harness }).catch(() => []) : Promise.resolve([]),
+    harness === "claude" ? callRpc(runnerId, "listHarnessAccounts", { harness }).catch(() => undefined) : Promise.resolve([]),
   ]).then(([status, accounts]) => {
     if (genOf(key) !== myGen) return;
+    // A failed read keeps what was known (nothing cached means the next mount tries again).
+    if (!status && !accounts) return;
+    if (!accounts) accounts = cache.get(key) ? undefined : [];
+    if (!accounts) return;
     const items = [
       ...(status ? [{ source: "subscription" as BillingSource, status }] : []),
       ...accounts.map((a) => ({
@@ -112,7 +116,9 @@ export function subscribeAccountLabels(
     onChange();
     if (!cache.has(key)) void fetchAccountLabels(runnerId, harness, false, callRpc);
   });
-  if (!cache.has(key)) void fetchAccountLabels(runnerId, harness, false, callRpc);
+  // Cached labels show at once and are read again on each mount: a rename or removal made
+  // elsewhere (another browser, cswap) shows when a view opens.
+  void fetchAccountLabels(runnerId, harness, cache.has(key), callRpc);
   return unsub;
 }
 

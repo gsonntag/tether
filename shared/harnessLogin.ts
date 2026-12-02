@@ -48,7 +48,9 @@ export function accountDisplayLabel(status: HarnessLoginStatus | undefined, fall
   const name = displayName || email || org || fallback;
   const planPart = plan && plan.toLowerCase() !== "claude plan" ? plan : "";
   const isPersonalDefaultOrg = !!org && !!email && normalizedOrganization(org, email) === normalizedOrganization(`${email}'s Organization`, email);
-  const orgPart = org && !nameFromOrg && !isPersonalDefaultOrg ? org : "";
+  // cswap stores the email as the organization when none is reported: not said twice.
+  const orgIsEmail = !!org && !!email && org.toLowerCase() === email.toLowerCase();
+  const orgPart = org && !nameFromOrg && !isPersonalDefaultOrg && !orgIsEmail ? org : "";
   const detail = [planPart, orgPart].filter(Boolean).join(" · ") || undefined;
   return detail ? { name, detail } : { name };
 }

@@ -44,6 +44,14 @@ export function FallbackChainDialog({ runnerId, sessionId, onClose }: { runnerId
   const agyLabels = useAccountLabel(runnerId, "antigravity", !!setup?.harnesses.some((h) => h.harness === "antigravity" && !h.unavailable));
   const labelsFor = (harness: HarnessId): Partial<Record<BillingSource, string>> | undefined =>
     harness === "claude" ? claudeLabels.labels : harness === "codex" ? codexLabels.labels : agyLabels.labels;
+  const probesFor = (harness: HarnessId) =>
+    harness === "claude" ? claudeLabels.probes : harness === "codex" ? codexLabels.probes : agyLabels.probes;
+  /** The catalog read when the dialog opened, with the owner listing's newer probe results (G10'). */
+  const withProbes = (catalog: FallbackSetup["harnesses"][number] | undefined) => {
+    const probes = catalog && probesFor(catalog.harness);
+    if (!catalog || !probes) return catalog;
+    return { ...catalog, sources: catalog.sources.map((o) => probes[o.source] ? { ...o, probe: probes[o.source] } : o) };
+  };
 
   useEffect(() => {
     let open = true;
@@ -100,7 +108,7 @@ export function FallbackChainDialog({ runnerId, sessionId, onClose }: { runnerId
         </div>
         <ol className="t-fallback-steps" aria-label="Steps in priority order">
           {steps.map((step, index) => {
-            const catalog = setup.harnesses.find(({ harness }) => harness === step.harness);
+            const catalog = withProbes(setup.harnesses.find(({ harness }) => harness === step.harness));
             const model = catalog?.models?.models.find(({ id }) => id === step.model);
             const efforts = catalog?.models?.efforts.filter(({ id }) => !model?.efforts || model.efforts.includes(id)) ?? [];
             const modes = catalog?.models?.permissionModes ?? [];
