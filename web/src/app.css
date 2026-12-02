@@ -902,6 +902,10 @@
   color: var(--color-text-red, var(--color-error));
   font-size: 13px;
 }
+.t-form-note {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
 
 @media (max-width: 767px) {
   .t-header {
@@ -2403,6 +2407,45 @@
   }
   .t-side-frame > nav {
     width: max(200px, min(var(--t-side-w, 260px), calc(100vw - 620px)));
+  }
+  /* Put away: gone entirely; the page's title row has the button that brings it back. */
+  .t-side-frame[data-hidden],
+  .astryx-app-shell-sidenav:has(> .t-side-frame[data-hidden]) {
+    display: none;
+  }
+}
+.t-page-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.t-side-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-element, 8px);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.t-side-toggle:hover {
+  background: var(--t-soft);
+  color: var(--color-text-primary);
+}
+.t-side-toggle:focus-visible {
+  outline: 2px solid var(--color-border-emphasized);
+  outline-offset: 1px;
+}
+/* Phones keep the drawer and its own toggle. */
+@media (max-width: 767px) {
+  .t-side-hide,
+  .t-side-show {
+    display: none;
   }
 }
 .t-term-handle {

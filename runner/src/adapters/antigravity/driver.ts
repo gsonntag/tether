@@ -354,7 +354,7 @@ export class AgyDriver implements Driver {
   async send(text: string, attachments: Attachment[] = [], _shown?: StartOpts, hooks?: SendHooks) {
     if (this.closed || !this.client.alive) throw new Error("Antigravity isn't running.");
     if (this.turn || this.unprompted) throw new Error("Antigravity is still working on the last message.");
-    if (hooks?.beforeEnqueue && !(await hooks.beforeEnqueue())) throw new SendCancelled();
+    if (hooks?.beforeEnqueue && !hooks.beforeEnqueue()) throw new SendCancelled();
     if (this.closed || !this.client.alive) throw new Error("Antigravity isn't running.");
     const images = nativeImages(attachments);
     const tether = tetherOrigin(text);

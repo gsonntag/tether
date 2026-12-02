@@ -5,11 +5,12 @@ import { DropdownMenu, DropdownMenuGroup, DropdownMenuItem } from "@astryxdesign
 import { Icon } from "@astryxdesign/core/Icon";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { ArrowDownIcon, ArrowUpIcon } from "@heroicons/react/24/solid";
-import { hasSourceModels, resolveSourceModel, type BillingSource } from "../../../shared/credentials";
+import { hasSourceModels, isAccountSource, resolveSourceModel, type BillingSource } from "../../../shared/credentials";
 import type { FallbackChain, FallbackHarness, FallbackPreset, FallbackPresetEdit, FallbackRun, FallbackSetup, FallbackStep } from "../../../shared/fallbackChain";
 import { effortLabel, isApiBilling, modelLabel, permissionModeLabel } from "../../../shared/labels";
 import { HARNESS_LABELS, type HarnessId, type LiveState } from "../../../shared/transcript";
 import { useAccountLabel } from "../accountLabel";
+import { mergedProbe, probeNote } from "../accountLabels";
 import { rpc } from "../connection";
 import {
   ALL_HARNESSES,
@@ -897,6 +898,18 @@ export function FallbackChainDialog({
                 return (
                   <div key={`${key}-out-note`} className="t-inline-status">
                     Step {idx + 1} will be skipped until {cleanName} is signed in.
+                  </div>
+                );
+              }
+              // G10': an unknown sign-in is eligible but said; older runners' unavailable accounts read "Sign-in required".
+              const owned = isOwner ? labelsByHarness[step.harness] : undefined;
+              const note = isAccountSource(step.source) && !src.missing
+                ? probeNote(mergedProbe(src.option?.probe, owned?.probes?.[step.source]), owned?.entries?.[step.source])
+                : undefined;
+              if (note) {
+                return (
+                  <div key={`${key}-probe-note`} className="t-inline-status">
+                    Step {idx + 1}: {note}
                   </div>
                 );
               }

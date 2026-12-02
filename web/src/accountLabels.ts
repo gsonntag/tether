@@ -21,7 +21,8 @@ export const labelOf = (status: HarnessLoginStatus): string => {
 
 /** A personal account's organization is only "<email>'s Organization". */
 const personalOrg = (email: string, organization?: string) =>
-  !organization || normalizedOrganization(organization, email) === normalizedOrganization(`${email}'s Organization`, email);
+  !organization || organization.trim().toLowerCase() === email.trim().toLowerCase() ||
+  normalizedOrganization(organization, email) === normalizedOrganization(`${email}'s Organization`, email);
 
 /** A cswap account: by email, with its organization when it isn't the personal one. */
 export function cswapLabel(status: HarnessLoginStatus): string {
@@ -122,4 +123,24 @@ export function resolveAccountLabels(items: readonly AccountLabelInput[]): {
     if (d.item.probe) probes[d.item.source] = d.item.probe;
   }
   return { labels, entries, probes };
+}
+
+type Probe = HarnessAccount["probe"];
+
+/**
+ * The editor's catalog probe with the owner listing's (G10'). Neither read is known to be the newer,
+ * so a sign-out from either counts, and "unknown" never hides a real result.
+ */
+export function mergedProbe(catalog: Probe, owner: Probe): Probe {
+  if (catalog === "signedOut" || owner === "signedOut") return "signedOut";
+  if (!owner || owner === "unknown") return catalog ?? owner;
+  return owner;
+}
+
+/** A sign-in state that doesn't stop a step but is worth saying (G10': "unknown" is eligible). */
+export function probeNote(probe: Probe, entry: AccountLabelEntry | undefined): string | undefined {
+  if (probe === "unknown") return "Sign-in status unavailable. Tether checks it when the step is used.";
+  // Older runners: no probe anywhere, and the owner listing says the account is unavailable.
+  if (probe === undefined && entry && entry.probe === undefined && entry.available === false) return "Sign-in required.";
+  return undefined;
 }

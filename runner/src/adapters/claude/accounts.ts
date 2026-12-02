@@ -122,11 +122,12 @@ export class ClaudeAccounts {
     if (!this.privateDir(this.root)) return [];
     const entries = readdirSync(this.root).flatMap((name) => {
       const source = `account:${name}`;
-      const identity = isAccountSource(source) ? this.nativeRead(source) : undefined;
+      if (!isAccountSource(source)) return [];
+      const identity = this.nativeRead(source);
       if (!identity) return [];
       let order = identity.createdAt;
       if (order === undefined) {
-        try { order = lstatSync(join(this.dir(source as AccountSource), ".tether-account.json")).mtimeMs; } catch { order = 0; }
+        try { order = lstatSync(join(this.dir(source), ".tether-account.json")).mtimeMs; } catch { order = 0; }
       }
       return [{ name, order, source: source as AccountSource, identity }];
     });

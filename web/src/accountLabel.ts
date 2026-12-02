@@ -16,6 +16,9 @@ export interface CachedAccounts {
 const cache = new Map<string, CachedAccounts>();
 const inFlight = new Map<string, Promise<void>>();
 const generations = new Map<string, number>();
+/** When each key was last (re)loaded: a mount within REVALIDATE_MS of it reuses that read (G8). */
+const loadedAt = new Map<string, number>();
+const REVALIDATE_MS = 10_000;
 const listeners = new Map<string, Set<() => void>>();
 
 function genOf(key: string): number {
@@ -54,11 +57,16 @@ function fetchAccountLabels(
   const key = `${runnerId}\0${harness}`;
   if (!force && inFlight.has(key)) return inFlight.get(key)!;
   const myGen = force ? bumpGen(key) : genOf(key);
+  loadedAt.set(key, Date.now());
   const run = Promise.all([
     callRpc(runnerId, "harnessLoginStatus", { harness }).catch(() => undefined),
-    harness === "claude" ? callRpc(runnerId, "listHarnessAccounts", { harness }).catch(() => []) : Promise.resolve([]),
+    harness === "claude" ? callRpc(runnerId, "listHarnessAccounts", { harness }).catch(() => undefined) : Promise.resolve([]),
   ]).then(([status, accounts]) => {
     if (genOf(key) !== myGen) return;
+    // A failed read keeps what was known (nothing cached means the next mount tries again).
+    if (!status && !accounts) return;
+    if (!accounts) accounts = cache.get(key) ? undefined : [];
+    if (!accounts) return;
     const items = [
       ...(status ? [{ source: "subscription" as BillingSource, status }] : []),
       ...accounts.map((a) => ({
@@ -70,7 +78,14 @@ function fetchAccountLabels(
         hint: a.hint,
       })),
     ];
-    cache.set(key, resolveAccountLabels(items));
+    const next = resolveAccountLabels(items);
+    // A failed status read keeps the main login's label from before.
+    const prior = cache.get(key);
+    if (!status && prior?.entries.subscription) {
+      next.labels.subscription = prior.labels.subscription;
+      next.entries.subscription = prior.entries.subscription;
+    }
+    cache.set(key, next);
     notify(key);
   }).finally(() => {
     if (inFlight.get(key) === run) inFlight.delete(key);
@@ -93,6 +108,12 @@ export function clearAccountLabelCache() {
   for (const key of new Set([...cache.keys(), ...inFlight.keys(), ...generations.keys()])) bumpGen(key);
   cache.clear();
   inFlight.clear();
+  loadedAt.clear();
+}
+
+/** Tests: make the cached read older than the revalidate window. */
+export function ageAccountLabelCache(runnerId: string, harness: HarnessId) {
+  loadedAt.set(`${runnerId}\0${harness}`, 0);
 }
 
 /** Tests: read cached labels for a (runnerId, harness). */
@@ -112,7 +133,11 @@ export function subscribeAccountLabels(
     onChange();
     if (!cache.has(key)) void fetchAccountLabels(runnerId, harness, false, callRpc);
   });
-  if (!cache.has(key)) void fetchAccountLabels(runnerId, harness, false, callRpc);
+  // Cached labels show at once and are read again when a view opens, so a rename or removal made
+  // elsewhere (another browser, cswap) shows. Views opening together share one read (G8: each read
+  // runs `claude auth status` per account): a read in flight, or one from the last few seconds, is reused.
+  const fresh = inFlight.has(key) || Date.now() - (loadedAt.get(key) ?? -Infinity) < REVALIDATE_MS;
+  if (!cache.has(key) || !fresh) void fetchAccountLabels(runnerId, harness, cache.has(key) && !inFlight.has(key), callRpc);
   return unsub;
 }
 

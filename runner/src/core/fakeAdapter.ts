@@ -43,7 +43,7 @@ export class FakeDriver implements Driver {
   async send(text: string, _attachments?: Attachment[], _shown?: StartOpts, hooks?: SendHooks) {
     await this.beforeSend?.(text, this);
     if (this.sendError) throw this.sendError;
-    if (hooks?.beforeEnqueue && !(await hooks.beforeEnqueue())) throw new SendCancelled();
+    if (hooks?.beforeEnqueue && !hooks.beforeEnqueue()) throw new SendCancelled();
     if (this.closed) throw new Error("Fake driver closed.");
     this.sent.push(text);
     const id = `u${this.sent.length}`;

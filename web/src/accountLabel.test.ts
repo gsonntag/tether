@@ -8,6 +8,7 @@ import type { AccountSource } from "../../shared/credentials";
 import { CURRENT_SOURCE, sourceMenu } from "./sourceMenu";
 
 const {
+  ageAccountLabelCache,
   clearAccountLabelCache,
   getCachedAccountLabels,
   invalidateAccountLabelCache,
@@ -130,4 +131,64 @@ test("sourceMenu applies owner accountLabels to options and CURRENT_SOURCE (G8)"
     { value: CURRENT_SOURCE, label: "Work · Pro" },
     { value: "subscription", label: "Personal · Max" },
   ]);
+});
+
+test("a remount reads cached labels again (a rename elsewhere shows), and a failed listing keeps what was known", async () => {
+  const acc = "account:3f2a9c1e-1111-4222-8333-444444444444";
+  let name = "Work";
+  let fail = false;
+  const fakeRpc: any = async (_r: string, op: string) => {
+    if (op === "harnessLoginStatus") return { state: "signedIn", email: "main@co.test" };
+    if (fail) throw new Error("offline");
+    return [{ source: acc, available: true, probe: "signedIn", status: { state: "signedIn", displayName: name, email: "w@co.test" } }];
+  };
+  await loadAccountLabels("r", "claude", false, fakeRpc);
+  expect(getCachedAccountLabels("r", "claude")?.entries[acc]?.name).toBe("Work");
+  name = "Renamed";
+  ageAccountLabelCache("r", "claude");
+  subscribeAccountLabels("r", "claude", () => {}, fakeRpc)();
+  await Bun.sleep(5);
+  expect(getCachedAccountLabels("r", "claude")?.entries[acc]?.name).toBe("Renamed");
+  fail = true;
+  await loadAccountLabels("r", "claude", true, fakeRpc);
+  expect(getCachedAccountLabels("r", "claude")?.entries[acc]?.name).toBe("Renamed");
+});
+
+test("views opening together on a warm cache share one read (G8, G11': no double probe)", async () => {
+  let calls = 0;
+  const fakeRpc: any = async (_r: string, op: string) => {
+    calls++;
+    return op === "harnessLoginStatus" ? { state: "signedIn", email: "main@co.test" } : [];
+  };
+  await loadAccountLabels("r", "claude", false, fakeRpc);
+  calls = 0;
+  // Read just now: the mounts reuse it.
+  const a = subscribeAccountLabels("r", "claude", () => {}, fakeRpc);
+  const b = subscribeAccountLabels("r", "claude", () => {}, fakeRpc);
+  await Bun.sleep(5);
+  a(); b();
+  expect(calls).toBe(0);
+  // Older than the revalidate window: the next mounts read again, once between them.
+  ageAccountLabelCache("r", "claude");
+  const c = subscribeAccountLabels("r", "claude", () => {}, fakeRpc);
+  const d = subscribeAccountLabels("r", "claude", () => {}, fakeRpc);
+  await Bun.sleep(5);
+  c(); d();
+  expect(calls).toBe(2);
+});
+
+test("a failed status read keeps the main login's label", async () => {
+  let failStatus = false;
+  const fakeRpc: any = async (_r: string, op: string) => {
+    if (op === "harnessLoginStatus") {
+      if (failStatus) throw new Error("offline");
+      return { state: "signedIn", email: "main@co.test" };
+    }
+    return [];
+  };
+  await loadAccountLabels("r", "claude", false, fakeRpc);
+  expect(getCachedAccountLabels("r", "claude")?.labels.subscription).toBe("main@co.test");
+  failStatus = true;
+  await loadAccountLabels("r", "claude", true, fakeRpc);
+  expect(getCachedAccountLabels("r", "claude")?.labels.subscription).toBe("main@co.test");
 });

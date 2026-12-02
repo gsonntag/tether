@@ -75,3 +75,15 @@ test("an owner's Next: chip shows the account name instead of the hex label (G8)
   expect(driveHtml).toContain("Next: Claude plan · 3f2a9c1e");
   expect(driveHtml).not.toContain("Work · Max");
 });
+
+test("an owner's chip keeps the account name beside plan limits (G8)", () => {
+  useStore.setState({ link: "open", runners: [{ id: "r", name: "R", online: true, access: "manage", harnesses: ["claude"], projects: [] } as any] });
+  seedAccountLabelCache("r", "claude", { labels: { subscription: "Work · Max" }, entries: {}, probes: {} });
+  const now = Date.now();
+  const st = { ...state, fallbackChain: undefined, billing: { kind: "plan", label: "Claude plan" },
+    plan: { fiveHour: { percent: 40, resetsAt: now + 3_600_000 } } } as unknown as LiveState;
+  const html = render(session, st);
+  expect(html).toContain("40%");
+  expect(html).toContain(`t-chip-account">Work · Max`);
+  expect(html).toContain("Work · Max");
+});

@@ -67,7 +67,8 @@ export class QueueDeferred extends Error {
 /** Hooks passed into Driver.send for provisional fallback hops (R6.4). */
 export interface SendHooks {
   /** Checked at the last moment before handing the turn to the harness (after auth confirmation). Returning false cancels without enqueueing. */
-  beforeEnqueue?: () => boolean | Promise<boolean>;
+  /** Synchronous, and the driver hands the turn over in the same step: no await may come between. */
+  beforeEnqueue?: () => boolean;
   /** Called once the harness has accepted the turn (resending is no longer safe). */
   onEnqueued?: () => void;
 }
@@ -110,6 +111,8 @@ export interface Sink {
   request(r: RequestAsk, signal?: AbortSignal): Promise<Decision>;
   /** the harness reported the account's plan limits: partial, merged into what's known */
   plan?(p: PlanUsage, identity?: PlanIdentity): void;
+  /** The login/account this process started under has changed since (Q2): what it reports about the plan is stale, on disk too. */
+  stale?(): boolean;
   /**
    * The turn failed on the harness's own signal that the plan is exhausted (SPEC §10), never on a
    * short rate limit or any other failure. `resetsAt` (ms) if the signal says.
