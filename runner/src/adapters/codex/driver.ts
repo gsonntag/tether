@@ -803,8 +803,11 @@ export class CodexDriver implements Driver {
           await this.noteBilling(current, true);
           assertCredentialCurrent(this.credential);
         }
-        if (this.stopAsked || (hooks?.beforeEnqueue && !(await hooks.beforeEnqueue()))) throw new SendCancelled();
-        r = await this.outgoing(text, attachments, pin.params).finally(() => setTimeout(() => (this.starting = false), 5000));
+        // Everything outgoing() would wait for is fetched first, so nothing can change between the
+        // final check and the request going out.
+        const skills = parseCommand(text) ? await this.skills().catch(() => []) : [];
+        if (this.stopAsked || (hooks?.beforeEnqueue && !hooks.beforeEnqueue())) throw new SendCancelled();
+        r = await this.outgoing(text, attachments, pin.params, skills).finally(() => setTimeout(() => (this.starting = false), 5000));
         hooks?.onEnqueued?.();
       } finally {
         // Only provisional: the turn's own turn_context says what it really runs with.
@@ -870,7 +873,7 @@ export class CodexDriver implements Driver {
    * What a message becomes: a "/word" reaches Codex's model as plain text, so its own commands are
    * calls, and a skill goes as a skill input beside the text. Anything else is an ordinary turn.
    */
-  private async outgoing(text: string, attachments: Attachment[], pins: Record<string, unknown>): Promise<any> {
+  private async outgoing(text: string, attachments: Attachment[], pins: Record<string, unknown>, skills?: CodexSkill[]): Promise<any> {
     const threadId = this.nativeId;
     const c = parseCommand(text);
     if (c?.name === "compact") {
@@ -886,7 +889,7 @@ export class CodexDriver implements Driver {
       this.showCommand(text);
       return this.goal(c.args);
     }
-    const skill = c && (await this.skills().catch(() => [])).find((s) => s.name === c.name);
+    const skill = c && (skills ?? await this.skills().catch(() => [])).find((s) => s.name === c.name);
     const items = [...input(text, attachments), ...(skill ? [{ type: "skill", name: skill.name, path: skill.path }] : [])];
     return this.rpc.call("turn/start", { threadId, input: items, ...pins });
   }

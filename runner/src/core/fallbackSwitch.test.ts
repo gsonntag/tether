@@ -1,6 +1,6 @@
 // Fallback on the real core with a scripted harness.
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { isAccountSource, type AccountSource, type BillingSource } from "../../../shared/credentials";
 import type { FallbackStep } from "../../../shared/fallbackChain";
@@ -8,6 +8,7 @@ import type { HarnessLoginStatus } from "../../../shared/harnessLogin";
 import { ClaudeAccounts } from "../adapters/claude/accounts";
 import { keepPlan, keptPlanEntries, windowsIn } from "../adapters/claude/context";
 import { claudeAccountLabel, claudeEnv } from "../adapters/claude/credentials";
+import { fakeCswap } from "../adapters/claude/cswapFixture";
 import { saveConfig } from "../config";
 import { CredentialStore } from "../credentials";
 import { QueueDeferred, SendCancelled, type PlanIdentity } from "./adapter";
@@ -45,7 +46,7 @@ const settled = async (t: ReturnType<typeof setup>, want: (s: any) => boolean) =
   throw new Error("never settled");
 };
 
-function setup({ ticked = true, key = true, now = Date.now } = {}) {
+function setup({ ticked = true, key = true, now = Date.now, claudeAccounts }: { ticked?: boolean; key?: boolean; now?: () => number; claudeAccounts?: (dir: string) => ClaudeAccounts } = {}) {
   const base = "/tmp/claude-1001/auto/unit";
   mkdirSync(base, { recursive: true });
   const dir = mkdtempSync(join(base, "core-")), file = join(dir, "runner.json");
@@ -55,7 +56,8 @@ function setup({ ticked = true, key = true, now = Date.now } = {}) {
   adapter.addStored("one", []);
   const prefs = new Prefs(file, 0);
   const core = new SessionCore({ adapters: [adapter], now, bus: new EventBus<CoreEvents>(), send: () => true, prefs, epoch: "auto", log: () => {} });
-  const live = new LiveControl(core, new RequestBroker(), { credentials, idleMs: 60_000 });
+  const accounts = claudeAccounts?.(dir);
+  const live = new LiveControl(core, new RequestBroker(), { credentials, idleMs: 60_000, ...(accounts ? { claudeAccounts: accounts } : {}) });
   cleanups.push(() => core.stop());
   if (key) credentials.set("anthropic", `fake-auto-${crypto.randomUUID()}`);
   Object.assign(adapter, { move: { modes: [{ mode: "plan", level: 0 }, { mode: "full", level: 5 }] } });
@@ -66,7 +68,7 @@ function setup({ ticked = true, key = true, now = Date.now } = {}) {
   });
   if (ticked) prefs.set("claude:one", { fallbackChain: { enabled: true, steps }, source: "subscription" });
   // A turn on the plan runs out; anything on the key answers.
-  const t = { dir, file, adapter, core, live, credentials, prefs, sends: () => adapter.drivers.reduce((n, d) => n + d.sent.length, 0) };
+  const t = { dir, file, adapter, core, live, credentials, prefs, accounts, sends: () => adapter.drivers.reduce((n, d) => n + d.sent.length, 0) };
   adapter.script = () => {
     return adapter.drivers.at(-1)!.opts.credential?.source === "anthropic" ? [(s) => at(s, KEY as any), reply] : [(s) => at(s), limit()];
   };
@@ -265,6 +267,34 @@ describe("the fallback chain", () => {
     expect([on.nativeId, on.opts.credential?.source, on.sent]).toEqual(["carried-1", "anthropic", ["fix it"]]);
     expect(t.prefs.get("claude:carried-1")).toMatchObject({ fallbackChain: { enabled: true, steps, active: 0 }, lastKey: "anthropic" });
     expect(t.prefs.get("claude:one").movedTo).toBe("claude:carried-1");
+  });
+
+  test("hops from one cswap account to another on the same conversation", async () => {
+    const fx = fakeCswap();
+    const prior = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = fx.shared;
+    cleanups.push(() => { if (prior === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = prior; });
+    fx.write([{ number: 1, email: "default@example.test", active: true }, { number: 2, email: "x@example.test" }, { number: 3, email: "y@example.test" }]);
+    const t = setup({ key: false, ticked: false, claudeAccounts: (dir) => new ClaudeAccounts(join(dir, "claude-accounts"), { cswap: { bin: fx.bin, claude: "/bin/false" } }) });
+    await t.accounts!.refresh();
+    const [x, y] = t.accounts!.list().map(({ source }) => source) as [`account:${string}`, `account:${string}`];
+    t.prefs.set("claude:one", { source: x, fallbackChain: { enabled: true, steps: [{ ...steps[0]!, source: y }] } });
+    t.adapter.script = () => t.adapter.drivers.at(-1)!.opts.credential?.source === y ? [(s) => at(s), reply] : [(s) => at(s), limit()];
+    await t.live.send("claude:one", "fix it");
+    const s = await settled(t, (s) => t.prefs.get(s.id).source === y);
+    expect(s.id).toBe("claude:one");
+    expect(sentOn(t)).toEqual([[x, ["fix it"]], [y, ["fix it"]]]);
+    const [first, second] = t.adapter.drivers;
+    // The same Claude session id, resumed in the other account's cswap profile.
+    expect([first!.nativeId, second!.nativeId]).toEqual(["one", "one"]);
+    expect(first!.opts.credential?.claudeAccount?.configDir).toBe(fx.profile(2));
+    expect(second!.opts.credential?.claudeAccount?.configDir).toBe(fx.profile(3));
+    expect(second!.opts.credential?.claudeAccount?.email).toBe("y@example.test");
+    // Both profiles read and write the one conversation folder.
+    expect(realpathSync(join(fx.profile(2), "projects"))).toBe(realpathSync(join(fx.profile(3), "projects")));
+    expect(realpathSync(join(fx.profile(3), "projects"))).toBe(realpathSync(join(fx.shared, "projects")));
+    // Before Claude starts, cswap refreshes that same profile.
+    await second!.opts.credential!.claudeAccount!.prepare!();
   });
 
   test("skips unavailable and overly permissive steps, and records the chosen settings", async () => {
@@ -1024,7 +1054,7 @@ describe("multi-account fallback hops & provisionalStart", () => {
       expect(terminalReleased).toBe(true);
     }
 
-    // 3. Abort cleanup releases the reservation and a waiting send runs on the original.
+    // 3. Abort cleanup releases the reservation; a send that waited for the hop stays queued, held "failed".
     {
       let releaseStart!: () => void;
       const startGate = new Promise<void>((r) => (releaseStart = r));
@@ -1049,9 +1079,13 @@ describe("multi-account fallback hops & provisionalStart", () => {
       await Bun.sleep(20);
       releaseStart();
       await queuedSend;
-      await waitUntil(() => t.claude.drivers.at(-1)!.sent.includes("retry on original"));
+      // The hop failed, so what waits is held as after any failed turn (it would fail the same way on
+      // the exhausted source); the next message you send releases it.
+      const s = await t.core.open("claude:one");
+      await waitUntil(() => s.state.queueHeldBy === "failed");
+      expect(s.state.queue.map((q) => q.text)).toEqual(["retry on original"]);
       expect(t.prefs.get("claude:one").source).toBe("subscription");
-      expect(t.claude.drivers.at(-1)!.sent).toEqual(["retry on original"]);
+      expect(t.claude.drivers.flatMap((d) => d.sent)).toEqual(["first"]);
     }
   });
 
@@ -1887,6 +1921,223 @@ describe("multi-account fallback hops & provisionalStart", () => {
       await waitUntil(() => (t.codex!.drivers.find((d) => d.opts.credential?.source === "openai")?.sent.length ?? 0) >= 3);
       const openaiDriver = t.codex!.drivers.find((d) => d.opts.credential?.source === "openai")!;
       expect(openaiDriver.sent).toEqual(["start", "moved-first", "added-second"]);
+    }
+  });
+
+  test("Round 1 review: queued work doesn't stall a cross-harness hop; a send during handoff follows to the successor; Stop cancels a deferred carry; a stale process's plan isn't published", async () => {
+    // 1. A message queued during the limit turn doesn't block waitForFallbackHandoff (Q1): it goes on the successor once.
+    {
+      const t = setupAccounts({ codex: true });
+      t.live.fallbackHandoffMaxMs = 2_000;
+      t.prefs.set("codex:cx1", { source: "subscription", model: "gpt", permissionMode: "read-only" });
+      await t.live.setFallbackChain("codex:cx1", true, [
+        { harness: "claude", source: t.accY, model: "sonnet", permissionMode: "plan" },
+      ]);
+      t.live.fallbackMover = async (_id, harness, source) => {
+        t.claude.addStored("moved-q", []);
+        t.prefs.set(`${harness}:moved-q`, { source, projectPath: "/p", carrying: true });
+        return { sessionId: `${harness}:moved-q` };
+      };
+      t.codex!.script = () => [(s) => at(s), async () => { await t.live.queue.add("codex:cx1", "queued during turn", []); }, limit()];
+      t.claude.script = () => [reply];
+      const started = Date.now();
+      await t.live.send("codex:cx1", "cross");
+      await waitUntil(() => t.prefs.get("codex:cx1").movedTo === "claude:moved-q");
+      expect(Date.now() - started).toBeLessThan(1_500);
+      await waitUntil(() => (t.claude.drivers.at(-1)?.sent.length ?? 0) >= 2);
+      await Bun.sleep(30);
+      expect(t.claude.drivers.at(-1)!.sent.slice(1)).toEqual(["queued during turn"]);
+      expect((await t.core.open("codex:cx1")).state.queue).toEqual([]);
+    }
+
+    // 2. A user send to the original during handoff waits it out, then goes to the successor, not the original's queue.
+    {
+      const t = setupAccounts();
+      t.claude.addStored("succ", []);
+      t.prefs.set("claude:succ", { source: "subscription", projectPath: "/p" });
+      t.claude.script = () => [reply];
+      const orig = await t.core.open("claude:one");
+      const succ = await t.core.open("claude:succ");
+      (t.live as any).beginHandoffGate(orig, succ);
+      const sending = t.live.send("claude:one", "during handoff");
+      await Bun.sleep(20);
+      orig.movedTo = succ.id;
+      t.prefs.set("claude:one", { movedTo: succ.id });
+      (t.live as any).endHandoffGate(orig, succ);
+      await sending;
+      await waitUntil(() => t.claude.drivers.some((d) => d.nativeId === "succ" && d.sent.includes("during handoff")));
+      expect(orig.state.queue).toEqual([]);
+    }
+
+    // 3. O2': Stop on the original while a deferred no-resend carry's successor answers: discarded, snapshot restored, no backoff.
+    {
+      let releaseAnswer!: () => void;
+      const answerGate = new Promise<void>((r) => (releaseAnswer = r));
+      let answering!: () => void;
+      const onAnswering = new Promise<void>((r) => (answering = r));
+      const t = setupAccounts({ codex: true });
+      const discarded: string[] = [];
+      t.codex!.move!.discard = async (id) => { discarded.push(id); };
+      t.credentials.set("openai", `fake-openai-${crypto.randomUUID()}`);
+      t.prefs.set("codex:cx1", { source: "subscription", model: "gpt", permissionMode: "read-only" });
+      await t.live.setFallbackChain("codex:cx1", true, [
+        { harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" },
+      ]);
+      t.codex!.script = () => [(s) => at(s), tool, limit()];
+      await t.live.send("codex:cx1", "acted");
+      await waitUntil(() => t.prefs.get("codex:cx1").nextSource === "openai");
+      t.live.carrier = async (_from, source) => {
+        t.codex!.addStored("c-deferred", []);
+        t.prefs.set("codex:c-deferred", { carrying: true, projectPath: "/p", source });
+        return "codex:c-deferred";
+      };
+      t.codex!.script = () => [async () => { answering(); await answerGate; }, reply];
+      const next = t.live.send("codex:cx1", "next message");
+      await onAnswering;
+      await t.live.interrupt("codex:cx1");
+      releaseAnswer();
+      await expect(next).rejects.toBeInstanceOf(SendCancelled);
+      expect(discarded).toEqual(["c-deferred"]);
+      const p = t.prefs.get("codex:cx1");
+      expect(p.movedTo).toBeUndefined();
+      expect(p.nextSource).toBeUndefined();
+      expect(p.fallbackChain?.active).toBeUndefined();
+      expect(p.fallbackProgress?.steps[0]?.retryAt).toBeUndefined();
+      expect((await t.core.open("codex:cx1")).provisionalHop).toBeUndefined();
+    }
+
+    // 4. Q2: once the login changes, the old process's sink says it's stale, so the driver writes nothing to disk.
+    {
+      const t = setupAccounts();
+      const s = await t.core.open("claude:one");
+      const sink = (t.live as any).sink(s, t.accX, undefined, (t.live as any).loginGenOf("claude", t.accX));
+      expect(sink.stale()).toBe(false);
+      t.live.harnessLoginChanged("claude", t.accX);
+      expect(sink.stale()).toBe(true);
+    }
+  });
+
+  test("Round 2 review: a send during handoff stays behind earlier queued messages; a lowered permission or chain edit during a deferred carry", async () => {
+    // 1. A queued at the original, then B sent during the handoff: the successor gets A, then B.
+    {
+      const t = setupAccounts();
+      t.claude.addStored("succ", []);
+      t.prefs.set("claude:succ", { source: "subscription", projectPath: "/p" });
+      t.claude.script = () => [reply];
+      const orig = await t.core.open("claude:one");
+      const succ = await t.core.open("claude:succ");
+      (t.live as any).fallingBack.set(orig, Symbol("hop"));
+      await t.live.send("claude:one", "A (queued during hop)");
+      (t.live as any).fallingBack.delete(orig);
+      (t.live as any).beginHandoffGate(orig, succ);
+      const sending = t.live.send("claude:one", "B (during handoff)");
+      await Bun.sleep(20);
+      orig.movedTo = succ.id;
+      t.prefs.set("claude:one", { movedTo: succ.id });
+      await t.live.queue.handOver(orig.id, succ.id);
+      (t.live as any).endHandoffGate(orig, succ);
+      t.live.queue.later(succ.id);
+      await sending;
+      await waitUntil(() => t.claude.drivers.filter((d) => d.nativeId === "succ").flatMap((d) => d.sent).length >= 2);
+      expect(t.claude.drivers.filter((d) => d.nativeId === "succ").flatMap((d) => d.sent)).toEqual(["A (queued during hop)", "B (during handoff)"]);
+    }
+
+    // 2/3. A deferred carry while the successor answers: the session's permission lowered (discarded, backed off),
+    // or the chain edited (discarded silently).
+    for (const change of ["permission", "chain"] as const) {
+      let releaseAnswer!: () => void;
+      const answerGate = new Promise<void>((r) => (releaseAnswer = r));
+      let answering!: () => void;
+      const onAnswering = new Promise<void>((r) => (answering = r));
+      let now = 90_000_000;
+      const t = setupAccounts({ codex: true, now: () => now });
+      const discarded: string[] = [];
+      t.codex!.move!.discard = async (id) => { discarded.push(id); };
+      t.credentials.set("openai", `fake-openai-${crypto.randomUUID()}`);
+      t.prefs.set("codex:cx1", { source: "subscription", model: "gpt", permissionMode: "auto" });
+      await t.live.setFallbackChain("codex:cx1", true, [
+        { harness: "codex", source: "openai", model: "gpt", permissionMode: "auto" },
+      ]);
+      t.codex!.script = () => [(s) => at(s), tool, limit()];
+      await t.live.send("codex:cx1", "acted");
+      await waitUntil(() => t.prefs.get("codex:cx1").nextSource === "openai");
+      t.live.carrier = async (_from, source) => {
+        t.codex!.addStored("c-perm", []);
+        t.prefs.set("codex:c-perm", { carrying: true, projectPath: "/p", source });
+        return "codex:c-perm";
+      };
+      t.codex!.script = () => [async () => { answering(); await answerGate; }, reply];
+      const before = notices(await t.core.open("codex:cx1")).length;
+      const next = t.live.send("codex:cx1", "next message");
+      next.catch(() => {});
+      await onAnswering;
+      if (change === "permission") await t.live.setPermissionMode("codex:cx1", "read-only");
+      else await t.live.setFallbackChain("codex:cx1", true, [{ harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" }]);
+      releaseAnswer();
+      if (change === "permission") await expect(next).rejects.toThrow("exceeds this session's current permissions");
+      else await expect(next).rejects.toBeInstanceOf(SendCancelled);
+      await waitUntil(() => discarded.includes("c-perm"));
+      const p = t.prefs.get("codex:cx1");
+      expect(p.movedTo).toBeUndefined();
+      expect(p.nextSource).toBeUndefined();
+      if (change === "permission") expect(p.fallbackProgress?.steps[0]?.retryAt).toBe(now + 10 * 60_000);
+      else expect(notices(await t.core.open("codex:cx1")).length).toBe(before);
+    }
+  });
+
+  test("Round 3 review: Stop while a deferred carry's successor starts sends nothing; a message queued in the turn goes on after a no-resend switch", async () => {
+    // 1. Stop during the successor's start: the resend never reaches it.
+    {
+      let releaseStart!: () => void;
+      const startGate = new Promise<void>((r) => (releaseStart = r));
+      let starting!: () => void;
+      const onStarting = new Promise<void>((r) => (starting = r));
+      const t = setupAccounts({ codex: true });
+      t.credentials.set("openai", `fake-openai-${crypto.randomUUID()}`);
+      t.prefs.set("codex:cx1", { source: "subscription", model: "gpt", permissionMode: "read-only" });
+      await t.live.setFallbackChain("codex:cx1", true, [
+        { harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" },
+      ]);
+      t.codex!.script = () => [(s) => at(s), tool, limit()];
+      await t.live.send("codex:cx1", "acted");
+      await waitUntil(() => t.prefs.get("codex:cx1").nextSource === "openai");
+      t.live.carrier = async (_from, source) => {
+        t.codex!.addStored("c-start", []);
+        t.prefs.set("codex:c-start", { carrying: true, projectPath: "/p", source });
+        return "codex:c-start";
+      };
+      t.codex!.onStart = async (_opts, _sink, _resume, nativeId) => {
+        if (nativeId === "c-start") { starting(); await startGate; }
+      };
+      t.codex!.script = () => [reply];
+      const next = t.live.send("codex:cx1", "next message");
+      next.catch(() => {});
+      await onStarting;
+      await t.live.interrupt("codex:cx1");
+      releaseStart();
+      await expect(next).rejects.toBeInstanceOf(SendCancelled);
+      expect(t.codex!.drivers.filter((d) => d.nativeId === "c-start").flatMap((d) => d.sent)).toEqual([]);
+      expect(t.prefs.get("codex:cx1").movedTo).toBeUndefined();
+    }
+
+    // 2. A message queued during the limit turn: after the no-resend switch it drains, and takes the waiting source.
+    {
+      const t = setupAccounts({ codex: true });
+      t.credentials.set("openai", `fake-openai-${crypto.randomUUID()}`);
+      t.prefs.set("codex:cx1", { source: "subscription", model: "gpt", permissionMode: "read-only" });
+      await t.live.setFallbackChain("codex:cx1", true, [
+        { harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" },
+      ]);
+      t.live.carrier = async (_from, source) => {
+        t.codex!.addStored("c-q", []);
+        t.prefs.set("codex:c-q", { carrying: true, projectPath: "/p", source });
+        return "codex:c-q";
+      };
+      t.codex!.script = () => t.codex!.drivers.at(-1)!.nativeId === "c-q" ? [reply]
+        : [(s) => at(s), tool, async () => { await t.live.queue.add("codex:cx1", "queued during turn", []); }, limit()];
+      await t.live.send("codex:cx1", "acted");
+      await waitUntil(() => t.prefs.get("codex:cx1").movedTo === "codex:c-q");
+      expect(t.codex!.drivers.filter((d) => d.nativeId === "c-q").flatMap((d) => d.sent)).toEqual(["queued during turn"]);
     }
   });
 });

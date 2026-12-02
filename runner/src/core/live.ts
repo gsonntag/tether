@@ -37,7 +37,7 @@ import type { RequestBroker } from "./broker";
 import { ReadState } from "./inbox";
 import { MessageQueue } from "./queue";
 import { RequestDesk } from "./requests";
-import { Session } from "./session";
+import { Session, type ProvisionalHop } from "./session";
 import { chosenOf, type SessionCore } from "./sessions";
 import { Transcript } from "./transcript";
 import { RetryControl } from "./retryControl";
@@ -331,6 +331,8 @@ export class LiveControl {
 
   /** Reconcile before timers and queues resume. Uncertain dispatches require a person to continue. */
   async restoreRetries() {
+    // A retry's saved identity names its source: cswap's accounts must be discovered first.
+    await this.opts.claudeAccounts?.refresh();
     for (const id of this.core.o.prefs.retrying()) {
       const saved = this.core.o.prefs.get(id).retry;
       let s: Session | undefined;
@@ -410,6 +412,29 @@ export class LiveControl {
     return prefs.worktree?.path ? lockWorktree(prefs.worktree.path, go) : go();
   }
 
+  /**
+   * A send that reaches a session during a hop (Q1/Q1'). The queue's own drain is deferred, its item
+   * restored. A user send waits out a handoff in progress, then goes the normal way, so it follows the
+   * session to the successor; during the rest of the hop it waits in the (gated) queue, unheld.
+   */
+  private async deferForHop(s: Session, id: string, text: string, attachments: Attachment[], o: SendOpts): Promise<void> {
+    if (o.queued) throw new QueueDeferred();
+    const handoff = this.handoffWaits.get(s.id)?.promise;
+    if (handoff) {
+      await handoff;
+      // Behind whatever already waits (the queue drains a moment after the handoff), and queued when
+      // the survivor is busy; otherwise sent the normal way.
+      const to = await this.current(s);
+      if (to.state.queue.length || to.sending || to.starting || to.state.status !== "idle" || to.provisional || to.handoffGate || this.fallingBack.has(to)) {
+        await this.queue.add(to.id, text, attachments);
+        this.queue.later(to.id);
+        return;
+      }
+      return this.sendNow(to.id, text, attachments, o);
+    }
+    await this.queue.add(id, text, attachments);
+  }
+
   private async sendNow(id: string, text: string, attachments: Attachment[] = [], o: SendOpts = {}) {
     if (!text?.trim() && !attachments.length) throw new Error("Type a message first.");
     if (text.length > MESSAGE_TEXT_MAX) throw new Error("That message is too long.");
@@ -417,10 +442,7 @@ export class LiveControl {
     const s = await this.core.open(id);
     if (!o.fallback && !o.continuedFallback && !o.retryId) this.cancelFallbackTimer(id);
     const ownHop = (!!o.fallback && this.fallingBack.get(s) === o.fallback) || (!!o.hopId && this.ownsHopLock(s, o.hopId));
-    if (!ownHop && (this.fallingBack.has(s) || s.provisional || s.handoffGate)) {
-      if (o.queued) throw new QueueDeferred();
-      return void (await this.queue.add(id, text, attachments));
-    }
+    if (!ownHop && (this.fallingBack.has(s) || s.provisional || s.handoffGate)) return this.deferForHop(s, id, text, attachments, o);
     if (o.retryId && (s.retry?.id !== o.retryId || s.retry.phase !== "sending")) throw new SendCancelled();
     if (!o.retryId && (s.retry || this.core.o.prefs.get(id).retry)) {
       if (o.queued) throw new Error("A rate limit retry is waiting.");
@@ -494,10 +516,7 @@ export class LiveControl {
     }
     // Re-check fallback gate right at the claim point after any awaits (Round 14 note 1).
     const ownHopAtClaim = (!!o.fallback && this.fallingBack.get(s) === o.fallback) || (!!o.hopId && this.ownsHopLock(s, o.hopId));
-    if (!ownHopAtClaim && (this.fallingBack.has(s) || s.provisional || s.handoffGate)) {
-      if (o.queued) throw new QueueDeferred();
-      return void (await this.queue.add(id, text, attachments));
-    }
+    if (!ownHopAtClaim && (this.fallingBack.has(s) || s.provisional || s.handoffGate)) return this.deferForHop(s, id, text, attachments, o);
     const next = this.core.o.prefs.get(id).nextSource;
     if (next && s.state.status === "idle" && !s.sending) return this.carry(s, next, text, attachments, o);
     // Only background work runs: the main agent is free, and a steer starts its next turn.
@@ -609,21 +628,66 @@ export class LiveControl {
     if (!this.carrier) throw new Error("This runner can't change a session's source.");
     s.carrying = true;
     this.core.pin(s);
+    // A fallback's deferred carry (O2'): Stop on either thread cancels it, until the replacement.
+    let cancelled = false;
+    const hop: ProvisionalHop | undefined = s.fallbackCarrySnapshot && !s.provisionalHop
+      ? { hopId: Symbol("fallback carry"), abort: () => { cancelled = true; } } : undefined;
+    if (hop) s.provisionalHop = hop;
+    const chain = s.state.fallbackChain;
+    const stopped = () => cancelled || !!hop && (s.retrySuppressed || this.stopping || s.state.fallbackChain !== chain);
+    // R6b'': the step's permission is checked again up to the replacement; lowered meanwhile, the step backs off.
+    const permitted = () => {
+      const mode = this.core.o.prefs.get(s.id).nextFallbackSettings?.permissionMode;
+      return !hop || !mode || this.fallbackModeAllowed(s, mode);
+    };
+    const allowed = () => {
+      if (!permitted()) throw new Error("The fallback step exceeds this session's current permissions.");
+    };
+    let n: Session | undefined;
+    // The hop's reservation (R6.3'): no other hop on this conversation until the carry ends.
+    let releaseLock: (() => void) | undefined;
     try {
+      if (hop) releaseLock = await this.acquireHopLock(this.hopKeys(s), hop.hopId);
       if (!o.queued && !o.tether && s.state.queueHeldBy !== "terminal") this.queue.release(s);
       const { nextModel, nextFallbackSettings } = this.core.o.prefs.get(s.id);
       if (nextFallbackSettings?.permissionMode && !this.fallbackModeAllowed(s, nextFallbackSettings.permissionMode)) {
         throw new Error("The fallback step exceeds this session's current permissions.");
       }
       const id = await this.carrier(s.id, source, nextModel, nextFallbackSettings);
-      const n = await this.core.open(id);
+      n = await this.core.open(id);
+      if (hop) {
+        hop.successor = n;
+        this.successorOf.set(n, s);
+      }
       this.core.pin(n);
       try {
+        if (stopped()) throw new SendCancelled();
         await this.core.load(n);
         const seen = new Set(n.transcript!.messages.map((m) => m.id));
-        await this.send(id, text, attachments, { tether: true });
-        await this.answered(n, seen);
+        let refused: "stopped" | "permission" | undefined;
+        try {
+          // Checked again in the same step as the hand-over (O5): a Stop, a chain edit or a lower
+          // permission during the load or the start means nothing goes out.
+          await this.send(id, text, attachments, {
+            tether: true,
+            ...(hop ? { beforeEnqueue: () => {
+              refused = stopped() ? "stopped" : !permitted() ? "permission" : undefined;
+              return !refused;
+            } } : {}),
+          });
+        } catch (e) {
+          if (refused === "permission") allowed();
+          throw e;
+        }
+        await this.answered(n, seen, () => { allowed(); return stopped(); });
+        // Revalidated just before the replacement (R6b''): a Stop, a chain edit or a lower permission meanwhile leaves this thread.
+        if (stopped()) throw new SendCancelled();
+        allowed();
       } catch (e) {
+        if (hop) {
+          this.successorOf.delete(n);
+          await this.interrupt(n.id).catch(() => {});
+        }
         await this.close(n);
         await this.core.adapter(n.summary.harness).move?.discard?.(n.summary.nativeId).catch(() => {});
         this.core.dropFresh(n);
@@ -632,22 +696,41 @@ export class LiveControl {
         this.core.unpin(n);
       }
       s.fallbackCarrySnapshot = undefined;
-      await this.replaceWith(s, n);
+      if (hop) {
+        if (s.provisionalHop === hop) s.provisionalHop = undefined;
+        this.successorOf.delete(n);
+        // Q1': both queues gated until the handover is done, then the survivor's drains.
+        this.beginHandoffGate(s, n);
+        try {
+          await this.replaceWith(s, n);
+        } finally {
+          this.endHandoffGate(s, n);
+          this.queue.later(n.id);
+        }
+      } else await this.replaceWith(s, n);
     } catch (e) {
       const snap = s.fallbackCarrySnapshot;
       if (snap) {
         s.fallbackCarrySnapshot = undefined;
         this.restoreCarrySnapshot(s, snap);
+        // Stopped: restored, with no backoff on the step (only a failure backs off).
+        if (e instanceof SendCancelled) throw e;
         const prefs = this.core.o.prefs.get(s.id);
         const progress: FallbackProgress = { ...prefs.fallbackProgress, steps: { ...prefs.fallbackProgress?.steps } };
         progress.steps[snap.index] = { ...progress.steps[snap.index], retryAt: this.core.now() + FALLBACK_BACKOFF_MS, why: "error" };
         this.saveFallbackProgress(s, progress);
+      } else if (hop && e instanceof SendCancelled) {
+        // A chain edit took the deferred carry away (and cleared what it had set): nothing to say.
+        throw e;
       } else {
         this.markSourceSwitchFailed(s);
       }
       s.apply({ type: "msg", msg: notice(redact((e as Error)?.message ?? String(e)), "error") });
       throw e;
     } finally {
+      if (hop && s.provisionalHop === hop) s.provisionalHop = undefined;
+      if (hop && n) this.successorOf.delete(n);
+      releaseLock?.();
       s.carrying = false;
       if (!this.stopping && !s.movedTo) this.scheduleFallbackRun(s);
       this.core.unpin(s);
@@ -1633,7 +1716,9 @@ export class LiveControl {
     const source = this.sourceOf(s);
     if (isAccountSource(source)) {
       const accounts = this.opts.claudeAccounts;
-      return accounts?.read(source) && !accounts.signingIn.has(source) ? this.subscriptionRevision(s.summary.harness, source) : undefined;
+      // While cswap can't be read, a session on one of its accounts keeps its identity (a saved retry
+      // stays); starting it still needs the account (credentialFor).
+      return (accounts?.read(source) || accounts?.cswapUncertain(source)) && !accounts.signingIn.has(source) ? this.subscriptionRevision(s.summary.harness, source) : undefined;
     }
     return (source === "subscription" ? this.subscriptionRevisions.get(this.subscriptionScope(s.summary.harness, source)) : undefined)
       ?? this.opts.credentials?.snapshot(source, this.deploymentOf(s))?.revision;
@@ -1651,10 +1736,16 @@ export class LiveControl {
       const accounts = this.opts.claudeAccounts;
       const identity = harness === "claude" ? accounts?.read(source) : undefined;
       if (!store || !accounts || !identity || accounts.signingIn.has(source)) {
-        throw new Error("The chosen Claude subscription account is unavailable. Check Accounts or change Source. Nothing was sent.");
+        const hint = harness !== "claude" ? undefined : accounts?.cswapAccount(source)?.problem ?? (accounts?.cswapUncertain(source) ? "cswap couldn't be read just now; try again." : undefined);
+        throw new Error(`The chosen Claude subscription account is unavailable.${hint ? ` ${hint}` : ""} Check Accounts or change Source. Nothing was sent.`);
       }
       const { accountId, email, organization } = identity;
-      return { source, revision: this.subscriptionRevision(harness, source), file: store.file, claudeAccount: { configDir: accounts.configDir(source), accountId, email, organization } };
+      const configDir = accounts.configDir(source);
+      const cswap = accounts.cswapAccount(source) && accounts.cswap;
+      return { source, revision: this.subscriptionRevision(harness, source), file: store.file, claudeAccount: {
+        configDir, accountId, email, organization, identityFile: accounts.identityFile(source),
+        ...(cswap ? { prepare: () => cswap.prepare(source, configDir) } : {}),
+      } };
     }
     if (!store) return undefined;
     if (source === "bedrock" && !this.sourceModels(harness, source).some((m) => m.name === deployment)) {
@@ -1676,7 +1767,7 @@ export class LiveControl {
     const billing = this.core.adapter(harness).billing;
     if (!billing || !this.opts.credentials) return { options: [] };
     const status = this.opts.credentials.status();
-    const login = await billing.loggedIn().catch(() => false);
+    const [login] = await Promise.all([billing.loggedIn().catch(() => false), harness === "claude" ? this.opts.claudeAccounts?.refresh() : undefined]);
     const ready = (source: CredentialSource) => {
       if (source === "bedrock") return !!this.opts.credentials?.snapshot(source) && this.sourceModels(harness, source).length > 0;
       return status[source].set && (source !== "azure" || (!!status.azure.endpoint && !!status.azure.deployments?.length));
@@ -1710,6 +1801,8 @@ export class LiveControl {
    * Without an explicit source, use the last selected Claude login or the primary subscription.
    */
   async sourceForNew(harness: HarnessId, asked: unknown): Promise<BillingSource> {
+    // Right after a restart, wait for cswap's accounts before choosing or checking one.
+    if (harness === "claude" && (asked === undefined || isAccountSource(asked))) await this.opts.claudeAccounts?.refresh();
     if (asked === undefined) {
       const last = this.core.o.prefs.lastSubscription(harness);
       return harness === "claude" && isAccountSource(last) && this.opts.claudeAccounts?.read(last) && !this.opts.claudeAccounts.signingIn.has(last) ? last : "subscription";
@@ -1921,9 +2014,15 @@ export class LiveControl {
     s.setState({ sourceSwitchFailed: true });
   }
 
-  private assertSourceSwitchIdle(s: Session) {
-    if (s.state.mode === "terminal" || s.state.terminal || this.terminal?.blocked(s)) throw new Error(sourceSwitchBlockMessage("terminal"));
+  /** `queued`: the fallback's own switch, during which the queue is gated and goes on to the new source (Q1). */
+  private switchBlocker(s: Session, queued = false) {
     const blocker = sourceSwitchBlocker(s.state);
+    return queued && blocker === "queue" ? undefined : blocker;
+  }
+
+  private assertSourceSwitchIdle(s: Session, queued = false) {
+    if (s.state.mode === "terminal" || s.state.terminal || this.terminal?.blocked(s)) throw new Error(sourceSwitchBlockMessage("terminal"));
+    const blocker = this.switchBlocker(s, queued);
     if (blocker) throw new Error(sourceSwitchBlockMessage(blocker));
     if (s.sending || s.starting || s.carrying) throw new Error(sourceSwitchBlockMessage("turn"));
   }
@@ -1938,9 +2037,9 @@ export class LiveControl {
     if (s.summary.sideOf) throw new Error(SIDE_KEEPS.source);
     if (!s.capabilities.sourceSwitch) throw new Error("Use Move to change this session's source.");
     if (!isBillingSource(asked)) throw new Error("That isn't a source.");
-    this.assertSourceSwitchIdle(s);
+    this.assertSourceSwitchIdle(s, !!fallback);
     const choice = (await this.sources(harness)).options.find((o) => o.source === asked);
-    this.assertSourceSwitchIdle(s);
+    this.assertSourceSwitchIdle(s, !!fallback);
     if (!choice) throw new Error(`${this.labelOf(harness, asked)} isn't available.`);
     if (sourceModel && !choice.deployments?.some(({ name }) => name === sourceModel)) {
       throw new Error(asked === "azure" ? `Azure deployment ${sourceModel} isn't available.` : "That model is unavailable on the requested source.");
@@ -1954,7 +2053,7 @@ export class LiveControl {
         throw new FallbackStepProblemError("The fallback step exceeds this session's current permissions.");
       }
     }
-    const busy = sourceSwitchBlocker(s.state);
+    const busy = this.switchBlocker(s, !!fallback);
     if (busy || s.sending || s.starting || s.carrying) throw new Error(sourceSwitchBlockMessage(busy ?? "turn"));
     // Manual billing-chip switch clears active fallback step so the next message won't return over the pick (G10).
     if (!fallback) s.fallbackCarrySnapshot = undefined;
@@ -2655,6 +2754,7 @@ export class LiveControl {
       return undefined;
     };
 
+    let closing: Promise<void> | undefined;
     const abort = (reason: "cancelled" | "permission" = "cancelled") => {
       if (committed || aborted) return;
       aborted = reason;
@@ -2662,7 +2762,7 @@ export class LiveControl {
       if (driver) {
         const d = driver;
         driver = undefined;
-        void d.close().catch(() => {});
+        closing = d.close().catch(() => {});
       }
     };
 
@@ -2676,6 +2776,8 @@ export class LiveControl {
       const d = driver;
       driver = undefined;
       if (d) await d.close().catch(() => {});
+      // An abort's close finishes before the token and the reservation are released (O2').
+      await closing;
       await onAbort?.();
       const finalReason = reason ?? gateReason ?? checkGate();
       if (finalReason === "cancelled" || (err instanceof SendCancelled && finalReason !== "permission" && finalReason !== "stale")) {
@@ -2793,6 +2895,9 @@ export class LiveControl {
             return true;
           },
           onEnqueued: () => {
+            // Discarded while the harness was taking the turn (Codex answers turn/start later): the
+            // driver is closed and nothing commits.
+            if (aborted || !driver) return;
             enqueued = true;
             committed = true;
             if (origin.provisionalHop?.hopId === hopId) origin.provisionalHop = undefined;
@@ -3160,9 +3265,19 @@ export class LiveControl {
     const text = "Used every available source.";
     s.apply({ type: "msg", msg: notice([text, ...entries].join("\n"), "warning") });
     s.setState({ error: text });
+    this.holdAfterFailedHop(s);
     // The turn's own end (with fallbackPending) was already reported: no second turnEnded.
     this.core.o.bus.emit("fallbackStatus", { sessionId: s.id, status: "exhausted" });
     if (chain.continueOnReset && times.length) this.scheduleFallbackTimer(s.id, Math.min(...times) + this.fallbackResetDelay);
+  }
+
+  /**
+   * The turn's end skipped the queue's "failed" hold because a hop followed (Q1). The hop didn't
+   * get the session anywhere, so what waits is held as after any failed turn: it would only fail
+   * the same way on the exhausted source.
+   */
+  private holdAfterFailedHop(s: Session) {
+    if (s.state.queue.length && !s.state.queueHeld) this.queue.hold(s, "failed");
   }
 
   private canAdvanceFallback(s: Session, hit?: { resetsAt?: number }) {
@@ -3179,6 +3294,10 @@ export class LiveControl {
   private async probeAccount(source: AccountSource): Promise<HarnessLoginStatus> {
     if (this.opts.probeClaudeAccount) return this.opts.probeClaudeAccount(source);
     if (!this.opts.claudeAccounts) return { state: "signedOut" };
+    // cswap's own discovery already says whether the account is signed in, and its prepare refreshes stale
+    // credentials before each start, so probing the profile directly could skip a usable account.
+    const cswap = this.opts.claudeAccounts.cswapAccount(source);
+    if (cswap) return cswap.configDir && !cswap.problem ? { state: "signedIn", ...cswap.identity } : { state: "signedOut" };
     return probeClaudeAccount(this.opts.claudeAccounts, source);
   }
 
@@ -3224,14 +3343,14 @@ export class LiveControl {
   private async waitForFallbackHandoff(s: Session, chain: FallbackChain) {
     const adapter = this.core.adapter(s.summary.harness);
     const deadline = this.core.now() + this.fallbackHandoffMaxMs;
-    const initialQueueIds = new Set(s.state.queue.map((m) => m.id));
     s.setState({ fallbackWaiting: true });
     try {
       while (!s.retrySuppressed && !this.stopping && s.state.fallbackChain === chain) {
         if (s.state.mode === "terminal" || s.state.terminal || this.terminal?.blocked(s)) throw new Error("Close the terminal first.");
-        // Ignore queue entries added by a waited-on `!` shell (shellRuns.ts:454, G10').
-        const ignoreQueueIds = new Set(s.state.queue.filter((m) => !!m.shell && !initialQueueIds.has(m.id)).map((m) => m.id));
-        const blocker = sourceSwitchBlocker(s.state, ignoreQueueIds);
+        // Queued messages (a waited-on `!` shell's too, G10') don't block: the queue is gated during
+        // the hop (Q1) and goes on to the successor. "queue" is the blocker's last check.
+        const found = sourceSwitchBlocker(s.state);
+        const blocker = found === "queue" ? undefined : found;
         if (blocker === "terminal") throw new Error("Close the terminal first.");
         if (!blocker && !s.sending && !s.starting && !s.carrying && !s.state.requests.length && s.state.status === "idle" &&
           !s.driver?.busy() && !s.state.backgroundSubagents && !s.shellsRunning &&
@@ -3729,7 +3848,10 @@ export class LiveControl {
       } else if (!(e instanceof SendCancelled)) {
         const error = redact((e as Error)?.message ?? String(e));
         say(error, "warning");
-        if (!switchedSource) waiting(error);
+        if (!switchedSource) {
+          this.holdAfterFailedHop(s);
+          waiting(error);
+        }
       } else if (returning && s.retrySuppressed) {
         throw e;
       }
@@ -3737,8 +3859,9 @@ export class LiveControl {
     } finally {
       if (this.fallingBack.get(s) === reservation) this.fallingBack.delete(s);
       releaseHopLock?.();
-      // Q1 / Q1': wake any queue item that waited on the hop once the hop token is released.
-      if (!switchedSource) this.queue.later(s.id);
+      // Q1 / Q1': wake any queue item that waited on the hop once the hop token is released (after a
+      // no-resend switch too: the next message then takes the waiting source).
+      this.queue.later(s.id);
       this.core.unpin(s);
     }
   }
@@ -3766,6 +3889,8 @@ export class LiveControl {
    */
   async startOpts(s: Session, observe = false): Promise<StartOpts> {
     const a = this.core.adapter(s.summary.harness);
+    // Right after a restart, cswap's accounts may not be discovered yet.
+    if (!observe && s.summary.harness === "claude" && isAccountSource(this.sourceOf(s))) await this.opts.claudeAccounts?.refresh();
     if (!a.unset) return this.chosen(s, observe);
     const opts = this.chosen(s, observe);
     const known = await a.defaults(s.summary.projectPath, s.summary.nativeId).catch(() => ({}) as StartOpts);
@@ -3990,6 +4115,7 @@ export class LiveControl {
       },
       request: (r, signal) => this.desk.ask(s, redactValue(r), signal),
       // The account's, reported by what runs on its login: a key's process says nothing of the plan.
+      stale: () => isSubscriptionSource(processSource) && this.loginGenOf(s.summary.harness, processSource) !== processGen,
       plan: (p, reportIdentity) => {
         const source = processSource;
         if (!isSubscriptionSource(source)) return;
