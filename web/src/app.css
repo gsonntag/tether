@@ -902,6 +902,10 @@
   color: var(--color-text-red, var(--color-error));
   font-size: 13px;
 }
+.t-form-note {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
 
 @media (max-width: 767px) {
   .t-header {
