@@ -120,3 +120,69 @@ test("a step on a removed account survives cleanFallbackSteps and reports its pr
   const catalog = setup.harnesses.find((h) => h.harness === "claude");
   expect(fallbackStepProblem(step, catalog)).toBe("Login or key unavailable.");
 });
+
+test("fallbackSetup includes current settings, resolves unset/'default' model (G10) and Bedrock models (G5)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fallback-current-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "runner.json");
+  saveConfig({ runnerId: "test" }, file);
+  const adapter = new FakeAdapter("claude");
+  adapter.billing = {
+    keys: ["anthropic", "bedrock"],
+    label: (s) => s === "bedrock" ? { kind: "provider", label: "Amazon Bedrock" } : { kind: "plan", label: "Claude plan" },
+    loggedIn: async () => true,
+  };
+  adapter.listModels = async () => ({
+    models: [
+      { id: "sonnet", label: "Sonnet", efforts: ["low", "high"] },
+      { id: "haiku", label: "Haiku" },
+    ],
+    efforts: [{ id: "low", label: "Low" }, { id: "high", label: "High" }],
+    permissionModes: [{ id: "plan", label: "Plan" }, { id: "full", label: "Full" }],
+  });
+  adapter.addStored("defaultModel", []);
+  adapter.addStored("explicitModel", []);
+  adapter.addStored("bedrockAlias", []);
+  const credentials = new CredentialStore(join(dir, "credentials.json"));
+  credentials.set("bedrock", `fake-bedrock-${crypto.randomUUID()}`);
+  credentials.setBedrock({
+    region: "us-east-1",
+    auth: "key",
+    models: [
+      { id: "us.anthropic.claude-sonnet-4-6-v1:0", harness: "claude", alias: "sonnet" },
+      { id: "us.anthropic.claude-custom-v1:0", harness: "claude" },
+    ],
+  });
+  const prefs = new Prefs(file, 0);
+  prefs.set("claude:defaultModel", { source: "subscription", model: "default", effort: "high", permissionMode: "plan" });
+  prefs.set("claude:explicitModel", { source: "subscription", model: "haiku", effort: "low", permissionMode: "full" });
+  prefs.set("claude:bedrockAlias", { source: "bedrock", deployment: "sonnet", effort: "high", permissionMode: "plan" });
+  const core = new SessionCore({ adapters: [adapter], bus: new EventBus(), prefs, send: () => true, epoch: "test" });
+  cleanups.push(() => core.stop());
+  const live = new LiveControl(core, new RequestBroker(), { credentials });
+
+  // G10: "default" (and unset) resolves to the first valid catalog model ("sonnet").
+  expect((await live.fallbackSetup("claude:defaultModel")).current).toEqual({
+    harness: "claude",
+    source: "subscription",
+    model: "sonnet",
+    effort: "high",
+    permissionMode: "plan",
+  });
+  // Explicit model preserves "haiku".
+  expect((await live.fallbackSetup("claude:explicitModel")).current).toEqual({
+    harness: "claude",
+    source: "subscription",
+    model: "haiku",
+    effort: "low",
+    permissionMode: "full",
+  });
+  // Bedrock resolves alias ("sonnet") to configured Bedrock deployment ID ("us.anthropic.claude-sonnet-4-6-v1:0").
+  expect((await live.fallbackSetup("claude:bedrockAlias")).current).toEqual({
+    harness: "claude",
+    source: "bedrock",
+    model: "us.anthropic.claude-sonnet-4-6-v1:0",
+    effort: "high",
+    permissionMode: "plan",
+  });
+});
