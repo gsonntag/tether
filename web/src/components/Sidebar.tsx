@@ -24,6 +24,7 @@ import { useNow } from "./useNow";
 /** Subagent rows shown under a session before "N more". */
 const CHILD_ROWS = 5;
 import { SidebarHandle } from "./WidthHandle";
+import { HideSidebarButton } from "./SidebarToggle";
 
 const PAGE = 40;
 
@@ -40,6 +41,7 @@ export function Sidebar() {
   const [query, setQuery] = useState("");
   const [shown, setShown] = useState(PAGE);
   const close = () => useStore.setState({ sidebarOpen: false });
+  const hidden = useStore((s) => s.sidebarHidden);
   const online = runners.filter((r) => r.online);
   const onlineKey = online.map((r) => r.id).join(",");
   const activeRunner = activeRunnerFilter(runnerFilter, online);
@@ -168,9 +170,17 @@ export function Sidebar() {
   };
 
   return (
-    <div className="t-side-frame">
+    <div className="t-side-frame" data-hidden={hidden || undefined}>
     <SideNav
-      header={<SideNavHeading heading="Tether" icon={<NavIcon icon={<Icon icon={LinkIcon} size="sm" />} />} />}
+      header={
+        <SideNavHeading
+          heading="Tether"
+          icon={<NavIcon icon={<Icon icon={LinkIcon} size="sm" />} />}
+          headerEndContent={
+            <HideSidebarButton />
+          }
+        />
+      }
       footer={
         <div className="t-side-foot">
           {user && (

@@ -11,6 +11,7 @@ import { openSession } from "../route";
 import type { Row } from "../sessionList";
 import { loadModels, useStore } from "../store";
 import { forkedFromTitle } from "../fork";
+import { ShowSidebarButton } from "./SidebarToggle";
 import { BillingChip, useSources } from "./BillingChip";
 import { FallbackChainDialog } from "./FallbackChainDialog";
 import { ChoiceMenu } from "./ChoiceMenu";
@@ -130,6 +131,7 @@ export function SessionHeader({
   return (
     <div className="t-header">
       <div className="t-header-top">
+        <ShowSidebarButton />
         {editingTitle ? <input ref={titleInput} className="t-title-input" aria-label="Session title" defaultValue={session.title} maxLength={200} onBlur={() => finishTitle(true)} onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); finishTitle(e.key === "Enter"); }
         }} /> : <button type="button" className="t-header-title t-title-button" title={session.title} aria-label={`Rename session: ${session.title || "Untitled"}`} disabled={titleBusy} onClick={() => { editing.current = true; setEditingTitle(true); }}>{session.title || "Untitled"}</button>}
