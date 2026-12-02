@@ -2141,3 +2141,413 @@ describe("multi-account fallback hops & provisionalStart", () => {
     }
   });
 });
+
+describe("PR 3: live fallbackRun status", () => {
+  test("privacy, continueAt + Stop clear, reopen survival, handoff republish, and expiry timer", async () => {
+    let now = 50_000_000;
+    const t = setupAccounts({ now: () => now, codex: true });
+    t.live.fallbackPublishMs = 0;
+    t.credentials.unset("anthropic");
+    const reset = now + 200;
+    t.prefs.set("claude:one", { source: "subscription", model: "sonnet", permissionMode: "plan" });
+    await t.live.setFallbackChain("claude:one", true, [
+      { harness: "claude", source: "subscription", model: "sonnet", permissionMode: "plan" },
+      { harness: "claude", source: t.accX, model: "sonnet", permissionMode: "plan" },
+    ], true);
+    t.claude.script = () => [(s) => at(s), limit({ resetsAt: reset })];
+    t.claude.onStart = (opts) => {
+      if (opts.credential?.source === t.accX) throw new Error("accX exhausted");
+    };
+    await t.live.send("claude:one", "secret-user-prompt");
+    await waitUntil(async () => (await t.core.open("claude:one")).state.fallbackRun?.continueAt !== undefined);
+    const s = await t.core.open("claude:one");
+    const json = JSON.stringify(s.state.fallbackRun);
+    expect(json).not.toContain("claude:one");
+    expect(json).not.toContain("secret-user-prompt");
+    expect(json).not.toContain("after");
+    expect(s.state.fallbackRun?.continueAt).toBe(reset + 60_000);
+    expect(s.state.fallbackRun?.steps[0]).toEqual({ state: "waiting", until: reset, reason: "limit" });
+    expect(s.state.fallbackRun?.steps[1]?.state).toBe("backoff");
+    expect(s.state.fallbackRun?.steps[1]?.reason).toBe("error");
+
+    // Reopen survival with a fresh SessionCore & LiveControl reading the same Prefs file.
+    const core2 = new SessionCore({
+      adapters: [t.claude, t.codex!],
+      now: () => now,
+      bus: new EventBus<CoreEvents>(),
+      send: () => true,
+      prefs: new Prefs(t.file, 0),
+      epoch: "multi-reopen",
+      log: () => {},
+    });
+    cleanups.push(() => core2.stop());
+    const live2 = new LiveControl(core2, new RequestBroker(), {
+      credentials: t.credentials,
+      claudeAccounts: t.accounts,
+      idleMs: 60_000,
+    });
+    live2.fallbackPublishMs = 0;
+    const reopened = await core2.open("claude:one");
+    expect(reopened.state.fallbackRun?.continueAt).toBe(reset + 60_000);
+    await waitUntil(() => reopened.state.fallbackRun?.steps[0]?.state === "waiting");
+
+    // Stop cancels continueOnReset timer and clears continueAt.
+    await t.live.interrupt("claude:one");
+    expect(s.state.fallbackRun?.continueAt).toBeUndefined();
+
+    // Expire backoff/limit when now passes retryAt and republish cleanly.
+    now = reset + 700_000;
+    t.live.publishFallbackRun(s);
+    await waitUntil(() => s.state.fallbackRun?.steps[0]?.state === "active");
+    expect(s.state.fallbackRun?.next).toBe(1);
+    expect(s.state.fallbackRun?.steps[1]).toEqual({ state: "ready" });
+  });
+
+  test("pinning: computeFallbackRun next and returnsOnNextMessage match advanceFallback across waking, returning, backoff and same-step skip", async () => {
+    let now = 80_000_000;
+    const t = setupAccounts({ now: () => now });
+    t.live.fallbackPublishMs = 0;
+    t.prefs.set("claude:one", { source: "subscription", model: "sonnet", permissionMode: "plan" });
+    // Chain: [0] sub sonnet (current), [1] sub sonnet plan-mode duplicate, [2] accX (fails -> 10m backoff), [3] accY (ready)
+    await t.live.setFallbackChain("claude:one", true, [
+      { harness: "claude", source: "subscription", model: "sonnet", permissionMode: "plan" },
+      { harness: "claude", source: "subscription", model: "sonnet" },
+      { harness: "claude", source: t.accX, model: "sonnet", permissionMode: "plan" },
+      { harness: "claude", source: t.accY, model: "sonnet", permissionMode: "plan" },
+    ]);
+    t.claude.onStart = (opts) => {
+      if (opts.credential?.source === t.accX) throw new Error("accX down");
+    };
+    t.claude.script = () =>
+      t.claude.drivers.at(-1)!.opts.credential?.source === t.accY ? [reply] : [(s) => at(s), limit({ resetsAt: now + 300_000 })];
+
+    // Before hop: identical step 1 is skipped; initial next points to 2 (until 2 fails).
+    const s = await t.core.open("claude:one");
+    await waitUntil(() => s.state.fallbackRun?.next === 2);
+    expect(s.state.fallbackRun?.current).toBe(0);
+    expect(s.state.fallbackRun?.returnsOnNextMessage).toBeUndefined();
+
+    // Send hits limit -> accX backs off 10m -> advanceFallback commits accY (index 3).
+    await t.live.send("claude:one", "go");
+    await waitUntil(() => s.state.fallbackChain?.active === 3 && s.state.status === "idle" && !s.sending);
+    expect(s.state.fallbackRun?.current).toBe(3);
+    expect(s.state.fallbackRun?.steps[0]?.state).toBe("waiting");
+    expect(s.state.fallbackRun?.steps[2]?.state).toBe("backoff");
+    expect(s.state.fallbackRun?.returnsOnNextMessage).toBeUndefined();
+    expect(s.state.fallbackRun?.next).toBeUndefined();
+
+    // Advance past 300_000 (step 0 reset) while step 2 still backed off -> returnsOnNextMessage === 0, matching advanceFallback on next message!
+    now += 310_000;
+    t.live.publishFallbackRun(s);
+    await waitUntil(() => s.state.fallbackRun?.returnsOnNextMessage === 0);
+    expect(s.state.fallbackRun?.next).toBe(0);
+    // The terminal driving queues the next message before any return: none is promised meanwhile.
+    s.setState({ mode: "terminal" });
+    expect(t.live.computeFallbackRun(s)?.returnsOnNextMessage).toBeUndefined();
+    s.setState({ mode: "live" });
+    expect(t.live.computeFallbackRun(s)?.returnsOnNextMessage).toBe(0);
+
+    // Next message returns to index 0 (not 2, which is still in 10m backoff).
+    await t.live.send("claude:one", "back to primary");
+    await waitUntil(() => s.state.fallbackChain?.active === 0 && s.state.status === "idle" && !s.sending);
+    expect(s.state.fallbackRun?.current).toBe(0);
+    expect(s.state.fallbackRun?.returnsOnNextMessage).toBeUndefined();
+
+    // Reviewer reproducer: earlier never-tried step [0] does NOT trigger returnsOnNextMessage when [1] (current) hops to [2].
+    const t2 = setupAccounts({ now: () => now });
+    t2.live.fallbackPublishMs = 0;
+    t2.prefs.set("claude:one", { source: "subscription", model: "sonnet", permissionMode: "plan" });
+    await t2.live.setFallbackChain("claude:one", true, [
+      { harness: "claude", source: t2.accX, model: "sonnet", permissionMode: "plan" },
+      { harness: "claude", source: "subscription", model: "sonnet", permissionMode: "plan" },
+      { harness: "claude", source: t2.accY, model: "sonnet", permissionMode: "plan" },
+    ]);
+    t2.claude.script = () =>
+      t2.claude.drivers.at(-1)!.opts.credential?.source === t2.accY ? [reply] : [(s) => at(s), limit({ resetsAt: now + 300_000 })];
+    await t2.live.send("claude:one", "start on middle step");
+    const s2 = await t2.core.open("claude:one");
+    await waitUntil(() => s2.state.fallbackChain?.active === 2 && s2.state.status === "idle" && !s2.sending);
+    expect(s2.state.fallbackRun?.returnsOnNextMessage).toBeUndefined();
+    await t2.live.send("claude:one", "stays on accY");
+    await waitUntil(() => s2.state.status === "idle" && !s2.sending);
+    expect(s2.state.fallbackChain?.active).toBe(2);
+    expect(t2.prefs.get("claude:one").source).toBe(t2.accY);
+  });
+
+  test("G2': publishes 'checking' on open before first refresh, mode change needs zero catalog refresh, stale in-flight refresh dropped", async () => {
+    let modelCalls = 0;
+    const resolvers: (() => void)[] = [];
+    let holdModels = true;
+    const modelsGate = () => new Promise<void>((r) => {
+      if (!holdModels) return r();
+      resolvers.push(r);
+    });
+    const t = setupAccounts();
+    t.live.fallbackPublishMs = 0;
+    t.claude.listModels = async () => {
+      const idx = ++modelCalls;
+      await modelsGate();
+      // First (stale) fetch omits "full" permissionMode; subsequent fetches include it.
+      return {
+        models: [{ id: "sonnet", label: "Sonnet" }],
+        efforts: [{ id: "high", label: "High" }],
+        permissionModes: idx === 1
+          ? [{ id: "plan", label: "Plan" }]
+          : [{ id: "plan", label: "Plan" }, { id: "full", label: "Full" }],
+      };
+    };
+    t.prefs.set("claude:one", {
+      source: "subscription",
+      model: "sonnet",
+      permissionMode: "full",
+      fallbackChain: {
+        enabled: true,
+        steps: [
+          { harness: "claude", source: "subscription", model: "sonnet", permissionMode: "full" },
+          { harness: "claude", source: "anthropic", model: "sonnet", permissionMode: "full" },
+        ],
+      },
+    });
+    const s = await t.core.open("claude:one");
+    // Before the first refresh finishes, every step reports 'checking' (G2'), the current one included.
+    expect(s.state.fallbackRun?.current).toBe(0);
+    expect(s.state.fallbackRun?.steps[0]?.state).toBe("checking");
+    expect(s.state.fallbackRun?.steps[1]?.state).toBe("checking");
+
+    // Stale in-flight test: keep the initial fetch held, invalidate via login change, let newer fetches settle, then resolve stale fetch and confirm it doesn't overwrite.
+    await waitUntil(() => resolvers.length >= 1);
+    const staleResolver = resolvers[0]!;
+    t.live.harnessLoginChanged("claude", "subscription");
+    holdModels = false;
+    await Bun.sleep(20);
+    for (let i = 1; i < resolvers.length; i++) resolvers[i]!();
+    await waitUntil(() => s.state.fallbackRun?.steps[1]?.state === "ready");
+    staleResolver();
+    await Bun.sleep(20);
+    expect(s.state.fallbackRun?.steps[1]?.state).toBe("ready");
+    const callsAfterSettle = modelCalls;
+
+    // Permission mode change re-derives eligibility with ZERO extra catalog refresh calls.
+    t.prefs.set("claude:one", { permissionMode: "plan" });
+    s.setState({ permissionMode: "plan" });
+    await waitUntil(() => s.state.fallbackRun?.steps[1]?.reason === "permission");
+    expect(s.state.fallbackRun?.steps[1]).toEqual({ state: "unavailable", reason: "permission" });
+    expect(modelCalls).toBe(callsAfterSettle);
+  });
+
+  test("G2''': adding Codex step to Claude-only chain transitions from 'checking' without fallbackSetup; driver install refreshes cache", async () => {
+    const t = setupAccounts({ codex: true });
+    t.live.fallbackPublishMs = 0;
+    let dynamicModels = [{ id: "sonnet", label: "Sonnet" }];
+    t.claude.listModels = async () => ({
+      models: dynamicModels,
+      efforts: [{ id: "high", label: "High" }],
+      permissionModes: [{ id: "plan", label: "Plan" }],
+    });
+    t.prefs.set("claude:one", { source: "subscription", model: "sonnet", permissionMode: "plan" });
+    await t.live.setFallbackChain("claude:one", true, [
+      { harness: "claude", source: "subscription", model: "sonnet", permissionMode: "plan" },
+    ]);
+    const s = await t.core.open("claude:one");
+    await waitUntil(() => s.state.fallbackRun?.steps[0]?.state === "active");
+
+    // Add Codex step WITHOUT calling fallbackSetup -> refreshes Codex catalog automatically.
+    await t.live.setFallbackChain("claude:one", true, [
+      { harness: "claude", source: "subscription", model: "sonnet", permissionMode: "plan" },
+      { harness: "codex", source: "subscription", model: "gpt", permissionMode: "read-only" },
+    ]);
+    expect(s.state.fallbackRun?.steps[1]?.state).toBe("checking");
+    await waitUntil(() => s.state.fallbackRun?.steps[1]?.state === "ready");
+    expect(s.state.fallbackRun?.next).toBe(1);
+
+    // Edit chain to require haiku (unavailable in initial cached catalog), then add haiku and install driver -> refreshes cache.
+    await t.live.setFallbackChain("claude:one", true, [
+      { harness: "claude", source: "subscription", model: "haiku", permissionMode: "plan" },
+    ]);
+    await waitUntil(() => s.state.fallbackRun?.steps[0]?.reason === "unavailable");
+
+    dynamicModels = [{ id: "sonnet", label: "Sonnet" }, { id: "haiku", label: "Haiku" }];
+    t.claude.script = () => [reply];
+    await t.live.send("claude:one", "wake driver");
+    await waitUntil(() => s.state.fallbackRun?.steps[0]?.state === "ready");
+  });
+
+  test("R3'': carry harness send -> turnEnd -> pending source -> cleared updates returnsOnNextMessage and handoff preserves fallbackRun", async () => {
+    let now = 90_000_000;
+    const t = setupAccounts({ now: () => now, codex: true });
+    t.live.fallbackPublishMs = 0;
+    t.credentials.set("openai", `fake-openai-${crypto.randomUUID()}`);
+    t.prefs.set("codex:cx1", { source: "subscription", model: "gpt", permissionMode: "read-only" });
+    await t.live.setFallbackChain("codex:cx1", true, [
+      { harness: "codex", source: "subscription", model: "gpt", permissionMode: "read-only" },
+      { harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" },
+    ]);
+    t.live.carrier = async (_from, source) => {
+      t.codex!.addStored("c-r3", []);
+      t.prefs.set("codex:c-r3", { carrying: true, projectPath: "/p", source });
+      return "codex:c-r3";
+    };
+    const orig = await t.core.open("codex:cx1");
+    await waitUntil(() => orig.state.fallbackRun?.next === 1);
+
+    // Trigger no-resend carry (tool acted before limit) so nextSource + nextBilling stay pending.
+    let releaseSecond!: () => void;
+    const hold = new Promise<void>((r) => (releaseSecond = r));
+    let call = 0;
+    t.codex!.script = () => {
+      call++;
+      if (call === 1) return [tool, (s) => at(s), limit({ resetsAt: now + 1_000 })];
+      return [async (s, d) => { await hold; reply(s, d); }];
+    };
+    await t.live.send("codex:cx1", "first");
+    await waitUntil(() => orig.state.nextBilling?.kind === "apiKey" && orig.state.status === "idle");
+    // While pending source (nextSource/nextBilling) is set, advance past retryAt -> still NO returnsOnNextMessage!
+    now += 5_000;
+    t.live.publishFallbackRun(orig);
+    expect(orig.state.fallbackRun?.returnsOnNextMessage).toBeUndefined();
+
+    // Send next message: while carrying and during running turn on carry successor, returnsOnNextMessage stays undefined; once settled it clears and becomes ready!
+    let carryId: string | undefined;
+    t.live.carrier = async (_from, source) => {
+      t.codex!.addStored("c-r3", []);
+      t.prefs.set("codex:c-r3", { carrying: true, projectPath: "/p", source });
+      carryId = "codex:c-r3";
+      return "codex:c-r3";
+    };
+    const sendPromise = t.live.send("codex:cx1", "second");
+    await waitUntil(() => carryId !== undefined && t.codex!.drivers.some((d) => d.nativeId === "c-r3"));
+    expect(orig.state.fallbackRun?.returnsOnNextMessage).toBeUndefined();
+    const carriedPending = await t.core.open("codex:c-r3");
+    expect(carriedPending.state.fallbackRun?.returnsOnNextMessage).toBeUndefined();
+    releaseSecond();
+    await sendPromise;
+    await waitUntil(() => t.prefs.get("codex:cx1").movedTo === "codex:c-r3");
+    const carried = await t.core.open("codex:c-r3");
+    await waitUntil(() => carried.state.status === "idle" && carried.state.fallbackRun?.returnsOnNextMessage === 0);
+    expect(carried.state.fallbackRun?.current).toBe(1);
+    expect(t.prefs.get("codex:cx1").movedTo).toBe("codex:c-r3");
+  });
+
+  test("O5': background probe transitioning unknown -> signedOut updates cached catalog and republishes fallbackRun", async () => {
+    let probeState: HarnessLoginStatus = { state: "signedIn" };
+    let resolveProbe!: (s: HarnessLoginStatus) => void;
+    let t!: ReturnType<typeof setupAccounts>;
+    t = setupAccounts({
+      probe: async (source) => {
+        if (source === t.accY) {
+          return new Promise<HarnessLoginStatus>((r) => (resolveProbe = r));
+        }
+        return probeState;
+      },
+    });
+    t.live.fallbackPublishMs = 0;
+    t.prefs.set("claude:one", { source: "subscription", model: "sonnet", permissionMode: "plan" });
+    await t.live.setFallbackChain("claude:one", true, [
+      { harness: "claude", source: "subscription", model: "sonnet", permissionMode: "plan" },
+      { harness: "claude", source: t.accY, model: "sonnet", permissionMode: "plan" },
+    ]);
+    const s = await t.core.open("claude:one");
+    // While initial probe is pending, accY starts as "unknown" -> eligible / ready.
+    await waitUntil(() => s.state.fallbackRun?.steps[1]?.state === "ready");
+    expect(s.state.fallbackRun?.next).toBe(1);
+
+    // Background probe resolves signedOut -> onProbeChanged refreshes catalog and republishes fallbackRun.
+    probeState = { state: "signedOut" };
+    resolveProbe({ state: "signedOut" });
+    await waitUntil(() => s.state.fallbackRun?.steps[1]?.reason === "signedOut");
+    expect(s.state.fallbackRun?.steps[1]).toEqual({ state: "unavailable", reason: "signedOut" });
+    expect(s.state.fallbackRun?.next).toBeUndefined();
+  });
+
+  test("O2: exhausted carry hop clears nextSource / restores state and updates fallbackRun", async () => {
+    let now = 95_000_000;
+    const t = setupAccounts({ now: () => now, codex: true });
+    t.live.fallbackPublishMs = 0;
+    t.credentials.unset("anthropic");
+    t.credentials.set("openai", `fake-openai-${crypto.randomUUID()}`);
+    t.prefs.set("codex:cx1", { source: "subscription", model: "gpt", permissionMode: "read-only" });
+    await t.live.setFallbackChain("codex:cx1", true, [
+      { harness: "codex", source: "subscription", model: "gpt", permissionMode: "read-only" },
+      { harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" },
+      { harness: "claude", source: t.accX, model: "sonnet", permissionMode: "plan" },
+    ]);
+    t.live.carrier = async (_from, source) => {
+      t.codex!.addStored("c-o2", []);
+      t.prefs.set("codex:c-o2", { carrying: true, projectPath: "/p", source });
+      return "codex:c-o2";
+    };
+    const orig = await t.core.open("codex:cx1");
+    await waitUntil(() => orig.state.fallbackRun?.next === 1);
+
+    // 1. Acted turn hits limit -> pending nextSource = openai (step 1).
+    t.codex!.script = () => [tool, (s) => at(s), limit({ resetsAt: now + 300_000 })];
+    await t.live.send("codex:cx1", "step1");
+    await waitUntil(() => orig.state.nextBilling?.kind === "apiKey" && orig.state.status === "idle");
+
+    // 2. Next turn carries to openai, but openai fails auth -> O2' restores snapshot and updates fallbackRun (10m backoff on step 1, next points to step 2).
+    t.codex!.onStart = (opts) => {
+      if (opts.credential?.source === "openai") throw new Error("401 unauthorized key");
+    };
+    await expect(t.live.send("codex:cx1", "step2")).rejects.toThrow("401 unauthorized key");
+    expect(t.prefs.get("codex:cx1").nextSource).toBeUndefined();
+    expect(orig.state.nextBilling).toBeUndefined();
+    await waitUntil(() => orig.state.fallbackRun?.steps[1]?.state === "backoff");
+    expect(orig.state.fallbackRun?.returnsOnNextMessage).toBeUndefined();
+    expect(orig.state.fallbackRun?.steps[0]?.state).toBe("waiting");
+    expect(orig.state.fallbackRun?.steps[1]?.state).toBe("backoff");
+    expect(orig.state.fallbackRun?.next).toBe(2);
+
+    // 3. Resend carry + move fail exhausts chain (O2) and sets all failing steps to backoff.
+    t.live.fallbackMover = async () => {
+      throw new Error("move failed");
+    };
+    t.codex!.script = () => [(s) => at(s), limit({ resetsAt: now + 300_000 })];
+    await t.live.send("codex:cx1", "step3");
+    await waitUntil(() => orig.state.error === "Used every available source." && orig.state.status === "idle");
+    expect(orig.state.fallbackRun?.returnsOnNextMessage).toBeUndefined();
+    expect(orig.state.fallbackRun?.next).toBeUndefined();
+    expect(orig.state.fallbackRun?.steps[2]?.state).toBe("backoff");
+  });
+});
+
+describe("PR 3 round 1 review", () => {
+  test("an explicit catalog read is newer than a stalled background one; account identities are read once per generation", async () => {
+    const t = setupAccounts();
+    t.live.fallbackPublishMs = 0;
+    let hold = true;
+    const waiting: (() => void)[] = [];
+    let models = [{ id: "sonnet", label: "Sonnet" }, { id: "haiku", label: "Haiku" }];
+    t.claude.listModels = async () => {
+      const snapshot = models;
+      if (hold) await new Promise<void>((r) => waiting.push(r));
+      return { models: snapshot, efforts: [{ id: "high", label: "High" }], permissionModes: [{ id: "plan", label: "Plan" }] };
+    };
+    t.prefs.set("claude:one", { source: "subscription", model: "sonnet", permissionMode: "plan",
+      fallbackChain: { enabled: true, steps: [{ harness: "claude", source: t.accX, model: "haiku", permissionMode: "plan" }] } });
+    const s = await t.core.open("claude:one");
+    await waitUntil(() => waiting.length >= 1);
+    // haiku goes away; the editor's explicit read sees that and is published.
+    models = [{ id: "sonnet", label: "Sonnet" }];
+    hold = false;
+    const cat = await t.live.fallbackCatalog(s, "claude");
+    expect(cat.models?.models.map((m) => m.id)).toEqual(["sonnet"]);
+    await waitUntil(() => s.state.fallbackRun?.steps[0]?.state === "unavailable");
+    // The stalled open-time read (which still had haiku) lands later and is dropped.
+    waiting.splice(0).forEach((r) => r());
+    await Bun.sleep(30);
+    t.live.publishFallbackRun(s);
+    expect(s.state.fallbackRun?.steps[0]?.state).toBe("unavailable");
+
+    // Identities: one disk read for many publishes, again after the account's login changes.
+    let reads = 0;
+    const read = t.accounts.read.bind(t.accounts);
+    t.accounts.read = (src) => { reads++; return read(src); };
+    for (let i = 0; i < 5; i++) t.live.computeFallbackRun(s);
+    expect(reads).toBeLessThanOrEqual(1);
+    t.live.harnessLoginChanged("claude", t.accX);
+    await waitUntil(() => s.state.fallbackRun?.steps[0]?.state !== "checking");
+    reads = 0;
+    for (let i = 0; i < 5; i++) t.live.computeFallbackRun(s);
+    expect(reads).toBeLessThanOrEqual(1);
+  });
+});

@@ -35,11 +35,37 @@ export interface FallbackHarness {
   defaultMode?: string;
 }
 
+export type FallbackStepReason = "signedOut" | "unavailable" | "permission" | "limit" | "error";
+export type FallbackRunStepState = "checking" | "ready" | "active" | "waiting" | "backoff" | "unavailable";
+
+export interface FallbackRunStep {
+  state: FallbackRunStepState;
+  until?: number;
+  reason?: FallbackStepReason;
+}
+
+export interface FallbackRun {
+  current?: number;
+  next?: number;
+  steps: Record<number, FallbackRunStep>;
+  returnsOnNextMessage?: number;
+  continueAt?: number;
+}
+
+export interface FallbackSetupCurrent {
+  harness: HarnessId;
+  source: BillingSource;
+  model: string;
+  effort?: string;
+  permissionMode?: string;
+}
+
 export interface FallbackSetup {
   chain: FallbackChain;
   saved: boolean;
   presets: FallbackPreset[];
   harnesses: FallbackHarness[];
+  current?: FallbackSetupCurrent;
 }
 
 export function fallbackStepProblem(step: FallbackStep, catalog?: FallbackHarness): string | undefined {
@@ -93,4 +119,60 @@ export function sameStep(
     && a.model === b.model
     && (a.effort ?? resolved?.effort) === (b.effort ?? resolved?.effort)
     && (a.permissionMode ?? resolved?.permissionMode) === (b.permissionMode ?? resolved?.permissionMode);
+}
+
+export interface FallbackStepEvaluation {
+  eligible: boolean;
+  sameAsCurrent?: boolean;
+  state: Exclude<FallbackRunStepState, "checking" | "active">;
+  until?: number;
+  reason?: FallbackStepReason;
+}
+
+export function fallbackProblemReason(problem: string): FallbackStepReason {
+  if (problem === "Signed out") return "signedOut";
+  if (problem === "No permission mode within this session's access.") return "permission";
+  return "unavailable";
+}
+
+/**
+ * Shared step eligibility evaluation used by both `advanceFallback` and `computeFallbackRun`
+ * so hop selection and live status cannot drift (R3', G2).
+ */
+export function fallbackEligibilityStep(input: {
+  step: FallbackStep;
+  index: number;
+  catalog: FallbackHarness;
+  progress?: FallbackProgress;
+  fullResets?: readonly number[];
+  current: FallbackStep;
+  waking?: boolean;
+  now: number;
+}): FallbackStepEvaluation {
+  const { step, index, catalog, progress, fullResets, current, waking, now } = input;
+  const problem = fallbackStepProblem(step, catalog);
+  if (problem) {
+    return { eligible: false, state: "unavailable", reason: fallbackProblemReason(problem) };
+  }
+  const entry = progress?.steps[index];
+  if (entry?.retryAt !== undefined && entry.retryAt > now) {
+    return {
+      eligible: false,
+      state: entry.why === "limit" ? "waiting" : "backoff",
+      until: entry.retryAt,
+      reason: entry.why === "error" ? "error" : "limit",
+    };
+  }
+  if (fullResets && fullResets.length > 0) {
+    return {
+      eligible: false,
+      state: "waiting",
+      until: Math.max(...fullResets),
+      reason: "limit",
+    };
+  }
+  if (!waking && sameStep(step, current, { effort: current.effort, permissionMode: catalog.defaultMode })) {
+    return { eligible: false, sameAsCurrent: true, state: "ready" };
+  }
+  return { eligible: true, state: "ready" };
 }
