@@ -46,6 +46,8 @@ interface State {
   runners: KnownRunner[];
   /** the phone drawer */
   sidebarOpen: boolean;
+  /** desktop: the sidebar is put away (kept per device) */
+  sidebarHidden: boolean;
   /** each runner's session list (the sidebar), kept in order by its summary epoch and seq */
   summaries: Record<string, SummaryState>;
   projects: Record<string, ProjectInfo[]>;
@@ -73,6 +75,16 @@ interface State {
 
 // Nothing is shown from this browser's memory until the server says who's signed in (hello).
 
+const SIDEBAR_HIDDEN_KEY = "tether.sidebar.hidden";
+
+function loadSidebarHidden() {
+  try {
+    return localStorage.getItem(SIDEBAR_HIDDEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 export const useStore = create<State>(() => ({
   link: "connecting",
   everOpen: false,
@@ -80,6 +92,7 @@ export const useStore = create<State>(() => ({
   stale: false,
   runners: [],
   sidebarOpen: false,
+  sidebarHidden: loadSidebarHidden(),
   summaries: {},
   projects: {},
   modelLists: {},
@@ -94,6 +107,15 @@ useStore.subscribe((state, prev) => {
     saveRunnerFilter(state.runnerFilter);
   }
 });
+
+/** Hides or shows the desktop sidebar, remembered on this device. */
+export function setSidebarHidden(sidebarHidden: boolean) {
+  try {
+    if (sidebarHidden) localStorage.setItem(SIDEBAR_HIDDEN_KEY, "1");
+    else localStorage.removeItem(SIDEBAR_HIDDEN_KEY);
+  } catch {}
+  useStore.setState({ sidebarHidden });
+}
 
 export function setRunnerFilter(runnerFilter?: string) {
   saveRunnerFilter(runnerFilter);
