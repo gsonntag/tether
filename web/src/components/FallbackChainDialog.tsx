@@ -5,6 +5,7 @@ import { missingSourceLabel, type BillingSource } from "../../../shared/credenti
 import { fallbackStepProblem, type FallbackHarness, type FallbackPresetEdit, type FallbackSetup, type FallbackStep } from "../../../shared/fallbackChain";
 import { HARNESS_LABELS, type Choice, type HarnessId } from "../../../shared/transcript";
 import { useAccountLabel } from "../accountLabel";
+import { mergedProbe, probeNote } from "../accountLabels";
 import { rpc } from "../connection";
 
 function Field({ label, value, options, empty, missingLabel, onChange }: {
@@ -46,11 +47,19 @@ export function FallbackChainDialog({ runnerId, sessionId, onClose }: { runnerId
     harness === "claude" ? claudeLabels.labels : harness === "codex" ? codexLabels.labels : agyLabels.labels;
   const probesFor = (harness: HarnessId) =>
     harness === "claude" ? claudeLabels.probes : harness === "codex" ? codexLabels.probes : agyLabels.probes;
-  /** The catalog read when the dialog opened, with the owner listing's newer probe results (G10'). */
+  /**
+   * The catalog read when the dialog opened, with the owner listing's probe results (G10'). Neither
+   * read is known to be the newer, so a sign-out from either one counts.
+   */
   const withProbes = (catalog: FallbackSetup["harnesses"][number] | undefined) => {
     const probes = catalog && probesFor(catalog.harness);
     if (!catalog || !probes) return catalog;
-    return { ...catalog, sources: catalog.sources.map((o) => probes[o.source] ? { ...o, probe: probes[o.source] } : o) };
+    return { ...catalog, sources: catalog.sources.map((o) => ({ ...o, ...(mergedProbe(o.probe, probes[o.source]) ? { probe: mergedProbe(o.probe, probes[o.source]) } : {}) })) };
+  };
+  /** A sign-in state that doesn't stop the step but is worth saying (G10': unknown is eligible). */
+  const stepNote = (harness: HarnessId, source: BillingSource, catalog: FallbackSetup["harnesses"][number] | undefined) => {
+    const entry = (harness === "claude" ? claudeLabels.entries : harness === "codex" ? codexLabels.entries : agyLabels.entries)?.[source];
+    return probeNote(catalog?.sources.find((o) => o.source === source)?.probe, entry);
   };
 
   useEffect(() => {
@@ -139,6 +148,10 @@ export function FallbackChainDialog({ runnerId, sessionId, onClose }: { runnerId
               <Field label="Effort" value={step.effort ?? ""} empty="Harness default" options={efforts} onChange={(effort) => change({ ...step, effort: effort || undefined })} />
               <Field label="Permission mode" value={step.permissionMode ?? ""} empty={modes.find(({ id }) => id === catalog?.defaultMode)?.label ?? "Session default"} options={modes} onChange={(permissionMode) => change({ ...step, permissionMode: permissionMode || undefined })} />
               {problem && <div role="status" className="t-form-error">{problem}</div>}
+              {!problem && (() => {
+                const note = stepNote(step.harness, step.source, catalog);
+                return note ? <div role="status" className="t-form-note">{note}</div> : null;
+              })()}
             </li>;
           })}
         </ol>

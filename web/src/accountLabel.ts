@@ -78,7 +78,14 @@ function fetchAccountLabels(
         hint: a.hint,
       })),
     ];
-    cache.set(key, resolveAccountLabels(items));
+    const next = resolveAccountLabels(items);
+    // A failed status read keeps the main login's label from before.
+    const prior = cache.get(key);
+    if (!status && prior?.entries.subscription) {
+      next.labels.subscription = prior.labels.subscription;
+      next.entries.subscription = prior.entries.subscription;
+    }
+    cache.set(key, next);
     notify(key);
   }).finally(() => {
     if (inFlight.get(key) === run) inFlight.delete(key);

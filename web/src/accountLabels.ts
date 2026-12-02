@@ -124,3 +124,23 @@ export function resolveAccountLabels(items: readonly AccountLabelInput[]): {
   }
   return { labels, entries, probes };
 }
+
+type Probe = HarnessAccount["probe"];
+
+/**
+ * The editor's catalog probe with the owner listing's (G10'). Neither read is known to be the newer,
+ * so a sign-out from either counts, and "unknown" never hides a real result.
+ */
+export function mergedProbe(catalog: Probe, owner: Probe): Probe {
+  if (catalog === "signedOut" || owner === "signedOut") return "signedOut";
+  if (!owner || owner === "unknown") return catalog ?? owner;
+  return owner;
+}
+
+/** A sign-in state that doesn't stop a step but is worth saying (G10': "unknown" is eligible). */
+export function probeNote(probe: Probe, entry: AccountLabelEntry | undefined): string | undefined {
+  if (probe === "unknown") return "Sign-in status unavailable. Tether checks it when the step is used.";
+  // Older runners: no probe anywhere, and the owner listing says the account is unavailable.
+  if (probe === undefined && entry && entry.probe === undefined && entry.available === false) return "Sign-in required.";
+  return undefined;
+}

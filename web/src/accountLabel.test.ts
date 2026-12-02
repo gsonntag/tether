@@ -176,3 +176,19 @@ test("views opening together on a warm cache share one read (G8, G11': no double
   c(); d();
   expect(calls).toBe(2);
 });
+
+test("a failed status read keeps the main login's label", async () => {
+  let failStatus = false;
+  const fakeRpc: any = async (_r: string, op: string) => {
+    if (op === "harnessLoginStatus") {
+      if (failStatus) throw new Error("offline");
+      return { state: "signedIn", email: "main@co.test" };
+    }
+    return [];
+  };
+  await loadAccountLabels("r", "claude", false, fakeRpc);
+  expect(getCachedAccountLabels("r", "claude")?.labels.subscription).toBe("main@co.test");
+  failStatus = true;
+  await loadAccountLabels("r", "claude", true, fakeRpc);
+  expect(getCachedAccountLabels("r", "claude")?.labels.subscription).toBe("main@co.test");
+});

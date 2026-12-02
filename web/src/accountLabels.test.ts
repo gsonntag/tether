@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { AccountSource } from "../../shared/credentials";
-import { accountLabelOf, cswapLabel, resolveAccountLabels } from "./accountLabels";
+import { accountLabelOf, cswapLabel, mergedProbe, probeNote, resolveAccountLabels } from "./accountLabels";
 
 test("a cswap account is labeled by email, its organization only when it isn't the personal one", () => {
   const source: AccountSource = "account:b8d64ec2-b923-4e94-811e-3f6fe0235a0f";
@@ -43,4 +43,17 @@ test("list-level collision pass disambiguates duplicate names by email local par
   ]);
   expect(byId.entries.subscription?.name).toBe("Shared (primary)");
   expect(byId.entries[acc3]?.name).toBe("Shared (33333333)");
+});
+
+test("the editor's probe: a sign-out from either read wins, unknown never hides a result, and unknown or legacy states are said (G10')", () => {
+  expect(mergedProbe("signedOut", "signedIn")).toBe("signedOut");
+  expect(mergedProbe("signedIn", "signedOut")).toBe("signedOut");
+  expect(mergedProbe("unknown", "signedIn")).toBe("signedIn");
+  expect(mergedProbe("signedIn", "unknown")).toBe("signedIn");
+  expect(mergedProbe(undefined, "unknown")).toBe("unknown");
+  expect(mergedProbe(undefined, undefined)).toBeUndefined();
+  expect(probeNote("unknown", undefined)).toContain("unavailable");
+  expect(probeNote(undefined, { name: "a", label: "a", available: false })).toBe("Sign-in required.");
+  expect(probeNote(undefined, { name: "a", label: "a", available: true })).toBeUndefined();
+  expect(probeNote("signedIn", undefined)).toBeUndefined();
 });
