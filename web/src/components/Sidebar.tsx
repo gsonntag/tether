@@ -4,7 +4,7 @@ import { Icon } from "@astryxdesign/core/Icon";
 import { NavIcon } from "@astryxdesign/core/NavIcon";
 import { Selector } from "@astryxdesign/core/Selector";
 import { SideNav, SideNavHeading, SideNavItem, SideNavSection } from "@astryxdesign/core/SideNav";
-import { Cog6ToothIcon, HomeIcon, LinkIcon, PlusIcon, UserCircleIcon } from "@heroicons/react/24/outline";
+import { ChevronDoubleLeftIcon, ChevronDoubleRightIcon, Cog6ToothIcon, HomeIcon, LinkIcon, PlusIcon, UserCircleIcon } from "@heroicons/react/24/outline";
 import type { ProjectInfo } from "../../../shared/transcript";
 import { rpc } from "../connection";
 import { navigate, useRoute } from "../route";
@@ -13,7 +13,7 @@ import { activeRunnerFilter, aggregateProjects } from "../runnerFilter";
 import { avatarSrc } from "../avatar";
 import { canPin } from "../runners";
 import { defaultSettingsPage, isSettingsPage } from "../settings";
-import { setRunnerFilter, useStore } from "../store";
+import { setRunnerFilter, setSidebarHidden, useStore } from "../store";
 import { RunnerDot } from "./RunnerStatus";
 import { SessionRow, StatusDot } from "./SessionRow";
 import { useChildren } from "./useChildren";
@@ -40,6 +40,7 @@ export function Sidebar() {
   const [query, setQuery] = useState("");
   const [shown, setShown] = useState(PAGE);
   const close = () => useStore.setState({ sidebarOpen: false });
+  const hidden = useStore((s) => s.sidebarHidden);
   const online = runners.filter((r) => r.online);
   const onlineKey = online.map((r) => r.id).join(",");
   const activeRunner = activeRunnerFilter(runnerFilter, online);
@@ -168,9 +169,26 @@ export function Sidebar() {
   };
 
   return (
-    <div className="t-side-frame">
+    <div className="t-side-frame" data-hidden={hidden || undefined}>
+    {hidden && (
+      <div className="t-side-rail">
+        <button type="button" className="t-side-toggle" aria-label="Show sidebar" title="Show sidebar" onClick={() => setSidebarHidden(false)}>
+          <Icon icon={ChevronDoubleRightIcon} size="sm" />
+        </button>
+      </div>
+    )}
     <SideNav
-      header={<SideNavHeading heading="Tether" icon={<NavIcon icon={<Icon icon={LinkIcon} size="sm" />} />} />}
+      header={
+        <SideNavHeading
+          heading="Tether"
+          icon={<NavIcon icon={<Icon icon={LinkIcon} size="sm" />} />}
+          headerEndContent={
+            <button type="button" className="t-side-toggle t-side-hide" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => setSidebarHidden(true)}>
+              <Icon icon={ChevronDoubleLeftIcon} size="sm" />
+            </button>
+          }
+        />
+      }
       footer={
         <div className="t-side-foot">
           {user && (
