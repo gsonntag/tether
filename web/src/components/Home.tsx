@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
+import { ShowSidebarButton } from "./SidebarToggle";
 import { Icon } from "@astryxdesign/core/Icon";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
@@ -37,7 +38,10 @@ export function Home() {
       content={
         <LayoutContent padding={6}>
           <VStack gap={6}>
-            <Heading level={1}>Home</Heading>
+            <div className="t-page-title">
+              <ShowSidebarButton />
+              <Heading level={1}>Home</Heading>
+            </div>
             <Inbox />
             <VStack gap={4}>
               <Heading level={2}>Runners</Heading>
