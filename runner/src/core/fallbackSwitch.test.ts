@@ -2241,6 +2241,11 @@ describe("PR 3: live fallbackRun status", () => {
     t.live.publishFallbackRun(s);
     await waitUntil(() => s.state.fallbackRun?.returnsOnNextMessage === 0);
     expect(s.state.fallbackRun?.next).toBe(0);
+    // The terminal driving queues the next message before any return: none is promised meanwhile.
+    s.setState({ mode: "terminal" });
+    expect(t.live.computeFallbackRun(s)?.returnsOnNextMessage).toBeUndefined();
+    s.setState({ mode: "live" });
+    expect(t.live.computeFallbackRun(s)?.returnsOnNextMessage).toBe(0);
 
     // Next message returns to index 0 (not 2, which is still in 10m backoff).
     await t.live.send("claude:one", "back to primary");
@@ -2304,8 +2309,9 @@ describe("PR 3: live fallbackRun status", () => {
       },
     });
     const s = await t.core.open("claude:one");
-    // Before first refresh finishes, steps report 'checking' (step 0 is active because current matches it).
-    expect(s.state.fallbackRun?.steps[0]?.state).toBe("active");
+    // Before the first refresh finishes, every step reports 'checking' (G2'), the current one included.
+    expect(s.state.fallbackRun?.current).toBe(0);
+    expect(s.state.fallbackRun?.steps[0]?.state).toBe("checking");
     expect(s.state.fallbackRun?.steps[1]?.state).toBe("checking");
 
     // Stale in-flight test: keep the initial fetch held, invalidate via login change, let newer fetches settle, then resolve stale fetch and confirm it doesn't overwrite.
@@ -2501,5 +2507,47 @@ describe("PR 3: live fallbackRun status", () => {
     expect(orig.state.fallbackRun?.returnsOnNextMessage).toBeUndefined();
     expect(orig.state.fallbackRun?.next).toBeUndefined();
     expect(orig.state.fallbackRun?.steps[2]?.state).toBe("backoff");
+  });
+});
+
+describe("PR 3 round 1 review", () => {
+  test("an explicit catalog read is newer than a stalled background one; account identities are read once per generation", async () => {
+    const t = setupAccounts();
+    t.live.fallbackPublishMs = 0;
+    let hold = true;
+    const waiting: (() => void)[] = [];
+    let models = [{ id: "sonnet", label: "Sonnet" }, { id: "haiku", label: "Haiku" }];
+    t.claude.listModels = async () => {
+      const snapshot = models;
+      if (hold) await new Promise<void>((r) => waiting.push(r));
+      return { models: snapshot, efforts: [{ id: "high", label: "High" }], permissionModes: [{ id: "plan", label: "Plan" }] };
+    };
+    t.prefs.set("claude:one", { source: "subscription", model: "sonnet", permissionMode: "plan",
+      fallbackChain: { enabled: true, steps: [{ harness: "claude", source: t.accX, model: "haiku", permissionMode: "plan" }] } });
+    const s = await t.core.open("claude:one");
+    await waitUntil(() => waiting.length >= 1);
+    // haiku goes away; the editor's explicit read sees that and is published.
+    models = [{ id: "sonnet", label: "Sonnet" }];
+    hold = false;
+    const cat = await t.live.fallbackCatalog(s, "claude");
+    expect(cat.models?.models.map((m) => m.id)).toEqual(["sonnet"]);
+    await waitUntil(() => s.state.fallbackRun?.steps[0]?.state === "unavailable");
+    // The stalled open-time read (which still had haiku) lands later and is dropped.
+    waiting.splice(0).forEach((r) => r());
+    await Bun.sleep(30);
+    t.live.publishFallbackRun(s);
+    expect(s.state.fallbackRun?.steps[0]?.state).toBe("unavailable");
+
+    // Identities: one disk read for many publishes, again after the account's login changes.
+    let reads = 0;
+    const read = t.accounts.read.bind(t.accounts);
+    t.accounts.read = (src) => { reads++; return read(src); };
+    for (let i = 0; i < 5; i++) t.live.computeFallbackRun(s);
+    expect(reads).toBeLessThanOrEqual(1);
+    t.live.harnessLoginChanged("claude", t.accX);
+    await waitUntil(() => s.state.fallbackRun?.steps[0]?.state !== "checking");
+    reads = 0;
+    for (let i = 0; i < 5; i++) t.live.computeFallbackRun(s);
+    expect(reads).toBeLessThanOrEqual(1);
   });
 });

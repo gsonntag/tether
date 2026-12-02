@@ -2369,12 +2369,21 @@ export class LiveControl {
 
   async fallbackCatalog(s: Session, harness: HarnessId): Promise<FallbackHarness> {
     const entry = this.getRawCatalogEntry(s.id, harness);
-    const gen = entry.gen;
-    const raw = await this.fetchRawCatalog(s, harness);
-    if (!this.stopping && !s.movedTo && this.core.sessions.get(s.id) === s && entry.gen === gen) {
+    // G2': a newer read. One already in flight is discarded when it lands, and a background refresh
+    // started meanwhile joins this one.
+    const gen = ++entry.gen;
+    const read = this.fetchRawCatalog(s, harness);
+    const stored: Promise<void> = read.then((raw) => {
+      if (this.stopping || s.movedTo || this.core.sessions.get(s.id) !== s) return;
+      if (this.getRawCatalogEntry(s.id, harness) !== entry || entry.gen !== gen) return;
       entry.data = raw;
       this.scheduleFallbackRun(s);
-    }
+    }, () => {}).finally(() => {
+      if (entry.inFlight?.promise === stored) entry.inFlight = undefined;
+    });
+    entry.inFlight = { gen, promise: stored };
+    const raw = await read;
+    await stored;
     return this.buildFallbackCatalog(s, harness, raw);
   }
 
@@ -2434,7 +2443,8 @@ export class LiveControl {
       const backedOff = retryAt !== undefined && retryAt > now;
       if (!raw) {
         evals.push(undefined);
-        steps[i] = i === current && !backedOff ? { state: "active" } : { state: "checking" };
+        // G2': nothing is ready or unavailable before the first catalog read, the current step included.
+        steps[i] = { state: "checking" };
         continue;
       }
       const catalog = this.buildFallbackCatalog(s, step.harness, raw);
@@ -2469,7 +2479,10 @@ export class LiveControl {
     }
 
     let returnsOnNextMessage: number | undefined;
+    // Only when the next message would reach the return (sendNow): not while the terminal drives,
+    // a restart wait or a module hold queues it, or worktree setup holds it.
     if (chain.enabled && s.state.status === "idle" && !s.sending && !s.starting && !s.carrying &&
+      s.state.mode !== "terminal" && !s.state.terminal && !this.restartWaits.has(s.id) && !this.heldWhy(s.id) && !s.state.setup &&
       !this.fallingBack.has(s) && !s.provisionalHop && !s.provisional && !s.retrySuppressed &&
       chain.active !== undefined && start >= 0 && !!prefs.fallbackProgress && !prefs.nextSource && !s.state.nextBilling) {
       const returnOrder = fallbackOrder(chain.steps.length, start, progress, now, true)
@@ -3322,13 +3335,23 @@ export class LiveControl {
     return undefined;
   }
 
+  /** An extra account's stored identity, read from disk once per login/account generation (G2: cached inputs). */
+  private readonly accountIdentities = new Map<AccountSource, { gen: number; identity?: PlanIdentity }>();
+
+  private cachedAccountIdentity(source: AccountSource): PlanIdentity | undefined {
+    const gen = this.loginGenOf("claude", source);
+    const known = this.accountIdentities.get(source);
+    if (known?.gen === gen) return known.identity;
+    const id = this.opts.claudeAccounts?.read(source);
+    const identity = id ? { accountId: id.accountId, email: id.email, organization: id.organization } : undefined;
+    this.accountIdentities.set(source, { gen, identity });
+    return identity;
+  }
+
   /** Synchronous identity-matched Claude plan usage for computeFallbackRun (G2). */
   private claudePlanForSkipSync(source: BillingSource): PlanUsage | undefined {
     const targetIdentity = isAccountSource(source)
-      ? (() => {
-        const id = this.opts.claudeAccounts?.read(source);
-        return id ? { accountId: id.accountId, email: id.email, organization: id.organization } : undefined;
-      })()
+      ? this.cachedAccountIdentity(source)
       : source === "subscription"
         ? this.cachedPrimaryClaudeIdentity()
         : undefined;
