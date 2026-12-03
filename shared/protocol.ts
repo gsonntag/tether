@@ -442,7 +442,8 @@ export interface Ops {
   /** stops the running turn; on a subagent, stops that subagent */
   interrupt: { args: { sessionId: string }; result: null };
   /**
-   * Moves a foreground subagent to the background (capabilities.subagents.background): `toolId` is
+   * Moves a foreground subagent (capabilities.subagents.background) or command
+   * (ToolPart.canBackground) to the background: `toolId` is
    * the call that started it, in `sessionId`'s transcript. Nothing happens if it isn't in the
    * foreground any more.
    */

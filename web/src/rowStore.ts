@@ -25,6 +25,6 @@ export class RowStore {
 /** Changes when a part's content does: a copy fetched whole of an older revision is stale. */
 export function partRev(p: Part | undefined): string {
   if (!p) return "";
-  if (p.type === "tool") return `tool:${p.status}:${p.output?.length ?? 0}:${p.truncated ?? 0}:${p.inputTruncated ? 1 : 0}`;
+  if (p.type === "tool") return `tool:${p.status}:${p.output?.length ?? 0}:${p.truncated ?? 0}:${p.inputTruncated ? 1 : 0}:${p.canBackground ? 1 : 0}`;
   return `${p.type}:${p.type === "image" ? p.data.length : p.text.length}:${p.truncated ?? 0}`;
 }

@@ -116,6 +116,8 @@ export interface ToolPart {
   parentToolId?: string;
   /** a call that started a subagent (kind "task"): the subagent's session (SPEC §6a) */
   childSessionId?: string;
+  /** a command the agent waits on, which can move to the background (only means something while it runs) */
+  canBackground?: boolean;
   /**
    * `output` was cut short (shared/limits.ts): its full length; `fullPart` fetches it. 0 (sent on
    * patches) means whole.

@@ -251,8 +251,9 @@ export const ToolCard = memo(function ToolCard({ part, root, extra }: { part: To
   // Foreground: the main agent is waiting on this very call, still unanswered.
   const stop = useStore((s) => stoppable(part, s.views[viewKey(runnerId, sessionId)]?.state, waiting));
   const canBackground = useStore((s) => !!s.views[viewKey(runnerId, sessionId)]?.capabilities?.subagents.background);
+  const toBackground = () => void rpc(runnerId, "backgroundSubagent", { sessionId, toolId: part.id }).catch(() => {});
   const background = part.kind === "task" && part.status === "running" && childLive && canBackground && (
-    <button type="button" className="t-link t-tool-background" onClick={() => void rpc(runnerId, "backgroundSubagent", { sessionId, toolId: part.id }).catch(() => {})}>
+    <button type="button" className="t-link t-tool-background" onClick={toBackground}>
       Background
     </button>
   );
@@ -266,6 +267,11 @@ export const ToolCard = memo(function ToolCard({ part, root, extra }: { part: To
           </span>
           {waiting ? <span className="t-tool-waiting">Waiting for you</span> : <StatusIcon status={status} />}
         </button>
+        {stop && part.canBackground && (
+          <button type="button" className="t-tool-stop t-tool-background" title="Keep it running and let the agent go on" onClick={toBackground}>
+            Background
+          </button>
+        )}
         {stop && (
           <button type="button" className="t-tool-stop" title="Stop the turn (Esc)" onClick={() => void rpc(runnerId, "interrupt", { sessionId }).catch(() => {})}>
             <Icon icon={StopIcon} size="sm" />

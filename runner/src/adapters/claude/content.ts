@@ -35,7 +35,7 @@ export function assistantPart(b: any): Part {
 export function mergePart(old: Part | undefined, next: Part): Part {
   if (!old) return next;
   if (next.type === "tool" && old.type === "tool" && old.id === next.id)
-    return { ...next, status: old.status, ...(old.output !== undefined ? { output: old.output } : {}), ...(old.childSessionId ? { childSessionId: old.childSessionId } : {}) };
+    return { ...next, status: old.status, ...(old.output !== undefined ? { output: old.output } : {}), ...(old.childSessionId ? { childSessionId: old.childSessionId } : {}), ...(old.canBackground ? { canBackground: true } : {}) };
   if ((next.type === "text" || next.type === "thinking") && next.type === old.type && !next.text && old.text) return old;
   return next;
 }

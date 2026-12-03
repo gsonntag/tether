@@ -161,7 +161,7 @@ export interface Driver {
   setPermissionMode(mode: string): Promise<void>;
   /** stops one running subagent (capabilities.subagents.stop) */
   stopSubagent?(nativeId: string): Promise<void>;
-  /** moves a foreground subagent, started by this tool call, to the background (capabilities.subagents.background) */
+  /** moves a foreground subagent or command, started by this tool call, to the background (capabilities.subagents.background) */
   backgroundSubagent?(toolId: string): Promise<void>;
   /** the main agent is free and only background work keeps the session running: a message starts its next turn now */
   onlyBackground?(): boolean;

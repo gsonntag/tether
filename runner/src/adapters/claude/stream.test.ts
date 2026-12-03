@@ -308,3 +308,28 @@ test("a Stop hook's session crons are scheduled wakeups, with their next fire ti
   expect(sink.st.watching).toBeUndefined();
   expect(s.hasWakeups()).toBe(false);
 });
+
+test("a command in the foreground can move to the background once Claude Code lists it as a task", () => {
+  // Frames as real Claude 2.1.332 sends them: task_started about 3 s into the command, then
+  // Query.backgroundTasks(its tool id).
+  const sink = new TestSink();
+  const stream = new ClaudeStream(sink, { nativeId: "S" });
+  const part = () => sink.t.messages.flatMap((m) => m.parts).find((p) => p.type === "tool") as any;
+  const started = { type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "t1", description: "wait", is_backgrounded: false, task_type: "local_bash" };
+  const call = { type: "assistant", uuid: "u1", message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "make" } }] } };
+  stream.handle(call);
+  expect(part().canBackground).toBeUndefined();
+  stream.handle({ ...started, parent_task_id: "a1", owned_by_subagent: true });
+  expect(part().canBackground).toBeUndefined();
+  stream.handle({ ...started, is_backgrounded: true });
+  expect(part().canBackground).toBeUndefined();
+  stream.handle(started);
+  expect(part().canBackground).toBe(true);
+
+  stream.handle({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: "wait" }] });
+  stream.handle({ type: "user", uuid: "u2", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "Command was manually backgrounded by user with ID: b1." }] } });
+  expect(part().status).toBe("done");
+  expect(sink.st.watching).toEqual([{ kind: "shell", label: "wait" }]);
+  stream.handle({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+  expect(sink.st.watching).toBeUndefined();
+});

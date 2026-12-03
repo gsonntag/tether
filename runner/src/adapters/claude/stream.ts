@@ -392,6 +392,12 @@ export class ClaudeStream {
         // Explicitly started again (a finished subagent resumed): a new run.
         if (AGENT_TASKS.has(m.task_type) || m.subagent_type) this.agentStarted(m, true);
         if (m.task_id) this.running.add(m.task_id);
+        // A command still in the foreground (reported about 3 s in): from here it can be moved. Not a
+        // subagent's: Claude Code kills those when the subagent replies.
+        if (m.task_type === "local_bash" && m.is_backgrounded === false && m.tool_use_id && !m.parent_task_id && !m.owned_by_subagent) {
+          const msgId = this.main.tools.get(m.tool_use_id);
+          if (msgId) sink.event({ type: "tool", msgId, toolId: m.tool_use_id, patch: { canBackground: true } });
+        }
         if (m.task_id && m.tool_use_id && this.toolName(m.tool_use_id) === "Monitor") this.monitors.add(m.task_id);
         return;
       case "task_updated":
