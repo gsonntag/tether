@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { GitStatus, PrInfo } from "../../shared/gitActions";
-import { actionsFor, branchLine, ghNote, prChip } from "./gitActions";
+import { actionsFor, branchLine, ghNote, nextStep, prChip } from "./gitActions";
 
 const pr = (p: Partial<PrInfo>): PrInfo => ({ number: 42, url: "https://github.com/o/r/pull/42", title: "Add git actions", state: "open", checks: "none", branch: "feature", ...p });
 
@@ -44,4 +44,16 @@ test("gh notes: said plainly, nothing when fine", () => {
   expect(ghNote({ gh: "unauthed", at: 0 })).toBe("gh isn't signed in on this computer. Run gh auth login there.");
   expect(ghNote({ gh: "noRemote", at: 0 })).toBeUndefined();
   expect(ghNote({ gh: "error", error: "HTTP 502", at: 0 })).toBe("gh: HTTP 502");
+});
+
+test("next step: commit, push, open PR, view PR, then nothing", () => {
+  const open = { gh: "ok" as const, pr: pr({}), at: 0 };
+  expect(nextStep(st({ changed: 2, branchCommits: 1 }), open)).toBe("commit");
+  expect(nextStep(st({ branchCommits: 1 }), undefined)).toBe("push");
+  expect(nextStep(st({ upstream: "origin/feature", ahead: 1, branchCommits: 2 }), open)).toBe("push");
+  expect(nextStep(st({ upstream: "origin/feature", branchCommits: 2 }), undefined)).toBe("pr");
+  expect(nextStep(st({ upstream: "origin/feature", branchCommits: 2 }), open)).toBe("view");
+  expect(nextStep(st({ branchCommits: 0 }), undefined)).toBeUndefined();
+  expect(nextStep(st({ branch: "main", upstream: "origin/main" }), undefined)).toBeUndefined();
+  expect(nextStep(st({ branch: "main", upstream: "origin/main", ahead: 1 }), undefined)).toBe("push");
 });

@@ -86,18 +86,66 @@
   display: none;
 }
 .t-changes-scopes {
+  flex: none;
   display: flex;
   gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
+  margin: 10px 12px 2px;
+  padding: 3px;
+  border-radius: 10px;
   background: var(--t-soft);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.t-changes-n {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--t-muted);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.t-changes-fold {
+  all: unset;
+  cursor: pointer;
+  color: var(--color-text-accent);
+}
+.t-changes-fold:focus-visible {
+  outline: 2px solid var(--color-accent);
+}
+.t-changes-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 56px 24px;
+  color: var(--t-muted);
+  font-size: 14px;
+  text-align: center;
+}
+.t-changes-outside {
+  margin: 0 12px 10px;
+  font-size: 12px;
+  color: var(--t-muted);
+}
+.t-changes-outside summary {
+  cursor: pointer;
+}
+.t-changes-outside ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-family: var(--t-mono);
+  overflow-wrap: anywhere;
 }
 .t-changes-scope {
   all: unset;
   box-sizing: border-box;
+  flex: 1 0 auto;
   font-size: 13px;
-  padding: 3px 10px;
-  border-radius: 6px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  text-align: center;
+  white-space: nowrap;
   cursor: pointer;
   color: var(--t-muted);
   touch-action: manipulation;
@@ -105,6 +153,7 @@
 .t-changes-scope[aria-selected="true"] {
   background: var(--t-card);
   color: var(--color-text-primary);
+  font-weight: var(--font-weight-semibold, 600);
   box-shadow: 0 0 0 1px var(--t-border);
 }
 .t-changes-scope:focus-visible {
@@ -122,10 +171,9 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 12px;
-  padding: 6px 12px;
+  padding: 8px 14px;
   font-size: 12px;
   color: var(--t-muted);
-  border-bottom: 1px solid var(--t-border);
 }
 .t-changes-base {
   margin-left: auto;
@@ -157,7 +205,43 @@
 /* ---------- files ---------- */
 
 .t-dfile {
-  border-bottom: 1px solid var(--t-border);
+  margin: 0 12px 10px;
+  border: 1px solid var(--t-border);
+  border-radius: 10px;
+  background: var(--t-card);
+  /* clips the corners without breaking the sticky head, as overflow: hidden would */
+  overflow: clip;
+}
+.t-dfile-body {
+  border-top: 1px solid var(--t-border);
+}
+.t-dbar {
+  flex: none;
+  display: flex;
+  gap: 1px;
+}
+.t-dbar i {
+  width: 6px;
+  height: 8px;
+  border-radius: 1px;
+  background: var(--color-error);
+}
+.t-dbar i.add {
+  background: var(--color-success);
+}
+.t-dmaybe {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 9px;
+  font-size: 11px;
+  color: var(--color-text-yellow, var(--color-warning));
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.t-dpath-dir {
+  font-size: 12px;
+}
+.t-dpath-name + .t-dpath-dir {
+  margin-left: 8px;
 }
 .t-dfile-head {
   all: unset;
@@ -174,7 +258,6 @@
   font-size: 13px;
   cursor: pointer;
   background: var(--t-card);
-  border-bottom: 1px solid var(--t-border);
 }
 .t-dfile-head:hover {
   background: color-mix(in srgb, var(--color-overlay-hover) 60%, var(--t-card));
@@ -248,11 +331,18 @@
   line-height: 1.5;
 }
 .t-dhunk-head {
-  padding: 2px 12px;
+  display: flex;
+  gap: 10px;
+  padding: 3px 12px;
+  font-size: 11px;
   color: var(--t-muted);
-  background: color-mix(in srgb, var(--color-accent) 7%, transparent);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  background: var(--t-soft);
+  white-space: nowrap;
+}
+.t-dhunk-head > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .t-dline {
   display: flex;
@@ -311,6 +401,25 @@
 }
 /* A phone: one number column (new, else old) is enough. */
 @media (max-width: 767px) {
+  .t-changes-scopes {
+    margin-inline: 8px;
+  }
+  .t-dfile {
+    margin-inline: 8px;
+  }
+  .t-dbar {
+    display: none;
+  }
+  /* all four tabs fit a phone */
+  .t-changes-scopes .t-changes-scope {
+    font-size: 12px;
+    padding-inline: 4px;
+  }
+  .t-changes-n {
+    margin-left: 3px;
+    padding: 0 4px;
+    font-size: 10px;
+  }
   .t-dl-num > .old {
     display: none;
   }
@@ -450,12 +559,19 @@
   outline: 2px solid var(--color-accent);
 }
 @media (pointer: coarse) {
+  /* code lines stay readable: app.css's 44px for buttons would space them out */
+  .t-dline[role="button"] {
+    min-height: 24px;
+  }
   /* 16px, or iOS zooms in on focus */
   .t-rform-box {
     font-size: 16px;
   }
   .t-changes-scope {
-    padding: 8px 12px;
+    padding: 8px 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
   .t-dfile-head {
     min-height: 44px;

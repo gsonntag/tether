@@ -112,6 +112,8 @@ export interface RunnerInfo {
   git?: boolean;
   /** it has git actions (gitStatus, Commit, Push, Open PR, the PR chip). Absent: an older runner */
   gitActions?: boolean;
+  /** gitDiff answers the agent scope (This agent). Absent: an older runner */
+  agentDiff?: boolean;
   /** it has the files module (listDir, readFile, findFiles, fileChanges: the Changes pane's Files tab). Absent: an older runner */
   files?: boolean;
   /** it takes `pinSession` (SPEC §10 Pinning). Absent: a runner from before it, and no pin buttons */

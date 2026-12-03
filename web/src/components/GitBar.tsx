@@ -1,5 +1,6 @@
 // Git actions in the Changes pane's header (SPEC §10 Git actions): the branch, its upstream and
-// ahead/behind, and Commit, Push and Open PR. Commit and Open PR open a box under the bar, prefilled
+// ahead/behind, and the next step (Commit, Push, Open PR, then View PR) as the main button, with
+// the other steps that apply beside it. Commit and Open PR open a box under the bar, prefilled
 // with generated text (a side query on the session's own harness, never a turn) that can be edited;
 // text typed before it arrives is kept. Committing on the default branch needs the box's “Commit to
 // <main> anyway” ticked. Push is direct. Results and failures (with git's or a hook's output) show
@@ -11,7 +12,7 @@ import { Spinner } from "@astryxdesign/core/Spinner";
 import { GIT_ACTION_RPC_MS, type GitActionResult, type GitStatus, type PrLookup } from "../../../shared/gitActions";
 import type { RunStatus } from "../../../shared/transcript";
 import { rpc } from "../connection";
-import { actionsFor, branchLine, ghNote } from "../gitActions";
+import { actionsFor, branchLine, ghNote, nextStep, type Step } from "../gitActions";
 import "./GitBar.css";
 
 type Box = "commit" | "pr";
@@ -27,6 +28,7 @@ export function GitBar({
   pr,
   onPr,
   onChanged,
+  onStatus,
 }: {
   runnerId: string;
   sessionId: string;
@@ -38,6 +40,8 @@ export function GitBar({
   onPr: (fresh: boolean, l?: PrLookup) => void;
   /** a commit changed what Uncommitted shows */
   onChanged: () => void;
+  /** the branch was read: the pane's tabs show its counts */
+  onStatus?: (s: GitStatus) => void;
 }) {
   const [st, setSt] = useState<GitStatus>();
   const [box, setBox] = useState<Box>();
@@ -59,6 +63,9 @@ export function GitBar({
     } catch {}
   }, [runnerId, sessionId]);
   useEffect(() => void read(), [read, tick]);
+  useEffect(() => {
+    if (st) onStatus?.(st);
+  }, [st, onStatus]);
 
   const draft = async (b: Box) => {
     setDrafting(b);
@@ -149,6 +156,10 @@ export function GitBar({
   // working, or waiting on the person: files may be half-written (the runner refuses too)
   const working = status !== "idle";
   const note = ghNote(pr);
+  const step = nextStep(st, pr);
+  // Not next, but possible: quiet buttons. Push stays beside Open PR's own push.
+  const shown = (s: Exclude<Step, "view">) => step === s || box === s || busy === s || (!why[s] && (s === "commit" || st.branchCommits !== 0 || isDefault));
+  const look = (s: Step) => (step === s ? ("primary" as const) : ("ghost" as const));
   const needsPush = !st.upstream || st.ahead > 0;
 
   return (
@@ -158,16 +169,24 @@ export function GitBar({
           {branchLine(st)}
         </span>
         <div className="t-gitbar-buttons">
-          <Button label="Commit" size="sm" variant={box === "commit" ? "primary" : "secondary"} isDisabled={!!why.commit || !!busy} tooltip={why.commit} onClick={() => openBox("commit")} />
-          <Button
-            label={busy === "push" ? "Pushing…" : "Push"}
-            size="sm"
-            variant="secondary"
-            isDisabled={!!why.push || !!busy || (isDefault && !pushDefault)}
-            tooltip={why.push ?? (isDefault && !pushDefault ? `Tick “Push to ${st.branch} anyway” first.` : undefined)}
-            onClick={() => void push()}
-          />
-          <Button label="Open PR" size="sm" variant={box === "pr" ? "primary" : "secondary"} isDisabled={!!why.pr || !!busy} tooltip={why.pr} onClick={() => openBox("pr")} />
+          {!step && !busy && <span className="t-gitbar-clean">Nothing to commit or push</span>}
+          {shown("pr") && <Button label="Open PR" size="sm" variant={look("pr")} isDisabled={!!why.pr || !!busy} tooltip={why.pr} onClick={() => openBox("pr")} />}
+          {shown("push") && (
+            <Button
+              label={busy === "push" ? "Pushing…" : st.upstream && st.ahead > 0 ? `Push ${st.ahead}` : "Push"}
+              size="sm"
+              variant={look("push")}
+              isDisabled={!!why.push || !!busy || (isDefault && !pushDefault)}
+              tooltip={why.push ?? (isDefault && !pushDefault ? `Tick “Push to ${st.branch} anyway” first.` : undefined)}
+              onClick={() => void push()}
+            />
+          )}
+          {shown("commit") && <Button label={st.changed ? `Commit ${st.changed} file${st.changed === 1 ? "" : "s"}` : "Commit"} size="sm" variant={look("commit")} isDisabled={!!why.commit || !!busy} tooltip={why.commit} onClick={() => openBox("commit")} />}
+          {step === "view" && pr?.pr && (
+            <a className="t-gitbar-view" href={pr.pr.url} target="_blank" rel="noopener noreferrer">
+              View PR #{pr.pr.number}
+            </a>
+          )}
         </div>
       </div>
       {isDefault && !why.push && (

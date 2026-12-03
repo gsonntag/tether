@@ -107,3 +107,20 @@ a.t-chip-pr.pending {
 a.t-chip-pr.muted {
   color: var(--t-muted);
 }
+
+/* ---------- the next step ---------- */
+
+.t-gitbar-clean {
+  font-size: 12px;
+  color: var(--t-muted);
+  align-self: center;
+}
+a.t-gitbar-view {
+  padding: 4px 10px;
+  border-radius: var(--radius-element, 8px);
+  font-size: 13px;
+  font-weight: var(--font-weight-semibold, 600);
+  text-decoration: none;
+  color: var(--color-text-accent);
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+}

@@ -124,6 +124,8 @@ export interface SessionActions {
   handOverQueue(from: string, to: string): Promise<void>;
   /** the newest `limit` messages of its transcript */
   recent(id: string, limit: number): Promise<Msg[]>;
+  /** its whole transcript, nothing cut short (agentEdits) */
+  messages?(id: string): Promise<readonly Msg[]>;
   rename(id: string, title: string): Promise<void>;
   /** stops its running turn */
   interrupt(id: string): Promise<void>;

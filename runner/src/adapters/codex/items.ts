@@ -47,7 +47,7 @@ export function patchInput(changes: { path: string; kind?: { type?: string } | s
   return {
     path: paths[0] ?? cwd,
     ...(paths.length > 1 ? { files: paths } : {}),
-    edits: changes.flatMap((c) => diffPairs(c.diff ?? "", kindOf(c))),
+    edits: changes.flatMap((c, i) => diffPairs(c.diff ?? "", kindOf(c)).map((e) => (paths.length > 1 ? { ...e, path: paths[i] } : e))),
   };
 }
 

@@ -21,6 +21,9 @@ export interface GitStatus {
   origin: boolean;
   /** files in Uncommitted: what Commit would take */
   changed: number;
+  /** files in the branch scope, and commits HEAD has that the default branch doesn't; none when there's no default branch to compare with */
+  branchFiles?: number;
+  branchCommits?: number;
   /** the committer as git will write it, "Name <email>"; none when git has no identity configured */
   identity?: string;
 }

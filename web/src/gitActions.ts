@@ -44,6 +44,21 @@ export function branchLine(s: GitStatus): string {
   return parts.join(" · ");
 }
 
+export type Step = "commit" | "push" | "pr" | "view";
+
+/** The bar's main button: the next step on the way to a PR; undefined when there's nothing to do. */
+export function nextStep(s: GitStatus, l: PrLookup | undefined): Step | undefined {
+  const why = actionsFor(s, l);
+  const pr = l?.pr && l.pr.branch === s.branch && l.pr.state !== "closed" ? l.pr : undefined;
+  // A branch with nothing on it that the default branch lacks has nothing to push or review.
+  const own = s.branchCommits !== 0 || s.branch === s.defaultBranch;
+  if (!why.commit) return "commit";
+  if (!why.push && own && (!s.upstream || s.ahead > 0)) return "push";
+  if (pr) return "view";
+  if (!why.pr && own) return "pr";
+  return undefined;
+}
+
 /** What each action can do now; a reason when it can't (shown as its tooltip and under it). */
 export function actionsFor(s: GitStatus, l: PrLookup | undefined): { commit?: string; push?: string; pr?: string } {
   if (s.state !== "ok") return { commit: "Not a git repository.", push: "Not a git repository.", pr: "Not a git repository." };

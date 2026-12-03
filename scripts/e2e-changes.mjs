@@ -126,7 +126,7 @@ if ((await pane(p).locator(".t-dfile .t-rcomment").count()) !== 3) fail("inline 
 ok("desktop: comments kept across a reload, shown inline");
 
 // Branch scope: the committed change too, against main.
-await pane(p).getByRole("tab", { name: "Branch" }).click();
+await pane(p).getByRole("tab", { name: "All on branch" }).click();
 await pane(p).locator(".t-changes-base", { hasText: "feature vs main" }).waitFor({ timeout: 20_000 });
 names = await fileNames(p);
 if (!names.includes("src/app.ts") || !(await line(p, "src/app.ts", "Hi there").count())) fail(`branch: ${names}`);

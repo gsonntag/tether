@@ -89,7 +89,7 @@ const refresh = async (p) => {
   await p.locator("aside.t-changes").getByRole("button", { name: "Refresh" }).click();
   await p.mouse.move(1, 1);
 };
-const btn = (p, name) => bar(p).locator(".t-gitbar-buttons").getByRole("button", { name, exact: true });
+const btn = (p, name) => bar(p).locator(".t-gitbar-buttons").getByRole("button", { name: new RegExp(`^${name}( \\d+( files?)?)?$`) });
 async function until(f, what, ms = 30_000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -210,7 +210,8 @@ try {
   await until(async () => (await chip.textContent()) === "#42 · Open · ●", "the PR chip, checks running");
   if ((await chip.getAttribute("href")) !== "https://github.com/example/demo/pull/42") fail("chip link");
   ok(`chip: ${await chip.textContent()} (${await chip.getAttribute("title")})`);
-  if (!(await btn(p, "Open PR").isDisabled())) fail("Open PR still enabled with #42 open");
+  if (await btn(p, "Open PR").count()) fail("Open PR still offered with #42 open");
+  await bar(p).getByRole("link", { name: "View PR #42" }).waitFor();
   await shot(p, "5-pr-chip");
 
   // ---- checks pass: a fresh lookup, then the session opened again shows it ----

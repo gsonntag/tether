@@ -8,6 +8,7 @@
 import { isDiffScope } from "../../../../shared/gitDiff";
 import type { Module } from "..";
 import { startCheckpoints } from "../checkpoints";
+import { agentDiff, sessionMessages } from "./agentEdits";
 import { gitDiff } from "./diff";
 import { Prs } from "./gh";
 import { registerActions } from "./ops";
@@ -28,6 +29,10 @@ export function makeGitModule(o: GitModuleOpts = {}): Module {
         if (!isDiffScope(scope)) throw new Error("Unknown diff scope.");
         if (scope === "turn") return checkpoints.diff(sessionId, typeof checkpoint === "string" ? checkpoint : undefined);
         const s = ctx.session(sessionId) ?? (await ctx.sessions.open(sessionId));
+        if (scope === "agent") {
+          await checkpoints.settled(sessionId);
+          return agentDiff(s.summary.projectPath, await sessionMessages(ctx, s.summary), checkpoints.store.get(sessionId), ctx.dataDir);
+        }
         return gitDiff(s.summary.projectPath, scope);
       });
       return stop;

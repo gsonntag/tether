@@ -34,6 +34,20 @@ const STATUS: Record<FileStatus, { letter: string; label: string }> = {
   untracked: { letter: "U", label: "Untracked" },
 };
 
+/** Five blocks: how much of the change is added and removed lines. */
+function Bar({ added, removed }: { added: number; removed: number }) {
+  const n = added + removed;
+  if (!n) return null;
+  const add = added ? Math.min(removed ? 4 : 5, Math.max(1, Math.round((added / n) * 5))) : 0;
+  return (
+    <span className="t-dbar" aria-hidden>
+      {[0, 1, 2, 3, 4].map((i) => (
+        <i key={i} className={i < add ? "add" : "del"} />
+      ))}
+    </span>
+  );
+}
+
 export function Counts({ added, removed }: { added: number; removed: number }) {
   return (
     <span className="t-dcounts">
@@ -46,8 +60,8 @@ function PathLabel({ path }: { path: string }) {
   const cut = path.lastIndexOf("/") + 1;
   return (
     <span className="t-dpath">
-      {cut > 0 && <span className="t-dpath-dir">{path.slice(0, cut)}</span>}
       <span className="t-dpath-name">{path.slice(cut)}</span>
+      {cut > 0 && <span className="t-dpath-dir">{path.slice(0, cut - 1)}</span>}
     </span>
   );
 }
@@ -218,7 +232,10 @@ export const DiffFileView = memo(function DiffFileView({
       const hi = at?.hunk === h ? Math.max(at.a, at.b) : -1;
       return (
         <div key={h} className="t-dhunk">
-          <div className="t-dhunk-head">{file.hunks![h]!.header}</div>
+          <div className="t-dhunk-head" title={file.hunks![h]!.header}>
+            Line {file.hunks![h]!.newStart}
+            <span>{file.hunks![h]!.header.replace(/^@@.*?@@ ?/, "")}</span>
+          </div>
           {lines.map((l, i) => {
             const here = comments.filter((c) => anchorOf(c, l));
             const marked = l.op !== "\\" && comments.some((c) => covers(c, l));
@@ -300,9 +317,24 @@ export const DiffFileView = memo(function DiffFileView({
           )}
           <PathLabel path={file.path} />
         </span>
-        {!file.binary && file.symlink === undefined && <Counts added={file.added} removed={file.removed} />}
+        {file.by === "maybe" && (
+          <span className="t-dmaybe" title="A command may have changed this file, or its edits were changed again since. Someone else's edits may be in it.">
+            Possibly this agent
+          </span>
+        )}
+        {!file.binary && file.symlink === undefined && (
+          <>
+            <Counts added={file.added} removed={file.removed} />
+            <Bar added={file.added} removed={file.removed} />
+          </>
+        )}
       </button>
-      {open && <div className="t-dfile-body">{body}</div>}
+      {open && (
+        <div className="t-dfile-body">
+          {!!file.unplaced && <div className="t-dnote">{file.unplaced === 1 ? "1 edit was" : `${file.unplaced} edits were`} changed since, so {file.unplaced === 1 ? "it isn't" : "they aren't"} shown.</div>}
+          {body}
+        </div>
+      )}
     </section>
   );
 });
