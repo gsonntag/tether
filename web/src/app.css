@@ -1060,7 +1060,7 @@
   justify-content: space-between;
   gap: 12px;
 }
-.t-tool-background {
+.t-link.t-tool-background {
   align-self: flex-start;
   flex: none;
 }

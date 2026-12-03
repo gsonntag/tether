@@ -11,9 +11,9 @@
 //   CRASH_RUNNER    a command that kill -9s the dev runner and starts it again (for `restartCrash`)
 //   SHOTS           where screenshots go
 // Steps (in order; later ones use the sessions earlier ones make):
-//   home claude steer queue lostEdit stopSend terminal restart restartCrash codex blank restartCodex attach push inbox relay background waiting
+//   home claude steer queue lostEdit stopSend terminal restart restartCrash codex blank restartCodex attach push inbox relay background backgroundCommand waiting
 // blank waits for processes to idle out: run the dev runner with short TETHER_IDLE_MS and TETHER_EVICT_MS.
-// background and waiting make their own sessions.
+// background, backgroundCommand and waiting make their own sessions.
 // Every real turn is small. Sessions are only ever made in SCRATCH.
 
 import { execFileSync } from "node:child_process";
@@ -945,6 +945,35 @@ const steps = {
     ok("Claude subagent steered via the main agent: shown in the subagent's view as yours, marked Sent via the main agent once its SendMessage call was seen; the subagent got it (its reply has the code word)");
     await a.close();
     await c.close();
+  },
+
+  async backgroundCommand() {
+    // A foreground command moves to the background, and the agent answers while it runs.
+    const a = await page(desktop);
+    const url = await newSession(a, "claude");
+    await composer(a).waitFor();
+    const b = await page(phone, url);
+    await composer(b).waitFor();
+    await send(a, "Use the Bash tool, without run_in_background, to run exactly: timeout 40 tail -f /dev/null; echo BG-PLUM   Then tell me what it printed.");
+    const control = (p) => p.locator(".t-tool-stop.t-tool-background");
+    const watching = (p) => p.locator(".t-watching-line");
+    await control(a).waitFor({ timeout: 60_000 });
+    await control(b).waitFor({ timeout: 15_000 });
+    await noOverflow(b, "command card, phone");
+    await shot(a, "background-command-desktop");
+    await shot(b, "background-command-phone");
+    await control(b).tap();
+    for (const p of [a, b]) await control(p).waitFor({ state: "detached", timeout: 15_000 });
+    await send(a, "Don't wait for the command. Reply with exactly: BG-ANSWER");
+    await a.locator(".t-msg.assistant", { hasText: "BG-ANSWER" }).last().waitFor({ timeout: 25_000 });
+    // The line shows once the turn is over and the command still runs.
+    await watching(a).waitFor({ timeout: 20_000 });
+    await shot(b, "background-command-moved-phone");
+    await watching(a).waitFor({ state: "detached", timeout: 60_000 });
+    await idle(a, 60_000);
+    ok("a foreground command moved to the background from the phone: the agent answered while it ran, and it stopped showing as running at its end");
+    await a.close();
+    await b.close();
   },
 
   async background() {

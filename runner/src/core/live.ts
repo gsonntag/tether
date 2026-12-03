@@ -953,7 +953,7 @@ export class LiveControl {
     await s.driver?.stopBackground?.();
   }
 
-  /** Ctrl+B for one subagent (SPEC §6a). `id`: the session whose transcript has the call. */
+  /** Ctrl+B for one subagent or command (SPEC §6a). `id`: the session whose transcript has the call. */
   async backgroundSubagent(id: string, toolId: string) {
     const s = await this.core.open(id);
     const root = s.summary.parentSessionId ? this.rootOf(s) : s;

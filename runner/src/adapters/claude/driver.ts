@@ -409,7 +409,7 @@ export class ClaudeDriver implements Driver {
     if (task) await this.q.stopTask(task);
   }
 
-  /** Ctrl+B in the terminal, for one subagent: its call returns, and the main agent goes on. */
+  /** Ctrl+B in the terminal, for one subagent or command: its call returns, and the main agent goes on. */
   async backgroundSubagent(toolId: string) {
     await this.q.backgroundTasks(toolId);
   }
