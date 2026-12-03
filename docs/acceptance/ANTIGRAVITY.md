@@ -50,11 +50,11 @@ The move spends one Claude Haiku turn.
   come to you; a side chat stays read-only.
 - [ ] A message to a running subagent is passed on by the main agent (`send_message`): "Sent via the
   main agent", then delivered.
-- [ ] A stored session's subagents are listed and open with their transcripts.
+- [ ] A stored session's subagents (started through Tether) are listed and open with their transcripts.
 - [ ] *(script)* Plan mode: the plan opens for review; Approve leaves plan mode and the agent carries it
   out. Send feedback keeps it planning.
-- [ ] *(script)* Fork from here: the fork ends at that reply, says where it came from, and continues
-  knowing only those turns; the original is unchanged. Fork takes the whole session.
+- [ ] *(script)* Fork (session menu) takes the whole session, says where it came from, and continues
+  knowing it; the original is unchanged. No reply offers Fork from here.
 - [ ] *(script)* Side chat: answers from the conversation, in the default mode; a write is refused
   without asking anyone; Bring back puts its summary in the box. With an Always-allow rule in
   `~/.gemini/antigravity-cli/settings.json`, it's refused with that reason.

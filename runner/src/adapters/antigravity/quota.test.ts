@@ -3,10 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  findLanguageServerPort,
   keepPlan,
   keptPlan,
   parseQuotaSummary,
+  parseUsage,
   poolIdOf,
   windowsIn,
 } from "./quota";
@@ -115,18 +115,17 @@ test("keepPlan and keptPlan persist plan limits to disk", () => {
   expect(loaded?.pools?.find((p) => p.id === "other")?.fiveHour?.percent).toBe(100);
 });
 
-test("findLanguageServerPort extracts HTTP port from log file", async () => {
-  const pid = 99999;
-  const logFile = join(tempDir!, `acp-server-20261121_080000-${pid}.log`);
-  writeFileSync(
-    logFile,
-    `I1121 08:00:00.000000 1 serve.go:30] Starting ACP server (pid ${pid})
-I1121 08:00:00.100000 1 server.go:1305] Language server listening on random port at 44397 for HTTPS (gRPC)
-I1121 08:00:00.100100 1 server.go:1313] Language server listening on random port at 36015 for HTTP
-I1121 08:00:00.200000 1 server.go:4081] initialized server successfully
-`
+test("parseUsage reads agy usage --json; an untouched limit has no reset", () => {
+  const bucket = (window: string, remaining_fraction: number, reset_time: string) => ({ id: "x", window, remaining_fraction, reset_time });
+  const out = (groups: unknown[]) => JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups } } });
+  const plan = parseUsage(
+    out([
+      { name: "Gemini Models", buckets: [bucket("weekly", 0.66, "2026-12-08T08:53:31Z"), bucket("5h", 0.8, "2026-12-04T01:29:17Z")] },
+      { name: "Claude and GPT models", buckets: [bucket("weekly", 1, "1970-01-01T00:00:00Z"), bucket("5h", 1, "1970-01-01T00:00:00Z")] },
+    ]),
   );
-
-  const port = await findLanguageServerPort(pid, tempDir, 500);
-  expect(port).toBe(36015);
+  expect(plan.pools?.map((p) => [p.id, p.fiveHour?.percent, p.week?.percent])).toEqual([["gemini", 20, 34], ["other", 0, 0]]);
+  expect(plan.fiveHour?.resetsAt).toBe(Date.parse("2026-12-04T01:29:17Z"));
+  expect(plan.pools?.[1]?.week?.resetsAt).toBeUndefined();
+  expect(() => parseUsage(out([]))).toThrow("no limits");
 });

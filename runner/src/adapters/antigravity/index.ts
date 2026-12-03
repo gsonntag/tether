@@ -11,6 +11,7 @@ import type { Adapter, StartOpts } from "../../core/adapter";
 import { HARNESS_BINS } from "../detect";
 import { agyTools, AgyDriver } from "./driver";
 import { agyFork } from "./fork";
+import { hookArgs } from "./hooks";
 import { billingOf, BYPASS, modelList } from "./models";
 import { refreshAntigravityQuota } from "./quota";
 import { AGY_EXIT, AGY_QUIT, agyScreen } from "./screen";
@@ -103,7 +104,7 @@ async function history(nativeId: string, projectPath: string): Promise<Msg[]> {
 
 export const antigravityAdapter: Adapter = {
   id: "antigravity",
-  capabilities: { canSteer: false, terminal: "handoff", terminalHooks: false, subagents: { view: true, stop: true, steer: "via-parent" }, commands: true, move: { import: "context" }, fork: true, readOnlyMode: "default" },
+  capabilities: { canSteer: false, terminal: "handoff", terminalHooks: false, subagents: { view: true, stop: true, steer: "via-parent" }, commands: true, move: { import: "context" }, fork: true, forkAt: "end", readOnlyMode: "default" },
   fork: agyFork,
   toolServer: (server) => agyTools.set(server),
   move: {
@@ -228,7 +229,7 @@ export const antigravityAdapter: Adapter = {
   // mode. Its model and thinking level are the TUI's own: on a resumed conversation it ignores
   // --model and --effort (checked on 1.5.13).
   terminalCommand(nativeId, _projectPath, opts) {
-    const argv = [HARNESS_BINS.antigravity, "--conversation", nativeId];
+    const argv = [HARNESS_BINS.antigravity, "--conversation", nativeId, ...hookArgs()];
     if (opts.permissionMode === "accept-edits" || opts.permissionMode === "plan") argv.push("--mode", opts.permissionMode);
     // Bypass permissions in the TUI: its own switch for it.
     if (opts.permissionMode === BYPASS) argv.push("--dangerously-skip-permissions");

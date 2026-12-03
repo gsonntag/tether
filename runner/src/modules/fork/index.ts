@@ -61,6 +61,13 @@ export class Forker {
       if (!point) throw new Error(running ? "No turn has finished yet. Wait for this one to end." : "Nothing to fork yet.");
       upTo = point.upTo;
     }
+    if (upTo && a!.capabilities.forkAt === "end") {
+      // The last reply is the end: all of it, as long as nothing comes after.
+      const whole = wholeForkPoint(msgs, running);
+      const last = msgs.filter((m) => m.role !== "notice").at(-1)?.id;
+      if (!whole || whole.upTo || last !== upTo) throw new Error(`${HARNESS_LABELS[harness]} can only fork a whole conversation, once its last turn has finished.`);
+      upTo = undefined;
+    }
     const forkedFrom: ForkedFrom = { sessionId: id, ...(upTo ? { messageId: upTo } : {}), title };
     // The original's key preferences go with it; its plan-runs-out switch is ticked per session, so it doesn't.
     const { lastKey } = look.state;

@@ -84,6 +84,8 @@ export interface HarnessCapabilities {
   move?: { import: "native" | "context" };
   /** A session can be forked: a new one with its conversation, or up to one of its messages (SPEC §16, Adapter.fork). */
   fork?: boolean;
+  /** With fork: "end", only a whole conversation can be forked, with no turn running (no Fork from here). Absent: at any finished turn. */
+  forkAt?: "end";
   /**
    * The permission mode a read-only session (a side chat, SPEC §16a) runs in. Its harness keeps it
    * read-only when started with StartOpts.readOnly: Claude Code `default` under a hook that denies

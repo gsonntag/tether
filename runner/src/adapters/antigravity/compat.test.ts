@@ -1,9 +1,8 @@
-import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkAntigravityCompatibility, realCompatDeps, realScreenCheck, realSubagentSteps, type CompatDeps } from "./compat";
+import { checkAntigravityCompatibility, realCompatDeps, realScreenCheck, type CompatDeps } from "./compat";
 
 const scratch = mkdtempSync(join(tmpdir(), "tether-agy-compat-test-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -21,12 +20,11 @@ function fakeCompatDeps(over: Partial<CompatDeps> = {}): CompatDeps {
     run: async (argv) => (argv[1] === "--version" ? { code: 0, output: "1.5.14", timedOut: false } : { code: 0, output: "", timedOut: false }),
     initAcp: async () => ({
       version: "1.5.14",
-      capabilities: { loadSession: true },
+      capabilities: { loadSession: true, sessionCapabilities: { fork: {} } },
       configOptions: [{ id: "model", options: [] }, { id: "thought_level", options: [] }],
       listCount: 2,
     }),
-    testStoreAndFork: async () => ({ integrity: true, replayed: true }),
-    testSubagentFormat: async () => ({ ok: true, detail: "3 subagent conversations on disk decoded" }),
+    testUsage: async () => ({ ok: true, detail: "2 limit groups" }),
     testScreenParsing: async () => ({ ok: true, detail: "trust question, idle prompt box and typed text read from the real TUI" }),
     testLiveTurn: async () => true,
     ...over,
@@ -86,24 +84,17 @@ describe("Antigravity compatibility check", () => {
     expect(result.output).toContain("FAIL agy acp server");
   });
 
-  test("store and fork integrity failure reports failure", async () => {
-    const deps = fakeCompatDeps({
-      testStoreAndFork: async () => ({ integrity: false, replayed: true }),
-    });
+  test("an agy with no session/fork reports failure", async () => {
+    const deps = fakeCompatDeps({ initAcp: async () => ({ version: "1.5.19", capabilities: { loadSession: true, sessionCapabilities: {} }, configOptions: [{ id: "model" }], listCount: 0 }) });
     const result = await checkAntigravityCompatibility({}, deps);
     expect(result.ok).toBe(false);
-    expect(result.error).toContain("SQLite integrity check failed");
-    expect(result.output).toContain("FAIL store and fork");
+    expect(result.error).toContain("no session/fork");
   });
 
-  test("subagent step format failure reports failure", async () => {
-    const deps = fakeCompatDeps({
-      testSubagentFormat: async () => ({ ok: false, detail: "1 of 3 subagent first steps on disk no longer decode" }),
-    });
-    const result = await checkAntigravityCompatibility({}, deps);
+  test("agy usage failure reports failure", async () => {
+    const result = await checkAntigravityCompatibility({}, fakeCompatDeps({ testUsage: async () => ({ ok: false, detail: "exited with 1" }) }));
     expect(result.ok).toBe(false);
-    expect(result.error).toContain("subagent step format decoding failed: 1 of 3");
-    expect(result.output).toContain("FAIL subagent format");
+    expect(result.output).toContain("FAIL agy usage");
   });
 
   test("screen parsing failure reports failure", async () => {
@@ -144,7 +135,7 @@ describe("Antigravity compatibility check", () => {
     const deps = fakeCompatDeps({ testScreenParsing: async () => ({ ok: true, skipped: true, detail: "tmux isn't installed" }) });
     const result = await checkAntigravityCompatibility({}, deps);
     expect(result.ok).toBe(true);
-    expect(result.output).toContain("ok   subagent step decoding (3 subagent conversations on disk decoded)");
+    expect(result.output).toContain("ok   agy usage (2 limit groups)");
     expect(result.output).toContain("skip terminal TUI screen parsing (tmux isn't installed)");
   });
 });
@@ -161,23 +152,6 @@ describe("the real checks", () => {
     expect(acp.version).toBe("1.5.19");
     expect(acp.configOptions?.some((o: any) => o.id === "model")).toBe(true);
     expect(acp.listCount).toBe(0);
-  });
-
-  test("subagent first steps on disk: each must decode; other conversations don't count", () => {
-    const dir = mkdtempSync(join(scratch, "convs-"));
-    const store = (id: string, step: string) => {
-      const db = new Database(join(dir, `${id}.db`));
-      db.run("create table steps (idx integer, step_payload blob)");
-      db.query("insert into steps values (0, ?)").run(new Uint8Array(Buffer.from(step, "latin1")));
-      db.close();
-    };
-    expect(realSubagentSteps(dir)).toEqual({ found: 0, failed: 0 });
-    store("a", "\x12\x0a[Message] timestamp=2026-11-21T00:37:56Z sender=4afd15cc-2c80-4b26-adbc-60918bcdeee5 priority=MESSAGE_PRIORITY_HIGH content=Run ls.\x0a");
-    store("b", "\x12\x05hello");
-    expect(realSubagentSteps(dir)).toEqual({ found: 1, failed: 0 });
-    // agy changes the line: the subagent is still found, and no longer decodes.
-    store("c", "\x12\x0a[Message] from=4afd15cc-2c80-4b26-adbc-60918bcdeee5 body=Run ls.\x0a");
-    expect(realSubagentSteps(dir)).toEqual({ found: 2, failed: 1 });
   });
 
   // A stand-in TUI: the trust question in a folder it isn't told to trust, else the prompt box (what's typed echoes into it).

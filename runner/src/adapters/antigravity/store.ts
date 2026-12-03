@@ -5,7 +5,6 @@
 // That process starts on first use and quits after a while idle. The files themselves only say
 // whether a conversation exists and when it last changed.
 
-import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,16 +12,26 @@ import type { ContextUse, Msg } from "../../../../shared/transcript";
 import { AcpClient, type AcpUpdate } from "../acp/client";
 import { AcpTranscript } from "../acp/transcript";
 import { HARNESS_BINS } from "../detect";
-import { registerLanguageServer, unregisterLanguageServer } from "./quota";
+import { childEnv } from "../../childEnv";
+import { UUID } from "./hooks";
 
 /** Antigravity's own folder (read each time, so tests can point it elsewhere). */
 export const agyHome = () => process.env.AGY_HOME || join(homedir(), ".gemini", "antigravity-cli");
 export const conversationFile = (nativeId: string) => join(agyHome(), "conversations", `${nativeId}.db`);
 
-/** Deletes a conversation's SQLite store files and brain directory (used for throwaway probes and discarded forks). */
-export function discardStore(nativeId: string) {
-  for (const f of [conversationFile(nativeId), `${conversationFile(nativeId)}-wal`, `${conversationFile(nativeId)}-shm`]) rmSync(f, { force: true });
-  rmSync(join(agyHome(), "brain", nativeId), { recursive: true, force: true });
+/**
+ * Deletes one conversation (a throwaway probe, a discarded fork), by Antigravity's own command. Never
+ * throws: what's left behind is only clutter. Only a whole id goes to it, never a filter.
+ */
+export async function discardStore(nativeId: string) {
+  if (!UUID.test(nativeId)) return;
+  try {
+    const p = Bun.spawn([HARNESS_BINS.antigravity, "conversations", "clean", "--yes", nativeId], { cwd: homedir(), env: childEnv(), stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 30_000 });
+    const code = await p.exited;
+    if (code !== 0) console.warn(`antigravity: couldn't delete conversation ${nativeId} (code ${code})`);
+  } catch (e) {
+    console.warn(`antigravity: couldn't delete conversation ${nativeId}: ${(e as Error)?.message ?? e}`);
+  }
 }
 
 /** The process Tether starts for ACP: `agy acp`. */
@@ -144,11 +153,9 @@ class Reader {
     if (this.running >= MAX_READERS) await new Promise<void>((ok) => this.waiting.push(ok));
     this.running++;
     let handler: ((sid: string, u: AcpUpdate) => void) | undefined;
-    const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN || randomUUID();
     const c = new AcpClient({
       argv: acpArgv(),
       cwd: homedir(),
-      env: { ANTIGRAVITY_CSRF_TOKEN: csrfToken },
       name: "Antigravity",
       onUpdate: (sid, u) => {
         handler?.(sid, u);
@@ -158,12 +165,10 @@ class Reader {
       onRequest: async (method) => (method === "session/request_permission" ? { outcome: { outcome: "cancelled" } } : Promise.reject(new Error("Not supported."))),
     });
     this.clients.add(c);
-    registerLanguageServer(c.pid, csrfToken);
     try {
       await c.initialize();
       return await f(c, (h) => (handler = h));
     } finally {
-      unregisterLanguageServer(c.pid);
       this.clients.delete(c);
       await c.close();
       this.running--;
@@ -236,6 +241,18 @@ class Reader {
     });
   }
 
+  /** A conversation's fork (`session/fork`), all of it: a new conversation, nothing started. */
+  fork(nativeId: string, cwd: string): Promise<string> {
+    return this.use(async (c) => {
+      if (!c.agent.capabilities?.sessionCapabilities?.fork) throw new Error("This version of Antigravity can't fork. Update it to 1.5.23 or later (agy update).");
+      const r: any = await c.call("session/fork", { sessionId: nativeId, cwd, mcpServers: [] }, 120_000);
+      const id = r?.sessionId;
+      if (typeof id !== "string" || !id || id === nativeId) throw new Error("Antigravity didn't make a fork.");
+      await c.call("session/close", { sessionId: id }, 5000).catch(() => {});
+      return id;
+    });
+  }
+
   /**
    * Antigravity's options (models, thinking levels, modes) and variant list, asked of it when none
    * is cached or the cache has aged out. Uses a throwaway `session/new` (agy 1.5.19 rejects
@@ -267,7 +284,7 @@ class Reader {
         if (sid) await c.call("session/close", { sessionId: sid }, 5000).catch(() => {});
       });
     } finally {
-      if (sid) discardStore(sid);
+      if (sid) await discardStore(sid);
       rmSync(tmp, { recursive: true, force: true });
     }
   }
