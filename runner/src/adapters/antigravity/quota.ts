@@ -1,20 +1,17 @@
-// Antigravity's rate limits and quota summary (SPEC §5).
+// Antigravity's rate limits (SPEC §5), from its own `agy usage --json`.
 //
 // Antigravity partitions quota into separate pools: Gemini models (shared unified pool) and
-// Other models (Claude and GPT models with separate fixed rate limits). The Language Server
-// behind `agy acp` provides a Connect RPC endpoint:
-// POST /exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary
-//
-// Tether discovers the local HTTP port from the ACP server's log and queries the endpoint
-// with the CSRF token passed at process startup. Limits are cached in antigravity-windows.json
-// across runner restarts.
+// Other models (Claude and GPT models with separate fixed rate limits). Limits are cached in
+// antigravity-windows.json across runner restarts.
 
-import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { mergePlan, reportedAt } from "../../../../shared/labels";
 import type { PlanPool, PlanUsage, PlanWindow } from "../../../../shared/transcript";
 import { CONFIG_DIR } from "../../config";
-import { agyHome } from "./store";
+import { childEnv } from "../../childEnv";
+import { HARNESS_BINS } from "../detect";
 
 interface Windows {
   plan?: PlanUsage;
@@ -69,7 +66,7 @@ export function poolIdOf(name: string): string {
 }
 
 /**
- * Parses RetrieveUserQuotaSummary Connect RPC response into multi-pool PlanUsage.
+ * Parses the `data` of `agy usage --json` into multi-pool PlanUsage.
  */
 export function parseQuotaSummary(raw: any, at = Date.now()): PlanUsage {
   const data = raw?.response ?? raw?.userQuotaSummary ?? raw ?? {};
@@ -85,13 +82,16 @@ export function parseQuotaSummary(raw: any, at = Date.now()): PlanUsage {
 
     for (const b of buckets) {
       const windowType: string = b?.window ?? b?.duration ?? "";
-      const remaining: number | undefined = typeof b?.remainingFraction === "number" ? b.remainingFraction : undefined;
+      const left = b?.remaining_fraction ?? b?.remainingFraction;
+      const remaining: number | undefined = typeof left === "number" ? left : undefined;
       if (remaining === undefined) continue;
 
       const percent = Math.min(100, Math.max(0, Math.round((1 - remaining) * 100)));
       const exhausted = remaining <= 0 || b?.exhausted === true;
-      const resetsAt = typeof b?.resetTime === "string" ? Date.parse(b.resetTime) : typeof b?.resetsAt === "number" ? b.resetsAt : undefined;
-      const win: PlanWindow = { percent, ...(Number.isFinite(resetsAt) ? { resetsAt } : {}), ...(exhausted ? { exhausted: true } : {}), at };
+      const reset = b?.reset_time ?? b?.resetTime;
+      // An untouched limit has no reset: Antigravity says 1970.
+      const resetsAt = typeof reset === "string" ? Date.parse(reset) : undefined;
+      const win: PlanWindow = { percent, ...(resetsAt !== undefined && resetsAt > 0 ? { resetsAt } : {}), ...(exhausted ? { exhausted: true } : {}), at };
 
       if (windowType === "5h" || windowType === "five_hour") {
         fiveHour = win;
@@ -120,86 +120,31 @@ export function parseQuotaSummary(raw: any, at = Date.now()): PlanUsage {
   };
 }
 
-/** Finds the Language Server HTTP port from the ACP log for a given PID. */
-export async function findLanguageServerPort(pid: number, logDir = join(agyHome(), "log"), maxWaitMs = 3000): Promise<number | undefined> {
-  const start = Date.now();
-  while (Date.now() - start < maxWaitMs) {
+/** What `agy usage --json` printed, as plan limits; throws when it isn't that. */
+export function parseUsage(output: string, at = Date.now()): PlanUsage {
+  const raw = JSON.parse(output);
+  const plan = raw?.command?.name === "usage" && Array.isArray(raw.command.data?.groups) ? parseQuotaSummary(raw.command.data, at) : undefined;
+  if (!plan?.pools?.length) throw new Error("Antigravity reported no limits.");
+  return plan;
+}
+
+/** A report is reused this long: each one starts a process. */
+const FRESH_MS = 10_000;
+let asking: Promise<PlanUsage | undefined> | undefined;
+let askedAt = 0;
+
+/** The limits now (`agy usage --json`, agy 1.5.22 and later); the last ones known when it can't say. */
+export function refreshAntigravityQuota(): Promise<PlanUsage | undefined> {
+  if (asking) return asking;
+  if (Date.now() - askedAt < FRESH_MS) return Promise.resolve(keptPlan());
+  askedAt = Date.now();
+  asking = (async () => {
     try {
-      const files = readdirSync(logDir).filter((f) => f.startsWith("acp-server-") && f.endsWith(`-${pid}.log`));
-      if (files.length > 0) {
-        const content = readFileSync(join(logDir, files[0]!), "utf8");
-        const match = content.match(/Language server listening on random port at (\d+) for HTTP$/m);
-        if (match?.[1]) return Number(match[1]);
-      }
+      const p = Bun.spawn([HARNESS_BINS.antigravity, "usage", "--json"], { cwd: homedir(), env: childEnv(), stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 20_000 });
+      const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+      if (code === 0) keepPlan(parseUsage(out));
     } catch {}
-    await Bun.sleep(100);
-  }
-  return undefined;
-}
-
-/** Fetches quota from the Language Server Connect RPC endpoint. */
-export async function fetchQuota(port: number, csrfToken: string): Promise<PlanUsage> {
-  const url = `http://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary`;
-  let lastErr: Error | undefined;
-
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-antigravity-csrf-token": csrfToken,
-        },
-        body: JSON.stringify({}),
-      });
-
-      if (res.status === 200) {
-        const json = await res.json();
-        const plan = parseQuotaSummary(json);
-        keepPlan(plan);
-        return plan;
-      }
-      // Status 500 can happen briefly during server startup while auth settles.
-      if (res.status === 500 && attempt < 4) {
-        await Bun.sleep(250);
-        continue;
-      }
-      throw new Error(`Language server responded with status ${res.status}`);
-    } catch (e: any) {
-      lastErr = e;
-      if (attempt < 4) await Bun.sleep(250);
-    }
-  }
-  throw lastErr ?? new Error("Failed to retrieve quota summary from language server");
-}
-
-interface ActiveServer {
-  pid: number;
-  csrfToken: string;
-  port?: number;
-}
-
-const activeServers = new Map<number, ActiveServer>();
-
-export function registerLanguageServer(pid: number, csrfToken: string) {
-  activeServers.set(pid, { pid, csrfToken });
-}
-
-export function unregisterLanguageServer(pid: number) {
-  activeServers.delete(pid);
-}
-
-/**
- * Refreshes quota from an active Language Server if available; otherwise returns cached quota.
- */
-export async function refreshAntigravityQuota(): Promise<PlanUsage | undefined> {
-  for (const s of activeServers.values()) {
-    try {
-      s.port ??= await findLanguageServerPort(s.pid, undefined, 1500);
-      if (s.port) {
-        return await fetchQuota(s.port, s.csrfToken);
-      }
-    } catch {}
-  }
-  return keptPlan();
+    return keptPlan();
+  })().finally(() => (asking = undefined));
+  return asking;
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Short, cheap compatibility checks for Antigravity (issue #121).
-// Verifies Tether's integration with agy: ACP server, store & fork, subagents, and terminal screen.
+// Verifies Tether's integration with agy: ACP server with session/fork, agy usage, and terminal screen.
 // Usable by hand before trusting a new agy version, and run automatically by the runner when agy updates.
 //
 //   bun scripts/antigravity-compat.ts [--live] [--bin <path>]

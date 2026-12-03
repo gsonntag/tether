@@ -450,8 +450,8 @@ relay directly.
 
 ### Antigravity
 
-Google's coding agent, through its CLI `agy` (checked on 1.5.19). Everything goes through the
-**Agent Client Protocol** (ACP: JSON-RPC 2.0, a message per line, over stdio) that the hidden
+Google's coding agent, through its CLI `agy` (1.5.23 or later). Everything goes through the
+**Agent Client Protocol** (ACP: JSON-RPC 2.0, a message per line, over stdio) that
 `agy acp` serves. The client in `adapters/acp/` is generic, so a later ACP harness can reuse it.
 
 - **Drive:** one `agy acp` per live session, which `session/load`s the conversation; each message
@@ -480,10 +480,11 @@ Google's coding agent, through its CLI `agy` (checked on 1.5.19). Everything goe
   **An exception to "discovery starts no process":** listing and reading start a short-lived
   `agy acp` per call (about 160 ms to start). A long-lived one would read stale history: a process
   keeps the conversations it has seen in memory and never sees another process's turns.
-  `watchHistory` polls the `.db` and its `-wal` and replays on a change.
+  `watchHistory` polls the modified time and size of the `.db` and its `-wal` (never what's in them) and
+  replays on a change. A throwaway conversation is deleted with `agy conversations clean`.
 - **Context:** `usage_update { used, size }`.
 - **Billing:** the plan tier `session/new` and `session/load` name (`_meta.antigravity.tier.name`,
-  "Google AI Pro"). No keys yet, and no plan limits: Antigravity reports none.
+  "Google AI Pro"). No keys yet. Plan limits come from `agy usage --json`.
 - **Terminal:** `terminal: "handoff"`, `agy --conversation <id>` in the project folder, with `--mode`
   for `accept-edits` and `plan`. On a resumed conversation the TUI ignores `--model` and `--effort`:
   its model is its own. No hooks: the screen (`antigravity/screen.ts`) says when a permission prompt
@@ -539,12 +540,13 @@ starter listing them (harness, status).
 | Stop | `stopTask(taskId)` | `turn/interrupt` on the child thread |
 | Steer | via the main agent's `SendMessage` tool (see below) | via the main agent's `send_message` tool (see below): Codex refuses input on a subagent's thread |
 
-**Antigravity's subagents** (checked on agy 1.5.13): `invoke_subagent` makes a conversation of its
+**Antigravity's subagents** (checked on agy 1.5.23): `invoke_subagent` makes a conversation of its
 own (its own store, never listed), run inside the main agent's `agy acp` process, which therefore
-stays up while one runs (`Driver.busy`). ACP gives the call no id, so the driver finds its
-conversation in the store: its first step is the main agent's message, "[Message] … sender=<main
-id> … content=<prompt>", the one readable line Tether reads from that undocumented blob
-(`antigravity/subagents.ts`), matched to the call by its prompt. Then the driver **loads it into the
+stays up while one runs (`Driver.busy`). ACP doesn't say which
+conversation a call made, so Antigravity's own `PostToolUse` hook does (`antigravity/hooks.ts`): it
+gives the call's id, the same one ACP gives, its conversation, and the new one. The hook is in a read-only
+folder of Tether's own, passed with `--add-dir`; Tether keeps the ids, prompt, role and type, and deletes
+the rest. A subagent started without it (`agy` in your own terminal, or before this) isn't shown. Then the driver **loads it into the
 same process** (`session/load` with the subagent's id): only a process that has a subagent loaded
 gets its updates and its permission requests. A request it was already waiting on arrives with the
 load, and answering it lets it go on. So its turns stream into its child session as they happen, and
@@ -554,7 +556,7 @@ nothing new and nothing asked. With nothing new and nothing asked for 10 minutes
 too. **Stop** on it is `session/cancel` with its id, which kills a command it runs. If a load fails,
 its store is replayed when it changes instead, and its requests can't be answered. Steering is
 `via-parent`: the main agent's `send_message` with the subagent's id as `Recipient`. Stored
-subagents come from the same store scan, titled by their `Role`.
+subagents come from what the hook recorded, titled by their `Role`.
 
 **Steering Claude subagents** (decided): the SDK can't address a message to a subagent (tested
 2026-10-29: `parent_tool_use_id`, `agent_id` and `priority` on a pushed user message all go to the main
@@ -2330,7 +2332,7 @@ without `capabilities.fork`.
 | Claude Code | The Agent SDK's `forkSession` (a file operation: fresh entry ids, `forkedFrom` on each entry), `upToMessageId` the last entry of the reply's API message (a moved-in `<moved>` reply too; only `<synthetic>` ones aren't replies). Replies keep their message ids, so the fork must read back ending on that id (a whole fork: as many messages), else it's deleted. Across a compaction, as recorded, too |
 | Codex | `thread/fork` with `lastTurnId`, the reply's turn (inclusive), so nothing is rolled back: later turns are never copied. A reply followed by a message steered into its turn isn't a fork point here. Checked on daemon 0.169.1: no turn starts, turn ids are kept, and the fork's rollout holds only its own lines, its `session_meta` pointing at the original's (`forked_from_id`, `forked_from_ordinal_exclusive`). The fork is read back (its last turn) and named, else archived. So a fork reads its history from the original's rollout: archiving the original is safe, Codex refuses to delete an original a fork refers to, and removing its file by hand breaks the fork, whose opening (or history) then says "This fork's original history is gone (its Codex rollout was removed)." (the daemon's `missing source rollout`) |
 | Codex, copied | Copied instead (`Adapter.fork.copyInstead`) with §15's native import of the history through that reply, into a new thread on the same source: a thread on a key's private app-server, which serves one thread; and a thread with history brought in (a move's import, a source change), as its fork wouldn't show that history (Tether reads it from the thread's own rollout head: checked, a fork reads none back). So Fork right after a source change copies it whole. Tool calls travel as text and Tether's opening reads as a move's |
-| Antigravity | No fork call, so a copy of the store under a new id: a consistent snapshot (`VACUUM INTO`, safe while the original runs), the id rewritten wherever it appears (same length, so the protobuf framing holds), cut before the prompt after the fork point (`steps`, `step_type` 14, and the tables keyed by step), the brain folder copied. Checked on 1.5.13: it loads, is listed, continues with only the kept turns, and the original is unchanged. Read back by replay, else deleted (`antigravity/fork.ts`) |
+| Antigravity | ACP's `session/fork` (agy 1.5.23 or later), the whole conversation with no turn running: it has no way to say where to stop, so there's no Fork from here (`capabilities.forkAt: "end"`). Read back by replay, else deleted with `agy conversations clean` (`antigravity/fork.ts`) |
 
 A fork that can't be adopted once made (its settings, its notice) is removed from the store
 (`Adapter.fork.discard`: Claude's file, Codex's thread archived) and its row archived.

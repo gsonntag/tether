@@ -1,26 +1,21 @@
 // Compatibility acceptance checks for Antigravity (docs/acceptance/ANTIGRAVITY.md, issue #121).
-// Antigravity auto-updates itself, and Tether relies on undocumented interfaces:
-// 1. Hidden `agy acp` server and its message shapes (initialize, session/load, session/list, session/new)
-// 2. Reading a subagent's first stored step (`sender=<parent id>`) to find its conversation
-// 3. Copying conversation stores for forks (VACUUM INTO + UUID rewriting in protobuf and SQLite tables)
-// 4. The TUI's screen text for terminal "Needs you" (prompt box, spinner, permission & trust prompts)
+// Antigravity auto-updates itself. Tether uses its documented interfaces (ACP with session/fork,
+// `agy usage --json`, hooks) and, for terminal "Needs you", what the TUI shows on screen.
+// Subagent hooks need a live turn to check: scripts/antigravity-modules-accept.ts.
 //
 // These checks run a short, cheap version of the acceptance checks without spending tokens by default,
 // usable both automatically by the runner when a new `agy` version is seen, and by hand via
 // `scripts/antigravity-compat.ts`.
 
-import { Database } from "bun:sqlite";
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpClient } from "../acp/client";
 import { HARNESS_BINS, parseVersion } from "../detect";
-import { copyStore, discardStore } from "./fork";
+import { parseUsage } from "./quota";
 import { Tmux } from "../../terminal/tmux";
 import { AGY_QUIT, agyScreen } from "./screen";
-import { agyHome, conversationFile, reader } from "./store";
-import { parentMessage } from "./subagents";
+import { discardStore } from "./store";
 import { runCommand, type RunResult } from "../../modules/updates/check";
 
 export interface CheckItem {
@@ -48,46 +43,10 @@ export interface CompatDeps {
   which: (bin: string) => string | null;
   run: (argv: string[], opts?: { timeoutMs?: number; env?: Record<string, string> }) => Promise<RunResult>;
   initAcp?: (bin: string) => Promise<{ version?: string; capabilities?: any; configOptions?: any[]; listCount?: number }>;
-  testStoreAndFork?: () => Promise<{ integrity: boolean; replayed: boolean }>;
-  /** `detail`: what was checked against agy itself, and what only against Tether's own sample */
-  testSubagentFormat?: () => Promise<{ ok: boolean; detail: string }>;
+  testUsage?: (bin: string) => Promise<{ ok: boolean; detail: string }>;
   /** Tether's screen reader on the installed TUI's own screens; `skipped`: it couldn't be run here (no tmux) */
   testScreenParsing?: (bin: string) => Promise<{ ok: boolean; detail: string; skipped?: boolean }>;
   testLiveTurn?: (bin: string) => Promise<boolean>;
-}
-
-/** Subagent first steps among the newest conversations in `dir` (a first step that is "[Message] …"), and how many no longer decode. */
-export function realSubagentSteps(dir: string, max = 200): { found: number; failed: number } {
-  let names: string[] = [];
-  try {
-    names = readdirSync(dir).filter((f) => f.endsWith(".db"));
-  } catch {
-    return { found: 0, failed: 0 };
-  }
-  const at = (f: string) => {
-    try {
-      return statSync(join(dir, f)).mtimeMs;
-    } catch {
-      return 0;
-    }
-  };
-  let found = 0;
-  let failed = 0;
-  for (const f of names.map((f) => ({ f, t: at(f) })).sort((a, b) => b.t - a.t).slice(0, max)) {
-    let db: Database | undefined;
-    try {
-      db = new Database(join(dir, f.f), { readonly: true });
-      const row = db.query("select step_payload from steps where idx = 0").get() as { step_payload?: Uint8Array } | null;
-      if (!row?.step_payload || !Buffer.from(row.step_payload).toString("latin1").includes("[Message]")) continue;
-      found++;
-      if (!parentMessage(row.step_payload)) failed++;
-    } catch {
-      // mid-write, locked, or not a conversation: not one to judge by
-    } finally {
-      db?.close();
-    }
-  }
-  return { found, failed };
 }
 
 /** Polls the screen until `want` holds of what agyScreen reads; the last screen either way. */
@@ -144,12 +103,10 @@ export const realCompatDeps: CompatDeps = {
   which: (bin) => (bin.includes("/") ? (existsSync(bin) ? bin : null) : Bun.which(bin)),
   run: (argv, opts) => runCommand(argv, { timeoutMs: opts?.timeoutMs ?? 15_000, env: opts?.env }),
   async initAcp(bin: string) {
-    const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN || randomUUID();
     const tmp = mkdtempSync(join(tmpdir(), "tether-agy-init-"));
     const c = new AcpClient({
       argv: [bin, "acp"],
       cwd: homedir(),
-      env: { ANTIGRAVITY_CSRF_TOKEN: csrfToken },
       name: "Antigravity",
       onUpdate: () => {},
     });
@@ -169,61 +126,25 @@ export const realCompatDeps: CompatDeps = {
       return { version, capabilities, configOptions: loadRes?.configOptions ?? created?.configOptions, listCount };
     } finally {
       await c.close().catch(() => {});
-      if (sid) discardStore(sid);
+      if (sid) await discardStore(sid);
       rmSync(tmp, { recursive: true, force: true });
     }
   },
-  async testStoreAndFork() {
-    const tmp = mkdtempSync(join(tmpdir(), "tether-agy-compat-"));
-    const origId = await reader.create(tmp);
-    const forkId = randomUUID();
-    let integrity = false;
-    let replayed = false;
-    try {
-      copyStore(origId, forkId);
-      const db = new Database(conversationFile(forkId), { readonly: true });
-      try {
-        const row = db.query("PRAGMA integrity_check").get() as { integrity_check?: string } | null;
-        integrity = row?.integrity_check === "ok";
-      } finally {
-        db.close();
-      }
-      const res = await reader.replay(forkId, tmp);
-      replayed = Array.isArray(res.msgs);
-    } finally {
-      discardStore(origId);
-      discardStore(forkId);
-      rmSync(tmp, { recursive: true, force: true });
-    }
-    return { integrity, replayed };
-  },
-  async testSubagentFormat() {
-    // 1. Tether's decoder on the line shape agy wrote when this was checked (1.5.13): a self-test only.
-    const sample = new Uint8Array(
-      Buffer.from("\x12\x0a..$abc\x1a[Message] timestamp=2026-11-21T00:37:56Z sender=4afd15cc-2c80-4b26-adbc-60918bcdeee5 priority=MESSAGE_PRIORITY_HIGH content=Please run ls here.\x0a\x12more", "latin1"),
-    );
-    const parsed = parentMessage(sample);
-    if (!parsed || parsed.parent !== "4afd15cc-2c80-4b26-adbc-60918bcdeee5" || parsed.prompt !== "Please run ls here.") {
-      return { ok: false, detail: "Tether's decoder fails its own sample" };
-    }
-    // 2. The real subagent conversations agy wrote on this machine, newest first: each must still decode.
-    const real = realSubagentSteps(join(agyHome(), "conversations"));
-    if (real.failed) return { ok: false, detail: `${real.failed} of ${real.found} subagent first steps on disk no longer decode (sender=<parent id> … content=)` };
-    if (!real.found) return { ok: true, detail: "no subagent conversation on this machine to check against; decoder self-test only" };
-    return { ok: true, detail: `${real.found} subagent conversations on disk decoded` };
+  async testUsage(bin: string) {
+    const r = await runCommand([bin, "usage", "--json"], { timeoutMs: 20_000 });
+    if (r.code !== 0) return { ok: false, detail: `agy usage exited with ${r.code}` };
+    return { ok: true, detail: `${parseUsage(r.output).pools!.length} limit groups` };
   },
   async testScreenParsing(bin: string) {
     return realScreenCheck(bin);
   },
   async testLiveTurn(bin: string) {
-    const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN || randomUUID();
     // The client reads its callbacks from these options only: the reply's text arrives through onUpdate.
     let sessionId: string | undefined;
     let gotText = "";
     const c = new AcpClient({
       argv: [bin, "acp"],
       cwd: homedir(),
-      env: { ANTIGRAVITY_CSRF_TOKEN: csrfToken },
       name: "Antigravity",
       onUpdate: (sid, u) => {
         if (sid === sessionId && u.sessionUpdate === "agent_message_chunk" && u.content?.type === "text") gotText += u.content.text;
@@ -252,11 +173,9 @@ export const realCompatDeps: CompatDeps = {
 
 /**
  * Runs a short, cheap version of the Antigravity acceptance checks against the installed `agy`.
- * Tests the 4 undocumented mechanisms Tether relies on:
- * 1. ACP protocol & message shapes (initialize, session/load, session/list)
- * 2. SQLite conversation store & fork (copyStore, UUID rewriting, replay)
- * 3. Subagent first step detection (parentMessage sender=<parent id>) on the subagent conversations on disk
- * 4. Terminal TUI screen parsing (agyScreen) on the installed TUI's own screens, in a throwaway tmux
+ * 1. ACP protocol and message shapes (initialize with session/fork, session/load, session/list)
+ * 2. The limits command (`agy usage --json`)
+ * 3. Terminal TUI screen parsing (agyScreen) on the installed TUI's own screens, in a throwaway tmux
  */
 export async function checkAntigravityCompatibility(
   opts: CompatOptions = {},
@@ -286,15 +205,16 @@ export async function checkAntigravityCompatibility(
   checks.push({ name: "binary", ok: true, detail: version });
   lines.push(`ok   agy binary found (${version})`);
 
-  // 2. Hidden ACP server and message shapes
+  // 2. ACP server and message shapes
   try {
     const acp = deps.initAcp ? await deps.initAcp(bin) : { version, capabilities: { loadSession: true }, configOptions: [{ id: "model" }], listCount: 0 };
     const hasCapabilities = !!acp.capabilities && (acp.capabilities.loadSession === true || !!acp.capabilities.sessionCapabilities || !!acp.capabilities.session_capabilities);
     const hasModels = Array.isArray(acp.configOptions) && acp.configOptions.some((o: any) => o?.id === "model" || o?.category === "model");
     const hasList = typeof acp.listCount === "number";
+    const hasFork = !!acp.capabilities?.sessionCapabilities?.fork;
 
-    if (!hasCapabilities || !hasModels || !hasList) {
-      const why = !hasCapabilities ? "missing expected ACP capabilities" : !hasModels ? "missing model configOptions" : "session/list failed";
+    if (!hasCapabilities || !hasModels || !hasList || !hasFork) {
+      const why = !hasCapabilities ? "missing expected ACP capabilities" : !hasModels ? "missing model configOptions" : !hasList ? "session/list failed" : "no session/fork (needs agy 1.5.23 or later)";
       checks.push({ name: "acp_server", ok: false, detail: why });
       lines.push(`FAIL agy acp server (${why})`);
       return { ok: false, version, checks, error: why, output: lines.join("\n") };
@@ -308,43 +228,20 @@ export async function checkAntigravityCompatibility(
     return { ok: false, version, checks, error: msg, output: lines.join("\n") };
   }
 
-  // 3. Conversation store and fork mechanism (VACUUM INTO, UUID rewriting, replay)
+  // 3. The limits command
   try {
-    const store = deps.testStoreAndFork ? await deps.testStoreAndFork() : { integrity: true, replayed: true };
-    if (!store.integrity || !store.replayed) {
-      const why = !store.integrity ? "SQLite integrity check failed on copied store" : "replay failed on copied store";
-      checks.push({ name: "store_fork", ok: false, detail: why });
-      lines.push(`FAIL store and fork (${why})`);
-      return { ok: false, version, checks, error: why, output: lines.join("\n") };
-    }
-    checks.push({ name: "store_fork", ok: true, detail: "copyStore and replay verified" });
-    lines.push("ok   conversation store & fork (copyStore, UUID rewriting, replay)");
+    const usage = deps.testUsage ? await deps.testUsage(bin) : { ok: true, detail: "not checked" };
+    if (!usage.ok) throw new Error(usage.detail);
+    checks.push({ name: "usage", ok: true, detail: usage.detail });
+    lines.push(`ok   agy usage (${usage.detail})`);
   } catch (e) {
-    const msg = `store and fork failed: ${(e as Error)?.message ?? e}`;
-    checks.push({ name: "store_fork", ok: false, detail: msg });
-    lines.push(`FAIL store and fork (${msg})`);
+    const msg = `agy usage failed: ${(e as Error)?.message ?? e}`;
+    checks.push({ name: "usage", ok: false, detail: msg });
+    lines.push(`FAIL agy usage (${msg})`);
     return { ok: false, version, checks, error: msg, output: lines.join("\n") };
   }
 
-  // 4. Subagent first step detection (sender=<parent id>)
-  try {
-    const sub = deps.testSubagentFormat ? await deps.testSubagentFormat() : { ok: true, detail: "not checked" };
-    if (!sub.ok) {
-      const why = `subagent step format decoding failed: ${sub.detail}`;
-      checks.push({ name: "subagents", ok: false, detail: why });
-      lines.push(`FAIL subagent format (${why})`);
-      return { ok: false, version, checks, error: why, output: lines.join("\n") };
-    }
-    checks.push({ name: "subagents", ok: true, detail: sub.detail });
-    lines.push(`ok   subagent step decoding (${sub.detail})`);
-  } catch (e) {
-    const msg = `subagent format check failed: ${(e as Error)?.message ?? e}`;
-    checks.push({ name: "subagents", ok: false, detail: msg });
-    lines.push(`FAIL subagent format (${msg})`);
-    return { ok: false, version, checks, error: msg, output: lines.join("\n") };
-  }
-
-  // 5. Terminal TUI screen parsing (Needs you, prompt box, busy spinner)
+  // 4. Terminal TUI screen parsing (Needs you, prompt box, busy spinner)
   try {
     const screen = deps.testScreenParsing ? await deps.testScreenParsing(bin) : { ok: true, detail: "not checked", skipped: true };
     if (!screen.ok) {
@@ -362,7 +259,7 @@ export async function checkAntigravityCompatibility(
     return { ok: false, version, checks, error: msg, output: lines.join("\n") };
   }
 
-  // 6. Optional live turn
+  // 5. Optional live turn
   if (opts.live && deps.testLiveTurn) {
     try {
       const liveOk = await deps.testLiveTurn(bin);

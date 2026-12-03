@@ -102,11 +102,16 @@ const idle = async (id: string) => {
   const s = await snap(id);
   return s.state.status === "idle" && !s.state.requests.length && !s.state.queue.length && !s.state.backgroundSubagents;
 };
-const newSession = async (mode = "default") => (await rpc<{ sessionId: string }>("newSession", { harness: "antigravity", projectPath: folder, model: "gemini-3.8-flash", effort: "low", permissionMode: mode })).sessionId;
+/** The account's first Gemini model: their names change. */
+let model = "default";
+const newSession = async (mode = "default") => (await rpc<{ sessionId: string }>("newSession", { harness: "antigravity", projectPath: folder, model, effort: "low", permissionMode: mode })).sessionId;
 
 try {
   await until(() => !!sock, 30_000, 200);
   await until(async () => (await rpc<any>("ping", {}).catch(() => null)) !== null, 30_000, 500);
+  const offered = await rpc<{ models: { id: string }[] }>("listModels", { harness: "antigravity" });
+  model = offered.models.find((m) => m.id.startsWith("gemini"))?.id ?? "default";
+  console.log(`model: ${model}`);
   const live: string[] = [];
   const stopApproving = approver(() => live);
 
@@ -134,19 +139,19 @@ try {
 
   if (want("fork")) {
     const first = (await snap(main)).messages.find((m) => m.role === "assistant")!;
-    const { sessionId: fork } = await rpc<{ sessionId: string }>("forkSession", { sessionId: main, messageId: first.id });
+    const refused = await rpc("forkSession", { sessionId: main, messageId: first.id }).then(() => "", (e) => (e as Error).message);
+    check("Fork from an earlier reply is refused, and says why", refused.includes("whole conversation"), refused);
+    const { sessionId: fork } = await rpc<{ sessionId: string }>("forkSession", { sessionId: main });
     live.push(fork);
     const fs = await snap(fork);
-    check("Fork from here: the fork has the conversation up to that reply", fs.messages.filter((m) => m.role !== "notice").length === 2, `${fs.messages.length} messages`);
+    check("Fork: the fork has both turns", fs.messages.filter((m) => m.role === "user").length === 2);
     check("…and says where it came from", !!fs.session.forkedFrom && fs.messages.some((m) => m.role === "notice"));
     await rpc("send", { sessionId: fork, text: "Without tools: list every message I sent you in this conversation, verbatim, one per line." });
     await until(() => idle(fork));
     const said = await lastText(fork);
-    check("…and continues knowing only the kept turn", said.includes("alpha") && !said.includes("beta"), said.slice(0, 120).replace(/\n/g, " | "));
+    check("…and continues knowing both", said.includes("alpha") && said.includes("beta"), said.slice(0, 120).replace(/\n/g, " | "));
     const orig = await snap(main);
     check("the original is unchanged", orig.messages.filter((m) => m.role === "user").length === 2);
-    const { sessionId: whole } = await rpc<{ sessionId: string }>("forkSession", { sessionId: main });
-    check("Fork: a whole fork has both turns", (await snap(whole)).messages.filter((m) => m.role === "user").length === 2);
   }
 
   if (want("side")) {
@@ -231,7 +236,7 @@ try {
     live.push(claude);
     await until(() => idle(claude));
     check("Move out: an Antigravity session moves to Claude Code", (await snap(claude)).messages.some((m) => m.role === "notice"));
-    const { sessionId: back } = await rpc<{ sessionId: string }>("moveSession", { sessionId: claude, harness: "antigravity", model: "gemini-3.8-flash", effort: "low" });
+    const { sessionId: back } = await rpc<{ sessionId: string }>("moveSession", { sessionId: claude, harness: "antigravity", model, effort: "low" });
     live.push(back);
     await until(() => idle(back));
     const bs = await snap(back);
