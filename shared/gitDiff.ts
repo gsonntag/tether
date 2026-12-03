@@ -5,20 +5,22 @@
 // Scopes: `uncommitted` is the working tree and index against HEAD, untracked files included;
 // `branch` is everything since the merge base with the default branch, committed or not; `turn` is
 // what one turn changed, between its checkpoints (shared/checkpoints.ts), or from its start to the
-// working tree while it runs.
+// working tree while it runs; `agent` is what the session's agent changed, whoever else edits the
+// folder (runner/src/modules/git/agentEdits.ts).
 //
 // Sizes are what the text costs in the answer's JSON (UTF-8, escaped: shared/limits.ts jsonBytes),
 // since that is what a frame is measured in.
 
 import { jsonBytes } from "./limits";
 
-export type DiffScope = "uncommitted" | "branch" | "turn";
+export type DiffScope = "uncommitted" | "branch" | "agent" | "turn";
 export const DIFF_SCOPES: readonly { id: DiffScope; label: string }[] = [
   { id: "uncommitted", label: "Uncommitted" },
-  { id: "branch", label: "Branch" },
+  { id: "branch", label: "All on branch" },
+  { id: "agent", label: "This agent" },
   { id: "turn", label: "Turn" },
 ];
-export const isDiffScope = (v: unknown): v is DiffScope => v === "uncommitted" || v === "branch" || v === "turn";
+export const isDiffScope = (v: unknown): v is DiffScope => v === "uncommitted" || v === "branch" || v === "agent" || v === "turn";
 
 export type FileStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "typechange" | "untracked";
 
@@ -47,6 +49,10 @@ export interface DiffFile {
   badPath?: true;
   /** no hunks: the file alone is over the caps, or the diff as a whole is ("total") */
   tooLarge?: "file" | "total";
+  /** the agent scope: `maybe` when others' edits may be in it (a shell command's changes, or edits changed again since) */
+  by?: "agent" | "maybe";
+  /** the agent scope: recorded edits that can't be found in the file as it is now, so aren't shown */
+  unplaced?: number;
   /** none when binary or too large */
   hunks?: DiffHunk[];
 }
@@ -64,6 +70,8 @@ export interface GitDiff {
   /** what `branch` compares with, e.g. "origin/main"; the turn scope: which pair, e.g. "turn 3: before → after" */
   base?: string;
   files: DiffFile[];
+  /** the agent scope: files the agent edited outside this repo (full paths) */
+  outside?: string[];
   /** files left out past DIFF_FILES_MAX */
   more?: number;
   /** git ran out of time: the files not reached show their counts only ("total") */

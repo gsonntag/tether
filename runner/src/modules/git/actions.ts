@@ -12,7 +12,7 @@
 
 import { rm, stat } from "node:fs/promises";
 import { outputTail, type GitActionResult, type GitStatus } from "../../../../shared/gitActions";
-import { currentBranch, defaultBranch, repoRoot } from "./diff";
+import { branchBase, changedPaths, currentBranch, defaultBranch, repoRoot } from "./diff";
 import { git, GitError } from "./run";
 
 const COMMIT_MS = 120_000;
@@ -105,6 +105,14 @@ export async function gitStatus(cwd: string): Promise<GitStatus> {
     const m = c.out.trim().match(/^(\d+)\s+(\d+)$/);
     if (m) [ahead, behind] = [Number(m[1]), Number(m[2])];
   }
+  const { mb } = await branchBase(root);
+  let branchFiles: number | undefined;
+  let branchCommits: number | undefined;
+  if (mb) {
+    const [files, n] = await Promise.all([changedPaths(root, mb).catch(() => undefined), git(root, ["rev-list", "--count", `${mb}..HEAD`], opt)]);
+    branchFiles = files?.size;
+    if (n.code === 0) branchCommits = Number(n.out.trim());
+  }
   const identity = ident.code === 0 ? ident.out.trim().replace(/\s+\d+\s+[+-]\d{4}$/, "") : "";
   return {
     state: "ok",
@@ -117,6 +125,8 @@ export async function gitStatus(cwd: string): Promise<GitStatus> {
     ...(def ? { defaultBranch: def } : {}),
     origin: hasOrigin,
     changed: countStatus(st.out),
+    ...(branchFiles !== undefined ? { branchFiles } : {}),
+    ...(branchCommits !== undefined ? { branchCommits } : {}),
     ...(identity ? { identity } : {}),
   };
 }

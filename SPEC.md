@@ -1429,7 +1429,8 @@ place, so there is nothing to wait for.
 the other): beside the transcript, a full-screen sheet on a phone. Only runners whose hello says
 `git: true` get the button. Scopes: **Uncommitted** (working tree and index against `HEAD`,
 untracked files included), **Branch** (since the merge base with `origin/HEAD`, else `main` or
-`master`, committed or not) and **Turn** (Checkpoints below). The `git` module's `gitDiff { sessionId, scope }` answers with files
+`master`, committed or not; its tab reads **All on branch**), **This agent** (below) and **Turn**
+(Checkpoints below). The tabs show how many files each has, once known. The `git` module's `gitDiff { sessionId, scope }` answers with files
 (path, old path, status, added and removed lines, hunks), the branch and the base. It never writes:
 git as an argv in the session's folder, a timeout, optional locks off, no lazy fetch, no external
 diff or textconv, no inherited `GIT_DIR`-style or config variables; untracked files from `ls-files
@@ -1442,6 +1443,16 @@ a count, and after 30 s the files not reached show counts (`timedOut`). Binary f
 names that aren't UTF-8, an untracked symlink (where it points), a folder outside a repo, a missing default branch and a branch with no
 history in common with it. It reads the folder itself, untracked files included, so it needs drive
 access: it is never a view-only op (`VIEW_OPS`), nor are `checkpoints` and `restoreCheckpoint`.
+
+**This agent** (scope `agent`; runners whose hello says `agentDiff: true`) is what the session's agent
+and its subagents changed in the repo, committed or not, whoever else edits the folder. The edits the
+transcript records are undone, newest first, in the file as it is now; what's left is the file without
+them, and the difference is the agent's own work. An edit not found again (changed since, a removal
+with no text left, text that's there twice) makes the file compare with its snapshot from before the
+first turn that changed it, marked **Possibly this agent**, since others' edits may be in it; with no
+snapshot, what was found shows and the rest is counted. Files that changed during a turn that ran
+commands are marked the same way, if they still differ from the default branch. Files edited outside
+the repo are named. It writes blobs and trees to the object store (no refs) and uses a temporary index.
 
 The pane loads on opening, on a scope change, on Refresh, and when a turn ends or the link comes
 back; while a comment is being written those two wait until it's saved or cancelled, and "New
@@ -1528,8 +1539,9 @@ snapshots are ordinary git objects, kept by the refs.
 
 Under the Changes pane's header (runners whose hello says `gitActions: true`): the branch, its
 upstream and ahead/behind as of the last fetch or push ("feature → origin/feature · 2 ahead",
-"feature · not pushed", "detached at abc1234"), and **Commit**, **Push**, **Open PR**. Each is
-disabled with its reason as a tooltip when it can't apply. `gitStatus { sessionId }` reads it with
+"feature · not pushed", "detached at abc1234"), and the next step as the main button: **Commit**, then **Push**, **Open PR**,
+and **View PR** once there is one. Other steps that apply now are quiet buttons beside it; ones that
+don't aren't shown. `gitStatus { sessionId }` reads it with
 each load of the pane. The default branch is origin's HEAD, else what `git ls-remote --symref origin
 HEAD` says (cached 10 minutes per repo, a 10 s limit), else `main` or `master`.
 

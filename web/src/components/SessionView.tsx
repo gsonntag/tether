@@ -57,6 +57,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   /** the runner has the git module (an older one doesn't: no Changes button) */
   const runnerGit = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.git);
   /** and its git actions (Commit, Push, Open PR, the PR chip) */
+  const agentScope = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.agentDiff);
   const runnerGitActions = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.gitActions);
   const runnerFiles = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.files);
   // Shared with you to view only (shared/access.ts): the transcript, with no way to change it.
@@ -512,7 +513,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
           status={state.status}
           cover={cover}
           git={runnerGitActions ? prs : undefined}
-          filesTab={runnerFiles}
+          agentScope={agentScope} filesTab={runnerFiles}
           onClose={() => setChanges(false)}
           onSent={() => {
             // On a phone the composer is under the pane: back to the chat with the message in the box.

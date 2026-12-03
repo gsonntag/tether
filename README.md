@@ -41,8 +41,8 @@ stored after 5 idle minutes. Subagents appear as child sessions. See SPEC §4–
   takes it back when you click **Back to Tether**. Codex shares the live thread with its TUI.
   Antigravity hands off to `agy --conversation` the same way Claude does.
   Terminals outlive runner restarts.
-- **Changes** (SPEC §10): the session folder's git diff beside the chat, uncommitted or the whole
-  branch. Click lines to comment, then **Send to agent** puts the comments in the composer as one
+- **Changes** (SPEC §10): the session folder's git diff beside the chat, uncommitted, the whole
+  branch, or only this agent's edits. Click lines to comment, then **Send to agent** puts the comments in the composer as one
   message.
 - **Files** (SPEC §10): a tab beside Changes with the session folder as a tree (respecting
   `.gitignore`, hidden files behind a toggle), a filter by name, and a viewer for text, Markdown

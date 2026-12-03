@@ -108,6 +108,7 @@ export function createRunner(o: RunnerOptions) {
     harnesses: await harnesses,
     git: true,
     gitActions: true,
+    agentDiff: true,
     files: true,
     pinning: true,
     // The peers module's op (off with it).
@@ -384,6 +385,7 @@ export function createRunner(o: RunnerOptions) {
           const s = await core.open(id);
           return (await core.load(s)).newest(limit).messages;
         },
+        messages: async (id: string) => (await core.load(await core.open(id))).messages,
         rename: async (id: string, title: string) => {
           const s = await core.open(id);
           core.o.prefs.set(s.id, { title });

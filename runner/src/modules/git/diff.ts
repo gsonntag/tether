@@ -41,7 +41,7 @@ export async function repoRoot(cwd: string): Promise<string | undefined> {
   }
 }
 
-const verify = async (root: string, ref: string) => {
+export const verify = async (root: string, ref: string) => {
   try {
     return (await git(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).out.trim() || undefined;
   } catch {
@@ -65,7 +65,7 @@ export async function defaultBranch(root: string): Promise<string | undefined> {
 }
 
 /** HEAD's commit, or the empty tree in a repo with no commits yet. */
-async function headOrEmpty(root: string): Promise<string> {
+export async function headOrEmpty(root: string): Promise<string> {
   return (await verify(root, "HEAD")) ?? (await git(root, ["hash-object", "-t", "tree", "/dev/null"])).out.trim();
 }
 
@@ -93,7 +93,7 @@ async function countLines(path: string, cap = 64 * 1024 * 1024): Promise<{ lines
 }
 
 /** Runs `f` over `items`, `n` at a time. */
-async function pool<T>(items: T[], n: number, f: (t: T) => Promise<void>) {
+export async function pool<T>(items: T[], n: number, f: (t: T) => Promise<void>) {
   let i = 0;
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
     while (i < items.length) await f(items[i++]!);
@@ -275,8 +275,25 @@ export async function diffRange(root: string, base: string, opts: RangeOpts = {}
   };
 }
 
+/** The default branch, and where this branch left it ("" when they share no history). */
+export async function branchBase(root: string): Promise<{ def?: string; mb: string }> {
+  const def = await defaultBranch(root);
+  if (!def) return { mb: "" };
+  const mb = (await verify(root, "HEAD")) ? (await git(root, ["merge-base", "HEAD", def], { ok: [0, 1] })).out.trim() : await headOrEmpty(root);
+  return { def, mb };
+}
+
+/** Paths that differ from `base` now, untracked ones included. */
+export async function changedPaths(root: string, base: string): Promise<Set<string>> {
+  const [d, u] = await Promise.all([
+    git(root, [...DIFF, "--no-renames", "--name-only", "-z", base]),
+    git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", ".", RESTORE_TMP_EXCLUDE]),
+  ]);
+  return new Set(`${d.out}\0${u.out}`.split("\0").filter((p) => p && !p.endsWith("/")));
+}
+
 /** A folder's changes in one of the pane's scopes. */
-export async function gitDiff(cwd: string, scope: Exclude<DiffScope, "turn">, caps?: Partial<Caps>): Promise<GitDiff> {
+export async function gitDiff(cwd: string, scope: Exclude<DiffScope, "turn" | "agent">, caps?: Partial<Caps>): Promise<GitDiff> {
   const root = await repoRoot(cwd);
   if (!root) return { scope, state: "notRepo", files: [], added: 0, removed: 0 };
   const branch = await currentBranch(root);
@@ -284,8 +301,7 @@ export async function gitDiff(cwd: string, scope: Exclude<DiffScope, "turn">, ca
   if (scope === "uncommitted") {
     return { scope, state: "ok", ...where, base: "HEAD", ...(await diffRange(root, await headOrEmpty(root), { untracked: true, caps })) };
   }
-  const def = await defaultBranch(root);
-  const mb = def && (await verify(root, "HEAD")) ? (await git(root, ["merge-base", "HEAD", def], { ok: [0, 1] })).out.trim() : def ? await headOrEmpty(root) : "";
+  const { def, mb } = await branchBase(root);
   if (!def || !mb) return { scope, state: "noBase", ...where, ...(def ? { base: def } : {}), files: [], added: 0, removed: 0 };
   return { scope, state: "ok", ...where, base: def, ...(await diffRange(root, mb, { untracked: true, caps })) };
 }

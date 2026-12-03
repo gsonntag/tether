@@ -1,5 +1,5 @@
 // The Changes pane (SPEC §10 Changes): the session folder's git changes beside the transcript (over
-// it on a phone), from the runner's git module. Scopes: Uncommitted, Branch and Turn (a turn's
+// it on a phone), from the runner's git module. Scopes: Uncommitted, All on branch, This agent and Turn (a turn's
 // checkpoints, with Restore: TurnBar.tsx). It loads on opening, on a scope change, when a turn ends
 // (and, in the Turn scope, starts; later, if a comment is being written), and on Refresh. Lines take
 // comments (DiffFile.tsx), which collect in the tray at the bottom and stay in this browser per
@@ -15,9 +15,9 @@ import { Button } from "@astryxdesign/core/Button";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Spinner } from "@astryxdesign/core/Spinner";
-import { ArrowPathIcon, XMarkIcon } from "@heroicons/react/24/solid";
+import { ArrowPathIcon, CheckCircleIcon, XMarkIcon } from "@heroicons/react/24/solid";
 import type { CheckpointList } from "../../../shared/checkpoints";
-import type { PrLookup } from "../../../shared/gitActions";
+import type { GitStatus, PrLookup } from "../../../shared/gitActions";
 import { DIFF_SCOPES, isDiffScope, numberLines, type DiffScope, type GitDiff } from "../../../shared/gitDiff";
 import type { RunStatus } from "../../../shared/transcript";
 import { rpc } from "../connection";
@@ -59,7 +59,7 @@ const NONE: LineComment[] = [];
 
 const touchScreen = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 
-const EMPTY: Record<DiffScope, string> = { uncommitted: "No uncommitted changes.", branch: "No changes on this branch.", turn: "No file changes in this turn." };
+const EMPTY: Record<DiffScope, string> = { uncommitted: "No uncommitted changes.", branch: "No changes on this branch.", agent: "This agent hasn't changed any files here.", turn: "No file changes in this turn." };
 
 export function ChangesPane({
   runnerId,
@@ -68,6 +68,7 @@ export function ChangesPane({
   cover,
   git,
   filesTab,
+  agentScope,
   onClose,
   onSent,
 }: {
@@ -81,11 +82,21 @@ export function ChangesPane({
   git?: { pr?: PrLookup; update: (fresh: boolean, l?: PrLookup) => void };
   /** the runner has the files module: the Files tab */
   filesTab?: boolean;
+  /** the runner answers the agent scope */
+  agentScope?: boolean;
   onClose: () => void;
   /** Send to agent put the comments in the composer */
   onSent: () => void;
 }) {
-  const [scope, setScope] = useState<DiffScope>(storedScope);
+  const [scopePicked, setScope] = useState<DiffScope>(storedScope);
+  // An older runner doesn't have This agent.
+  const scope: DiffScope = scopePicked === "agent" && !agentScope ? "uncommitted" : scopePicked;
+  /** files per scope, as last read: on the tabs */
+  const [counts, setCounts] = useState<Partial<Record<DiffScope, number>>>({});
+  const onStatus = useCallback((s: GitStatus) => {
+    if (s.state === "ok") setCounts((c) => ({ ...c, uncommitted: s.changed, branch: s.branchFiles }));
+  }, []);
+  useEffect(() => setCounts({}), [runnerId, sessionId]);
   const [tabPicked, setTab] = useState<Tab>(storedTab);
   const tab: Tab = filesTab ? tabPicked : "changes";
   /** the Files tab was opened: it stays mounted */
@@ -224,6 +235,9 @@ export function ChangesPane({
   const shown = diff?.scope === scope && (scope !== "turn" || !diff.checkpoint || diff.checkpoint === cp) ? diff : undefined;
   const files = shown?.files ?? [];
   useEffect(() => {
+    if (shown?.state === "ok" && scope !== "turn") setCounts((c) => ({ ...c, [scope]: shown.files.length + (shown.more ?? 0) }));
+  }, [shown]);
+  useEffect(() => {
     if (!shown || folds.size) return;
     const lines = shown.files.reduce((n, f) => n + (f.hunks?.reduce((m, h) => m + h.lines.length, 0) ?? 0), 0);
     setOpenFirst(lines <= OPEN_LINES_MAX);
@@ -237,6 +251,8 @@ export function ChangesPane({
 
   const isOpen = (k: string) => folds.get(k) ?? openFirst ?? true;
   const toggle = useCallback((k: string) => setFolds((f) => new Map(f).set(k, !(f.get(k) ?? openFirst ?? true))), [openFirst]);
+  const anyOpen = files.some((f) => isOpen(fileKey(f)));
+  const foldAll = () => setFolds(new Map(files.map((f) => [fileKey(f), !anyOpen])));
   const inDiff = useMemo(() => new Set(files.map((f) => f.path)), [files]);
   /** this scope's comments, by file (a stable empty list for the rest, so their files don't redraw) */
   const byFile = useMemo(() => {
@@ -291,7 +307,10 @@ export function ChangesPane({
       {scope === "turn" ? "No turns checkpointed yet. Every turn from now on is, before and after." : shown.base ? `This branch has no history in common with ${shown.base}.` : "No main or master branch to compare with."}
     </div>
   ) : !files.length ? (
-    <div className="t-changes-note">{EMPTY[scope]}</div>
+    <div className="t-changes-empty">
+      <Icon icon={CheckCircleIcon} />
+      {EMPTY[scope]}
+    </div>
   ) : null;
 
   return (
@@ -308,15 +327,6 @@ export function ChangesPane({
         ) : (
           <span className="t-changes-title">Changes</span>
         )}
-        {tab === "changes" && (
-          <div className="t-changes-scopes" role="tablist" aria-label="Scope">
-            {DIFF_SCOPES.map((s) => (
-              <button key={s.id} type="button" role="tab" className="t-changes-scope" aria-selected={s.id === scope} onClick={() => pickScope(s.id)}>
-                {s.label}
-              </button>
-            ))}
-          </div>
-        )}
         <div className="t-changes-actions">
           {tab === "files" ? (
             filesLoading ? (
@@ -332,7 +342,7 @@ export function ChangesPane({
           <IconButton label="Close changes" tooltip="Close" size="sm" variant="ghost" icon={<Icon icon={XMarkIcon} />} onClick={onClose} />
         </div>
       </div>
-      {git && <GitBar runnerId={runnerId} sessionId={sessionId} status={status} tick={tick} pr={git.pr} onPr={git.update} onChanged={() => (setOwed(false), void load(scope))} />}
+      {git && <GitBar runnerId={runnerId} sessionId={sessionId} status={status} tick={tick} pr={git.pr} onPr={git.update} onChanged={() => (setOwed(false), void load(scope))} onStatus={onStatus} />}
       {filesTab && filesSeen && (
         <div className="t-files-slot" role="tabpanel" id="t-changes-panel-files" aria-labelledby="t-changes-tab-files" hidden={tab !== "files"}>
           <FilesView runnerId={runnerId} sessionId={sessionId} status={status} cover={cover} shown={tab === "files"} reload={filesReload} onLoading={setFilesLoading} />
@@ -340,6 +350,14 @@ export function ChangesPane({
       )}
       {tab === "changes" && (
         <div className="t-changes-panel" role="tabpanel" id="t-changes-panel-changes" {...(filesTab ? { "aria-labelledby": "t-changes-tab-changes" } : { "aria-label": "Changes" })}>
+                <div className="t-changes-scopes" role="tablist" aria-label="Scope">
+          {DIFF_SCOPES.filter((s) => s.id !== "agent" || agentScope).map((s) => (
+            <button key={s.id} type="button" role="tab" className="t-changes-scope" aria-selected={s.id === scope} onClick={() => pickScope(s.id)}>
+              {s.label}
+              {counts[s.id] !== undefined && <span className="t-changes-n">{counts[s.id]}</span>}
+            </button>
+          ))}
+        </div>
           {scope === "turn" && cps && <TurnBar list={cps} picked={cps.checkpoints.find((c) => c.id === cp)} onPick={pickTurn} onRestore={(id) => void restore(id)} restoring={restoring} />}
           {shown?.state === "ok" && (
             <div className="t-changes-sub">
@@ -349,9 +367,14 @@ export function ChangesPane({
               </span>
               <Counts added={shown.added} removed={shown.removed} />
               <span className="t-changes-base" title={shown.root}>
-                {scope === "turn" ? shown.base : (shown.branch ?? "detached HEAD")}
+                {scope === "turn" ? shown.base : scope === "agent" ? "Only this agent's edits" : (shown.branch ?? "detached HEAD")}
                 {scope === "branch" && shown.base ? ` vs ${shown.base}` : ""}
               </span>
+              {files.length > 1 && (
+                <button type="button" className="t-changes-fold" onClick={foldAll}>
+                  {anyOpen ? "Collapse all" : "Expand all"}
+                </button>
+              )}
             </div>
           )}
           {owed && (
@@ -372,6 +395,18 @@ export function ChangesPane({
           {error && shown && <div className="t-changes-note error">{error}</div>}
           <div className="t-changes-body">
             {note}
+            {!!shown?.outside?.length && (
+              <details className="t-changes-outside">
+                <summary>
+                  Also edited {shown.outside.length} file{shown.outside.length === 1 ? "" : "s"} outside this repository
+                </summary>
+                <ul>
+                  {shown.outside.map((x) => (
+                    <li key={x}>{x}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
             {files.map((f) => (
               <DiffFileView
                 key={fileKey(f)}

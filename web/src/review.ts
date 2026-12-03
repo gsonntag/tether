@@ -2,7 +2,7 @@
 // of diff lines becomes one, the drafts kept in this browser per session, and the one message they
 // go to the agent as (put in the composer, editable before it's sent).
 
-import type { DiffScope, NumberedLine } from "../../shared/gitDiff";
+import { isDiffScope, type DiffScope, type NumberedLine } from "../../shared/gitDiff";
 
 export interface LineComment {
   id: string;
@@ -119,7 +119,7 @@ export function cleanComments(v: unknown): LineComment[] {
       end,
       lines: Array.isArray(c.lines) ? c.lines.filter((l: unknown) => typeof l === "string") : [],
       text: c.text,
-      scope: c.scope === "branch" ? "branch" : "uncommitted",
+      scope: isDiffScope(c.scope) ? c.scope : "uncommitted",
       ...(typeof c.base === "string" && c.base ? { base: c.base } : {}),
       ...(c.handed === true ? { handed: true as const } : {}),
     }];
