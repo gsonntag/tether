@@ -2603,6 +2603,25 @@
   flex: 1;
   min-width: 0;
 }
+/* The account row (Sidebar.tsx AccountMenu): looks like a nav row, opens Switch account and Sign out. */
+.t-side-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  text-align: start;
+  cursor: pointer;
+}
+.t-side-account:hover, .t-side-account[aria-expanded="true"] { background: var(--color-overlay-hover); }
+.t-side-account:focus-visible { outline: 2px solid var(--color-focus-ring, currentColor); outline-offset: -2px; }
+.t-side-account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The account's Foliation picture, in the user icon's place and box (Sidebar.tsx UserAvatar). */
 .t-avatar {
   display: block;

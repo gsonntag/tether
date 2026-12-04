@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
+import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { Icon } from "@astryxdesign/core/Icon";
 import { NavIcon } from "@astryxdesign/core/NavIcon";
 import { Selector } from "@astryxdesign/core/Selector";
@@ -184,9 +185,7 @@ export function Sidebar() {
       footer={
         <div className="t-side-foot">
           {user && (
-            <SideNavSection title="Account" isHeaderHidden>
-              <SideNavItem label={user.name || user.email} icon={<UserAvatar picture={user.picture} />} />
-            </SideNavSection>
+            <AccountMenu name={user.name || user.email} email={user.email} picture={user.picture} />
           )}
           <button
             type="button"
@@ -359,6 +358,28 @@ export function Sidebar() {
     </SideNav>
     <SidebarHandle />
     </div>
+  );
+}
+
+/**
+ * The signed-in person's name and picture; a click opens Switch account and Sign out. Both are
+ * Foliation's own pages on this host (it signs people in, so the app never builds its own sign-out):
+ * it asks to confirm, signs out (switch: in again with the account chooser) and comes back here.
+ */
+function AccountMenu({ name, email, picture }: { name: string; email: string; picture?: string }) {
+  return (
+    <DropdownMenu
+      placement="above"
+      renderTrigger={(p) => (
+        <button type="button" className="t-side-account" {...p} aria-label={`Account: ${name}`} title={email || name}>
+          <UserAvatar picture={picture} />
+          <span className="t-side-account-name">{name}</span>
+        </button>
+      )}
+    >
+      <DropdownMenuItem label="Switch account" href="/_foliation/switch" />
+      <DropdownMenuItem label="Sign out" href="/_foliation/logout" />
+    </DropdownMenu>
   );
 }
 
