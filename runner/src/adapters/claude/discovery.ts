@@ -3,9 +3,10 @@
 // mtime, which also moves on titles and settings (lastActivity.ts).
 
 import { getSessionInfo, listSessions, type SDKSessionInfo } from "@anthropic-ai/claude-agent-sdk";
-import { existsSync, statSync } from "node:fs";
+import { createReadStream, existsSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
+import { createInterface } from "node:readline";
 import type { Msg, ProjectInfo, SessionSummary } from "../../../../shared/transcript";
 import { claudePick, lastLineTime } from "../lastActivity";
 import { titleText } from "../../../../shared/fromTether";
@@ -27,6 +28,40 @@ export function titleOf(s: Pick<SDKSessionInfo, "customTitle" | "summary" | "fir
   const first = titleText(cleanUserText(s.firstPrompt ?? "")).trim();
   const raw = s.customTitle || ownSummary(s) || (first.startsWith("/") ? "" : first) || "Untitled";
   return raw.replace(/\s+/g, " ").trim().slice(0, 160) || "Untitled";
+}
+
+/**
+ * The folder a session ran in, from its store's first entry that names one. The SDK looks for it
+ * only in the file's first 64 KB, so a session whose first message carries a big image (a
+ * screenshot) comes back with no cwd and would drop out of the lists.
+ */
+export async function firstCwd(file: string): Promise<string | undefined> {
+  const lines = createInterface({ input: createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      if (!line.includes('"cwd"')) continue;
+      try {
+        const e = JSON.parse(line) as { cwd?: unknown };
+        if (typeof e.cwd === "string" && e.cwd) return e.cwd;
+      } catch {}
+    }
+  } catch {}
+  finally {
+    lines.close();
+  }
+  return undefined;
+}
+
+/** The SDK's sessions, each with its cwd: read from the store when the SDK found none. */
+async function withCwd<T extends SDKSessionInfo>(list: T[]): Promise<T[]> {
+  return Promise.all(
+    list.map(async (s) => {
+      if (s.cwd) return s;
+      const file = sessionFile(s.sessionId);
+      const cwd = file ? await firstCwd(file) : undefined;
+      return cwd ? { ...s, cwd } : s;
+    }),
+  );
 }
 
 async function summaryOf(s: SDKSessionInfo, projectPath: string): Promise<SessionSummary> {
@@ -81,7 +116,7 @@ export function storedModeIn(text: string) {
 
 /** Every session (in one folder when `projectPath` is given) with activity since `since`. */
 export async function claudeSessions(opts: { projectPath?: string; since?: number } = {}): Promise<SessionSummary[]> {
-  const list = opts.projectPath ? await listSessions({ dir: opts.projectPath, includeWorktrees: false }) : await listSessions();
+  const list = await withCwd(opts.projectPath ? await listSessions({ dir: opts.projectPath, includeWorktrees: false }) : await listSessions());
   // The file's mtime is never older than its last message: a cheap first cut.
   const recent = list.filter((s) => s.cwd && (!opts.since || s.lastModified >= opts.since) && (!opts.projectPath || s.cwd === opts.projectPath));
   // Only a session with no title of its own and a slash command (or nothing) first can be empty.
@@ -94,7 +129,7 @@ export async function claudeSessions(opts: { projectPath?: string; since?: numbe
 /** Folders with sessions, that still exist. */
 export async function claudeProjects(): Promise<ProjectInfo[]> {
   const by = new Map<string, ProjectInfo>();
-  for (const s of await listSessions()) {
+  for (const s of await withCwd(await listSessions())) {
     if (!s.cwd) continue;
     const p = by.get(s.cwd) ?? { path: s.cwd, name: basename(s.cwd) || s.cwd, harnesses: ["claude"], updatedAt: 0, sessions: 0 };
     p.sessions++;
@@ -129,7 +164,8 @@ function childSummary(session: string, projectPath: string, c: ReturnType<typeof
 /** One session's row (a subagent's too: `<session>/<agent>`). */
 export async function claudeSessionInfo(nativeId: string, projectPath?: string): Promise<SessionSummary | undefined> {
   const { session, agent } = splitNative(nativeId);
-  const info = await getSessionInfo(session, projectPath ? { dir: projectPath } : undefined).catch(() => undefined);
+  const found = await getSessionInfo(session, projectPath ? { dir: projectPath } : undefined).catch(() => undefined);
+  const info = found && (await withCwd([found]))[0];
   const cwd = info?.cwd ?? projectPath;
   if (!agent) return info && cwd ? summaryOf(info, cwd) : undefined;
   if (!cwd) return undefined;
