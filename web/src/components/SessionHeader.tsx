@@ -102,9 +102,14 @@ export function SessionHeader({
   const menuBilling = state.nextBilling ?? state.billing;
   const menuSource = menuBilling?.label === "Azure" ? "azure" : menuBilling?.label === BEDROCK_LABEL ? "bedrock" : undefined;
   const pendingPick = sourcePending ? (menuSource ? state.nextDeployment : state.nextModel) : undefined;
-  const { choices: sources, refresh: refreshSources } = useSources(runnerId, session.harness, !!menuSource);
+  const { choices: sources, refresh: refreshSources } = useSources(runnerId, session.harness, !!menuSource || state.billing?.label === "Azure");
   const providerModels = sources?.options.find((o) => o.source === menuSource)?.deployments?.map((d) => ({ id: d.name, label: d.model ? `${d.name} · ${d.model}` : d.name, description: undefined }));
-  const current = findModel(models?.models ?? [], state.model);
+  const onAzure = (capabilities?.sourceCarry ? state.billing : billingForDisplay(state))?.label === "Azure";
+  const azureDeployments = sources?.options.find((o) => o.source === "azure")?.deployments;
+  const deployedModel = onAzure ? azureDeployments?.find((d) => d.name === state.model)?.model : undefined;
+  const catalog = models?.models ?? [];
+  const azureModelId = onAzure ? (deployedModel ?? state.model)?.trim().toLowerCase().replace(/-\d{4}-\d{2}-\d{2}$/, "") : undefined;
+  const current = findModel(catalog, azureModelId ?? state.model) ?? findModel(catalog, state.model);
   // A handoff TUI drives (SPEC §8): it takes no settings from Tether.
   const locked = state.mode === "terminal" && capabilities?.terminal === "handoff" ? `${HARNESS_LABELS[session.harness]}'s terminal is driving. Change it there.` : undefined;
   // Changed during a turn on a harness where that counts from the next turn: the turn's own values.
@@ -126,7 +131,12 @@ export function SessionHeader({
     ro.observe(el);
     return () => ro.disconnect();
   }, [!!extra]);
-  const efforts = current?.efforts ? (models?.efforts ?? []).filter((e) => current.efforts!.includes(e.id)) : (models?.efforts ?? []);
+  // Azure supports these efforts through the Responses API even when the login catalog omits the model.
+  // https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/reasoning#tool-calling-with-reasoning-models
+  const effortIds = session.harness === "codex" && azureModelId === "gpt-6.2-sol"
+    ? ["low", "medium", "high", "xhigh"]
+    : current?.efforts ?? (session.harness === "codex" ? ["low", "medium", "high"] : undefined);
+  const efforts = effortIds?.map((id) => ({ id, label: effortLabel(id) })) ?? models?.efforts ?? [];
 
   return (
     <div className="t-header">

@@ -50,6 +50,14 @@ export function NewSessionDialog() {
   const defaultRunnerId = (runnerFilter && online.some((r) => r.id === runnerFilter) ? runnerFilter : undefined) ?? online[0]?.id;
   const rid = runnerId && online.some((r) => r.id === runnerId) ? runnerId : defaultRunnerId;
   const projects = useStore((s) => (rid ? (s.projects[rid] ?? NO_PROJECTS) : NO_PROJECTS));
+  const sessions = useStore((s) => (rid ? s.summaries[rid]?.sessions : undefined));
+  const recent = useMemo(() => {
+    const paths = Object.values(sessions ?? {})
+      .filter((session) => session.projectPath && !session.parentSessionId)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((session) => session.projectPath);
+    return [...new Set(paths)].slice(0, 5);
+  }, [sessions]);
   // The harnesses this runner drives (Claude Code first); a choice only when there are several.
   const offered = (online.find((r) => r.id === rid)?.harnesses ?? []).map((h) => h.id).filter((h): h is HarnessId => h in HARNESS_LABELS);
   const harnesses: HarnessId[] = offered.length ? (["claude", "codex", "antigravity"] as HarnessId[]).filter((h) => offered.includes(h)) : ["claude"];
@@ -144,7 +152,7 @@ export function NewSessionDialog() {
   }, [open, rid, typed]);
 
   // An existing folder: is it in git? (A runner too old to say: no Workspace choice.)
-  const existing = check?.state === "exists" ? check.path : undefined;
+  const existing = typed && check?.state === "exists" ? check.path : undefined;
   useEffect(() => {
     setWs(undefined);
     setWsFor(undefined);
@@ -160,8 +168,8 @@ export function NewSessionDialog() {
     return () => void (gone = true);
   }, [open, rid, existing]);
   // A worktree choice on a folder not looked at yet: Create would otherwise start in the folder itself.
-  const wsPending = workspace !== "folder" && (!check || (check.state === "exists" && wsFor !== check.path));
-  const inWorktree = workspace === "worktree" && !!ws?.git;
+  const wsPending = !!typed && workspace !== "folder" && (!check || (check.state === "exists" && wsFor !== check.path));
+  const inWorktree = !!typed && workspace === "worktree" && !!ws?.git;
   // A repo's setup runs before the first message, which its own TUI wouldn't wait for (SPEC §4).
   const noTerminal = inWorktree && !!ws.setup;
   const terminal = inTerminal && !noTerminal;
@@ -174,22 +182,22 @@ export function NewSessionDialog() {
 
   const close = () => useStore.setState({ newSessionOpen: false });
   const create = async () => {
-    if (!rid || !typed || busy || creating.current) return;
+    if (!rid || busy || creating.current) return;
     creating.current = true;
     setBusy(true);
     setError(undefined);
     try {
       // Enter before the check came back: wait for it, so a missing folder still asks first.
-      const checked = check ?? (await checkPath(checkId.current));
+      const checked = typed ? (check ?? (await checkPath(checkId.current))) : undefined;
       if (folderBlocked(checked, createFolder)) return;
       if (workspace !== "folder" && checked?.state === "exists" && wsFor !== checked.path) return setError("Still looking at this folder. Try again in a moment.");
       // Enter before the sources came back: what's shown first is what starts.
       const billTo = source ?? (await sourcesAsked.current)?.default;
-      const common = { harness, projectPath: typed, ...(billTo ? { source: billTo } : {}), ...(deployments ? { model: deployment } : modelOk && model !== "default" ? { model } : {}), permissionMode: validMode, ...(terminal ? { terminal: true } : {}) };
+      const common = { harness, projectPath: typed || "~", ...(billTo ? { source: billTo } : {}), ...(deployments ? { model: deployment } : modelOk && model !== "default" ? { model } : {}), permissionMode: validMode, ...(terminal ? { terminal: true } : {}) };
       // The branch shown is the branch made: the placeholder when nothing is typed.
       const { sessionId } = inWorktree
         ? await rpc(rid, "newWorktreeSession", { ...common, branch: branch.trim() || ws.branch, ...(ws.setupId !== undefined ? { expectSetup: ws.setupId } : {}) })
-        : await rpc(rid, "newSession", { ...common, ...(check?.state === "missing" && createFolder ? { createFolder: true } : {}) });
+        : await rpc(rid, "newSession", { ...common, ...(checked?.state === "missing" && createFolder ? { createFolder: true } : {}) });
       try {
         localStorage.setItem(modeKey(harness), validMode);
         localStorage.setItem(HARNESS_KEY, harness);
@@ -268,21 +276,30 @@ export function NewSessionDialog() {
         <div>
           <div className="t-field-row">
             <label className="t-field-label" htmlFor="t-new-path">
-              Folder
+              Folder (optional)
             </label>
             {rid && !adding && <Button label="Add project" variant="secondary" size="sm" onClick={() => setAdding(true)} />}
           </div>
           <input
             id="t-new-path"
             className="t-search"
-            placeholder="Pick below or type a path, e.g. ~/code/app"
+            placeholder="Runner home (~) if left blank"
             value={path}
             autoComplete="off"
             onChange={(e) => setPath(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && void create()}
           />
         </div>
-        {check?.state === "missing" && (
+        {!adding && !typed && recent.length > 0 && (
+          <label>
+            <span className="t-field-label">Recent projects</span>
+            <select className="t-select" value="" onChange={(e) => setPath(e.target.value)}>
+              <option value="">Choose a recent folder</option>
+              {recent.map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+          </label>
+        )}
+        {typed && check?.state === "missing" && (
           <div className="t-folder-missing">
             <span className="t-inline-status">This folder doesn't exist yet.</span>
             <label className="t-check">
@@ -291,8 +308,8 @@ export function NewSessionDialog() {
             </label>
           </div>
         )}
-        {check?.error && !(check.state === "relative" && shown.length > 0) && <div className="t-form-error">{check.error}</div>}
-        {ws?.git && !adding && (
+        {typed && check?.error && !(check.state === "relative" && shown.length > 0) && <div className="t-form-error">{check.error}</div>}
+        {typed && ws?.git && !adding && (
           <div className="t-workspace">
             <span className="t-field-label" id="t-new-ws">
               Workspace
@@ -393,7 +410,7 @@ export function NewSessionDialog() {
         {error && <div className="t-form-error" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <Button label="Cancel" variant="secondary" onClick={close} />
-          <Button label={busy ? "Starting…" : "Create"} variant="primary" isDisabled={!rid || !typed || busy || folderBlocked(check, createFolder) || wsPending} onClick={() => void create()} />
+          <Button label={busy ? "Starting…" : "Create"} variant="primary" isDisabled={!rid || busy || (!!typed && folderBlocked(check, createFolder)) || wsPending} onClick={() => void create()} />
         </div>
       </div>
     </Dialog>
