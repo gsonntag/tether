@@ -7,7 +7,7 @@ import { HARNESS_LOGIN_OPS } from "../../shared/harnessLogin";
 //
 // Sockets are abstract (send/close) so the routing is tested without a network.
 
-import { CLOSE_PROTOCOL, CLOSE_REAUTH, CLOSE_REPLACED, CLOSE_RUNNER_ID, CLOSE_TOO_SLOW, PROTOCOL_VERSION, TERMINAL_OPS, type BrowserToServer, type PushKeys, type OpName, type ResultMsg, type RunnerBuild, type RunnerInfo, type RunnerToServer, type ServerToBrowser, type ServerToRunner, type User } from "../../shared/protocol";
+import { CLOSE_PROTOCOL, CLOSE_REAUTH, CLOSE_REPLACED, CLOSE_RUNNER_ID, CLOSE_TOO_SLOW, PROTOCOL_VERSION, TERMINAL_OPS, type AzureCopyAction, type BrowserToServer, type PushKeys, type OpName, type ResultMsg, type RunnerBuild, type RunnerInfo, type RunnerToServer, type ServerToBrowser, type ServerToRunner, type User } from "../../shared/protocol";
 import { LONG_OPS } from "../../shared/gitActions";
 import { fitCloseReason, runnerIdAllowed, runnerIdRefusal } from "./runnerIds";
 import { accessAllows, grantedAccess, type RunnerAccess } from "../../shared/access";
@@ -88,8 +88,14 @@ interface Pending {
   key?: string;
   /** a subscribe: the route it was sent for */
   route?: Route;
+  /** A credential transfer also ends if its destination disconnects before export finishes. */
+  destinationId?: string;
+  /** Internal stage of an operation. Its answer must not go directly to the browser. */
+  onResult?: (r: RpcResult) => void;
   timer: ReturnType<typeof setTimeout>;
 }
+
+type RpcResult = Pick<ResultMsg, "ok" | "data" | "error">;
 
 /**
  * A runner-supplied value (id, name, hostname, version) made safe for a log line: quoted, capped,
@@ -280,6 +286,8 @@ export class Relay {
       return reply({ ok: false, error: "sessionId is required." });
 
     switch (m.op) {
+      case "copyAzure":
+        return this.copyAzure(sock, b, m.id, runner, args);
       case "unsubscribe": {
         const k = subKey(m.runnerId, args.sessionId as string);
         if (this.unsubscribe(sock, b, k)) this.tellUnwatched([k]);
@@ -320,6 +328,48 @@ export class Relay {
     // This field is set only on an authorized flow RPC. Older relays omit it.
     const loginOwner = level === "manage" && HARNESS_LOGIN_OPS.has(m.op) ? b.viewerId || b.email : undefined;
     this.out(runner.sock, { t: "rpc", id, op: m.op, args, ...(loginOwner ? { loginOwner } : {}) });
+  }
+
+  private copyAzure(sock: Socket, b: BrowserConn, browserRpcId: string, source: RunnerConn, args: Record<string, unknown>) {
+    const reply = (r: RpcResult) => this.out(sock, { t: "result", id: browserRpcId, ...r });
+    const targetId = args.targetRunnerId;
+    if (typeof targetId !== "string" || !targetId || targetId === source.info.id)
+      return reply({ ok: false, error: "Choose another runner." });
+    const target = this.runnerFor(b, targetId);
+    if (!target) return reply({ ok: false, error: "The destination runner is offline." });
+    if (this.access(b, target) !== "manage")
+      return reply({ ok: false, error: "You need manage access to the destination runner." });
+    const targetKey = target.info.azureCopyKey;
+    if (!source.info.azureCopyKey || !targetKey)
+      return reply({ ok: false, error: "Update and restart both runners to copy Azure credentials." });
+    const replace = args.replace === true;
+    this.azureCopyStage(sock, browserRpcId, source, { action: "export", targetKey }, (r) => {
+      if (this.now() >= b.deadline) return this.expire(sock);
+      if (!r.ok) return reply({ ok: false, error: r.error ?? "Couldn't read Azure credentials on the source runner." });
+      const currentTarget = this.runnerFor(b, targetId);
+      const currentSource = this.runnerFor(b, source.info.id);
+      if (currentTarget?.sock !== target.sock || currentTarget.info.azureCopyKey !== targetKey || currentSource?.sock !== source.sock)
+        return reply({ ok: false, error: "A runner disconnected or changed during the copy. Try again." });
+      if (this.access(b, currentSource) !== "manage" || this.access(b, currentTarget) !== "manage")
+        return reply({ ok: false, error: "You need manage access to both runners." });
+      if (typeof r.data !== "string" || r.data.length > 128_000 || !/^[A-Za-z0-9_-]{59}\.[A-Za-z0-9_-]+$/.test(r.data))
+        return reply({ ok: false, error: "The source runner sent an invalid Azure transfer." });
+      this.azureCopyStage(sock, browserRpcId, currentTarget, { action: "import", sealed: r.data, replace }, (result) => {
+        if (this.now() >= b.deadline) return this.expire(sock);
+        if (result.ok) reply({ ok: true, data: null });
+        else reply({ ok: false, error: result.error ?? "Couldn't save Azure credentials on the destination runner." });
+      });
+    }, targetId);
+  }
+
+  private azureCopyStage(
+    browser: Socket, browserRpcId: string, runner: RunnerConn, action: AzureCopyAction,
+    onResult: (r: RpcResult) => void, destinationId?: string,
+  ) {
+    const id = `s${++this.seq}`;
+    const timer = setTimeout(() => this.settle(id, { ok: false, error: "The runner didn't answer in time." }), Math.min(this.rpcTimeoutMs, 15_000));
+    this.pending.set(id, { browser, browserRpcId, runnerId: runner.info.id, op: "copyAzure", timer, onResult, destinationId });
+    this.out(runner.sock, { t: "azureCopy", id, ...action });
   }
 
   /**
@@ -544,17 +594,21 @@ export class Relay {
       this.dropAttach(a);
       this.out(at.browser, { t: "termEnd", attachId: a, reason: why });
     }
-    for (const [id, p] of this.pending) if (p.runnerId === runnerId) this.settle(id, { ok: false, error: why });
+    for (const [id, p] of this.pending) if (p.runnerId === runnerId || p.destinationId === runnerId) this.settle(id, { ok: false, error: why });
   }
 
   // ---------------- helpers ----------------
 
-  private settle(id: string, r: Pick<ResultMsg, "ok" | "data" | "error">) {
+  private settle(id: string, r: RpcResult) {
     const p = this.pending.get(id);
     if (!p) return;
     this.pending.delete(id);
     clearTimeout(p.timer);
     const b = this.browsers.get(p.browser);
+    if (p.onResult) {
+      if (b) p.onResult(r);
+      return;
+    }
     if (p.op === "subscribe" && p.key && p.route) this.settleSubscribe(p.browser, b, p.key, p.route, r.ok);
     // A failed attach leaves no route behind.
     if (!r.ok && p.key && p.op === "openTerminal") this.dropAttach(p.key);

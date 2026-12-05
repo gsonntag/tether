@@ -2,11 +2,46 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CredentialStore, SecretStream, redact, redactValue } from "./credentials";
+import { AzureCredentialCopy } from "./azureCredentialCopy";
 
 const dir = () => { const root = "/tmp/claude-1001/keys/unit"; mkdirSync(root, { recursive: true }); return mkdtempSync(join(root, "credentials-")); };
 const fake = (tag: string) => `fake-${tag}-${crypto.randomUUID()}`;
 
 describe("private credentials", () => {
+  test("Azure copy encrypts for one destination and replaces its saved settings only when requested", () => {
+    const source = new CredentialStore(join(dir(), "credentials.json"));
+    const target = new CredentialStore(join(dir(), "credentials.json"));
+    const sender = new AzureCredentialCopy(source), receiver = new AzureCredentialCopy(target);
+    const request = { t: "azureCopy", id: "export", action: "export", targetKey: receiver.publicKey } as const;
+    const changed = () => changes++;
+    let changes = 0;
+    expect(sender.handle(request, changed)).toMatchObject({ ok: false, error: expect.stringContaining("source runner") });
+    const azureKey = fake("copy-azure"), openaiKey = fake("copy-openai");
+    source.set("azure", azureKey);
+    source.setAzure({ endpoint: "source", deployments: [{ name: "deploy", type: "dataZone", rates: { input: 2, output: 4, cached: 1 } }] });
+    target.set("openai", openaiKey);
+    target.setAzure({ endpoint: "target", deployments: [] });
+    const exported = sender.handle(request, changed);
+    expect(exported.ok).toBe(true);
+    const sealed = exported.data as string;
+    expect(sealed).not.toContain(azureKey);
+    const incoming = { t: "azureCopy", id: "import", action: "import", sealed, replace: false } as const;
+    expect(sender.handle(incoming, changed)).toMatchObject({ ok: false, error: expect.stringContaining("decrypt") });
+    const [header, body] = sealed.split(".");
+    const tampered = Buffer.from(body!, "base64url");
+    tampered[28] = tampered[28]! ^ 1;
+    expect(receiver.handle({ ...incoming, sealed: `${header}.${tampered.toString("base64url")}` }, changed)).toMatchObject({ ok: false, error: expect.stringContaining("decrypt") });
+    expect(receiver.handle(incoming, changed)).toMatchObject({ ok: false, error: expect.stringContaining("already has Azure") });
+    expect(target.status().azure).toMatchObject({ set: false, endpoint: "https://target.openai.azure.com/openai/v1" });
+    expect(receiver.handle({ ...incoming, replace: true }, changed)).toEqual({ ok: true, data: null });
+    expect(receiver.handle(incoming, changed)).toEqual({ ok: true, data: null });
+    expect(changes).toBe(1);
+    const reloaded = new CredentialStore(target.file);
+    expect(reloaded.status().azure).toEqual(source.status().azure);
+    expect(reloaded.snapshot("azure", "deploy")?.key).toBe(azureKey);
+    expect(reloaded.snapshot("openai")?.key).toBe(openaiKey);
+  });
+
   test("Azure's settings: a resource name is made into the v1 endpoint, a URL is kept; its key is apart", () => {
     const store = new CredentialStore(join(dir(), "credentials.json"));
     expect(store.setAzure({ endpoint: "My-Res", deployments: [] }).azure).toEqual({ set: false, endpoint: "https://my-res.openai.azure.com/openai/v1", deployments: [] });

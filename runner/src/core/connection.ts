@@ -9,7 +9,7 @@
 import { capEvent, guardFrame } from "../../../shared/limits";
 import { redactValue } from "../credentials";
 import { parseHubFrame, type HubFrame, type TextingHubInfo } from "../../../shared/textingHub";
-import { CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_RUNNER_ID, type PushKeys, type RunnerInfo, type RunnerToServer, type ServerToRunner } from "../../../shared/protocol";
+import { CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_RUNNER_ID, type AzureCopyRequest, type PushKeys, type ResultMsg, type RunnerInfo, type RunnerToServer, type ServerToRunner } from "../../../shared/protocol";
 
 export interface ConnectionOptions {
   /** the app's base URL, e.g. https://tether--me.foliation.dev or http://localhost:8790 */
@@ -18,6 +18,7 @@ export interface ConnectionOptions {
   /** what to say in hello, asked on every connect */
   hello: () => Promise<Omit<RunnerInfo, "connectedAt">>;
   onRpc: (op: string, args: unknown, loginOwner?: string) => Promise<{ ok: true; data: unknown } | { ok: false; error: string }>;
+  onAzureCopy?: (request: AzureCopyRequest) => Pick<ResultMsg, "ok" | "data" | "error">;
   onDetach?: (attachIds: string[]) => void;
   /** no browser watches these sessions any more */
   onUnwatched?: (sessionIds: string[]) => void;
@@ -180,6 +181,9 @@ export class Connection {
         this.opts.onState?.(true, m.push);
       } else if (m.t === "viewers") this.opts.onViewers?.(m.sessions ?? {});
       else if (m.t === "rpc") void this.answer(sock, m.id, m.op, m.args, m.loginOwner);
+      else if (m.t === "azureCopy" && this.ready && this.opts.onAzureCopy) {
+        this.write(sock, { t: "result", id: m.id, ...this.opts.onAzureCopy(m) });
+      }
       else if (m.t === "detach") this.opts.onDetach?.(m.attachIds);
       else if (m.t === "unwatched") this.opts.onUnwatched?.(m.sessionIds);
       else if (m.t === "textHub") this.opts.onTextHub?.(textHubOf(m.hub));

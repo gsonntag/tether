@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { PROTOCOL_VERSION, type BrowserToServer, type RunnerInfo, type RunnerToServer } from "../../shared/protocol";
 import { Relay, type Socket } from "./relay";
+import { parseBrowserMessage, parseRunnerMessage } from "../../shared/wire";
+import { parseRunnerOwners } from "./tenancy";
 import { runnerIdAllowed, runnerIdRefusal } from "./runnerIds";
 import { Tickets } from "./tickets";
 
@@ -53,6 +55,49 @@ function setup(opts: { rpcTimeoutMs?: number; longOps?: Record<string, number> }
 }
 
 describe("connections", () => {
+  test("Azure copy routes encrypted credentials only between the two managed runners", () => {
+    const relay = new Relay({ owners: parseRunnerOwners('{"runner-own":["owner@example.com"],"runner-other":["other@example.com"]}') });
+    const source = new FakeSocket("source"), target = new FakeSocket("target"), shared = new FakeSocket("shared"), owner = new FakeSocket("owner");
+    const sourceId = "runner-own:source", targetId = "runner-own:target", sharedId = "runner-other:shared";
+    const azureCopyKey = "a".repeat(59);
+    const runnerHello = { t: "hello", runner: { ...runnerInfo(targetId), azureCopyKey } } as const;
+    expect(parseRunnerMessage(JSON.stringify(runnerHello))).toEqual(runnerHello);
+    hi(relay, source, { ...runnerInfo(sourceId), azureCopyKey }, "runner-own");
+    hi(relay, target, { ...runnerInfo(targetId), azureCopyKey }, "runner-own");
+    hi(relay, shared, { ...runnerInfo(sharedId), azureCopyKey, shared: [{ email: "owner@example.com", access: "drive" }] }, "runner-other");
+    relay.addBrowser(owner, { name: "owner", email: "owner@example.com" }, PROTOCOL_VERSION, "owner");
+    for (const socket of [source, target, shared, owner]) socket.take();
+
+    const request = { t: "rpc", id: "copy", runnerId: sourceId, op: "copyAzure", args: { targetRunnerId: sharedId, replace: true } } as const;
+    relay.onBrowserMessage(owner, request);
+    relay.onBrowserMessage(owner, { ...request, runnerId: sharedId, args: { targetRunnerId: targetId } });
+    expect(owner.take("result")).toMatchObject([{ ok: false }, { ok: false }]);
+    expect(source.take()).toEqual([]);
+    expect(shared.take()).toEqual([]);
+    expect(parseBrowserMessage(JSON.stringify({ t: "azureCopy", id: "spoof", action: "export", targetKey: azureCopyKey }))).toBeNull();
+
+    relay.onBrowserMessage(owner, { ...request, args: { targetRunnerId: targetId } });
+    const [exportRequest] = source.take("azureCopy");
+    expect(exportRequest).toMatchObject({ action: "export", targetKey: azureCopyKey });
+    const sealed = `${azureCopyKey}.encrypted-payload`;
+    relay.onRunnerMessage(shared, { t: "result", id: exportRequest.id, ok: true, data: sealed });
+    expect(target.take()).toEqual([]);
+    relay.onRunnerMessage(source, { t: "result", id: exportRequest.id, ok: true, data: sealed });
+    expect(owner.take()).toEqual([]);
+    const [importRequest] = target.take("azureCopy");
+    expect(importRequest).toMatchObject({ action: "import", sealed, replace: false });
+    relay.onRunnerMessage(target, { t: "result", id: importRequest.id, ok: true, data: sealed });
+    expect(owner.take()).toEqual([{ t: "result", id: "copy", ok: true, data: null }]);
+
+    relay.onBrowserMessage(owner, { ...request, args: { targetRunnerId: targetId } });
+    const [late] = source.take("azureCopy");
+    relay.removeRunner(target);
+    expect(owner.take("result")).toMatchObject([{ ok: false, error: "The runner disconnected." }]);
+    relay.onRunnerMessage(source, { t: "result", id: late.id, ok: true, data: sealed });
+    expect(owner.take()).toEqual([]);
+    expect(relay.stats().pending).toBe(0);
+  });
+
   test("credential RPCs are forwarded once, never logged, retained as pending args, or broadcast", () => {
     const logs: string[] = [];
     const relay = new Relay({ log: (s) => logs.push(s) });
