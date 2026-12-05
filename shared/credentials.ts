@@ -3,6 +3,8 @@ import type { TokenRates } from "./costs";
 import type { AzureType } from "./azureRates";
 import { HARNESS_LABELS, type Billing, type HarnessId } from "./transcript";
 export type CredentialSource = "anthropic" | "openai" | "azure" | "bedrock";
+/** The base64url SPKI for a runner's X25519 credential-copy public key. */
+export const AZURE_COPY_PUBLIC_KEY = /^[A-Za-z0-9_-]{59}$/;
 /** The keys each harness can use. */
 export const HARNESS_KEYS: Record<HarnessId, CredentialSource[]> = { claude: ["anthropic", "bedrock"], codex: ["openai", "azure", "bedrock"], antigravity: [] };
 /**

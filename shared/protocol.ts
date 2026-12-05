@@ -126,6 +126,8 @@ export interface RunnerInfo {
   archiveWorktree?: boolean;
   /** it takes `setCanText` (SPEC §11 Texting: the "Session can text me" box). Absent: an older runner, and no box */
   canText?: boolean;
+  /** Public key for receiving an encrypted Azure configuration from another runner. */
+  azureCopyKey?: string;
   /** the people its owner shared it with (shared/access.ts); only sent to its owners */
   shared?: RunnerGrant[];
   /** it's the texting hub (SPEC §11 Texting): it texts for its owner's other runners too, and whether texts can go now */
@@ -184,6 +186,8 @@ export interface Ops {
   unsetCredential: { args: { source: CredentialSource }; result: CredentialStatus };
   /** Azure's endpoint (a resource name or a URL) and its deployments, replacing what was there. Its key is untouched */
   setAzure: { args: { endpoint: string; deployments: AzureDeployment[] }; result: CredentialStatus };
+  /** Relay-only operation. Transfer the saved Azure key and settings to another managed runner. */
+  copyAzure: { args: { targetRunnerId: string; replace?: boolean }; result: null };
   /** one tiny request to a saved deployment, the way a session's requests go: real Azure usage, only when asked */
   setBedrock: { args: BedrockSettings; result: CredentialStatus };
   testAzure: { args: { deployment: string }; result: { ok: boolean; text: string } };
@@ -651,7 +655,15 @@ export type ServerToBrowser =
   | { t: "termEnd"; attachId: string; reason?: string }
   | { t: "pong" };
 
+export type AzureCopyAction =
+  | { action: "export"; targetKey: string }
+  | { action: "import"; sealed: string; replace: boolean };
+
+/** Sent by the relay after it checks manage access to both runners. Never a browser RPC. */
+export type AzureCopyRequest = { t: "azureCopy"; id: string } & AzureCopyAction;
+
 export type ServerToRunner =
+  | AzureCopyRequest
   | { t: "rpc"; id: string; op: OpName; args: unknown; loginOwner?: string }
   /** these attaches lost their browser: close their PTYs */
   | { t: "detach"; attachIds: string[] }

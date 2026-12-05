@@ -5,6 +5,7 @@ import { rpc } from "../connection";
 import { blankRow, deploymentsOf, manual, resourceOf, rowsOf, tableOf, unchanged, type Row } from "../azureForm";
 import { AZURE_RATES_DATE, AZURE_RATES_SOURCE, type AzureBand, type AzureType, type AzureTypeRates } from "../../../shared/azureRates";
 import { loadModels, modelListKey, useStore } from "../store";
+import { accessOf } from "../runners";
 import { KeySlot, useCredentials } from "./Credentials";
 
 const RATES = [["input", "Input"], ["cached", "Cached"], ["cacheWrite", "Cache write"], ["output", "Output"]] as const;
@@ -65,6 +66,7 @@ export function AzureSettings({ runnerId }: { runnerId: string }) {
     {error && <div className="t-inline-status error" role="alert">{error}</div>}
     {!status || !azure ? !error && <div className="t-inline-status">Loading…</div> : <>
       <KeySlot source="azure" status={azure} disabled={disabled} save={(key) => void change(rpc(runnerId, "setCredential", { source: "azure", key }))} unset={() => void change(rpc(runnerId, "unsetCredential", { source: "azure" }))} />
+      {azure.set && <CopyAzure runnerId={runnerId} disabled={disabled} />}
       <form className="t-azure" aria-label="Azure settings" autoComplete="off" onSubmit={(e) => { e.preventDefault(); if (!disabled && dirty) void save(); }}>
         <label className="t-field">Resource<input className="t-search" value={resource} placeholder="Resource name or https://…" autoCapitalize="off" autoCorrect="off" spellCheck={false} disabled={disabled} onChange={(e) => setResource(e.target.value)} /></label>
         {azure.endpoint && resource.trim() === resourceOf(azure) && resource.trim() !== azure.endpoint && <div className="t-azure-endpoint">{azure.endpoint}</div>}
@@ -111,4 +113,51 @@ export function AzureSettings({ runnerId }: { runnerId: string }) {
       </form>
     </>}
   </>;
+}
+
+function CopyAzure({ runnerId, disabled }: { runnerId: string; disabled: boolean }) {
+  const runners = useStore((s) => s.runners);
+  const source = runners.find((r) => r.id === runnerId);
+  const online = runners.filter((r) => r.id !== runnerId && r.online && accessOf(r) === "manage");
+  const destinations = online.filter((r) => r.azureCopyKey);
+  const [destinationId, setDestinationId] = useState("");
+  const [replace, setReplace] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; text: string }>();
+  const destination = destinations.find((r) => r.id === destinationId);
+  const copy = async () => {
+    if (!destination || disabled || copying) return;
+    setCopying(true);
+    setResult(undefined);
+    try {
+      await rpc(runnerId, "copyAzure", { targetRunnerId: destination.id, replace });
+      setResult({ ok: true, text: `Azure credentials copied to ${destination.name || destination.id}.` });
+      setReplace(false);
+    } catch (e) {
+      setResult({ ok: false, text: e instanceof Error ? e.message : "Couldn't copy Azure credentials." });
+    } finally {
+      setCopying(false);
+    }
+  };
+
+  return <form className="t-credential-slot" aria-label="Copy Azure credentials" onSubmit={(e) => { e.preventDefault(); void copy(); }}>
+    <Heading level={3}>Copy Azure credentials</Heading>
+    {!source?.azureCopyKey ? <div className="t-credential-hint">Update and restart this runner to copy Azure credentials.</div>
+      : !online.length ? <div className="t-credential-hint">Connect another runner you manage to copy Azure credentials.</div>
+      : !destinations.length ? <div className="t-credential-hint">Update and restart the destination runner to copy Azure credentials.</div>
+      : <>
+        <div className="t-credential-hint">Copies the saved API key, resource and deployments.</div>
+        <label className="t-field">Destination runner<select aria-label="Destination runner" className="t-select" value={destination?.id ?? ""} disabled={disabled || copying} onChange={(e) => {
+          setDestinationId(e.target.value);
+          setReplace(false);
+          setResult(undefined);
+        }}>
+          <option value="">Choose a runner</option>
+          {destinations.map((r) => <option key={r.id} value={r.id}>{r.name || r.id}</option>)}
+        </select></label>
+        <label className="t-check"><input type="checkbox" checked={replace} disabled={disabled || copying || !destination} onChange={(e) => setReplace(e.target.checked)} /><span>Replace existing Azure configuration</span></label>
+        <div className="t-credential-entry"><Button type="submit" label={copying ? "Copying…" : "Copy to runner"} variant="secondary" isDisabled={disabled || copying || !destination} /></div>
+      </>}
+    {result && <div className={`t-inline-status${result.ok ? "" : " error"}`} role={result.ok ? "status" : "alert"}>{result.text}</div>}
+  </form>;
 }

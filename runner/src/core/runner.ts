@@ -11,6 +11,7 @@ import { defang } from "../../../shared/fromTether";
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { CredentialStore, redact } from "../credentials";
+import { AzureCredentialCopy } from "../azureCredentialCopy";
 import { CostLedger } from "../costs";
 import type { SessionCost } from "../../../shared/costs";
 import { testAzure } from "../adapters/codex/upstream";
@@ -90,6 +91,7 @@ export function createRunner(o: RunnerOptions) {
   o = { ...o, log: (line) => originalLog(redact(line)) };
   const bus = new EventBus<CoreEvents>();
   const ops = new OpRegistry();
+  const azureCopy = o.credentials && new AzureCredentialCopy(o.credentials);
   /** this process's summary epoch (protocol.ts SummaryUpdate): a restart starts browsers' lists over */
   const epoch = crypto.randomUUID();
 
@@ -116,6 +118,7 @@ export function createRunner(o: RunnerOptions) {
     existingWorktrees: true,
     archiveWorktree: true,
     canText: true,
+    ...(azureCopy ? { azureCopyKey: azureCopy.publicKey } : {}),
     // The relay shows the runner to these people (shared/access.ts) and only its owners see the list.
     ...(prefs.shared().length ? { shared: prefs.shared() } : {}),
     ...(hubPort.state ? { textingHub: hubPort.state } : {}),
@@ -127,6 +130,7 @@ export function createRunner(o: RunnerOptions) {
     log: o.log,
     hello: helloInfo,
     onRpc: (op, args, loginOwner) => ops.handle(op, args, loginOwner),
+    onAzureCopy: azureCopy && ((request) => azureCopy.handle(request, () => live.credentialsChanged())),
     onDetach: (ids) => terminal?.detach(ids),
     onUnwatched: (sessionIds) => bus.emit("unwatched", { sessionIds }),
     // The server forgot every route with the old connection, so after a reconnect nobody watches

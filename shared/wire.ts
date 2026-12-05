@@ -2,6 +2,7 @@
 // frame must still never throw inside the relay or reach a handler half-formed.
 
 import { cleanGrants } from "./access";
+import { AZURE_COPY_PUBLIC_KEY } from "./credentials";
 import type { BrowserToServer, HarnessInfo, OpName, RunnerBuild, RunnerInfo, RunnerToServer, SummaryUpdate } from "./protocol";
 import { parseHubFrame, parseHubState } from "./textingHub";
 import { HARNESS_LABELS, type HarnessId, type SessionEvent } from "./transcript";
@@ -66,7 +67,8 @@ function parseRunnerInfo(v: unknown): Omit<RunnerInfo, "connectedAt"> | null {
   const shared = cleanGrants(v.shared);
   const textingHub = parseHubState(v.textingHub);
   const build = parseRunnerBuild(v.build);
-  return { id: v.id, name, hostname: v.hostname, version: v.version, protocol: v.protocol, harnesses, ...(homeFolder ? { homeFolder } : {}), ...(v.git === true ? { git: true } : {}), ...(v.gitActions === true ? { gitActions: true } : {}), ...(v.agentDiff === true ? { agentDiff: true } : {}), ...(v.files === true ? { files: true } : {}), ...(v.pinning === true ? { pinning: true } : {}), ...(v.spawnedFamily === true ? { spawnedFamily: true } : {}), ...(v.existingWorktrees === true ? { existingWorktrees: true } : {}), ...(v.archiveWorktree === true ? { archiveWorktree: true } : {}), ...(v.canText === true ? { canText: true } : {}), ...(shared.length ? { shared } : {}), ...(textingHub ? { textingHub } : {}), ...(build ? { build } : {}) };
+  const azureCopyKey = typeof v.azureCopyKey === "string" && AZURE_COPY_PUBLIC_KEY.test(v.azureCopyKey) ? v.azureCopyKey : undefined;
+  return { id: v.id, name, hostname: v.hostname, version: v.version, protocol: v.protocol, harnesses, ...(homeFolder ? { homeFolder } : {}), ...(v.git === true ? { git: true } : {}), ...(v.gitActions === true ? { gitActions: true } : {}), ...(v.agentDiff === true ? { agentDiff: true } : {}), ...(v.files === true ? { files: true } : {}), ...(v.pinning === true ? { pinning: true } : {}), ...(v.spawnedFamily === true ? { spawnedFamily: true } : {}), ...(v.existingWorktrees === true ? { existingWorktrees: true } : {}), ...(v.archiveWorktree === true ? { archiveWorktree: true } : {}), ...(v.canText === true ? { canText: true } : {}), ...(azureCopyKey ? { azureCopyKey } : {}), ...(shared.length ? { shared } : {}), ...(textingHub ? { textingHub } : {}), ...(build ? { build } : {}) };
 }
 
 /** A runner frame, or null when it isn't one the server understands. Rebuilt like browser frames. */

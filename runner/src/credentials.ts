@@ -280,6 +280,27 @@ export class CredentialStore {
     this.save({ ...this.saved, azureSettings: settings });
     return this.status();
   }
+  /** Used only by the runner-to-runner encryption code. */
+  azureForCopy() {
+    if (!this.saved.azure) throw new Error("Set an Azure API key on the source runner first.");
+    return { key: this.saved.azure.key, settings: this.azure() };
+  }
+  /** Import the key and settings in one write, leaving the other provider slots intact. */
+  receiveAzureCopy(input: unknown, replace: boolean): boolean {
+    const { key, settings } = (input ?? {}) as { key?: unknown; settings?: unknown };
+    const secret = { key, revision: randomUUID() };
+    if (typeof key !== "string" || !validSecret(secret)) throw new Error("The copied Azure API key is invalid.");
+    const next = azureSettings(settings, [key, ...secrets]);
+    const current = this.azure();
+    if (this.saved.azure?.key === key && JSON.stringify(current) === JSON.stringify(next)) return false;
+    if (!replace && (this.saved.azure || current.endpoint || current.deployments.length)) {
+      throw new Error("The destination already has Azure credentials or settings. Select Replace existing Azure configuration to copy anyway.");
+    }
+    if (this.saved.bedrockSettings) cleanBedrock(this.saved.bedrockSettings, [key]);
+    secrets.add(key);
+    this.save({ ...this.saved, azure: { key, revision: secret.revision }, azureSettings: next });
+    return true;
+  }
   unset(source: CredentialSource): CredentialStatus {
     if (!validSource(source)) throw new Error("Unknown credential source.");
     const next = { ...this.saved };
