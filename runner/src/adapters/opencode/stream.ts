@@ -26,9 +26,11 @@ export class OcStream {
   /** Messages known before going live (the store's latest): their later changes are diffs. */
   seed(list: { info: OcMessage; parts: OcPart[] }[], emit = false) {
     for (const { info, parts } of list) {
+      // The server's JSON, as the store's: what isn't a message with an id is skipped (parts.ts checks the rest).
+      if (!info || typeof info !== "object" || typeof info.id !== "string") continue;
       const e = this.entry(info.id);
       e.info = info;
-      e.parts = new Map(parts.map((p) => [p.id, p]));
+      e.parts = new Map((Array.isArray(parts) ? parts : []).filter((p) => p && typeof p === "object" && typeof p.id === "string").map((p) => [p.id, p]));
       if (e.ours) continue;
       const next = this.build(e);
       if (emit && next && JSON.stringify(next) !== JSON.stringify(e.shown)) this.events.push({ type: "msg", msg: structuredClone(next) });

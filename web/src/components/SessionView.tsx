@@ -437,6 +437,10 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
           <div className="t-composer">
             <div className="t-composer-inner t-inline-status">A subagent's transcript. It takes its instructions from the main session.</div>
           </div>
+        ) : view.capabilities?.transcriptOnly ? (
+          <div className="t-composer">
+            <div className="t-composer-inner t-inline-status">{view.capabilities.transcriptOnly}</div>
+          </div>
         ) : (
           <Composer
             ref={composer}

@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import type { ToolPart } from "../../../../shared/transcript";
-import { closeStore, contextWindow, knownWindows, listRoots, readMsgs, sessionRevision, storedContext } from "./db";
-import { opencodeAdapter, storedSettings } from ".";
+import { closeStore, contextWindow, knownWindows, listRoots, rawHistory, readMsgs, sessionRevision, storedContext } from "./db";
+import { opencodeAdapter, storedSettings, watchSession } from ".";
 import { getSession } from "./db";
 import { modeOf, modeRules } from "./modes";
 import { exportHistory } from "./move";
@@ -132,6 +132,70 @@ test("the revision moves when the session's rows do, and a watcher reads it agai
   stop();
   expect(seen.at(-1)).toBe(n + 1);
   expect(readMsgs(MAIN).at(-1)).toMatchObject({ role: "user", parts: [{ type: "text", text: "added" }] });
+});
+
+test("an edit of an old part moves the revision; the watcher gives the new transcript", async () => {
+  const w = new Database(process.env.OPENCODE_DB!);
+  const old = w.query<{ id: string; data: string; time_updated: number }, [string]>("SELECT id, data, time_updated FROM part WHERE session_id = ? AND json_extract(data, '$.type') = 'text' ORDER BY id LIMIT 1").get(MAIN)!;
+  // The newest row's time stays the newest, and the count doesn't move: only that part's own time does.
+  const newest = w.query<{ u: number }, [string]>("SELECT max(time_updated) AS u FROM part WHERE session_id = ?").get(MAIN)!.u;
+  const before = sessionRevision(MAIN)!;
+  const seen: string[] = [];
+  const stop = opencodeAdapter.watchHistory(MAIN, "/tmp/ocp/proj", (msgs) => seen.push(JSON.stringify(msgs)));
+  w.run("UPDATE part SET data = ?, time_updated = ? WHERE id = ?", [JSON.stringify({ ...JSON.parse(old.data), text: "edited" }), Math.min(old.time_updated + 1, newest - 1), old.id]);
+  expect(sessionRevision(MAIN)).not.toBe(before);
+  for (let i = 0; i < 40 && !seen.length; i++) await Bun.sleep(100);
+  stop();
+  expect(seen.at(-1)).toContain('"edited"');
+  w.run("UPDATE part SET data = ?, time_updated = ? WHERE id = ?", [old.data, old.time_updated, old.id]);
+  w.close();
+});
+
+test("a locked store throws instead of reading as empty, and the watcher keeps its baseline until a read works", async () => {
+  const seen: number[] = [];
+  let fail = true;
+  const stop = watchSession(
+    MAIN,
+    () => {
+      if (fail) throw new Error("database is locked");
+      return readMsgs(MAIN);
+    },
+    (msgs) => seen.push(msgs.length),
+  );
+  const w = new Database(process.env.OPENCODE_DB!);
+  const n = readMsgs(MAIN).length;
+  const at = Date.now() - 10_000;
+  w.run("INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)", ["msg_zzzy", MAIN, at, at, JSON.stringify({ role: "user", time: { created: at } })]);
+  w.run("INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)", ["prt_zzzy", "msg_zzzy", MAIN, at, at, JSON.stringify({ type: "text", text: "after the lock" })]);
+  await Bun.sleep(2500);
+  expect(seen).toEqual([]);
+  // No further write: the failed read alone keeps the change pending.
+  fail = false;
+  for (let i = 0; i < 40 && !seen.length; i++) await Bun.sleep(100);
+  stop();
+  expect(seen.at(-1)).toBe(n + 1);
+
+  // A writer holding an exclusive lock: the read throws (after its brief retries), never [].
+  w.run("PRAGMA locking_mode = EXCLUSIVE");
+  w.run("BEGIN EXCLUSIVE");
+  w.run("UPDATE part SET time_updated = time_updated WHERE id = 'prt_zzzy'");
+  closeStore();
+  try {
+    expect(() => rawHistory(MAIN)).toThrow();
+  } finally {
+    w.run("ROLLBACK");
+    w.close();
+    closeStore();
+  }
+  expect(readMsgs(MAIN).length).toBe(n + 1);
+});
+
+test("a part with a field of another type is skipped, not the transcript", () => {
+  expect(partOf({ id: "p", type: "file", mime: "image/png", url: 42 as any })).toEqual({ type: "text", text: "[Attached: a file]" });
+  expect(partOf({ id: "p", type: "text", text: { rich: true } as any })).toBeUndefined();
+  expect(partOf({ id: "p", type: "tool", tool: "bash", state: { status: "completed", input: "ls" as any, output: 3 as any } })).toMatchObject({ type: "tool", name: "bash", input: {}, status: "done" });
+  expect(partOf({ id: "p", type: "tool", tool: 7 as any, state: "x" as any })).toMatchObject({ type: "tool", name: "tool" });
+  expect(msgOf({ id: "m", role: "assistant", time: "now" as any, error: "boom" as any, providerID: 1 as any }, [null as any, { id: "p", type: "text", text: "ok" }, { id: "q", type: "reasoning", text: [1] as any }])).toMatchObject({ ts: 0, parts: [{ type: "text", text: "ok" }] });
 });
 
 test("no database: nothing listed, nothing thrown", async () => {

@@ -9,7 +9,7 @@ import { LEVELS } from "../../../../shared/move";
 import type { Msg, ProjectInfo, SessionSummary } from "../../../../shared/transcript";
 import type { Adapter, QuitStep, StartOpts } from "../../core/adapter";
 import { HARNESS_BINS } from "../detect";
-import { childrenOf, contextWindow, fileStamp, getSession, listRoots, readMsgs, sessionChangedAt, sessionRevision, storedContext, type OcSession } from "./db";
+import { childrenOf, contextWindow, fileStamp, getSession, listRoots, quiet, readMsgs, sessionChangedAt, sessionRevision, sessionStamp, storedContext, type OcSession } from "./db";
 import { daemon, knownEndpoint } from "./daemon";
 import { listCommands, OcDriver, OWN_CONFIG } from "./driver";
 import { MODE_CHOICES, modeOf, modeRules, readOnlyRules } from "./modes";
@@ -62,26 +62,47 @@ export function storedSettings(s: OcSession | undefined): StartOpts {
   return { ...(model ? { model } : {}), ...(variant && variant !== "default" ? { effort: variant } : {}), permissionMode: modeOf(s.permission, s.agent) };
 }
 
-/** Calls `onChange` with the transcript whenever the session's rows change. */
+/**
+ * A write still landing: a session whose newest row is this recent is read again on any change of
+ * the database files, even with its revision unchanged (two writes of one row in the same
+ * millisecond leave the same revision).
+ */
+const SETTLE_MS = 2000;
+
+/**
+ * Calls `onChange` with the transcript whenever the session's rows change. Its baseline (the
+ * files' stamp, the revision, the transcript last given) moves only after a read that worked: a
+ * read that fails (the store locked past its retries) is tried again on the next tick, and an
+ * unchanged transcript isn't given again.
+ */
 export function watchSession(nativeId: string, read: () => Msg[] | Promise<Msg[]>, onChange: (msgs: Msg[]) => void): () => void {
   let file = fileStamp();
-  let rev = sessionRevision(nativeId) ?? "";
+  let rev = quiet(() => sessionRevision(nativeId));
+  let shown: bigint | number | undefined;
   let stopped = false;
   let reading = false;
   const t = setInterval(async () => {
-    if (reading) return;
+    if (reading || stopped) return;
     const f = fileStamp();
     if (f === file) return;
-    file = f;
-    const r = sessionRevision(nativeId) ?? "";
-    if (r === rev) return;
-    rev = r;
     reading = true;
     try {
+      const now = sessionStamp(nativeId);
+      const r = now?.rev ?? "";
+      if (r === rev && !(now && Date.now() - now.at < SETTLE_MS)) {
+        file = f;
+        return;
+      }
       const msgs = await read();
-      if (!stopped) onChange(msgs);
+      if (stopped) return;
+      file = f;
+      rev = r;
+      const h = Bun.hash(JSON.stringify(msgs));
+      if (h === shown) return;
+      shown = h;
+      onChange(msgs);
     } catch {
-      // Mid-write: the next change reads it again.
+      // Locked or mid-write: the baseline stays, so the next tick reads it again.
     } finally {
       reading = false;
     }
@@ -154,8 +175,9 @@ export const opencodeAdapter: Adapter = {
     return summaryOf(s, s.parentId ? startedBy(s.parentId).get(nativeId) : undefined);
   },
 
-  storeChangedAt: (nativeId) => sessionChangedAt(nativeId),
-  storeRevision: (nativeId) => sessionRevision(nativeId),
+  // Hints for the core, asked synchronously: unknown while the store can't be read.
+  storeChangedAt: (nativeId) => quiet(() => sessionChangedAt(nativeId)),
+  storeRevision: (nativeId) => quiet(() => sessionRevision(nativeId)),
   noStore: async (nativeId) => !getSession(nativeId),
 
   async listSubagents(nativeId) {
