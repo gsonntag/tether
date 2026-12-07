@@ -20,7 +20,7 @@ import { LiveControl } from "../core/live";
 import { Prefs } from "../core/prefs";
 import { SessionCore } from "../core/sessions";
 import { FakePty } from "./attach.test";
-import { TerminalControl } from "./control";
+import { TerminalControl, terminalCostId } from "./control";
 import { agyScreen } from "../adapters/antigravity/screen";
 import { encodeChunk } from "../../../shared/wire";
 import { Tmux, type TmuxSession } from "./tmux";
@@ -54,6 +54,7 @@ class FakeTmux extends Tmux {
     if (!t) throw new Error(`no session ${name}`);
     if (key === "session") t.sessionId = value;
     if (key === "launch") t.launchedFor = value;
+    if (key === "costs") t.costLeases = value ? value.split(",") : undefined;
   }
   /** sessions copy mode was left in */
   left: string[] = [];
@@ -1380,68 +1381,121 @@ describe("a harness Tether always tells its model and effort (Adapter.unset)", (
 });
 
 
-test("a terminal lease's running totals replace one another, never added twice", () => {
-  const costs = new CostLedger();
-  costs.begin("claude:launched", true);
-  const t = setup({ costs });
-  t.term.terminalCost("claude:launched", "azure-1", { usd: 0.01, estimated: true, complete: true });
-  t.term.terminalCost("claude:launched", "azure-1", { usd: 0.03, estimated: true, complete: true });
-  // The same lease's total again, as after /clear moved the TUI on: still one total, on the launch's session.
-  t.term.terminalCost("claude:launched", "azure-1", { usd: 0.03, estimated: true, complete: true });
-  expect(costs.get("claude:launched")).toMatchObject({ usd: 0.03, complete: true });
-  expect(costs.has("claude:moved-to")).toBe(false);
-  expect(() => t.term.terminalCost("claude:launched", "azure-2", { usd: -1 })).toThrow();
-});
+describe("terminal provider costs, per TUI", () => {
+  const usd = (n: number) => ({ usd: n, estimated: true, complete: true });
+  const tuiOf = (tmux: FakeTmux, id: string) => [...tmux.sessions.values()].find((t) => t.sessionId === id)!.name;
+  async function on(id: string, o: { costs?: CostLedger; reuse?: ReturnType<typeof setup> } = {}) {
+    const t = o.reuse ?? setup({ costs: o.costs ?? new CostLedger() });
+    const native = id.slice(7);
+    if (!t.core.sessions.get(id)) t.adapter.addStored(native, [{ id: "m1", role: "user", ts: 1, parts: [{ type: "text", text: "hi" }] }]);
+    await t.core.subscribe(id);
+    await t.term.open({ sessionId: id, attachId: `a-${Math.random()}`, cols: 80, rows: 24 });
+    return t;
+  }
+  // As real hooks do: naming the TUI (its tmux name) that reported.
+  const clear = async (t: ReturnType<typeof setup>, launch: string, next: string) => {
+    const tui = [...t.tmux.sessions.values()].find((x) => x.kind === "tui")?.name;
+    t.term.report({ sessionId: launch, ...(tui ? { tui } : {}), event: "SessionStart", nativeId: next.slice(7), source: "clear" });
+    await until(() => t.core.sessions.get(next)?.state.mode === "terminal");
+  };
+  const ended = async (t: ReturnType<typeof setup>, id: string) => {
+    t.tmux.sessions.clear();
+    await until(() => t.core.sessions.get(id)?.state.mode !== "terminal");
+  };
 
-test("/clear moves a terminal lease's costs with the TUI: one copy, never left on a dropped launch session", async () => {
-  const costs = new CostLedger();
-  const { adapter, core, live, term } = setup({ costs });
-  const dir = mkdtempSync(join(tmpdir(), "tether-proj-"));
-  adapter.neverStarted = async () => true;
-  const { sessionId } = await live.newSession({ harness: "claude", projectPath: dir, terminal: true });
-  costs.begin(sessionId, true);
-  term.terminalCost(sessionId, "azure-1", { usd: 0.02, estimated: true, complete: true });
-  const next = "claude:00000006-0000-4000-8000-000000000000";
-  term.report({ sessionId, event: "SessionStart", nativeId: next.slice(7), source: "clear" });
-  await until(() => core.sessions.get(next)?.state.mode === "terminal");
-  await Bun.sleep(20);
-  // The unused launch session went, as before; its lease's total went with the TUI.
-  expect(core.book.all().sessions.some((r) => r.id === sessionId)).toBe(false);
-  expect(costs.get(next)).toMatchObject({ usd: 0.02 });
-  // Later reports (still naming the launch) replace that one total, on the session the TUI is on.
-  term.terminalCost(sessionId, "azure-1", { usd: 0.05, estimated: true, complete: true });
-  expect(costs.get(next)).toMatchObject({ usd: 0.05 });
-  expect(costs.reportOf(sessionId, `terminal:${sessionId}#azure-1`)).toBeUndefined();
-});
+  test("a lease's running totals replace one another on the session the TUI is on", async () => {
+    const costs = new CostLedger();
+    const t = await on("claude:c1", { costs });
+    const tui = tuiOf(t.tmux, "claude:c1");
+    for (const n of [0.01, 0.03, 0.03]) t.term.terminalCost({ sessionId: "claude:c1", tui, lease: "l1", cost: usd(n) });
+    expect(costs.get("claude:c1")).toMatchObject({ usd: 0.03 });
+    expect(t.tmux.sessions.get(tui)!.costLeases).toEqual(["l1"]);
+    expect(() => t.term.terminalCost({ sessionId: "claude:c1", tui, lease: "l2", cost: { usd: -1 } })).toThrow();
+  });
 
-test("/clear moves only this launch's lease totals: an earlier terminal's stay on the session that spent them", async () => {
-  const costs = new CostLedger();
-  const { adapter, core, term } = setup({ costs });
-  adapter.addStored("s1", [{ id: "m1", role: "user", ts: 1, parts: [{ type: "text", text: "hi" }] }]);
-  await core.subscribe("claude:s1");
-  costs.begin("claude:s1", true);
-  // A finished terminal on claude:s1 spent $5 on an earlier lease.
-  costs.report("claude:s1", "terminal:claude:s1#azure-old", { usd: 5, estimated: true, complete: true });
-  await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24 });
-  term.terminalCost("claude:s1", "azure-new", { usd: 0.25, estimated: true, complete: true });
-  const next = "claude:00000007-0000-4000-8000-000000000000";
-  term.report({ sessionId: "claude:s1", event: "SessionStart", nativeId: next.slice(7), source: "clear" });
-  await until(() => core.sessions.get(next)?.state.mode === "terminal");
-  // Both came from terminals launched on claude:s1: only the lease of the TUI that moved goes.
-  expect(costs.reportOf(next, "terminal:claude:s1#azure-new")).toMatchObject({ usd: 0.25 });
-  expect(costs.reportOf(next, "terminal:claude:s1#azure-old")).toBeUndefined();
-  expect(costs.reportOf("claude:s1", "terminal:claude:s1#azure-old")).toMatchObject({ usd: 5 });
-});
+  test("A: a terminal that ended keeps its spend; /clear in the next terminal on the session moves only that one's", async () => {
+    const costs = new CostLedger();
+    const t = await on("claude:a1", { costs });
+    const first = tuiOf(t.tmux, "claude:a1");
+    t.term.terminalCost({ sessionId: "claude:a1", tui: first, lease: "old", cost: usd(5) });
+    await ended(t, "claude:a1");
+    await on("claude:a1", { reuse: t });
+    const second = tuiOf(t.tmux, "claude:a1");
+    t.term.terminalCost({ sessionId: "claude:a1", tui: second, lease: "new", cost: usd(1) });
+    const next = "claude:00000011-0000-4000-8000-000000000000";
+    await clear(t, "claude:a1", next);
+    expect(costs.get("claude:a1")).toMatchObject({ usd: 5 });
+    expect(costs.get(next)).toMatchObject({ usd: 1 });
+    // The new TUI's later report replaces its one total there.
+    t.term.terminalCost({ sessionId: "claude:a1", tui: second, lease: "new", cost: usd(2) });
+    expect(costs.get(next)).toMatchObject({ usd: 2 });
+    expect(costs.get("claude:a1")).toMatchObject({ usd: 5 });
+  });
 
-test("a move that couldn't be saved is done at the next report: the total is in one session", () => {
-  const costs = new CostLedger();
-  const { term } = setup({ costs });
-  costs.begin("claude:a", true);
-  costs.report("claude:a", "terminal:claude:a#l1", { usd: 1, estimated: true, complete: true });
-  (term as any).moved.set("claude:a", "claude:b");
-  term.terminalCost("claude:a", "l1", { usd: 2, estimated: true, complete: true });
-  expect(costs.reportOf("claude:a", "terminal:claude:a#l1")).toBeUndefined();
-  expect(costs.get("claude:b")).toMatchObject({ usd: 2 });
+  test("B: an old /clear doesn't send the next terminal's spend to where that one went; its own /clear counts once", async () => {
+    const costs = new CostLedger();
+    const t = await on("claude:b1", { costs });
+    const y = "claude:00000021-0000-4000-8000-000000000000", z = "claude:00000022-0000-4000-8000-000000000000";
+    t.term.terminalCost({ sessionId: "claude:b1", tui: tuiOf(t.tmux, "claude:b1"), lease: "l1", cost: usd(3) });
+    await clear(t, "claude:b1", y);
+    expect(costs.get(y)).toMatchObject({ usd: 3 });
+    await ended(t, y);
+    await on("claude:b1", { reuse: t });
+    const tui = tuiOf(t.tmux, "claude:b1");
+    t.term.terminalCost({ sessionId: "claude:b1", tui, lease: "l2", cost: usd(1) });
+    expect(costs.reportOf("claude:b1", terminalCostId(tui, "l2"))).toMatchObject({ usd: 1 });
+    await clear(t, "claude:b1", z);
+    t.term.terminalCost({ sessionId: "claude:b1", tui, lease: "l2", cost: usd(2) });
+    expect([costs.get("claude:b1").usd ?? 0, costs.get(y).usd, costs.get(z).usd]).toEqual([0, 3, 2]);
+  });
+
+  test("an unused launch session dropped after /clear loses nothing: its TUI's totals went along", async () => {
+    const costs = new CostLedger();
+    const t = setup({ costs });
+    const dir = mkdtempSync(join(tmpdir(), "tether-proj-"));
+    t.adapter.neverStarted = async () => true;
+    const { sessionId } = await t.live.newSession({ harness: "claude", projectPath: dir, terminal: true });
+    const tui = tuiOf(t.tmux, sessionId);
+    t.term.terminalCost({ sessionId, tui, lease: "l1", cost: usd(0.02) });
+    const next = "claude:00000031-0000-4000-8000-000000000000";
+    await clear(t, sessionId, next);
+    await Bun.sleep(20);
+    expect(t.core.book.all().sessions.some((r) => r.id === sessionId)).toBe(false);
+    expect(costs.get(next)).toMatchObject({ usd: 0.02 });
+    t.term.terminalCost({ sessionId, tui, lease: "l1", cost: usd(0.05) });
+    expect(costs.get(next)).toMatchObject({ usd: 0.05 });
+  });
+
+  test("after a runner restart the readopted TUI's route (session and leases) comes from its tmux tags", async () => {
+    const costs = new CostLedger();
+    const t = await on("claude:r1", { costs });
+    const tui = tuiOf(t.tmux, "claude:r1");
+    t.term.terminalCost({ sessionId: "claude:r1", tui, lease: "l1", cost: usd(1) });
+    const next = "claude:00000041-0000-4000-8000-000000000000";
+    await clear(t, "claude:r1", next);
+    const second = setup({ tmux: t.tmux, adapter: t.adapter, costs });
+    await second.term.readopt();
+    const later = "claude:00000042-0000-4000-8000-000000000000";
+    await clear(second, "claude:r1", later);
+    expect(costs.get(later)).toMatchObject({ usd: 1 });
+    second.term.terminalCost({ sessionId: "claude:r1", tui, lease: "l1", cost: usd(4) });
+    expect([costs.get(next).usd ?? 0, costs.get(later).usd]).toEqual([0, 4]);
+  });
+
+  test("a move that couldn't be saved is redone before the next report: one copy", async () => {
+    const costs = new CostLedger();
+    const t = await on("claude:m1", { costs });
+    const tui = tuiOf(t.tmux, "claude:m1");
+    t.term.terminalCost({ sessionId: "claude:m1", tui, lease: "l1", cost: usd(1) });
+    const move = costs.moveReports.bind(costs);
+    costs.moveReports = () => { throw new Error("disk full"); };
+    const next = "claude:00000051-0000-4000-8000-000000000000";
+    await clear(t, "claude:m1", next);
+    expect(costs.get("claude:m1")).toMatchObject({ usd: 1 });
+    costs.moveReports = move;
+    t.term.terminalCost({ sessionId: "claude:m1", tui, lease: "l1", cost: usd(2) });
+    expect([costs.get("claude:m1").usd ?? 0, costs.get(next).usd]).toEqual([0, 2]);
+  });
 });
 
 test("a launch tmux couldn't start leaves no cost token file behind", async () => {

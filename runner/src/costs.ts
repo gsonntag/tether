@@ -113,6 +113,7 @@ export class CostLedger {
    * running total follows its TUI. Whether any moved.
    */
   moveReports(from: string, to: string, which: (reportId: string) => boolean): boolean {
+    if (from === to) return false;
     const source = Object.hasOwn(this.data.sessions, from) ? this.data.sessions[from]! : undefined;
     const ids = source ? Object.keys(source.reports).filter(which) : [];
     if (!ids.length) return false;

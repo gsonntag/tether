@@ -1458,16 +1458,18 @@ different deployments, keys or sources run side by side, each with its own gatew
 on a live Claude process waits for the next send (its gateway is pinned), which restarts Claude priced
 for the new one. The terminal launcher starts its own lease from the credentials file and reports its
 costs to the runner's hooks socket (`/cost`, one at a time, the last before it exits, each with a
-token only that launch has: an HMAC of the session id with a key kept in a private file beside the
-socket, so it survives a runner restart, handed to the launcher in a private file it reads and deletes).
-Each lease's running total is one report (`terminal:<launch session>#<lease>`) on the session the TUI is
-on now; when /clear or /resume moves the TUI, the leases that TUI reported move too (an earlier
-terminal's stay where they were spent), and a move that couldn't be saved is redone at the lease's next
-report, so a total is never counted twice nor left on a dropped launch session. A key file that isn't
-private or whole turns cost reports off for that launch, never the launch itself (written via a
-temporary file and a link); token files no launcher read are removed when the launch fails, and swept
-after a minute at the runner's start. The terminal's "unseen" mark stays, as reports sent while the runner was away are lost.
-Bedrock's terminal lease does the same. gitDraft's side query runs on the session's deployment with no tools. A provider's own reasoning
+token only that launch has: an HMAC of the session and the TUI's tmux name with a key kept in a private
+file beside the socket, so it survives a runner restart, handed to the launcher in a private file it
+reads and deletes). Costs are routed per TUI, not per session: each lease's running total is one report
+(`terminal:<tui>#<lease>`) on the session that TUI is on now. A launch starts its TUI's route afresh; /clear
+and /resume move it, and the reports of the leases that TUI reported (and only those) move with it; a
+route outlives its TUI two minutes for the last report; a readopted TUI's route comes back from its tmux
+tags (its session and reported leases). A move that couldn't be saved is redone before the next report,
+so a total is never counted twice nor left on a dropped launch session. The terminal's "unseen" mark
+stays, as reports sent while the runner was away are lost. A key file that isn't private turns cost
+reports off for that launch, never the launch itself; one that's ours but not whole is replaced (a
+temporary file renamed over it). Token files no launcher read are removed when the launch fails, and
+swept after a minute at the runner's start. Bedrock's terminal lease does the same. gitDraft's side query runs on the session's deployment with no tools. A provider's own reasoning
 (`reasoning_content`, Responses' reasoning summaries) shows as thinking signed `tether-azure-reasoning-v1`;
 on Chat Completions that reasoning goes back as `reasoning_content` on an assistant turn that called
 tools (DeepSeek's and Kimi's thinking modes require it), and thinking with any other signature

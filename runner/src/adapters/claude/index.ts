@@ -156,8 +156,8 @@ function watchFile(path: () => string | undefined, onChange: () => void): () => 
  * Where the launch's cost token is. A broken key file never stops a terminal (a subscription one
  * least of all): that terminal's provider costs just aren't reported.
  */
-function costTokenEnv(socketPath: string, sessionId: string): Record<string, string> {
-  try { return { TETHER_TERMINAL_COST_TOKEN_FILE: terminalCostTokenFile(socketPath, sessionId) }; }
+function costTokenEnv(socketPath: string, sessionId: string, tui: string): Record<string, string> {
+  try { return { TETHER_TERMINAL_COST_TUI: tui, TETHER_TERMINAL_COST_TOKEN_FILE: terminalCostTokenFile(socketPath, sessionId, tui) }; }
   catch (e) { console.error(`terminal cost reports are off for ${sessionId}: ${(e as Error)?.message ?? e}`); return {}; }
 }
 
@@ -322,6 +322,6 @@ export const claudeAdapter: Adapter = {
         if (path) profileEnv[name] = path;
       }
     }
-    return { argv: [process.execPath, scripts.launcher, credential.file, credential.revision, credential.source, ...(credential.claudeAccount ? [credential.claudeAccount.configDir, credential.claudeAccount.identityFile ?? join(credential.claudeAccount.configDir, ".tether-account.json")] : []), ...argv], env: { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR ?? "", ...profileEnv, ...(opts.report ? { TETHER_TERMINAL_COST_SOCKET: opts.report.socketPath, TETHER_TERMINAL_COST_SESSION: opts.report.sessionId, ...costTokenEnv(opts.report.socketPath, opts.report.sessionId) } : {}) }, quit: CLAUDE_QUIT, quitAtPrompt: CLAUDE_EXIT, screen: claudeScreen };
+    return { argv: [process.execPath, scripts.launcher, credential.file, credential.revision, credential.source, ...(credential.claudeAccount ? [credential.claudeAccount.configDir, credential.claudeAccount.identityFile ?? join(credential.claudeAccount.configDir, ".tether-account.json")] : []), ...argv], env: { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR ?? "", ...profileEnv, ...(opts.report ? { TETHER_TERMINAL_COST_SOCKET: opts.report.socketPath, TETHER_TERMINAL_COST_SESSION: opts.report.sessionId, ...(opts.report.tui ? costTokenEnv(opts.report.socketPath, opts.report.sessionId, opts.report.tui) : {}) } : {}) }, quit: CLAUDE_QUIT, quitAtPrompt: CLAUDE_EXIT, screen: claudeScreen };
   },
 };
