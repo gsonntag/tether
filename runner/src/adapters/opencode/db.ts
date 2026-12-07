@@ -299,3 +299,10 @@ export function storedContext(id: string): ContextUse | undefined {
 export function savedAllows(sessionId: string): string[] {
   return rows<{ action: string; resource: string }>("SELECT p.action AS action, p.resource AS resource FROM permission p JOIN session s ON s.project_id = p.project_id WHERE s.id = ?", sessionId).map((r) => `${r.action} ${r.resource}`.trim());
 }
+
+/** The folders of sessions with messages written since `since` (ms), subagents' too. Throws when the store can't be read. */
+export function recentDirectories(since: number): string[] {
+  return rows<{ d: string }>("SELECT DISTINCT s.directory AS d FROM session s WHERE s.id IN (SELECT session_id FROM message WHERE time_updated >= ?) OR s.time_updated >= ?", since, since)
+    .map((r) => r.d)
+    .filter((d): d is string => typeof d === "string" && !!d);
+}

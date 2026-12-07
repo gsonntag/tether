@@ -15,7 +15,8 @@ export interface OcProvider {
 }
 
 const MODELS_MS = 5 * 60_000;
-let cached: { at: number; list: ModelList; defaultModel?: string } | undefined;
+/** By folder: a project's own config can add providers and models, and pick its default. */
+const cached = new Map<string, { at: number; list: ModelList; defaultModel?: string }>();
 
 const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const byEffort = (a: string, b: string) => (EFFORT_ORDER.indexOf(a) + 1 || 99) - (EFFORT_ORDER.indexOf(b) + 1 || 99) || a.localeCompare(b);
@@ -44,7 +45,9 @@ export function modelList(providers: OcProvider[], defaultModel?: string): Model
 
 /** The server's model list (cached a few minutes). */
 export async function fetchModels(c: OcClient, directory?: string, fresh = false): Promise<{ list: ModelList; defaultModel?: string }> {
-  if (!fresh && cached && Date.now() - cached.at < MODELS_MS) return cached;
+  const key = directory ?? "";
+  const had = cached.get(key);
+  if (!fresh && had && Date.now() - had.at < MODELS_MS) return had;
   const [r, config] = await Promise.all([
     c.req<{ providers?: OcProvider[]; default?: Record<string, string> }>("GET", "/config/providers", { ...(directory ? { directory } : {}) }),
     c.req<{ model?: string }>("GET", "/config", { ...(directory ? { directory } : {}) }).catch(() => undefined),
@@ -53,13 +56,14 @@ export async function fetchModels(c: OcClient, directory?: string, fresh = false
   // The configured model, else OpenCode's pick for the first provider it lists.
   const firstDefault = providers.map((p) => (r?.default?.[p.id] ? `${p.id}/${r.default[p.id]}` : undefined)).find(Boolean);
   const defaultModel = typeof config?.model === "string" ? config.model : firstDefault;
-  cached = { at: Date.now(), list: modelList(providers, defaultModel), ...(defaultModel ? { defaultModel } : {}) };
-  return cached;
+  const out = { at: Date.now(), list: modelList(providers, defaultModel), ...(defaultModel ? { defaultModel } : {}) };
+  cached.set(key, out);
+  return out;
 }
 
-/** The model a session's "default" runs now, when known. */
-export const defaultModel = () => cached?.defaultModel;
+/** The model a session's "default" runs now in that folder, when known. */
+export const defaultModel = (directory?: string) => cached.get(directory ?? "")?.defaultModel;
 
 export function forgetModels() {
-  cached = undefined;
+  cached.clear();
 }

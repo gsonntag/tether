@@ -18,6 +18,11 @@ export class FakeServe {
   config: any = {};
   commands: any[] = [];
   answer = "an answer";
+  /** pending requests, as `GET /permission` and `GET /question` list them */
+  permissions: any[] = [];
+  questions: any[] = [];
+  /** a route answering 500, to test what's done when the server can't say */
+  failing = new Set<string>();
   private streams = new Set<ReadableStreamDefaultController<Uint8Array>>();
   private server: ReturnType<typeof Bun.serve>;
   private n = 0;
@@ -83,7 +88,10 @@ export class FakeServe {
       });
       return new Response(stream, { headers: { "content-type": "text/event-stream" } });
     }
+    if (this.failing.has(p)) return new Response("failing", { status: 500 });
     if (p === "/session/status") return Response.json(this.status);
+    if (p === "/permission") return Response.json(this.permissions);
+    if (p === "/question") return Response.json(this.questions);
     if (p === "/config/providers") return Response.json(this.providers);
     if (p === "/config") return Response.json(this.config);
     if (p === "/command") return Response.json(this.commands);
@@ -102,6 +110,8 @@ export class FakeServe {
       if (req.method === "DELETE") this.sessions.delete(m[1]!);
       return Response.json(s);
     }
+    m = p.match(/^\/session\/([^/]+)\/children$/);
+    if (m) return Response.json([...this.sessions.values()].filter((s) => s.parentID === m![1]));
     m = p.match(/^\/session\/([^/]+)\/message$/);
     if (m && req.method === "POST") return Response.json({ info: { id: "msg_answer", role: "assistant" }, parts: [{ id: "prt_a", type: "text", text: this.answer }] });
     if (m) return Response.json(this.messages.get(m[1]!) ?? []);

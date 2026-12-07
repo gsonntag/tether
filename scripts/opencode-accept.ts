@@ -6,7 +6,7 @@
 //
 //   bun scripts/opencode-accept.ts
 
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -64,7 +64,7 @@ const check = (what: string, ok: boolean) => {
   if (!ok) process.exitCode = 1;
 };
 const text = (m: any) => m?.parts.filter((p: any) => p.type === "text").map((p: any) => p.text).join("") ?? "";
-const asked = () => readFileSync(fakeLog, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((r) => r.path.endsWith("/chat/completions")).map((r) => JSON.parse(r.body));
+const asked = () => readFileSync(fakeLog, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((r) => r.path.endsWith("/chat/completions") && !r.truncated).map((r) => JSON.parse(r.body));
 const show = (ms: { id: string; role: string; parts: any[] }[]) => ms.map((m) => `${m.id.slice(0, 16)}:${m.role}[${m.parts.map((p) => (p.type === "tool" ? `${p.kind}/${p.status}` : p.type)).join(",")}]`).join(" ");
 
 const prefsFile = join(process.env.TETHER_CONFIG_DIR!, "runner.json");
@@ -180,6 +180,32 @@ try {
   await until(() => sink.status === "idle", 30_000);
   check("the watched turn's end is seen", true);
   await again.close();
+
+  // A subagent in each mode: OpenCode gives a child only its parent's denies, so `task` asks
+  // first (outside Bypass), saying so.
+  for (const mode of ["default", "acceptEdits", "plan", "bypassPermissions"]) {
+    const { sessionId: sid } = await live.newSession({ harness: "opencode", projectPath: cwd, model: "fake/fake-model", permissionMode: mode });
+    await core.subscribe(sid);
+    const ss = core.sessions.get(sid)!;
+    const tools: string[] = [];
+    const seen = new Set<string>();
+    const approving = setInterval(() => {
+      for (const r of ss.state.requests) if (!seen.has(r.id)) {
+        seen.add(r.id);
+        tools.push(String((r as any).tool));
+        void live.answerRequest(sid, r.id, { allow: true });
+      }
+    }, 100);
+    const file = `sub-${mode}.txt`;
+    const inner = JSON.stringify({ command: `touch ${file}`, description: "Touch" });
+    await live.send(sid, `TOOL:task ${JSON.stringify({ description: "Sub", subagent_type: "general", prompt: `TOOL:bash ${inner}` })}`);
+    await until(() => ss.state.status === "idle" && text(ss.transcript!.messages.at(-1)).startsWith("Done"), 60_000);
+    clearInterval(approving);
+    const made = existsSync(join(cwd, file));
+    if (mode === "bypassPermissions") check(`a subagent in Bypass runs its command unasked (${tools.join(", ") || "nothing asked"})`, made && tools.length === 0);
+    // Its own command may or may not ask: the mode reaches the child only once it exists (a race with its first step).
+    else check(`a subagent in ${mode} asks before it starts (asked: ${tools.join(", ")})`, made && tools[0] === "task");
+  }
 } finally {
   await live.closeAll().catch(() => {});
   term.stop();
