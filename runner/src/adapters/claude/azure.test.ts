@@ -55,10 +55,10 @@ test("claudeAsk on Azure runs on the session's deployment and reports the gatewa
 });
 
 test("the terminal launcher's Azure lease reports its costs to the runner's hooks socket", async () => {
-  const { mkdirSync, mkdtempSync, readFileSync, writeFileSync, chmodSync } = await import("node:fs");
+  const { mkdirSync, mkdtempSync, readFileSync, writeFileSync, chmodSync, statSync, existsSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { CredentialStore } = await import("../../credentials");
-  const { HookServer, terminalCostToken } = await import("../../terminal/hooks");
+  const { HookServer, terminalCostToken, terminalCostTokenFile } = await import("../../terminal/hooks");
   const { claudeTerminalScripts } = await import("./credentials");
   const root = "/tmp/claude-1001/keys/unit"; mkdirSync(root, { recursive: true });
   const dir = mkdtempSync(join(root, "azure-term-"));
@@ -88,15 +88,19 @@ test("the terminal launcher's Azure lease reports its costs to the runner's hook
     // Route the deployment's https endpoint to the fake: the gateway fetches through this preload.
     const preload = join(dir, "route.ts");
     writeFileSync(preload, `const real = globalThis.fetch; globalThis.fetch = (u, o) => real(String(u).replace("https://x.invalid", "http://127.0.0.1:${upstream.port}"), o);\n`);
+    const tokenFile = terminalCostTokenFile(hooks.socketPath, "claude:term");
+    expect((statSync(tokenFile).mode & 0o777)).toBe(0o600);
     const p = Bun.spawn([process.execPath, "--preload", preload, launcher, file, credential.revision, "azure", fakeClaude, "--settings", "{}", "--model", "ds"], {
-      env: { ...process.env, TETHER_TERMINAL_COST_SOCKET: hooks.socketPath, TETHER_TERMINAL_COST_SESSION: "claude:term", TETHER_TERMINAL_COST_TOKEN: terminalCostToken("claude:term") }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+      env: { ...process.env, TETHER_TERMINAL_COST_SOCKET: hooks.socketPath, TETHER_TERMINAL_COST_SESSION: "claude:term", TETHER_TERMINAL_COST_TOKEN_FILE: tokenFile }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
     });
     expect(await p.exited).toBe(0);
+    // Read and gone: the token never sat in the launcher's environment.
+    expect(existsSync(tokenFile)).toBe(false);
     // The launcher waits for its last report before it exits: nothing to wait for here.
     expect(costs.some(([, , c]) => c.complete)).toBe(true);
     // Without the launch's token (another session's tool, say), nothing is taken.
     const before = costs.length;
-    for (const token of [undefined, "forged", terminalCostToken("claude:other")]) {
+    for (const token of [undefined, "forged", terminalCostToken(hooks.socketPath, "claude:other")]) {
       await fetch("http://tether/cost?s=claude%3Aterm", { method: "POST", unix: hooks.socketPath, body: JSON.stringify({ id: "azure-x", token, cost: { usd: 99, estimated: true, complete: true } }) } as any);
     }
     expect(costs).toHaveLength(before);

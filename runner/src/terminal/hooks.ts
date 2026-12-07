@@ -8,9 +8,9 @@
 // reaches the next one.
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 /** A Unix socket's path must fit sun_path: 104 bytes on macOS, 108 on Linux, with the NUL. */
 export const SOCKET_PATH_MAX = 103;
@@ -38,13 +38,44 @@ export function hookSocketPath(wanted: string, log: (l: string) => void = consol
 /**
  * The token a terminal launch's cost reports carry: only that launch has it (its launcher's env, which
  * the launcher strips before starting Claude), so no other session's tool can report costs into this
- * session. It's keyed to this runner process: a TUI that outlives the runner can't report to the next.
+ * session. Its key is kept in a private file beside the hooks socket (the runner's config directory),
+ * so a TUI that outlives the runner keeps reporting to the next one.
  */
-const COST_SECRET = randomBytes(32);
-export const terminalCostToken = (sessionId: string) => createHmac("sha256", COST_SECRET).update(sessionId).digest("hex");
-const costTokenMatches = (sessionId: string, token: unknown) => {
+const costSecrets = new Map<string, Buffer>();
+function terminalCostSecret(socketPath: string): Buffer {
+  const file = join(dirname(socketPath), "terminal-cost.key");
+  const known = costSecrets.get(file);
+  if (known) return known;
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  try {
+    const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try { writeFileSync(fd, randomBytes(32).toString("hex")); } finally { closeSync(fd); }
+  } catch (e: any) { if (e?.code !== "EEXIST") throw e; }
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || (st.mode & 0o077) || st.uid !== process.getuid?.()) throw new Error("The terminal cost key file must be private to this user.");
+    const hex = readFileSync(fd, "utf8").trim();
+    if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error("The terminal cost key file is invalid.");
+    const secret = Buffer.from(hex, "hex");
+    costSecrets.set(file, secret);
+    return secret;
+  } finally { closeSync(fd); }
+}
+export const terminalCostToken = (socketPath: string, sessionId: string) => createHmac("sha256", terminalCostSecret(socketPath)).update(sessionId).digest("hex");
+/**
+ * The launch's token in a private file (not its environment, which other processes of this user can
+ * read for as long as it runs): the launcher reads it and deletes it.
+ */
+export function terminalCostTokenFile(socketPath: string, sessionId: string): string {
+  const file = join(dirname(socketPath), `cost-${randomBytes(9).toString("hex")}.token`);
+  const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try { writeFileSync(fd, terminalCostToken(socketPath, sessionId)); } finally { closeSync(fd); }
+  return file;
+}
+const costTokenMatches = (socketPath: string, sessionId: string, token: unknown) => {
   if (typeof token !== "string") return false;
-  const want = Buffer.from(terminalCostToken(sessionId)), given = Buffer.from(token);
+  const want = Buffer.from(terminalCostToken(socketPath, sessionId)), given = Buffer.from(token);
   return want.length === given.length && timingSafeEqual(want, given);
 };
 
@@ -160,7 +191,7 @@ export class HookServer {
         if (req.method === "POST" && url.pathname === "/cost" && this.onCost) {
           const body = await req.json().catch(() => null) as { id?: unknown; token?: unknown; cost?: unknown } | null;
           const sessionId = url.searchParams.get("s");
-          if (sessionId && costTokenMatches(sessionId, body?.token) && typeof body?.id === "string" && /^[A-Za-z0-9:_-]{1,100}$/.test(body.id)) {
+          if (sessionId && costTokenMatches(this.socketPath, sessionId, body?.token) && typeof body?.id === "string" && /^[A-Za-z0-9:_-]{1,100}$/.test(body.id)) {
             try { this.onCost(sessionId, body.id, body.cost); } catch (e) { console.error("terminal cost report failed:", e); }
           }
           return new Response("", { status: 204 });

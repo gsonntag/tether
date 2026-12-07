@@ -634,17 +634,30 @@ export class TerminalControl {
   // ---------------- hooks: Needs you in terminal mode ----------------
 
   /**
-   * What a terminal's private gateway (Azure, Bedrock) spent, as the launcher's lease totals it. It
-   * joins the ledger of the session the terminal was launched for, under the lease's id, always: a
-   * running total followed to wherever /clear moved the TUI would count twice. The terminal's mark
-   * stays, since reports sent while the runner was away are lost.
+   * What a terminal's private gateway (Azure, Bedrock) spent, as the launcher's lease totals it. Each
+   * lease's running total is one report, `terminal:<lease>`, on the session the TUI is on now: when
+   * /clear or /resume moves the TUI, the reports move with it (moveTerminalCosts), so a total is never
+   * in two sessions, nor left on a launch session that was dropped. The terminal's mark stays, since
+   * reports sent while the runner was away are lost.
    */
   terminalCost(sessionId: string, reportId: string, cost: unknown) {
     const costs = this.o.core.o.costs;
     if (!costs) return;
-    const total = costs.report(sessionId, `terminal:${reportId}`, cost as SessionCost);
-    const s = this.o.core.sessions.get(sessionId);
+    let id = sessionId;
+    for (let i = 0; i < 100 && this.moved.has(id); i++) id = this.moved.get(id)!;
+    const total = costs.report(id, `terminal:${reportId}`, cost as SessionCost);
+    const s = this.o.core.sessions.get(id);
     if (s) { s.setState({ cost: total }); this.o.core.touch(s); }
+  }
+
+  private moveTerminalCosts(from: Session, to: Session) {
+    const costs = this.o.core.o.costs;
+    if (!costs?.has(from.id)) return;
+    try {
+      if (!costs.moveReports(from.id, to.id, "terminal:")) return;
+      from.setState({ cost: costs.get(from.id) });
+      to.setState({ cost: costs.get(to.id) });
+    } catch { this.log(`${from.id}: couldn't move its terminal's API costs to ${to.id}`); }
   }
 
   report(r: HookReport) {
@@ -772,6 +785,8 @@ export class TerminalControl {
       const launch = [...this.moved].find(([, v]) => v === old.id)?.[0] ?? old.id;
       this.moved.set(launch, newId);
       if (launch !== old.id) this.moved.delete(old.id);
+      // The launcher's lease totals follow the TUI, one copy each (terminalCost).
+      this.moveTerminalCosts(old, n);
       await this.o.tmux.tag(name, "launch", launch).catch(() => {});
       await this.o.tmux.tag(name, "session", newId).catch(() => {});
       this.adopt(n, name);

@@ -13,10 +13,26 @@ test("an unsupported effort is clamped to the highest the deployment lists, reas
   const lower: any = { reasoning: { effort: "low", summary: "auto" } };
   applyReasoningLimit("e|a", lower);
   expect(lower.reasoning.effort).toBe("low");
-  // No list in the message: one step down.
+  // No list in the message: one step down for that request, and nothing remembered.
   const b2: any = { reasoning: { effort: "high" } };
   expect(relaxReasoning("e|b", b2, refusal("reasoning.effort", "unsupported_value", "Unsupported value."))).toBe(true);
   expect(b2.reasoning.effort).toBe("medium");
+  const b3: any = { reasoning: { effort: "high" } };
+  applyReasoningLimit("e|b", b3);
+  expect(b3.reasoning.effort).toBe("high");
+});
+
+test("a deployment taking only a higher effort (gpt-5-pro: 'high') is raised to it, and later requests go there at once", () => {
+  const body: any = { reasoning: { effort: "medium", summary: "auto" } };
+  expect(relaxReasoning("e|pro", body, refusal("reasoning.effort", "unsupported_value", "Unsupported value: 'medium' is not supported with this model. Supported values are: 'high'."))).toBe(true);
+  expect(body.reasoning.effort).toBe("high");
+  for (const asked of ["minimal", "low", "medium", "high", "xhigh"]) {
+    const later: any = { reasoning: { effort: asked } };
+    applyReasoningLimit("e|pro", later);
+    expect(later.reasoning.effort).toBe("high");
+  }
+  // Already at what it lists: nothing more to try.
+  expect(relaxReasoning("e|pro", { reasoning: { effort: "high" } }, refusal("reasoning.effort", "unsupported_value", "Supported values are: 'high'."))).toBe(false);
 });
 
 test("an unsupported summary drops only the summary", () => {

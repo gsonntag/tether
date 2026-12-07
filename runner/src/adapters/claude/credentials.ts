@@ -235,7 +235,11 @@ const [file, revision, source, ...argv] = process.argv.slice(2);
 let server, socket, bedrock, azure;
 // A provider lease's costs go to the runner's hooks socket, for the session's ledger (read before the env is cleaned).
 // One at a time, in order (each is the lease's running total), and the last awaited before exit.
-const costSocket = process.env.TETHER_TERMINAL_COST_SOCKET, costSession = process.env.TETHER_TERMINAL_COST_SESSION, costToken = process.env.TETHER_TERMINAL_COST_TOKEN;
+const costSocket = process.env.TETHER_TERMINAL_COST_SOCKET, costSession = process.env.TETHER_TERMINAL_COST_SESSION;
+let costToken;
+const tokenFile = process.env.TETHER_TERMINAL_COST_TOKEN_FILE;
+const tokenName = tokenFile?.split("/").pop() ?? "";
+if (tokenFile && tokenName.startsWith("cost-") && tokenName.endsWith(".token")) { try { costToken = readFileSync(tokenFile, "utf8").trim(); } catch {} try { unlinkSync(tokenFile); } catch {} }
 let costs = Promise.resolve();
 const reportCost = (cost) => {
   if (!costSocket || !costSession || !costToken) return;

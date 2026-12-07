@@ -3,9 +3,16 @@
 // (`error.param`, `error.code`): the request goes again with just that changed, and the deployment's
 // limit is remembered for later requests (per runner process, by endpoint and deployment).
 
-export interface ReasoningLimit { none?: boolean; noSummary?: boolean; maxEffort?: string }
+/** `efforts`: the efforts the deployment said it takes (only ever from its own list). */
+export interface ReasoningLimit { none?: boolean; noSummary?: boolean; efforts?: string[] }
 const EFFORTS = ["minimal", "low", "medium", "high", "xhigh"];
 const limits = new Map<string, ReasoningLimit>();
+const order = (e: string) => EFFORTS.indexOf(e);
+/** Of the efforts a deployment takes, the highest at or below the one asked for, else the lowest above it. */
+function nearest(efforts: string[], asked: string): string | undefined {
+  const below = efforts.filter((e) => order(e) <= order(asked)).sort((a, b) => order(b) - order(a))[0];
+  return below ?? efforts.filter((e) => order(e) > order(asked)).sort((a, b) => order(a) - order(b))[0];
+}
 
 /** Applies what's known of the deployment to a request before it goes. */
 export function applyReasoningLimit(key: string, body: any) {
@@ -13,7 +20,7 @@ export function applyReasoningLimit(key: string, body: any) {
   if (!limit || !body.reasoning) return;
   if (limit.none) { delete body.reasoning; return; }
   if (limit.noSummary) delete body.reasoning.summary;
-  if (limit.maxEffort && EFFORTS.indexOf(body.reasoning.effort) > EFFORTS.indexOf(limit.maxEffort)) body.reasoning.effort = limit.maxEffort;
+  if (limit.efforts && typeof body.reasoning.effort === "string") body.reasoning.effort = nearest(limit.efforts, body.reasoning.effort) ?? body.reasoning.effort;
 }
 
 /**
@@ -35,13 +42,20 @@ export function relaxReasoning(key: string, body: any, errorText: string): boole
     return true;
   }
   if ((param === "reasoning.effort" || /reasoning\.effort/.test(message)) && code === "unsupported_value") {
-    // "Supported values are: 'low', 'medium' and 'high'." The highest at or below what was asked.
     const asked = EFFORTS.indexOf(body.reasoning.effort);
-    const supported = [...message.matchAll(/'([a-z]+)'/g)].map((m) => m[1]!).filter((e) => EFFORTS.includes(e) && EFFORTS.indexOf(e) < asked);
-    const next = supported.sort((a, b) => EFFORTS.indexOf(b) - EFFORTS.indexOf(a))[0] ?? EFFORTS[asked - 1];
-    if (!next || asked <= 0) return false;
-    body.reasoning.effort = next;
-    limits.set(key, { ...limit, maxEffort: next });
+    // "Supported values are: 'low', 'medium' and 'high'.": the highest listed at or below what was
+    // asked, else the lowest above it, and that's the deployment's (gpt-5-pro takes only 'high').
+    const listed = /supported values/i.test(message) ? [...message.slice(message.search(/supported values/i)).matchAll(/'([a-z]+)'/g)].map((m) => m[1]!).filter((e) => EFFORTS.includes(e)) : [];
+    if (listed.length) {
+      const next = nearest(listed, body.reasoning.effort);
+      if (!next || next === body.reasoning.effort) return false;
+      body.reasoning.effort = next;
+      limits.set(key, { ...limit, efforts: listed });
+      return true;
+    }
+    // No list: one step down for this request only; a guess isn't remembered.
+    if (asked <= 0) return false;
+    body.reasoning.effort = EFFORTS[asked - 1];
     return true;
   }
   if ((param === "reasoning" || param === "reasoning.effort") && code === "unsupported_parameter"

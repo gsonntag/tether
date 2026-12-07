@@ -1380,7 +1380,7 @@ describe("a harness Tether always tells its model and effort (Adapter.unset)", (
 });
 
 
-test("a terminal lease's running totals go to the session it was launched for, replacing, never added twice", () => {
+test("a terminal lease's running totals replace one another, never added twice", () => {
   const costs = new CostLedger();
   costs.begin("claude:launched", true);
   const t = setup({ costs });
@@ -1391,4 +1391,25 @@ test("a terminal lease's running totals go to the session it was launched for, r
   expect(costs.get("claude:launched")).toMatchObject({ usd: 0.03, complete: true });
   expect(costs.has("claude:moved-to")).toBe(false);
   expect(() => t.term.terminalCost("claude:launched", "azure-2", { usd: -1 })).toThrow();
+});
+
+test("/clear moves a terminal lease's costs with the TUI: one copy, never left on a dropped launch session", async () => {
+  const costs = new CostLedger();
+  const { adapter, core, live, term } = setup({ costs });
+  const dir = mkdtempSync(join(tmpdir(), "tether-proj-"));
+  adapter.neverStarted = async () => true;
+  const { sessionId } = await live.newSession({ harness: "claude", projectPath: dir, terminal: true });
+  costs.begin(sessionId, true);
+  term.terminalCost(sessionId, "azure-1", { usd: 0.02, estimated: true, complete: true });
+  const next = "claude:00000006-0000-4000-8000-000000000000";
+  term.report({ sessionId, event: "SessionStart", nativeId: next.slice(7), source: "clear" });
+  await until(() => core.sessions.get(next)?.state.mode === "terminal");
+  await Bun.sleep(20);
+  // The unused launch session went, as before; its lease's total went with the TUI.
+  expect(core.book.all().sessions.some((r) => r.id === sessionId)).toBe(false);
+  expect(costs.get(next)).toMatchObject({ usd: 0.02 });
+  // Later reports (still naming the launch) replace that one total, on the session the TUI is on.
+  term.terminalCost(sessionId, "azure-1", { usd: 0.05, estimated: true, complete: true });
+  expect(costs.get(next)).toMatchObject({ usd: 0.05 });
+  expect(costs.reportOf(sessionId, "terminal:azure-1")).toBeUndefined();
 });

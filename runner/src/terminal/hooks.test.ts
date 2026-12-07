@@ -131,3 +131,14 @@ test("a hook's permission_mode is read (and nothing odd passes)", () => {
   expect(parseHook("claude:s1", { hook_event_name: "Stop", permission_mode: "acceptEdits" })).toMatchObject({ event: "Stop", permissionMode: "acceptEdits" });
   expect(parseHook("claude:s1", { hook_event_name: "Stop", permission_mode: "a b; rm" }).permissionMode).toBeUndefined();
 });
+
+test("a terminal's cost token survives a runner restart: its key is a private file beside the socket", async () => {
+  const { terminalCostToken } = await import("./hooks");
+  const sock = join(dir, "cost.sock");
+  const here = terminalCostToken(sock, "claude:s");
+  expect(statSync(join(dir, "terminal-cost.key")).mode & 0o777).toBe(0o600);
+  // Another process (the next runner) gets the same token for the session, and another session's differs.
+  const p = Bun.spawn([process.execPath, "-e", `const { terminalCostToken } = await import(${JSON.stringify(join(import.meta.dir, "hooks.ts"))}); process.stdout.write(terminalCostToken(${JSON.stringify(sock)}, "claude:s"));`], { stdout: "pipe" });
+  expect(await new Response(p.stdout).text()).toBe(here);
+  expect(terminalCostToken(sock, "claude:other")).not.toBe(here);
+});
