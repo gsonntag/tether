@@ -501,7 +501,8 @@ export class LiveControl {
     if (next && s.state.status === "idle" && !s.sending) return this.carry(s, next, text, attachments, o);
     // Only background work runs: the main agent is free, and a steer starts its next turn.
     // (Not with a deployment waiting: that goes with the next process start.)
-    if (!s.sending && s.driver?.steer && s.driver.onlyBackground?.() && !this.core.o.prefs.get(id).nextDeployment) {
+    // (Nor on a process that isn't current, a stale Codex host say: the next send restarts it.)
+    if (!s.sending && s.driver?.steer && s.driver.onlyBackground?.() && !this.core.o.prefs.get(id).nextDeployment && this.revisionOf(s) === s.credentialRevision) {
       if (!o.queued && !o.tether && s.state.queueHeldBy !== "terminal") this.queue.release(s);
       s.limitHit = s.lastSend = undefined;
       return s.driver.steer(withAttachments(text, attachments), attachments);

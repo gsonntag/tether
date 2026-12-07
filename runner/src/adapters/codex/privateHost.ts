@@ -151,7 +151,8 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
       const compact = req.method === "POST" && url.pathname === "/v1/responses/compact" && !blockAnthropic();
       if (source === "azure" && !compact && !AZURE_ROUTES.some(([method, path]) => req.method === method && url.pathname === path)) return Response.json({ error: { message: "Not a route Codex uses on Azure.", type: "invalid_request_error" } }, { status: 404 });
       const headers = upstreamHeaders(source, key!, req.headers);
-      const inference = req.method === "POST" && url.pathname.endsWith("/responses");
+      // Inference, and remote compaction (it runs the model too): each priced.
+      const inference = req.method === "POST" && (url.pathname.endsWith("/responses") || url.pathname.endsWith("/responses/compact"));
       const requestId = `request-${randomUUID()}`;
       const unknown = () => { if (inference) ledger.report(id, requestId, { estimated: true, complete: false, reasons: ["no-usage"] }); };
       try {
@@ -225,6 +226,15 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
             }
             body = new Response(text).body!;
           }
+        }
+        // A whole JSON answer (compaction's): priced from its usage as it is.
+        if (inference && upstream.ok && body && !(upstream.headers.get("content-type") ?? "").includes("text/event-stream")) {
+          const text = await new Response(body).text();
+          let json: any;
+          try { json = JSON.parse(text); } catch {}
+          const request = sent && new TextDecoder().decode(sent);
+          ledger.report(id, requestId, priceResponse(source === "azure" ? "azure" : "openai", json, { pricing: deploymentPricing(pricing, deployment, request), request }));
+          return new Response(text, { status: upstream.status, headers: out });
         }
         if (inference && upstream.ok && body) body = body.pipeThrough(meterStream((response) => {
           const request = sent && new TextDecoder().decode(sent);
