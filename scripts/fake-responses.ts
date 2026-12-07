@@ -42,7 +42,7 @@ Bun.serve({
     const input = Array.isArray(asked.input) ? asked.input : [];
     const last = input.at(-1);
     const bash = (asked.tools ?? []).find((t: any) => t?.name === "Bash");
-    const call = bash && last?.role === "user" && JSON.stringify(last.content ?? "").includes("FAKE_TOOL")
+    const call = bash && asksForTool(input, (i) => ["user", "system", "developer"].includes(i?.role))
       ? { type: "function_call", id: `fc_${n}`, call_id: `call_${n}`, name: "Bash", arguments: JSON.stringify({ command: "echo fake-tool-ran", description: "Echo" }), status: "completed" } : undefined;
     if (last?.type === "function_call_output") item.content[0]!.text = `Tool said: ${String(last.output).trim()}`;
     const out: any = call ?? item;
@@ -61,6 +61,13 @@ Bun.serve({
   },
 });
 
+/** Whether the user's latest messages (Claude Code adds its own after the prompt) ask for the tool. */
+function asksForTool(items: any[], isUser: (item: any) => boolean) {
+  let at = items.length;
+  while (at > 0 && isUser(items[at - 1])) at--;
+  return at < items.length && items.slice(at).some((item) => JSON.stringify(item.content ?? "").includes("FAKE_TOOL"));
+}
+
 /** The model the answer names: the one asked for, unless it's spoofed to be Anthropic's. */
 function answeredAs(name: string) { return name.includes("spoofed") ? "claude-sonnet-4-5-20250929" : name; }
 
@@ -74,7 +81,7 @@ function chat(body: string) {
   const messages = Array.isArray(asked.messages) ? asked.messages : [];
   const last = messages.at(-1);
   const bash = (asked.tools ?? []).find((t: any) => t?.function?.name === "Bash");
-  const call = bash && last?.role === "user" && JSON.stringify(last.content ?? "").includes("FAKE_TOOL")
+  const call = bash && asksForTool(messages, (m) => ["user", "system", "developer"].includes(m?.role))
     ? { id: `call_${n}`, type: "function", function: { name: "Bash", arguments: JSON.stringify({ command: "echo fake-tool-ran", description: "Echo" }) } } : undefined;
   const text = last?.role === "tool" ? `Tool said: ${String(typeof last.content === "string" ? last.content : JSON.stringify(last.content)).trim()}` : `Fake reply ${n}.`;
   const reasoning = name.includes("-think") ? "Thinking about it." : undefined;

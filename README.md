@@ -297,6 +297,7 @@ Each script's header says what it needs:
 - `e2e-keys.mjs`: the credentials and billing UI
 - `e2e-cost.ts`: API cost accounting against a fake API, with no model
 - `e2e-azure-policy.mjs`: Settings, Azure: named keys, a Chat Completions deployment and the Anthropic block, against a fake Azure
+- `e2e-claude-azure.mjs`: Claude Code through the real `claude` on Azure Chat Completions and Responses deployments (a fake Azure): tool calls, a deployment switch, gitDraft and a spoofed Claude answer stopped
 - `antigravity-accept.ts`: Antigravity through the real `agy` and Tether's own session core and terminal control, no browser
 - `antigravity-modules-accept.ts`: Antigravity's subagents, plan review, fork, side chats, move and Tether's tools, through the real runner and `agy`
 

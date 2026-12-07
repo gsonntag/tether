@@ -353,3 +353,12 @@ test("side queries (generated text on a key) add up in one report of the session
   expect(ledger.get("s").usd).toBeCloseTo(1.005, 6);
   expect(addSideCost(side, { usd: 0.001, estimated: true, complete: true }).complete).toBe(false);
 });
+
+test("a Chat Completions answer is priced as its Azure deployment", async () => {
+  const { priceChatCompletion } = await import("./costs");
+  const rates = { input: 1, cached: 0.1, output: 2 };
+  expect(priceChatCompletion({ prompt_tokens: 1000, completion_tokens: 500, prompt_tokens_details: { cached_tokens: 200 } }, { type: "global", rates })).toMatchObject({ usd: (800 * 1 + 200 * 0.1 + 500 * 2) / 1e6, complete: true });
+  expect(priceChatCompletion({ prompt_tokens: 10, completion_tokens: 5 }, { type: "global", rates })).toMatchObject({ usd: (10 + 10) / 1e6 });
+  expect(priceChatCompletion(undefined, { type: "global", rates })).toMatchObject({ complete: false, reasons: ["no-usage"] });
+  expect(priceChatCompletion({ prompt_tokens: 1, completion_tokens: 1 }, { model: "DeepSeek-V4", type: "global" })).toMatchObject({ complete: false, reasons: ["model:deepseek-v4"] });
+});

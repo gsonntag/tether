@@ -6,7 +6,7 @@ export type CredentialSource = "anthropic" | "openai" | "azure" | "bedrock";
 /** The base64url SPKI for a runner's X25519 credential-copy public key. */
 export const AZURE_COPY_PUBLIC_KEY = /^[A-Za-z0-9_-]{59}$/;
 /** The keys each harness can use. */
-export const HARNESS_KEYS: Record<HarnessId, CredentialSource[]> = { claude: ["anthropic", "bedrock"], codex: ["openai", "azure", "bedrock"], antigravity: [] };
+export const HARNESS_KEYS: Record<HarnessId, CredentialSource[]> = { claude: ["anthropic", "azure", "bedrock"], codex: ["openai", "azure", "bedrock"], antigravity: [] };
 /**
  * One Azure deployment: the name requests use as their model, the model it runs and its type, which
  * find its rates in Tether's Azure table, and `rates`: the owner's own, used instead (Override).

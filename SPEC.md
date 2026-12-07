@@ -1347,7 +1347,7 @@ passes no CLI permission overrides, which remote resume rejects.
 ### Azure
 
 The Azure page has Azure's **keys** (write-only, as any key), the **Resource** and the
-**Deployments**, saved together. Codex's Azure provider uses the v1 API: base URL
+**Deployments**, saved together, for Codex (Responses deployments) and Claude Code (any). Codex's Azure provider uses the v1 API: base URL
 `https://<resource>.openai.azure.com/openai/v1`, `api-key` header, `wire_api = "responses"`, no
 `api-version` (the owner's own `[model_providers.azure]` has that shape). A resource name is made into
 that URL and the page shows it under the field. A full HTTPS URL is taken instead (a Foundry resource's
@@ -1428,6 +1428,27 @@ unpriced. The pick is held instead (`SessionPrefs.nextDeployment`, kept across r
 makes it the session's deployment and model, which restarts the process priced for it. Picking the
 current deployment cancels it, as does a source change. A name that isn't a configured deployment is
 refused before anything is held or sent. Close a shared terminal before switching.
+
+**Claude Code on Azure.** Claude Code can run on any Azure deployment that isn't Anthropic's, on
+either API. Each Claude process on Azure gets its own lease (`runner/src/azure/gateway.ts`, like
+Bedrock's): a loopback gateway on `127.0.0.1` with a random capability, and Claude Code's Foundry provider
+pointed at it (`CLAUDE_CODE_USE_FOUNDRY=1`, `ANTHROPIC_FOUNDRY_BASE_URL`, the capability as
+`ANTHROPIC_FOUNDRY_API_KEY`, every model alias pinned to the deployment). The Azure key stays in the
+runner (or the terminal launcher); `~/.claude/settings.json` is never touched, and an ambient Foundry
+setting is never inherited. Claude Code 2.1.332 sends `POST /v1/messages?beta=true` with the capability
+in `x-api-key`, and its token counts to `/v1/messages/count_tokens?beta=true`; the gateway takes these
+with or without an `/anthropic` prefix, answers token counts itself (about four characters a token: Azure
+has none), and translates each request to the deployment's Responses or Chat Completions API
+(`toResponses.ts`, `toChat.ts`) and its answer, streamed or whole, back to Anthropic Messages, the
+upstream model pinned to the deployment whatever Claude Code named. Errors are Anthropic-shaped with a
+fixed sentence, never Azure's body; `retry-after` is kept. Every request is priced as the deployment
+(`priceResponse`, `priceChatCompletion`) into the session's cost. The start is confirmed by `auth status`
+/ `accountInfo` reporting `apiProvider: "foundry"` (label "Azure"), else nothing is sent. Sessions on
+different deployments, keys or sources run side by side, each with its own gateway. A deployment change
+on a live Claude process waits for the next send (its gateway is pinned), which restarts Claude priced
+for the new one. The terminal launcher starts its own lease from the credentials file; gitDraft's side
+query runs on the session's deployment with no tools. Claude Code doesn't know a deployment's context
+window and assumes 1M tokens.
 
 **Other model or deployment…** is the last item of a Codex session's Model menu, on every source. It
 opens a small dialog with one field, "Name", for a model id the list doesn't have (a ChatGPT or OpenAI

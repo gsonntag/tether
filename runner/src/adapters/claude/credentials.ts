@@ -9,6 +9,7 @@ import type { Billing } from "../../../../shared/transcript";
 import type { SessionCost } from "../../../../shared/costs";
 import { BEDROCK_LABEL } from "../../../../shared/credentials";
 import { claudeBedrockLease } from "../../bedrock";
+import { claudeAzureLease } from "../../azure/gateway";
 import type { CredentialSnapshot } from "../../credentials";
 import { shq } from "../../terminal/hooks";
 import type { PlanIdentity } from "../../core/adapter";
@@ -20,7 +21,10 @@ export const CLAUDE_AUTH_ENV = [
   "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
   "AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
   "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE",
+  "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "ANTHROPIC_FOUNDRY_BASE_URL", "ANTHROPIC_FOUNDRY_RESOURCE", "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
 ];
+/** What Claude Code calls the Azure source once it confirms its Foundry provider. */
+export const AZURE_LABEL = "Azure";
 
 /** No raw key enters the harness environment: shell tools must never inherit it. */
 export function claudeEnv(credential?: CredentialSnapshot, inherited: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
@@ -29,7 +33,7 @@ export function claudeEnv(credential?: CredentialSnapshot, inherited: Record<str
   for (const k of CLAUDE_AUTH_ENV) env[k] = undefined;
   env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS = "1";
   if (credential?.claudeAccount) env.CLAUDE_CONFIG_DIR = credential.claudeAccount.configDir;
-  if (credential && !isSubscriptionSource(credential.source) && credential.source !== "anthropic" && credential.source !== "bedrock") throw new Error("Claude cannot use that billing source.");
+  if (credential && !isSubscriptionSource(credential.source) && credential.source !== "anthropic" && credential.source !== "bedrock" && credential.source !== "azure") throw new Error("Claude cannot use that billing source.");
   for (const k of ["DEBUG", "CLAUDE_DEBUG", "CLAUDE_CODE_DEBUG"]) delete env[k];
   return env;
 }
@@ -77,12 +81,14 @@ export function confirmClaudeBilling(account: unknown, credential?: CredentialSn
   const confirmed = source === "anthropic"
     ? billing.kind === "apiKey" && billing.label === "Anthropic API key" && report?.apiProvider === "firstParty" && report.apiKeySource === "apiKeyHelper"
     : source === "bedrock" ? report?.apiProvider === "bedrock" && billing.label === BEDROCK_LABEL
+    : source === "azure" ? report?.apiProvider === "foundry"
     : isSubscriptionSource(source) && billing.kind === "plan" && report?.apiProvider === "firstParty" && (!report.apiKeySource || report.apiKeySource === "none" || report.apiKeySource === "oauth") && (!report.tokenSource || report.tokenSource === "claude.ai");
-  if (!confirmed) throw new Error(`Claude could not confirm ${source === "anthropic" ? "the Anthropic API key" : source === "bedrock" ? BEDROCK_LABEL : "the Claude subscription"}. Sending is blocked. Check Credentials.`);
+  if (!confirmed) throw new Error(`Claude could not confirm ${source === "anthropic" ? "the Anthropic API key" : source === "bedrock" ? BEDROCK_LABEL : source === "azure" ? "Azure" : "the Claude subscription"}. Sending is blocked. Check ${source === "azure" ? "Settings, Azure" : "Credentials"}.`);
   if ((expected && !sameClaudeIdentity(account, expected)) || (isAccountSource(source) && !expected)) {
     throw new Error("Claude could not confirm the Claude subscription account. Check Accounts. Nothing was sent.");
   }
   if (isAccountSource(source)) return { kind: "plan", label: claudeAccountLabel(source), source };
+  if (source === "azure") return { kind: "provider", label: AZURE_LABEL };
   return billing;
 }
 
@@ -91,6 +97,7 @@ export function claudeKeyLease(credential?: CredentialSnapshot, onCost?: (cost: 
   helper: string; env?: Record<string, string>; cost?(): SessionCost; close(): void | Promise<void>;
 } {
   if (credential?.source === "bedrock") return claudeBedrockLease(credential, onCost);
+  if (credential?.source === "azure") return claudeAzureLease(credential, onCost);
   if (credential?.source !== "anthropic") return { helper: "", close() {} };
   if (!credential.key || !credential.file) throw new Error("The Anthropic API key is unavailable. Check Credentials.");
   const scripts = claudeTerminalScripts(credential.file);
@@ -225,7 +232,7 @@ import { dirname, join } from "node:path";
 const ptyText = ${ptyText.toString()};
 const normalizedOrganization = ${normalizedOrganization.toString()};
 const [file, revision, source, ...argv] = process.argv.slice(2);
-let server, socket, bedrock;
+let server, socket, bedrock, azure;
 try {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(TETHER_|OPENAI_|AZURE_|CODEX_API_KEY)/.test(k) && !(source === "bedrock" && k.startsWith("AWS_")) && !${JSON.stringify(CLAUDE_AUTH_ENV)}.includes(k)));
   for (const k of ${JSON.stringify(CLAUDE_AUTH_ENV)}) delete env[k];
@@ -270,6 +277,15 @@ try {
     if (!selected || selected.revision !== revision) throw new Error();
     bedrock = claudeBedrockLease(selected);
     Object.assign(env, bedrock.env);
+  } else if (source === "azure") {
+    // The deployment is the session's model; its key is read here, served only to a private gateway.
+    const { CredentialStore } = await import(${JSON.stringify(join(import.meta.dir, "../../credentials.ts"))});
+    const { claudeAzureLease } = await import(${JSON.stringify(join(import.meta.dir, "../../azure/gateway.ts"))});
+    const model = argv.indexOf("--model");
+    const selected = new CredentialStore(file).snapshot("azure", model >= 0 ? argv[model + 1] : "");
+    if (!selected || selected.revision !== revision) throw new Error();
+    azure = claudeAzureLease(selected);
+    Object.assign(env, azure.env);
   } else if (source !== "subscription") throw new Error();
   const at = argv.indexOf("--settings");
   if (at < 0) throw new Error();
@@ -302,10 +318,12 @@ try {
   p.terminal.close();
   // Never flush a held key prefix at exit.
   await bedrock?.close();
+  await azure?.close();
   server?.stop(true); if (socket) try { unlinkSync(socket); } catch {}
   process.exit(status);
 } catch {
   await bedrock?.close();
+  await azure?.close();
   server?.stop(true); if (socket) try { unlinkSync(socket); } catch {}
   console.error("Claude terminal billing could not be confirmed. Reopen the terminal after checking Credentials.");
   process.exit(1);

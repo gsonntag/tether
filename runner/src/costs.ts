@@ -228,6 +228,17 @@ export function estimateAzureCost(pricing: AzurePricing | undefined, usage: {
   } : unknown("no-usage");
 }
 
+/**
+ * A Chat Completions answer's usage (Azure's Chat deployments: DeepSeek, Kimi…), priced as Azure
+ * prices the deployment. Chat reports no cache writes; cached prompt tokens are read at the cached rate.
+ */
+export function priceChatCompletion(usage: any, pricing: AzurePricing | undefined): SessionCost {
+  const input = usage?.prompt_tokens, output = usage?.completion_tokens;
+  const cached = usage?.prompt_tokens_details?.cached_tokens ?? 0;
+  if (typeof input !== "number" || typeof output !== "number" || typeof cached !== "number") return unknown("no-usage");
+  return estimateAzureCost(pricing, { input, output, cached, writes: 0 });
+}
+
 const FEE_TOOLS = ["web_search_call", "image_generation_call", "file_search_call", "code_interpreter_call"];
 const parsed = (text?: string) => {
   try { const json = JSON.parse(text ?? ""); return json && typeof json === "object" ? json : undefined; } catch { return undefined; }
