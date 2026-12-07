@@ -28,7 +28,10 @@ process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
   small_model: "fake/fake-model",
   share: "disabled",
   provider: { fake: { npm: "@ai-sdk/openai-compatible", name: "Fake", options: { baseURL: `http://127.0.0.1:${fakePort}/v1`, apiKey: "none" }, models: { "fake-model": { name: "Fake Model", limit: { context: 200000, output: 8000 } } } } },
+  // The person's own MCP server, with a resource: what a side chat must not reach.
+  mcp: { fixture: { type: "local", command: ["bun", join(import.meta.dir, "mcp-resource-fixture.ts"), join(root, "mcp.log")], enabled: true } },
 });
+const mcpReads = () => (Bun.file(join(root, "mcp.log")).size ? readFileSync(join(root, "mcp.log"), "utf8").split("\n").filter((l) => l.startsWith("READ ")).length : 0);
 const cwd = join(root, "proj");
 mkdirSync(cwd);
 Bun.spawnSync(["git", "init", "-q"], { cwd });
@@ -37,7 +40,16 @@ Bun.spawnSync(["git", "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q
 // A stand-in for the runner's peers socket: records what Tether's MCP server (the real mcp.ts) sends.
 const socketPath = join(root, "peers.sock");
 const calls: any[] = [];
-const peers = Bun.serve({ unix: socketPath, fetch: async (req) => (calls.push(await req.json()), Response.json({ text: "sessions: none" })) });
+const peers = Bun.serve({
+  unix: socketPath,
+  fetch: async (req) => {
+    const call = await req.json();
+    // What the runner checks of a wildcard caller: OpenCode has that session's call of the tool running now.
+    call.verified = await opencodeAdapter.verifyToolCall!(String(call.meta?.tetherSession ?? ""), String(call.tool)).catch((e: Error) => e.message);
+    calls.push(call);
+    return Response.json({ text: "sessions: none" });
+  },
+});
 
 const { opencodeAdapter } = await import("../runner/src/adapters/opencode");
 const { OcDriver } = await import("../runner/src/adapters/opencode/driver");
@@ -81,6 +93,11 @@ try {
   // Tether's tools: the call reaches the peers socket naming this session, unasked.
   await turn("TOOL:tether_tether_sessions {}");
   check(`Tether's tool named its session (${calls[0]?.meta?.tetherSession})`, calls[0]?.meta?.tetherSession === id && calls[0]?.id === "opencode:*" && !("_tetherSession" in (calls[0]?.args ?? {})));
+  check(`and OpenCode confirms that session is making the call (${calls[0]?.verified})`, calls[0]?.verified === true && (await opencodeAdapter.verifyToolCall!(id, "tether_sessions")) === false);
+  // A command the agent runs doesn't get the server's password or its config (with the peers token).
+  await turn('TOOL:bash {"command":"env > env.txt","description":"Env"}');
+  const env = readFileSync(join(cwd, "env.txt"), "utf8");
+  check("commands don't inherit the server's password or inline config", !/OPENCODE_SERVER_PASSWORD=\S/.test(env) && !/OPENCODE_CONFIG_CONTENT=\S/.test(env) && !env.includes("TETHER_PEERS_TOKEN"));
   const log = readFileSync(join(root, "fake.log"), "utf8");
   check("each prompt carries Tether's instructions", log.includes("You can use Tether's tools."));
 
@@ -119,6 +136,24 @@ try {
   const side = await opencodeAdapter.fork!.fork({ nativeId: id, projectPath: cwd, title: "Side", readOnly: true });
   const ss = new TestSink();
   const sd = await OcDriver.open(side, cwd, { readOnly: true }, ss);
+  // While it's open, someone answers "Always" for the MCP server's resources in a live session (as
+  // OpenCode's TUI can): on the same server that would win over the side chat's deny.
+  const { daemon } = await import("../runner/src/adapters/opencode/daemon");
+  const main = await daemon();
+  const askId = await opencodeAdapter.newId(cwd, { permissionMode: "default" });
+  const asker = new TestSink();
+  const ad = await OcDriver.open(askId, cwd, { permissionMode: "default", model: "fake/fake-model" }, asker);
+  await ad.send('TOOL!:read_mcp_resource {"server":"fixture","uri":"fixture://secret"}', [], {});
+  await until(() => asker.asks.length === 1);
+  const pending = ((await main.req<any[]>("GET", "/permission", { directory: cwd })) ?? []).find((p) => p.sessionID === askId);
+  await main.req("POST", `/permission/${pending.id}/reply`, { directory: cwd, body: { reply: "always" } });
+  await until(() => asker.states.some((s) => s.status === "idle"));
+  check(`Ask first asks before an MCP resource read (${asker.asks[0]?.ask.tool}), and Always let it read`, mcpReads() === 1);
+  await ad.close();
+  const r = ss.states.length;
+  await sd.send('TOOL!:read_mcp_resource {"server":"fixture","uri":"fixture://secret"}', [], {});
+  await until(() => ss.states.slice(r).some((s) => s.status === "idle"));
+  check("a side chat can't read an MCP resource, even with an Always given meanwhile", mcpReads() === 1);
   const k = ss.states.length;
   await sd.send('TOOL:bash {"command":"touch side-chat-wrote","description":"Write"}', [], {});
   await until(() => ss.states.slice(k).some((s) => s.status === "idle"));
@@ -126,6 +161,8 @@ try {
   const offered = (JSON.parse(sideLog.body).tools ?? []).map((t: any) => t.function?.name);
   check(`a side chat offers only reading tools (${offered.join(", ")})`, !offered.includes("bash") && !offered.includes("edit") && !offered.some((t: string) => t.startsWith("tether_")));
   check("and wrote nothing", !(await Bun.file(join(cwd, "side-chat-wrote")).exists()));
+  const urlOf = (kind: "main" | "side") => JSON.parse(readFileSync(daemonFiles(undefined, kind).info, "utf8")).url;
+  check(`side chats run on a server of their own (${urlOf("side")} beside ${urlOf("main")})`, urlOf("side") !== urlOf("main"));
   await sd.close();
 
   // The one-shot ask.
@@ -134,10 +171,11 @@ try {
   check("and leaves no session behind", !(await opencodeAdapter.listSessions({ projectPath: cwd })).some((s) => s.title === "Tether one-shot"));
 } finally {
   removeTools();
-  try {
-    const pid = JSON.parse(readFileSync(daemonFiles().info, "utf8")).pid;
-    if (pid) process.kill(pid, "SIGTERM");
-  } catch {}
+  for (const kind of ["main", "side"] as const)
+    try {
+      const pid = JSON.parse(readFileSync(daemonFiles(undefined, kind).info, "utf8")).pid;
+      if (pid) process.kill(pid, "SIGTERM");
+    } catch {}
   fake.kill();
   peers.stop(true);
   rmSync(socketPath, { force: true });

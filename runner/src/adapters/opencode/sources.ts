@@ -220,11 +220,31 @@ async function start(host: HostRef, credential: CredentialSnapshot, asked?: stri
   throw new Error("Couldn't start this session's private OpenCode host. Nothing was sent.");
 }
 
+/**
+ * A session's host for a call that needs it now (an import, a title, a delete): the running one
+ * as it is, else started again on its source's current credential for the deployment (Azure) or
+ * model (Bedrock) it was started for, which its credential revision depends on.
+ */
+export async function hostServer(host: HostRef): Promise<OcClient> {
+  const running = await existingHost(host.id);
+  if (running) return running;
+  const deployment = serverRecord(host.id)?.deployment;
+  const c = CredentialStore.current?.snapshot(host.source, deployment);
+  if (!c) throw new Error(`This session's ${sourceName(host.source)} settings aren't there any more.`);
+  return ensureHost(host, c, deployment);
+}
+
 /** A new host for a source (a new session on it). */
 export async function newHost(credential: CredentialSnapshot, model?: string): Promise<{ host: HostRef; client: OcClient }> {
   if (!isOcSource(credential.source)) throw new Error("OpenCode can't use that source.");
   const host: HostRef = { id: randomUUID().replaceAll("-", ""), source: credential.source };
-  return { host, client: await ensureHost(host, credential, model) };
+  try {
+    return { host, client: await ensureHost(host, credential, model) };
+  } catch (e) {
+    // Nothing of a host that didn't start is kept.
+    await discardHost(host.id);
+    throw e;
+  }
 }
 
 /** Stops a host whose sessions are all idle (a retired session, a discarded one). Never one at work. */

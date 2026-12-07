@@ -19,16 +19,42 @@ interface Entry {
 
 const sameTool = (a: ToolPart, b: ToolPart) => JSON.stringify(a) === JSON.stringify(b);
 
+/** Messages kept once finished: older ones only matter to the store. */
+const KEEP = 200;
+
 export class OcStream {
   private entries = new Map<string, Entry>();
   events: TranscriptEvent[] = [];
+  /** what events changed since a snapshot was asked for (watch): newer than the snapshot, so it doesn't overwrite them */
+  private since?: { msgs: Set<string>; parts: Set<string> };
 
-  /** Messages known before going live (the store's latest): their later changes are diffs. */
+  /** A snapshot is being fetched: from now on, what events change wins over it (seed). */
+  watch() {
+    this.since = { msgs: new Set(), parts: new Set() };
+  }
+
+  /**
+   * Messages as a snapshot has them (the server's latest): their later changes are diffs. What
+   * an event changed after `watch()` was called is newer than the snapshot and is kept. A text
+   * delta isn't counted: the snapshot's whole text replaces it, and the part's next whole update
+   * (OpenCode sends one as each part ends) corrects anything still missing.
+   */
   seed(list: { info: OcMessage; parts: OcPart[] }[], emit = false) {
+    const since = this.since;
+    this.since = undefined;
     for (const { info, parts } of list) {
+      // The server's JSON, as the store's: what isn't a message with an id is skipped (parts.ts checks the rest).
+      if (!info || typeof info !== "object" || typeof info.id !== "string") continue;
+      // Removed since the snapshot was asked for: it stays removed.
+      if (since?.msgs.has(info.id) && !this.entries.get(info.id)?.info) continue;
       const e = this.entry(info.id);
-      e.info = info;
-      e.parts = new Map(parts.map((p) => [p.id, p]));
+      if (!since?.msgs.has(info.id)) e.info = info;
+      const snap = new Map((Array.isArray(parts) ? parts : []).filter((p) => p && typeof p === "object" && typeof p.id === "string").map((p) => [p.id, p] as const));
+      const merged = new Map<string, OcPart>();
+      for (const [id, p] of snap) if (!since?.parts.has(id)) merged.set(id, p);
+      // Touched since: the live version (or its removal) stands.
+      for (const [id, p] of e.parts) if (since?.parts.has(id)) merged.set(id, p);
+      e.parts = merged;
       if (e.ours) continue;
       const next = this.build(e);
       if (emit && next && JSON.stringify(next) !== JSON.stringify(e.shown)) this.events.push({ type: "msg", msg: structuredClone(next) });
@@ -50,23 +76,31 @@ export class OcStream {
   }
 
   message(info: OcMessage) {
+    if (!info || typeof info.id !== "string") return;
+    this.since?.msgs.add(info.id);
     const e = this.entry(info.id);
     e.info = { ...e.info, ...info };
     this.rebuild(e);
   }
 
   part(p: OcPart) {
-    if (!p.messageID) return;
+    if (!p?.messageID || typeof p.id !== "string") return;
+    this.since?.parts.add(p.id);
     const e = this.entry(p.messageID);
     e.parts.set(p.id, p);
     this.rebuild(e);
   }
 
   removed(messageID: string, partID?: string) {
+    if (partID) this.since?.parts.add(partID);
+    else this.since?.msgs.add(messageID);
     const e = this.entries.get(messageID);
     if (!e) return;
     if (partID) e.parts.delete(partID);
-    else e.parts.clear();
+    else {
+      for (const id of e.parts.keys()) this.since?.parts.add(id);
+      e.parts.clear();
+    }
     this.rebuild(e);
   }
 
@@ -95,7 +129,21 @@ export class OcStream {
   drain(): TranscriptEvent[] {
     const out = this.events;
     this.events = [];
+    this.trim();
     return out;
+  }
+
+  /** Forgets the oldest finished messages beyond KEEP (a long session's live view doesn't grow without end). */
+  private trim() {
+    if (this.entries.size <= KEEP * 1.5 || this.since) return;
+    let extra = this.entries.size - KEEP;
+    for (const [id, e] of this.entries) {
+      if (extra <= 0) break;
+      const done = e.info?.role === "user" || !!e.info?.time?.completed || !!e.info?.error || (e.ours && !e.info);
+      if (!done) continue;
+      this.entries.delete(id);
+      extra--;
+    }
   }
 
   private entry(id: string): Entry {

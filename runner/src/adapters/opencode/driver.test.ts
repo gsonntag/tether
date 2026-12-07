@@ -233,3 +233,91 @@ test("adapter: new sessions in the server with their mode, models from its provi
   // The password never goes on the command line.
   expect(launch.argv.join(" ")).not.toContain(fake.password);
 });
+
+test("requests pending while Tether wasn't listening are asked on joining; one answered meanwhile closes on resync", async () => {
+  fake.sessions.set("ses_r1c", { id: "ses_r1c", parentID: "ses_r1", directory: dir });
+  fake.permissions = [
+    { id: "per_main", sessionID: "ses_r1", permission: "bash", patterns: ["ls"], metadata: { command: "ls" }, tool: {} },
+    { id: "per_child", sessionID: "ses_r1c", permission: "edit", patterns: ["a.txt"], metadata: {}, tool: {} },
+    { id: "per_other", sessionID: "ses_elsewhere", permission: "bash", patterns: ["rm"], metadata: {}, tool: {} },
+  ];
+  fake.questions = [{ id: "que_1", sessionID: "ses_r1", questions: [{ question: "Which?", options: [{ label: "A" }] }], tool: {} }];
+  const { d, sink } = await open("ses_r1");
+  await until(() => sink.asks.length === 3);
+  expect(sink.asks.map((a) => a.ask.kind).sort()).toEqual(["approval", "approval", "question"]);
+  // Answered in the TUI during a gap: gone from the server's list, so closed here.
+  fake.permissions = fake.permissions.filter((p) => p.id === "per_main");
+  fake.questions = [];
+  fake.drop();
+  await until(() => sink.asks.filter((a) => a.signal?.aborted).length === 2);
+  expect(sink.asks.find((a) => a.ask.tool === "bash")!.signal?.aborted).toBe(false);
+  // An unknown list closes nothing.
+  fake.failing.add("/permission");
+  fake.drop();
+  await Bun.sleep(400);
+  expect(sink.asks.find((a) => a.ask.tool === "bash")!.signal?.aborted).toBe(false);
+  await d.close();
+});
+
+test("after a gap: a turn that started is shown running, one that ended idle", async () => {
+  const { d, sink } = await open("ses_r2");
+  expect(sink.status).not.toBe("running");
+  fake.status = { ses_r2: { type: "busy" } };
+  fake.drop();
+  await until(() => sink.status === "running");
+  expect(d.turnRunning()).toBe(true);
+  fake.status = {};
+  fake.drop();
+  await until(() => sink.status === "idle");
+  await d.close();
+});
+
+test("modes: Plan shown for OpenCode's plan agent is installed; config never shown over Tether's rules; same mode not appended again", async () => {
+  fake.sessions.set("ses_m1", { id: "ses_m1", directory: dir, agent: "plan" });
+  const sink = new TestSink();
+  const d = await OcDriver.open("ses_m1", dir, {}, sink);
+  expect(modeOf(fake.sessions.get("ses_m1").permission)).toBe("plan");
+  const n = fake.sessions.get("ses_m1").permission.length;
+  await d.setPermissionMode("plan");
+  await d.send("hi", [], { permissionMode: "plan" });
+  expect(fake.sessions.get("ses_m1").permission.length).toBe(n);
+  await d.close();
+  // Resumed asking for "config" over Tether's rules: the stored mode shows, nothing appended.
+  const sink2 = new TestSink();
+  const d2 = await OcDriver.open("ses_m1", dir, { permissionMode: "config" }, sink2);
+  expect(sink2.lastWith("permissionMode")?.permissionMode).toBe("plan");
+  expect(fake.sessions.get("ses_m1").permission.length).toBe(n);
+  await d2.close();
+  // A side chat opened twice: its rules go on once.
+  fake.sessions.set("ses_m2", { id: "ses_m2", directory: dir });
+  await (await OcDriver.open("ses_m2", dir, { readOnly: true }, new TestSink())).close();
+  const once = fake.sessions.get("ses_m2").permission.length;
+  await (await OcDriver.open("ses_m2", dir, { readOnly: true }, new TestSink())).close();
+  expect(fake.sessions.get("ses_m2").permission.length).toBe(once);
+});
+
+test("a subagent gets the session's mode as it appears; `task` asks outside Bypass", async () => {
+  const { d } = await open("ses_s1");
+  fake.sessions.set("ses_s1c", { id: "ses_s1c", parentID: "ses_s1", directory: dir });
+  fake.push({ type: "session.created", properties: { info: { id: "ses_s1c", parentID: "ses_s1" } } });
+  await until(() => !!fake.sessions.get("ses_s1c").permission);
+  expect(modeOf(fake.sessions.get("ses_s1c").permission)).toBe("default");
+  const { modeRules } = await import("./modes");
+  const last = (rules: any[], perm: string) => [...rules].reverse().find((r) => r.permission === perm || r.permission === "*")?.action;
+  for (const m of ["default", "acceptEdits", "plan"]) {
+    expect(last(modeRules(m), "task")).toBe("ask");
+    // Reading an MCP resource runs the MCP server: it asks, as MCP tools do.
+    expect(modeRules(m).filter((r) => r.permission === "read").at(-1)).toEqual({ permission: "read", pattern: "mcp:*", action: "ask" });
+  }
+  expect(last(modeRules("bypassPermissions"), "task")).toBe("allow");
+  await d.close();
+});
+
+test("a steer counts as Tether's: the turn it starts isn't another client's", async () => {
+  const { d } = await open("ses_st");
+  await d.steer("more");
+  fake.push({ type: "session.status", properties: { sessionID: "ses_st", status: { type: "busy" } } });
+  await Bun.sleep(100);
+  expect(d.turnRunning()).toBe(false);
+  await d.close();
+});

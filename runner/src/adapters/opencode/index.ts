@@ -11,7 +11,7 @@ import { LEVELS } from "../../../../shared/move";
 import type { Msg, ProjectInfo, SessionSummary } from "../../../../shared/transcript";
 import type { Adapter, QuitStep, StartOpts } from "../../core/adapter";
 import { HARNESS_BINS } from "../detect";
-import { childrenOf, contextWindow, fileStamp, getSession, listRoots, readMsgs, sessionChangedAt, sessionRevision, storedContext, type OcSession } from "./db";
+import { childrenOf, contextWindow, fileStamp, getSession, listRoots, quiet, readMsgs, sessionChangedAt, sessionRevision, sessionStamp, storedContext, type OcSession } from "./db";
 import { daemon, knownEndpoint } from "./daemon";
 import { listCommands, OcDriver, OWN_CONFIG } from "./driver";
 import { MODE_CHOICES, modeOf, modeRules, readOnlyRules } from "./modes";
@@ -19,13 +19,12 @@ import { fetchModels } from "./models";
 import { opencodeAsk } from "./ask";
 import { opencodeFork } from "./fork";
 import { exportHistory } from "./move";
-import { setToolServer } from "./tools";
+import { callingNow, setToolServer } from "./tools";
 import { HARNESS_KEYS, type BillingSource } from "../../../../shared/credentials";
-import { discardHost, ensureHost, hostEndpoint, hostOf, newHost, rememberHost } from "./sources";
+import { discardHost, ensureHost, hostEndpoint, hostOf, hostServer, newHost, rememberHost } from "./sources";
 import { sourceBilling } from "./hostConfig";
 import { isOcSource } from "./gateway";
 import { MOVED_MODEL, runImport } from "./import";
-import { CredentialStore } from "../../credentials";
 import { modelKey, splitModel } from "./parts";
 
 /** How often a watched session's store is checked for changes. */
@@ -70,26 +69,52 @@ export function storedSettings(s: OcSession | undefined): StartOpts {
   return { ...(model ? { model } : {}), ...(variant && variant !== "default" ? { effort: variant } : {}), permissionMode: modeOf(s.permission, s.agent) };
 }
 
-/** Calls `onChange` with the transcript whenever the session's rows change. */
+/**
+ * A write still landing: a session whose newest row is this recent is read again on any change of
+ * the database files, even with its revision unchanged (two writes of one row in the same
+ * millisecond leave the same revision).
+ */
+const SETTLE_MS = 2000;
+
+/**
+ * Calls `onChange` with the transcript whenever the session's rows change. Its baseline (the
+ * files' stamp, the revision, the transcript last given) moves only after a read that worked: a
+ * read that fails (the store locked past its retries) is tried again on the next tick, and an
+ * unchanged transcript isn't given again.
+ */
 export function watchSession(nativeId: string, read: () => Msg[] | Promise<Msg[]>, onChange: (msgs: Msg[]) => void): () => void {
   let file = fileStamp(nativeId);
-  let rev = sessionRevision(nativeId) ?? "";
+  let rev = quiet(() => sessionRevision(nativeId));
+  /** the session's newest row when last looked (ms) */
+  let lastAt = quiet(() => sessionStamp(nativeId)?.at) ?? 0;
+  let shown: bigint | number | undefined;
   let stopped = false;
   let reading = false;
   const t = setInterval(async () => {
-    if (reading) return;
+    if (reading || stopped) return;
     const f = fileStamp(nativeId);
-    if (f === file) return;
-    file = f;
-    const r = sessionRevision(nativeId) ?? "";
-    if (r === rev) return;
-    rev = r;
+    // Unchanged files, unless the session's newest write is still settling: a write in the same
+    // tick as the last stamp with the WAL's size unchanged leaves the stamp as it was (coarse mtimes).
+    if (f === file && !(Date.now() - lastAt < SETTLE_MS)) return;
     reading = true;
     try {
+      const now = f === file ? sessionStamp(nativeId, true) : sessionStamp(nativeId);
+      const r = now?.rev ?? "";
+      lastAt = now?.at ?? 0;
+      if (r === rev && !(now && Date.now() - now.at < SETTLE_MS)) {
+        file = f;
+        return;
+      }
       const msgs = await read();
-      if (!stopped) onChange(msgs);
+      if (stopped) return;
+      file = f;
+      rev = r;
+      const h = Bun.hash(JSON.stringify(msgs));
+      if (h === shown) return;
+      shown = h;
+      onChange(msgs);
     } catch {
-      // Mid-write: the next change reads it again.
+      // Locked or mid-write: the baseline stays, so the next tick reads it again.
     } finally {
       reading = false;
     }
@@ -131,10 +156,7 @@ export async function createSession(projectPath: string, opts: StartOpts): Promi
 /** The session's server, for a call that needs one now (a title, a delete): its host, else the shared one. */
 async function serverOf(nativeId: string) {
   const host = hostOf(nativeId);
-  if (!host) return daemon();
-  const c = CredentialStore.current?.snapshot(host.source);
-  if (!c) throw new Error("This session's source isn't set up any more.");
-  return ensureHost(host, c);
+  return host ? hostServer(host) : daemon();
 }
 
 const billingLabel = (source: BillingSource) => (isOcSource(source) ? sourceBilling(source) : OWN_CONFIG);
@@ -153,6 +175,7 @@ export const opencodeAdapter: Adapter = {
   },
   ownModel: (model) => model !== `${MOVED_MODEL.providerID}/${MOVED_MODEL.modelID}`,
   toolServer: (server) => setToolServer(server),
+  verifyToolCall: (nativeId, tool) => callingNow(nativeId, tool),
   ask: opencodeAsk,
   move: {
     // The whole transcript with its compaction summaries (readHistory leaves those out).
@@ -207,8 +230,9 @@ export const opencodeAdapter: Adapter = {
     return summaryOf(s, s.parentId ? startedBy(s.parentId).get(nativeId) : undefined);
   },
 
-  storeChangedAt: (nativeId) => sessionChangedAt(nativeId),
-  storeRevision: (nativeId) => sessionRevision(nativeId),
+  // Hints for the core, asked synchronously: unknown while the store can't be read.
+  storeChangedAt: (nativeId) => quiet(() => sessionChangedAt(nativeId)),
+  storeRevision: (nativeId) => quiet(() => sessionRevision(nativeId)),
   noStore: async (nativeId) => !getSession(nativeId),
 
   async listSubagents(nativeId) {
@@ -230,8 +254,9 @@ export const opencodeAdapter: Adapter = {
 
   async listModels(driver) {
     try {
-      if (driver instanceof OcDriver && driver.hostClient) return (await fetchModels(driver.hostClient, undefined, true, driver.hostProviderId)).list;
-      return (await fetchModels(await daemon())).list;
+      if (driver instanceof OcDriver && driver.hostClient) return (await fetchModels(driver.hostClient, driver.folder, true, driver.hostProviderId)).list;
+      // A live session's list is its folder's (a project's config can add models); else the server's own.
+      return (await fetchModels(await daemon(), driver instanceof OcDriver ? driver.folder : undefined)).list;
     } catch {
       return { models: [{ id: "default", label: "Default" }], efforts: [], permissionModes: MODE_CHOICES };
     }
