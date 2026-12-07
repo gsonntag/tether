@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RunnerToServer } from "../../../shared/protocol";
 import { ClaudeAccounts } from "../adapters/claude/accounts";
@@ -127,6 +127,31 @@ describe("credential process boundaries", () => {
     credentials.setAzure({ endpoint: "my-res", deployments: [] });
     await expect(live.send(sessionId, "nothing")).rejects.toThrow("Azure deployment d-two was removed");
     expect((await live.sources("claude")).options.map((o) => o.source)).not.toContain("azure");
+  });
+  test("Azure: blocked and key-less deployments aren't offered; a session on one stops naming why, nothing sent", async () => {
+    const { live, adapter, credentials, core, dir } = setup();
+    adapter.billing = { ...adapter.billing!, keys: ["azure"] };
+    credentials.setAzure({ endpoint: "my-res", deployments: [{ name: "claude-sonnet" }, { name: "gpt" }], blockAnthropic: false });
+    // No key yet: nothing to offer.
+    expect((await live.sources("claude")).options.map((o) => o.source)).not.toContain("azure");
+    const other = credentials.setAzureKey({ name: "Other", key: `fake-other-${crypto.randomUUID()}` }).azure.keys![1]!.id;
+    credentials.setAzure({ endpoint: "my-res", deployments: [{ name: "claude-sonnet" }, { name: "gpt", keyId: other, api: "chat" }] });
+    // Only the named key is set: its deployment makes Azure a source.
+    expect((await live.sources("claude")).options.find((o) => o.source === "azure")?.deployments).toEqual([{ name: "claude-sonnet" }, { name: "gpt", api: "chat" }]);
+    credentials.set("azure", `fake-azure-${crypto.randomUUID()}`);
+    const { sessionId } = await live.newSession({ harness: "claude", projectPath: dir, source: "azure", model: "claude-sonnet" });
+    await live.send(sessionId, "first");
+    expect(adapter.drivers.at(-1)!.opts.credential).toMatchObject({ deployment: "claude-sonnet", blockAnthropic: false });
+    // The block turned on (by hand in the file, as an old row would be): no longer offered, and the session stops.
+    const saved = JSON.parse(readFileSync(join(dir, "credentials.json"), "utf8"));
+    delete saved.azureSettings.blockAnthropic;
+    writeFileSync(join(dir, "credentials.json"), JSON.stringify(saved), { mode: 0o600 });
+    const reloaded = new CredentialStore(join(dir, "credentials.json"));
+    const fresh = new LiveControl(core, new RequestBroker(), { credentials: reloaded, idleMs: 60_000 });
+    expect((await fresh.sources("claude")).options.find((o) => o.source === "azure")?.deployments).toEqual([{ name: "gpt", api: "chat" }]);
+    expect(() => fresh.credentialFor("claude", "azure", "claude-sonnet")).toThrow("Anthropic models through Azure are blocked");
+    expect(() => fresh.credentialFor("codex", "azure", "gpt")).toThrow("uses Chat Completions, which Codex can't use");
+    expect(fresh.credentialFor("claude", "azure", "gpt")).toMatchObject({ api: "chat", keyId: other });
   });
   test("Azure: a session from before deployment lists runs on the one deployment it had, which is then kept", async () => {
     const { live, adapter, credentials, prefs } = setup();

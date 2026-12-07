@@ -15,6 +15,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { CredentialStore, redact, redactValue, type CredentialSnapshot } from "../credentials";
 import type { ClaudeAccounts } from "../adapters/claude/accounts";
+import { azureBlockReason, azureBlocksAnthropic } from "../../../shared/azurePolicy";
 import { hasSourceModels, isAccountSource, isCredentialSource, isSubscriptionSource, type AccountSource, isBillingSource, resolveSourceModel, type BillingSource, type CredentialSource, type SourceChoices, type SourceOption } from "../../../shared/credentials";
 import { addSideCost, type CostLedger } from "../costs";
 import type { SessionCost } from "../../../shared/costs";
@@ -1652,7 +1653,14 @@ export class LiveControl {
   }
 
   private sourceModels(harness: HarnessId, source: BillingSource): NonNullable<SourceOption["deployments"]> {
-    if (source === "azure") return this.opts.credentials?.azure().deployments.map((d) => ({ name: d.name, ...(d.model ? { model: d.model } : {}) })) ?? [];
+    if (source === "azure") {
+      const settings = this.opts.credentials?.azure();
+      if (!settings) return [];
+      const block = azureBlocksAnthropic(settings);
+      // While the block is on an Anthropic deployment isn't offered at all; Codex speaks only Responses.
+      return settings.deployments.filter((d) => !(block && azureBlockReason({ endpoint: d.endpoint ?? settings.endpoint, deployment: d.name, model: d.model })) && !(harness === "codex" && d.api === "chat"))
+        .map((d) => ({ name: d.name, ...(d.model ? { model: d.model } : {}), ...(d.api === "chat" ? { api: d.api } : {}) }));
+    }
     if (source === "bedrock") return this.opts.credentials?.bedrock()?.models.filter((m) => m.harness === harness).map((m) => ({ name: m.id, ...(m.alias ? { model: m.alias } : {}) })) ?? [];
     return [];
   }
@@ -1718,13 +1726,16 @@ export class LiveControl {
       throw new Error("This session needs a configured model for its harness in Settings, Bedrock.");
     }
     const credential = store.snapshot(source, hasSourceModels(source) ? deployment ?? "" : undefined);
+    if (credential?.source === "azure" && credential.api === "chat" && harness === "codex") {
+      throw new Error(`Azure deployment ${deployment} uses Chat Completions, which Codex can't use. Pick a Responses deployment, or change it in Settings, Azure. Nothing was sent.`);
+    }
     if (credential) return credential;
     const change = this.core.adapter(harness).capabilities.sourceSwitch ? "change the session's Source" : "use Move to continue on another source";
-    if (source === "azure" && store.snapshot("azure")) {
-      if (!deployment) throw new Error("Azure has no deployment. Add one in Settings, Azure. Nothing was sent.");
+    if (source === "azure" && deployment && !store.azure().deployments.some((d) => d.name === deployment)) {
       throw new Error(`This session's Azure deployment ${deployment} was removed. Add it again in Settings, Azure, or ${change}. Nothing was sent.`);
     }
-    if (source === "azure" && store.status().azure.set) throw new Error("Azure has no resource set. Set it in Settings, Azure. Nothing was sent.");
+    const problem = source === "azure" ? store.azureProblem(deployment) : undefined;
+    if (problem) throw new Error(`${problem} Nothing was sent.`);
     throw new Error(`This session uses ${this.labelOf(harness, source)}, which isn't set. Set it in ${source === "azure" ? "Settings, Azure" : source === "bedrock" ? "Settings, Bedrock" : "Credentials"}, or ${change}. Nothing was sent.`);
   }
 
@@ -1736,7 +1747,8 @@ export class LiveControl {
     const [login] = await Promise.all([billing.loggedIn().catch(() => false), harness === "claude" ? this.opts.claudeAccounts?.refresh() : undefined]);
     const ready = (source: CredentialSource) => {
       if (source === "bedrock") return !!this.opts.credentials?.snapshot(source) && this.sourceModels(harness, source).length > 0;
-      return status[source].set && (source !== "azure" || (!!status.azure.endpoint && !!status.azure.deployments?.length));
+      if (source === "azure") return this.sourceModels(harness, source).some((d) => !!this.opts.credentials?.snapshot("azure", d.name));
+      return status[source].set;
     };
     const listedExtras = harness === "claude" ? (this.opts.claudeAccounts?.list() ?? [])
       .filter(({ source }) => !this.opts.claudeAccounts?.signingIn.has(source)) : [];

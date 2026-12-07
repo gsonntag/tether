@@ -185,7 +185,11 @@ export interface Ops {
   setCredential: { args: { source: CredentialSource; key: string; endpoint?: string; deployment?: string; rates?: TokenRates }; result: CredentialStatus };
   unsetCredential: { args: { source: CredentialSource }; result: CredentialStatus };
   /** Azure's endpoint (a resource name or a URL) and its deployments, replacing what was there. Its key is untouched */
-  setAzure: { args: { endpoint: string; deployments: AzureDeployment[] }; result: CredentialStatus };
+  setAzure: { args: { endpoint: string; deployments: AzureDeployment[]; /** absent: unchanged (a new runner starts with it on) */ blockAnthropic?: boolean }; result: CredentialStatus };
+  /** A named Azure key: a new one (no id, with its secret), or rename an existing one, or replace its secret. `"default"` is the primary key */
+  setAzureKey: { args: { id?: string; name: string; key?: string }; result: CredentialStatus };
+  /** Removes a named Azure key, or clears the primary key's secret (keeping its name) */
+  unsetAzureKey: { args: { id: string }; result: CredentialStatus };
   /** Relay-only operation. Transfer the saved Azure key and settings to another managed runner. */
   copyAzure: { args: { targetRunnerId: string; replace?: boolean }; result: null };
   /** one tiny request to a saved deployment, the way a session's requests go: real Azure usage, only when asked */

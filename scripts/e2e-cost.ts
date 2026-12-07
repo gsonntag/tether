@@ -28,10 +28,11 @@ await Bun.sleep(700);
 kids.push(spawn("bun", [join(root, "runner/src/adapters/codex/privateHost.ts"), home, project, "openai", `https://127.0.0.1:${port}/v1`, "cost-e2e", stand], { stdio: "ignore", env: { ...process.env, TETHER_GATEWAY_KEY: key } }));
 for (let i = 0; i < 100 && !existsSync(join(home, "source.json")); i++) await Bun.sleep(50);
 const { proxyBase } = JSON.parse(readFileSync(join(home, "source.json"), "utf8"));
+const bearer = readFileSync(join(home, "bearer"), "utf8");
 
 async function turn(fake: object, extra: object = {}) {
   const response = await fetch(`${proxyBase}/responses`, {
-    method: "POST", headers: { authorization: "Bearer tether-private-cost-e2e", "content-type": "application/json" },
+    method: "POST", headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
     body: JSON.stringify({ model: "gpt-6-luna", stream: true, input: [], fake, ...extra }),
   });
   if (!response.ok) fail(`HTTP ${response.status}`);
