@@ -1476,15 +1476,25 @@ aren't the defaults, so a deployment saved before keeps its revision.
 
 **Block Anthropic models through Azure** (a checkbox, on by default; `blockAnthropic`, absent is on) keeps
 Anthropic's models off Azure for every harness. A deployment is Anthropic's when its name or model has
-`claude` or `anthropic` in any part (`claude-sonnet-4-5`, `us.anthropic.claude…`, `anthropic/claude`) or is
+`claude` or `anthropic` anywhere in it (`claude-sonnet-4-5`, `us.anthropic.claude…`, `myclaude`) or is
 a family alias (`opus`, `sonnet-4.5`, `haiku`, `fable`), and an endpoint is when its path is Foundry's
-`/anthropic` (`shared/azurePolicy.ts`). While it's on: Save refuses such a row or endpoint (the page marks
-the row first); a row saved while it was off, or written to the file, stays listed with its mark but isn't
-offered and doesn't start ("Anthropic models through Azure are blocked (Settings → Azure)."); Test fails
-"Blocked: Anthropic model on Azure" when Azure's answer names an Anthropic model; and every gateway
-refuses a request naming one (HTTP 403) and reads the model each answer names before passing any of it
-on, ending the answer there if it is Anthropic's (Codex's private host gets `TETHER_GATEWAY_BLOCK_ANTHROPIC`).
-Turning it on or off restarts idle Azure processes at their next send.
+`/anthropic` (`shared/azurePolicy.ts`). While it's on: Save refuses a new or changed such row or endpoint
+(the page marks the row first); a row saved before (while it was off, or written to the file) is kept, so
+turning the block on never needs rows deleted, and stays listed with its mark but isn't offered and
+doesn't start ("Anthropic models through Azure are blocked (Settings → Azure)."); Test fails "Blocked:
+Anthropic model on Azure" when Azure's answer names an Anthropic model, and "Blocked: Azure didn't say
+which model answered" when it names none (or garbles it); and every gateway refuses a request for one
+(HTTP 403) and passes on an answer record by record only once a record has named a model that isn't
+Anthropic's, ending it at any record naming an Anthropic model or a malformed one, and refusing an answer
+that names none by its end (or within 4 MiB). Turning it on or off restarts idle Azure processes at their
+next send; turned on, a running Codex host applies it from its next request (it reads the credentials
+file). Codex's private host on Azure forwards only `POST /v1/responses`, `POST /v1/responses/compact` and
+`GET /v1/models`, sends every request to the deployment it was started for whatever model it names, and
+checks its final URL; a host started by a runner from before this guard is replaced at its next idle
+send. Settings' Test on a Chat row retries with `max_completion_tokens` when the deployment asks for it
+(gpt-5, o-series). Public metadata shaped like a key (32+ hex digits, or 40+ letters and digits) is refused
+even when no saved key matches. A browser from before saving its one deployment keeps that row's key, API,
+model, endpoint and the block.
 
 **Rates come from a dated table** (`shared/azureRates.ts`): Azure OpenAI's Standard (on-demand) rates,
 West US, USD per 1M tokens, as on the pricing page the owner pasted on 2026-11-01, for Global and Data
@@ -1548,8 +1558,30 @@ fixed sentence, never Azure's body; `retry-after` is kept. Every request is pric
 / `accountInfo` reporting `apiProvider: "foundry"` (label "Azure"), else nothing is sent. Sessions on
 different deployments, keys or sources run side by side, each with its own gateway. A deployment change
 on a live Claude process waits for the next send (its gateway is pinned), which restarts Claude priced
-for the new one. The terminal launcher starts its own lease from the credentials file; gitDraft's side
-query runs on the session's deployment with no tools. Claude Code doesn't know a deployment's context
+for the new one. The terminal launcher starts its own lease from the credentials file and reports its
+costs to the runner's hooks socket (`/cost`, one at a time, the last before it exits, each with a
+token only that launch has: an HMAC of the session id with a key kept in a private file beside the
+socket, so it survives a runner restart, handed to the launcher in a private file it reads and deletes).
+Each lease's running total is one report (`terminal:<launch session>#<lease>`) on the session the TUI is
+on now; when /clear or /resume moves the TUI, the leases that TUI reported move too (an earlier
+terminal's stay where they were spent), and a move that couldn't be saved is redone at the lease's next
+report, so a total is never counted twice nor left on a dropped launch session. A key file that isn't
+private or whole turns cost reports off for that launch, never the launch itself (written via a
+temporary file and a link); token files no launcher read are removed when the launch fails, and swept
+after a minute at the runner's start. The terminal's "unseen" mark stays, as reports sent while the runner was away are lost.
+Bedrock's terminal lease does the same. gitDraft's side query runs on the session's deployment with no tools. A provider's own reasoning
+(`reasoning_content`, Responses' reasoning summaries) shows as thinking signed `tether-azure-reasoning-v1`;
+on Chat Completions that reasoning goes back as `reasoning_content` on an assistant turn that called
+tools (DeepSeek's and Kimi's thinking modes require it), and thinking with any other signature
+(Anthropic's) never goes to Azure. Claude Code's mid-conversation `system` messages stay system messages
+in place. Claude Code always asks for thinking; when a Responses deployment refuses part of the reasoning setting
+(HTTP 400 naming `reasoning.effort` or `reasoning.summary`), the request goes again with only that part
+changed: an effort it doesn't take becomes the nearest it lists (the highest at or below, else the
+lowest above; with no list, one step down for that request only), the summary dropped, or reasoning
+dropped when it doesn't reason; what it said it takes is remembered for later requests. On Responses an
+assistant turn's text goes back as `output_text` (images in an assistant turn can't). A whole (not
+streamed) answer that names no model is refused while the block is on, as a stream is.
+Azure error codes are named only from a fixed list. Claude Code doesn't know a deployment's context
 window and assumes 1M tokens.
 
 **Other model or deployment…** is the last item of a Codex session's Model menu, on every source. It

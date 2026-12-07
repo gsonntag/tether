@@ -1,5 +1,5 @@
 import { blocks, functionChoice, functionTools, imageUrl, systemText, type DeploymentOptions } from "./anthropicRequest";
-import { anthropicMessage, AnthropicStream, tokenUsage, toolInput, type StopReason } from "./anthropicSse";
+import { anthropicMessage, AnthropicStream, TETHER_REASONING_SIGNATURE, tokenUsage, toolInput, type StopReason } from "./anthropicSse";
 
 function inputPart(block: any) {
   if (block.type === "text") return { type: "input_text", text: block.text };
@@ -38,6 +38,9 @@ export function toResponsesRequest(body: any, { deployment }: DeploymentOptions)
         const parts = blocks(block.content).map(inputPart).filter(Boolean);
         const output = parts.some(part => part?.type === "input_image") ? parts : parts.map(part => part?.text).join("\n");
         input.push({ type: "function_call_output", call_id: block.tool_use_id, output });
+      } else if (role === "assistant") {
+        // The Responses API takes only output text in an assistant message; an image there can't go.
+        if (block.type === "text" && block.text) content.push({ type: "output_text", text: block.text });
       } else {
         const part = inputPart(block);
         if (part) content.push(part);
@@ -81,7 +84,7 @@ export function toResponsesMessage(response: any) {
       hasTool = true;
       content.push({ type: "tool_use", id: item.call_id, name: item.name, input: toolInput(item.arguments) });
     } else if (item.type === "reasoning") {
-      for (const part of item.summary ?? []) if (part.type === "summary_text") content.push({ type: "thinking", thinking: part.text });
+      for (const part of item.summary ?? []) if (part.type === "summary_text") content.push({ type: "thinking", thinking: part.text, signature: TETHER_REASONING_SIGNATURE });
     } else if (item.type === "message") {
       for (const part of item.content ?? []) {
         if (part.type === "output_text") content.push({ type: "text", text: part.text });

@@ -96,7 +96,7 @@ export function AzureSettings({ runnerId }: { runnerId: string }) {
           const showKey = keys.length > 1 || row.keyId !== AZURE_DEFAULT_KEY;
           return (
             <div className="t-azure-row" role="group" aria-label={`Deployment ${row.name.trim() || n + 1}`} key={row.id}>
-              {blocked && <div className="t-inline-status error" role="status">Anthropic model: blocked while "Block Anthropic models through Azure" is on. Remove the row or turn the block off.</div>}
+              {blocked && <div className="t-inline-status error" role="status">Anthropic model: blocked while "Block Anthropic models through Azure" is on. A saved row stays, unused; a new one can't be saved.</div>}
               <div className="t-azure-names">
                 <label className="t-field">Deployment<input className="t-search" value={row.name} autoCapitalize="off" autoCorrect="off" spellCheck={false} disabled={disabled} onChange={(e) => edit(row.id, { name: e.target.value })} /></label>
                 <label className="t-field">Model<input className="t-search" list="t-azure-models" value={row.model} placeholder="Optional" autoCapitalize="off" autoCorrect="off" spellCheck={false} disabled={disabled} onChange={(e) => edit(row.id, { model: e.target.value })} /></label>

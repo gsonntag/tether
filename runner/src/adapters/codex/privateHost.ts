@@ -4,7 +4,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { AzurePricing } from "../../../../shared/azureRates";
 import { CostLedger, priceResponse } from "../../costs";
 import { spawn } from "node:child_process";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BEARER_FILE, isApiSource, privateEnvironment, providerConfig, sourceProvider, type ApiSource } from "./sources";
 import { upstreamFailure, upstreamHeaders, upstreamUrl } from "./upstream";
@@ -15,6 +15,15 @@ import { CredentialStore } from "../../credentials";
 import { safeRetryAt } from "../../rateLimit";
 import { azureBlockReason } from "../../../../shared/azurePolicy";
 import { answerBlocked, answerModel, anthropicGuardStream } from "../../azure/guard";
+
+/** What Codex asks an Azure provider for: inference (and its compaction) and the model list. */
+const AZURE_ROUTES: [string, string][] = [["POST", "/v1/responses"], ["POST", "/v1/responses/compact"], ["GET", "/v1/models"]];
+
+/** Whether the credentials file says Anthropic models are blocked now. Unreadable: they are. */
+export function currentlyBlocked(file?: string): boolean {
+  if (!file) return false;
+  try { return JSON.parse(readFileSync(file, "utf8"))?.azureSettings?.blockAnthropic !== false; } catch { return true; }
+}
 
 /** What Codex gets when Azure answers with an Anthropic model: a failed response, nothing of the answer. */
 export const blockedResponseEvent = (reason: string) => new TextEncoder().encode(`event: response.failed\ndata: ${JSON.stringify({ type: "response.failed", response: { id: `blocked-${randomUUID()}`, object: "response", status: "failed", error: { code: "anthropic_blocked", message: reason } } })}\n\n`);
@@ -108,8 +117,12 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
   try { pricing = JSON.parse(process.env.TETHER_GATEWAY_PRICING ?? "null") ?? undefined; } catch {}
   // Azure: the deployment the pricing is for. A request naming another isn't priced with it.
   const deployment = process.env.TETHER_GATEWAY_DEPLOYMENT || undefined;
-  // Settings, Azure: on unless the runner said it's off.
-  const blockAnthropic = source === "azure" && process.env.TETHER_GATEWAY_BLOCK_ANTHROPIC !== "0";
+  // Settings, Azure: on unless the runner said it's off, and on again from the next request when the
+  // owner turns it on (the credentials file says so; unreadable is on). Turning it off waits for the
+  // restart its new revision brings.
+  const blockAtStart = source === "azure" && process.env.TETHER_GATEWAY_BLOCK_ANTHROPIC !== "0";
+  const settingsFile = process.env.TETHER_GATEWAY_FILE || undefined;
+  const blockAnthropic = () => source === "azure" && (blockAtStart || currentlyBlocked(settingsFile));
   const ledger = new CostLedger(join(home, "costs.json"));
   ledger.begin(id, true);
   const bedrockCredential = source === "bedrock" && file && model ? new CredentialStore(file).snapshot("bedrock", model) : undefined;
@@ -129,6 +142,8 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
       const url = new URL(req.url);
       if (!url.pathname.startsWith("/v1/")) return new Response("Not found", { status: 404 });
       if (bedrock) return bedrock.handle(req, url.pathname.slice(3));
+      // Azure: only what Codex asks a provider for. Anything else never leaves this host.
+      if (source === "azure" && !AZURE_ROUTES.some(([method, path]) => req.method === method && url.pathname === path)) return Response.json({ error: { message: "Not a route Codex uses on Azure.", type: "invalid_request_error" } }, { status: 404 });
       const headers = upstreamHeaders(source, key!, req.headers);
       const inference = req.method === "POST" && url.pathname.endsWith("/responses");
       const requestId = `request-${randomUUID()}`;
@@ -138,17 +153,27 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
         // can leave a partial total, never a falsely complete one.
         if (inference) unknown();
         // Whole, for pricing: bytes, because only the upstream has to understand them.
-        const sent = inference ? await req.arrayBuffer() : undefined;
-        if (blockAnthropic) {
+        const pinned = source === "azure" && req.method === "POST" && !!deployment;
+        let sent = inference || pinned ? await req.arrayBuffer() : undefined;
+        // Azure inference (and compaction) goes to the deployment this host was started for, whatever model it names.
+        if (pinned) {
+          let body: any;
+          try { body = JSON.parse(new TextDecoder().decode(sent)); } catch {}
+          if (!body || typeof body !== "object") { if (inference) ledger.report(id, requestId, { usd: 0, estimated: false, complete: true }); return Response.json({ error: { message: "The request isn't JSON.", type: "invalid_request_error" } }, { status: 400 }); }
+          body.model = deployment;
+          sent = new TextEncoder().encode(JSON.stringify(body)).buffer as ArrayBuffer;
+        }
+        const target = upstreamUrl(endpoint, url.pathname.slice(3) + url.search);
+        const blocking = blockAnthropic();
+        if (blocking) {
           let model: unknown;
           try { model = sent && JSON.parse(new TextDecoder().decode(sent)).model; } catch {}
-          const reason = azureBlockReason({ endpoint, deployment: typeof model === "string" ? model : undefined });
+          const reason = azureBlockReason({ endpoint: target, deployment: typeof model === "string" ? model : undefined });
           if (reason) {
             if (inference) ledger.report(id, requestId, { usd: 0, estimated: false, complete: true });
             return Response.json({ error: { message: reason, type: "invalid_request_error", code: "anthropic_blocked" } }, { status: 403 });
           }
         }
-        const target = upstreamUrl(endpoint, url.pathname.slice(3) + url.search);
         const upstream = await fetch(target, { method: req.method, headers, body: sent ?? req.body, redirect: "error", signal: req.signal, timeout: false });
         if (!upstream.ok) {
           // Providers sometimes repeat a partly masked key in auth errors. Do not forward any
@@ -175,7 +200,7 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
         for (const h of ["content-length", "content-encoding", "transfer-encoding", "connection"]) out.delete(h);
         for (const [h,v] of out) if (h.includes(key!)) out.delete(h); else out.set(h, v.replaceAll(key!, "[redacted]"));
         let body = upstream.body?.pipeThrough(redactStream(key!));
-        if (blockAnthropic && body) {
+        if (blocking && body) {
           if ((upstream.headers.get("content-type") ?? "").includes("text/event-stream")) body = body.pipeThrough(anthropicGuardStream(blockedResponseEvent));
           else {
             const text = await new Response(body).text();

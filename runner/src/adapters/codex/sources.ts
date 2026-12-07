@@ -17,7 +17,13 @@ import { childEnv } from "../../childEnv";
 export type ApiSource = "openai" | "azure" | "bedrock";
 export const isApiSource = (source: unknown): source is ApiSource => source === "openai" || source === "azure" || source === "bedrock";
 export interface PrivateSource { id: string; source: ApiSource; projectPath: string }
-interface ProcessRecord { pid: number; birth: string; revision: string; unit?: string }
+interface ProcessRecord { pid: number; birth: string; revision: string; unit?: string; host?: number }
+/**
+ * The private host's gateway as this runner starts it. An Azure host started by a runner before this
+ * (with no Anthropic guard, say) isn't reused: it's replaced at its thread's next idle send.
+ */
+export const PRIVATE_HOST_VERSION = 2;
+export const currentHost = (source: PrivateSource, record?: ProcessRecord) => source.source !== "azure" || record?.host === PRIVATE_HOST_VERSION;
 const inFlight = new Map<string, Promise<CodexRpc>>();
 export const sourceProvider = (source: ApiSource) => `tether_${source}`;
 export const sourceBilling = (source: ApiSource): Billing => source === "bedrock" ? { kind: "provider", label: BEDROCK_LABEL } : source === "azure" ? { kind: "provider", label: "Azure" } : { kind: "apiKey", label: "OpenAI API key" };
@@ -111,7 +117,7 @@ async function ensurePrivate(source: PrivateSource, credential?: CredentialSnaps
   let rpc: CodexRpc | undefined;
   try { rpc = await CodexRpc.connect("tether-key-session", socket); } catch {}
   // Discovery can read a still-running daemon, even after its key was unset. It never starts a turn.
-  if (rpc && (!credential || old?.revision === credential.revision)) return rpc;
+  if (rpc && (!credential || (old?.revision === credential.revision && currentHost(source, old)))) return rpc;
   if (rpc) {
     try {
       if (nativeId) {
@@ -141,12 +147,12 @@ async function ensurePrivate(source: PrivateSource, credential?: CredentialSnaps
   }
   const unit = process.env.INVOCATION_ID && Bun.which("systemd-run") ? `tether-key-${source.id}.scope` : undefined;
   const command = unit ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${unit}`, ...argv] : argv;
-  const p = spawn(command[0]!, command.slice(1), { env: { ...privateEnvironment(home, undefined, source.source), ...(source.source === "bedrock" ? { AWS_CONFIG_FILE: process.env.AWS_CONFIG_FILE, AWS_SHARED_CREDENTIALS_FILE: process.env.AWS_SHARED_CREDENTIALS_FILE } : { TETHER_GATEWAY_KEY: use.key }), ...(use.pricing ? { TETHER_GATEWAY_PRICING: JSON.stringify(use.pricing) } : {}), ...(use.deployment ? { TETHER_GATEWAY_DEPLOYMENT: use.deployment } : {}), ...(source.source === "azure" ? { TETHER_GATEWAY_BLOCK_ANTHROPIC: use.blockAnthropic === false ? "0" : "1" } : {}) }, detached: true, stdio: "ignore", cwd: source.projectPath });
+  const p = spawn(command[0]!, command.slice(1), { env: { ...privateEnvironment(home, undefined, source.source), ...(source.source === "bedrock" ? { AWS_CONFIG_FILE: process.env.AWS_CONFIG_FILE, AWS_SHARED_CREDENTIALS_FILE: process.env.AWS_SHARED_CREDENTIALS_FILE } : { TETHER_GATEWAY_KEY: use.key }), ...(use.pricing ? { TETHER_GATEWAY_PRICING: JSON.stringify(use.pricing) } : {}), ...(use.deployment ? { TETHER_GATEWAY_DEPLOYMENT: use.deployment } : {}), ...(source.source === "azure" ? { TETHER_GATEWAY_BLOCK_ANTHROPIC: use.blockAnthropic === false ? "0" : "1", ...(use.file ? { TETHER_GATEWAY_FILE: use.file } : {}) } : {}) }, detached: true, stdio: "ignore", cwd: source.projectPath });
   let failed = false;
   p.on("error", () => { failed = true; });
   p.unref();
   if (!p.pid) throw new Error("Couldn't start this session's private Codex process.");
-  const record: ProcessRecord = { pid: p.pid, birth: birthOf(p.pid) ?? "", revision: use?.revision ?? "unavailable", ...(unit ? { unit } : {}) };
+  const record: ProcessRecord = { pid: p.pid, birth: birthOf(p.pid) ?? "", revision: use?.revision ?? "unavailable", host: PRIVATE_HOST_VERSION, ...(unit ? { unit } : {}) };
   writeFileSync(recordFile(source), JSON.stringify(record), { mode: 0o600 });
   for (let i = 0; i < 100 && !failed; i++) {
     try {

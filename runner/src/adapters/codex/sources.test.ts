@@ -107,3 +107,11 @@ test("a rejoined Azure process's credential names the deployment its revision wa
   expect(deploymentOfRevision(store, "unknown")).toBeUndefined();
   expect(deploymentOfRevision(undefined, sol)).toBeUndefined();
 });
+
+test("an Azure private host started before the Anthropic guard isn't reused; other sources' are", async () => {
+  const { currentHost, PRIVATE_HOST_VERSION } = await import("./sources");
+  const azure = { id: "a", source: "azure" as const, projectPath: "/p" };
+  expect(currentHost(azure, { pid: 1, birth: "1", revision: "r" })).toBe(false);
+  expect(currentHost(azure, { pid: 1, birth: "1", revision: "r", host: PRIVATE_HOST_VERSION })).toBe(true);
+  expect(currentHost({ ...azure, source: "openai" }, { pid: 1, birth: "1", revision: "r" })).toBe(true);
+});

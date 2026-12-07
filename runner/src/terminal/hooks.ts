@@ -7,9 +7,10 @@
 // The socket's path doesn't change across runner restarts, so a TUI that outlives the runner still
 // reaches the next one.
 
-import { chmodSync, existsSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 /** A Unix socket's path must fit sun_path: 104 bytes on macOS, 108 on Linux, with the NUL. */
 export const SOCKET_PATH_MAX = 103;
@@ -32,6 +33,67 @@ export function hookSocketPath(wanted: string, log: (l: string) => void = consol
   const short = join(base, `tether-${new Bun.CryptoHasher("sha256").update(wanted).digest("hex").slice(0, 12)}.sock`);
   log(`WARNING: the hooks socket path ${wanted} is too long for a Unix socket (${Buffer.byteLength(wanted)} bytes, at most ${SOCKET_PATH_MAX}); using ${short} instead`);
   return short;
+}
+
+/**
+ * The token a terminal launch's cost reports carry: only that launch has it (its launcher's env, which
+ * the launcher strips before starting Claude), so no other session's tool can report costs into this
+ * session. Its key is kept in a private file beside the hooks socket (the runner's config directory),
+ * so a TUI that outlives the runner keeps reporting to the next one.
+ */
+const costSecrets = new Map<string, Buffer>();
+function terminalCostSecret(socketPath: string): Buffer {
+  const file = join(dirname(socketPath), "terminal-cost.key");
+  const known = costSecrets.get(file);
+  if (known) return known;
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  if (!existsSync(file)) {
+    // Written whole to a temporary file, then linked into place: never seen half-written, and a
+    // runner racing this one keeps whichever key got there first.
+    const temp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+    const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try { writeFileSync(fd, randomBytes(32).toString("hex")); } finally { closeSync(fd); }
+    try { linkSync(temp, file); } catch (e: any) { if (e?.code !== "EEXIST") throw e; } finally { try { unlinkSync(temp); } catch {} }
+  }
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || (st.mode & 0o077) || st.uid !== process.getuid?.()) throw new Error("The terminal cost key file must be private to this user.");
+    const hex = readFileSync(fd, "utf8").trim();
+    if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error("The terminal cost key file is invalid.");
+    const secret = Buffer.from(hex, "hex");
+    costSecrets.set(file, secret);
+    return secret;
+  } finally { closeSync(fd); }
+}
+export const terminalCostToken = (socketPath: string, sessionId: string) => createHmac("sha256", terminalCostSecret(socketPath)).update(sessionId).digest("hex");
+/**
+ * The launch's token in a private file (not its environment, which other processes of this user can
+ * read for as long as it runs): the launcher reads it and deletes it.
+ */
+export function terminalCostTokenFile(socketPath: string, sessionId: string): string {
+  // Kept in the files' name: a sweep at the runner's start (and the launch's own failure) removes it.
+  const file = join(dirname(socketPath), `cost-${randomBytes(9).toString("hex")}.token`);
+  const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try { writeFileSync(fd, terminalCostToken(socketPath, sessionId)); } finally { closeSync(fd); }
+  return file;
+}
+const costTokenMatches = (socketPath: string, sessionId: string, token: unknown) => {
+  if (typeof token !== "string") return false;
+  let want: Buffer;
+  try { want = Buffer.from(terminalCostToken(socketPath, sessionId)); } catch { return false; }
+  const given = Buffer.from(token);
+  return want.length === given.length && timingSafeEqual(want, given);
+};
+/** Token files no launcher read (a launch that failed, a crash): gone after a minute. */
+export function sweepCostTokenFiles(socketPath: string, olderThanMs = 60_000, now = Date.now()) {
+  const dir = dirname(socketPath);
+  let names: string[] = [];
+  try { names = readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    if (!/^cost-[0-9a-f]{18}\.token$/.test(name)) continue;
+    try { if (now - statSync(join(dir, name)).mtimeMs > olderThanMs) unlinkSync(join(dir, name)); } catch {}
+  }
 }
 
 /** What a hook reported, for one Tether session. */
@@ -126,11 +188,14 @@ export class HookServer {
     wanted: string,
     private onReport: (r: HookReport) => void,
     log?: (l: string) => void,
+    /** A terminal launcher's lease (Azure, Bedrock) reporting what its gateway's requests cost. */
+    private onCost?: (sessionId: string, reportId: string, cost: unknown) => void,
   ) {
     this.socketPath = hookSocketPath(wanted, log);
   }
 
   start() {
+    sweepCostTokenFiles(this.socketPath);
     // A socket left behind by a runner that didn't stop cleanly.
     if (existsSync(this.socketPath)) {
       try {
@@ -141,6 +206,14 @@ export class HookServer {
       unix: this.socketPath,
       fetch: async (req) => {
         const url = new URL(req.url);
+        if (req.method === "POST" && url.pathname === "/cost" && this.onCost) {
+          const body = await req.json().catch(() => null) as { id?: unknown; token?: unknown; cost?: unknown } | null;
+          const sessionId = url.searchParams.get("s");
+          if (sessionId && costTokenMatches(this.socketPath, sessionId, body?.token) && typeof body?.id === "string" && /^[A-Za-z0-9:_-]{1,100}$/.test(body.id)) {
+            try { this.onCost(sessionId, body.id, body.cost); } catch (e) { console.error("terminal cost report failed:", e); }
+          }
+          return new Response("", { status: 204 });
+        }
         if (req.method !== "POST" || url.pathname !== "/hook") return new Response("not found", { status: 404 });
         const body = await req.json().catch(() => null);
         const r = parseHook(url.searchParams.get("s"), body, url.searchParams.get("t"));

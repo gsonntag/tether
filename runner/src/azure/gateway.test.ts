@@ -113,3 +113,85 @@ test("the lease: Foundry env with a random capability, never the key; the capabi
   } finally { await lease.close(); }
   expect(isGatewayCapability(new Request("http://x", { headers: { authorization: "Bearer abc" } }), "abc")).toBe(true);
 });
+
+test("an error code is named only from a fixed list: a key in error.code never reaches Claude", async () => {
+  for (const code of [key, `x${key}`, key.toUpperCase()]) {
+    answer = () => Response.json({ error: { code, message: "bad" } }, { status: 400 });
+    const body = await (await azureAnthropicGateway(credential()).handle(messages())).text();
+    expect(body).not.toContain(key);
+    expect(body.toLowerCase()).not.toContain(key.toLowerCase());
+    expect(JSON.parse(body).error.message).toBe("Azure request failed (HTTP 400).");
+  }
+  answer = () => Response.json({ error: { code: "DEPLOYMENTNOTFOUND" } }, { status: 400 });
+  expect(JSON.parse(await (await azureAnthropicGateway(credential()).handle(messages())).text()).error.message).toBe("Azure request failed (HTTP 400 · DeploymentNotFound).");
+});
+
+test("a Responses deployment that doesn't reason: refused once with reasoning, sent again without, remembered", async () => {
+  seen.length = 0;
+  answer = (body) => body.reasoning
+    ? Response.json({ error: { code: "unsupported_parameter", param: "reasoning.effort", message: "Unsupported parameter: 'reasoning.effort' is not supported with this model." } }, { status: 400 })
+    : Response.json({ id: "r", model: "gpt-4.1", output: [{ type: "message", content: [{ type: "output_text", text: "plain" }] }], usage: { input_tokens: 1, output_tokens: 1, input_tokens_details: { cached_tokens: 0 } } });
+  const gw = azureAnthropicGateway(credential({ api: "responses", deployment: "gpt41" }));
+  const thinking = { stream: false, thinking: { type: "adaptive" }, output_config: { effort: "high" } };
+  const first = await gw.handle(messages(thinking));
+  expect(first.status).toBe(200);
+  expect(JSON.stringify(await first.json())).toContain("plain");
+  expect(seen.map((r) => !!r.body.reasoning)).toEqual([true, false]);
+  // Learned: the next request (another lease, same deployment) goes without it straight away.
+  await azureAnthropicGateway(credential({ api: "responses", deployment: "gpt41" })).handle(messages(thinking));
+  expect(seen.map((r) => !!r.body.reasoning)).toEqual([true, false, false]);
+  // Another 400 is not retried.
+  seen.length = 0;
+  answer = () => Response.json({ error: { code: "context_length_exceeded" } }, { status: 400 });
+  const other = await azureAnthropicGateway(credential({ api: "responses", deployment: "luna2" })).handle(messages(thinking));
+  expect(other.status).toBe(400);
+  expect(seen).toHaveLength(1);
+  expect((await other.json() as any).error.message).toContain("context_length_exceeded");
+});
+
+test("an effort the deployment doesn't take is clamped, reasoning kept", async () => {
+  seen.length = 0;
+  answer = (body) => body.reasoning?.effort === "xhigh"
+    ? Response.json({ error: { code: "unsupported_value", param: "reasoning.effort", message: "Unsupported value: 'xhigh' is not supported with this model. Supported values are: 'low', 'medium' and 'high'." } }, { status: 400 })
+    : Response.json({ id: "r", model: "gpt-6", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }], usage: { input_tokens: 1, output_tokens: 1, input_tokens_details: { cached_tokens: 0 } } });
+  const res = await azureAnthropicGateway(credential({ api: "responses", deployment: "effortful" })).handle(messages({ stream: false, output_config: { effort: "max" } }));
+  expect(res.status).toBe(200);
+  expect(seen.map((r) => r.body.reasoning)).toEqual([{ effort: "xhigh", summary: "auto" }, { effort: "high", summary: "auto" }]);
+});
+
+test("a whole answer that names no model is refused while the block is on", async () => {
+  answer = () => Response.json({ id: "c", choices: [{ message: { role: "assistant", content: "SECRET" }, finish_reason: "stop" }] });
+  const res = await azureAnthropicGateway(credential()).handle(messages({ stream: false }));
+  expect(res.status).toBe(403);
+  expect(await res.text()).not.toContain("SECRET");
+  expect(await (await azureAnthropicGateway(credential({ blockAnthropic: false })).handle(messages({ stream: false }))).text()).toContain("SECRET");
+});
+
+test("a Chat deployment that wants max_completion_tokens gets it, then straight away", async () => {
+  seen.length = 0;
+  answer = (body) => body.max_tokens !== undefined
+    ? Response.json({ error: { code: "unsupported_parameter", message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead." } }, { status: 400 })
+    : Response.json({ id: "c", model: "gpt-5", choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] });
+  expect((await azureAnthropicGateway(credential({ deployment: "gpt5chat" })).handle(messages({ stream: false }))).status).toBe(200);
+  expect((await azureAnthropicGateway(credential({ deployment: "gpt5chat" })).handle(messages({ stream: false }))).status).toBe(200);
+  expect(seen.map((r) => [r.body.max_tokens, r.body.max_completion_tokens])).toEqual([[100, undefined], [undefined, 100], [undefined, 100]]);
+});
+
+test("fail closed on the stream too: a malformed model ends it; the block turned on in the file applies to the next request", async () => {
+  answer = () => sse([chunk({ role: "assistant", content: "" }, null, 5 as any), chunk({ content: "SECRET" }, null, 5 as any), chunk({}, "stop", 5 as any)]);
+  const text = await (await azureAnthropicGateway(credential()).handle(messages())).text();
+  expect(text).not.toContain("SECRET");
+  expect(text).toContain("error");
+  const { mkdirSync, mkdtempSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const root = "/tmp/claude-1001/keys/unit"; mkdirSync(root, { recursive: true });
+  const file = join(mkdtempSync(join(root, "gw-policy-")), "credentials.json");
+  writeFileSync(file, JSON.stringify({ version: 3, azureSettings: { deployments: [], blockAnthropic: false } }), { mode: 0o600 });
+  answer = () => Response.json({ id: "c", model: "claude-opus-4-5", choices: [{ message: { role: "assistant", content: "SECRET" }, finish_reason: "stop" }] });
+  const gw = azureAnthropicGateway(credential({ blockAnthropic: false, file }));
+  expect(await (await gw.handle(messages({ stream: false }))).text()).toContain("SECRET");
+  writeFileSync(file, JSON.stringify({ version: 3, azureSettings: { deployments: [] } }), { mode: 0o600 });
+  const now = await gw.handle(messages({ stream: false }));
+  expect(now.status).toBe(403);
+  expect(await now.text()).not.toContain("SECRET");
+});

@@ -7,10 +7,11 @@ import { azureBlockReason } from "../../../shared/azurePolicy";
 import type { CredentialSnapshot } from "../credentials";
 import { CostLedger, priceChatCompletion, priceResponse } from "../costs";
 import { redactStream } from "../providerStreams";
-import { readErrorPrefix, retryAtFromHeaders, safeProviderErrorCode } from "../adapters/codex/privateHost";
+import { currentlyBlocked, readErrorPrefix, retryAtFromHeaders, safeProviderErrorCode } from "../adapters/codex/privateHost";
 import { upstreamHeaders, upstreamUrl } from "../adapters/codex/upstream";
 import { azurePath } from "./upstream";
-import { answerBlocked } from "./guard";
+import { answerBlocked, answerModel } from "./guard";
+import { applyChatTokenLimit, applyReasoningLimit, relaxChatTokens, relaxReasoning } from "./reasoning";
 import { ChatStream, toChatMessage, toChatRequest } from "./toChat";
 import { ResponsesStream, toResponsesMessage, toResponsesRequest } from "./toResponses";
 
@@ -25,19 +26,24 @@ export function anthropicError(status: number, message: string, headers?: Header
 }
 const sseError = (message: string) => encoder.encode(`event: error\ndata: ${JSON.stringify({ type: "error", error: { type: "permission_error", message } })}\n\n`);
 
+/** Azure error codes safe to show, by their lowercase spelling. */
+const AZURE_ERROR_CODES = new Map(["context_length_exceeded", "content_filter", "DeploymentNotFound", "OperationNotSupported", "unsupported_parameter", "unsupported_value",
+  "invalid_request_error", "invalid_prompt", "model_not_found", "string_above_max_length", "invalid_value", "missing_required_parameter", "max_tokens_exceeded"].map((c) => [c.toLowerCase(), c]));
+
 /** What a refused Azure request says to Claude Code: the status, a fixed sentence, a safe code and when to retry. */
-async function upstreamError(upstream: Response, signal: AbortSignal): Promise<Response> {
+async function upstreamError(upstream: Response, signal: AbortSignal, read?: string): Promise<Response> {
   const status = upstream.status;
   let body: any;
-  if (status === 429 || status === 400) {
+  if (read !== undefined) { try { body = JSON.parse(read); } catch {} }
+  else if (status === 429 || status === 400) {
     try { body = JSON.parse(await readErrorPrefix(upstream.body, 16 * 1024, signal)); } catch {}
   } else await upstream.body?.cancel().catch(() => {});
   const code = safeProviderErrorCode(body);
   const headers = new Headers();
   const retryAt = status === 429 || status >= 500 ? retryAtFromHeaders(upstream.headers) : undefined;
   if (retryAt) headers.set("retry-after", String(Math.max(1, Math.ceil((retryAt - Date.now()) / 1000))));
-  // Azure's own codes are short identifiers (DeploymentNotFound, context_length_exceeded): safe to name.
-  const azureCode = typeof body?.error?.code === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(body.error.code) ? body.error.code : undefined;
+  // Only Azure codes Tether knows are named, canonically spelt: anything else could be a key's echo.
+  const azureCode = typeof body?.error?.code === "string" ? AZURE_ERROR_CODES.get(body.error.code.toLowerCase()) : undefined;
   const message = status === 401 || status === 403 ? "Azure rejected the key. Check Settings, Azure."
     : status === 404 ? "Azure deployment not found. Check Settings, Azure."
     : status === 429 ? `Azure quota or rate limit reached${code ? ` (${code})` : ""}.`
@@ -63,8 +69,9 @@ export function azureAnthropicGateway(credential: CredentialSnapshot, report: Re
   if (credential.source !== "azure" || !key || !endpoint || !deployment) throw new Error("Choose an Azure deployment in Settings, Azure.");
   const pinned: string = deployment;
   const chat = credential.api === "chat";
-  const block = credential.blockAnthropic !== false;
-  const blockedConfig = block ? azureBlockReason({ endpoint, deployment, model: pricing?.model }) : undefined;
+  // The block as at the process's start, and on again from the next request when the owner turns it on
+  // (the credentials file says so; unreadable is on). Turning it off waits for the restart it brings.
+  const blocking = () => credential.blockAnthropic !== false || currentlyBlocked(credential.file);
 
   async function handle(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname.replace(/^\/anthropic(?=\/)/, "");
@@ -72,6 +79,8 @@ export function azureAnthropicGateway(credential: CredentialSnapshot, report: Re
     let body: any;
     try { body = await req.json(); } catch { return anthropicError(400, "The request body isn't JSON."); }
     if (path.endsWith("/count_tokens")) return Response.json({ input_tokens: countTokens(body) });
+    const block = blocking();
+    const blockedConfig = block ? azureBlockReason({ endpoint, deployment, model: pricing?.model }) : undefined;
     if (blockedConfig) return anthropicError(403, blockedConfig);
     const requestId = `azure-${randomUUID()}`;
     let settled = false;
@@ -87,12 +96,26 @@ export function azureAnthropicGateway(credential: CredentialSnapshot, report: Re
     upstreamBody.model = pinned;
     if (chat && stream) upstreamBody.stream_options = { ...upstreamBody.stream_options, include_usage: true };
     if (!chat) upstreamBody.store = false;
+    const reasoningKey = `${endpoint}|${pinned}`;
+    if (!chat) applyReasoningLimit(reasoningKey, upstreamBody);
+    else applyChatTokenLimit(reasoningKey, upstreamBody);
+    const post = () => send(upstreamUrl(endpoint!, azurePath(credential.api)), {
+      method: "POST", headers: upstreamHeaders("azure", key!, { "content-type": "application/json", accept: stream ? "text/event-stream" : "application/json" }),
+      body: JSON.stringify(upstreamBody), redirect: "error", signal: req.signal,
+    });
     let upstream: Response;
+    let read: string | undefined;
     try {
-      upstream = await send(upstreamUrl(endpoint!, azurePath(credential.api)), {
-        method: "POST", headers: upstreamHeaders("azure", key!, { "content-type": "application/json", accept: stream ? "text/event-stream" : "application/json" }),
-        body: JSON.stringify(upstreamBody), redirect: "error", signal: req.signal,
-      });
+      upstream = await post();
+      // Claude Code always asks for thinking; a deployment may refuse its effort, its summary or
+      // reasoning at all. Each refusal changes just that, and the request goes again (reasoning.ts).
+      // On Chat, gpt-5 and o-series deployments want max_completion_tokens for max_tokens.
+      for (let step = 0; step < 3 && upstream.status === 400 && (chat || upstreamBody.reasoning); step++) {
+        read = await readErrorPrefix(upstream.body, 16 * 1024, req.signal);
+        if (!(chat ? relaxChatTokens(reasoningKey, upstreamBody, read) : relaxReasoning(reasoningKey, upstreamBody, read))) break;
+        read = undefined;
+        upstream = await post();
+      }
     } catch {
       unknown();
       return anthropicError(502, "Azure could not be reached. Check Settings, Azure, and the network.");
@@ -100,19 +123,21 @@ export function azureAnthropicGateway(credential: CredentialSnapshot, report: Re
     if (!upstream.ok) {
       // Azure bills no request it refused.
       settle({ usd: 0, estimated: false, complete: true });
-      return upstreamError(upstream, req.signal);
+      return upstreamError(upstream, req.signal, read);
     }
     const price = (usage: unknown) => settle(usage ? (chat ? priceChatCompletion(usage, pricing) : priceResponse("azure", { usage }, { pricing })) : { estimated: true, complete: false, reasons: ["no-usage"] });
     if (!stream || !upstream.body || !(upstream.headers.get("content-type") ?? "").includes("text/event-stream")) {
       let json: any;
       try { json = JSON.parse((await upstream.text()).replaceAll(key!, "[redacted]")); } catch { unknown(); return anthropicError(502, "Azure returned an answer that isn't JSON."); }
       price(json?.usage);
-      const blocked = block ? answerBlocked(json?.model) : undefined;
+      // Fail closed, as the stream does: an answer that doesn't name its model can't be shown not to be Anthropic's.
+      // Fail closed, as the stream does: no model, or a malformed one, isn't passed on.
+      const blocked = block ? answerBlocked(answerModel(json)) : undefined;
       if (blocked) return anthropicError(403, blocked);
       try { return Response.json(chat ? toChatMessage(json) : toResponsesMessage(json)); } catch { return anthropicError(502, "Azure returned an error."); }
     }
     let blocked: string | undefined;
-    const translator = new (chat ? ChatStream : ResponsesStream)({ onModel: (model: string) => { blocked = block ? answerBlocked(model) : undefined; return !blocked; } });
+    const translator = new (chat ? ChatStream : ResponsesStream)({ onModel: (model: unknown) => { blocked = block ? answerBlocked(typeof model === "string" ? model : null) : undefined; return !blocked; } });
     const reader = upstream.body.pipeThrough(redactStream(key!)).getReader();
     const end = () => price(translator.usage);
     return new Response(new ReadableStream<Uint8Array>({

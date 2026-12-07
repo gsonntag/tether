@@ -1,5 +1,5 @@
 import { blocks, functionChoice, functionTools, imageUrl, systemText, type DeploymentOptions } from "./anthropicRequest";
-import { anthropicMessage, AnthropicStream, tokenUsage, toolInput, type StopReason } from "./anthropicSse";
+import { anthropicMessage, AnthropicStream, TETHER_REASONING_SIGNATURE, tokenUsage, toolInput, type StopReason } from "./anthropicSse";
 
 function imagePart(url: string) {
   return { type: "image_url", image_url: { url } };
@@ -13,8 +13,12 @@ export function toChatRequest(body: any, { deployment }: DeploymentOptions) {
     const content: object[] = [];
     const text: string[] = [];
     const tool_calls: object[] = [];
+    const reasoning: string[] = [];
     for (const block of blocks(message.content)) {
-      if (block.type === "tool_use") {
+      if (block.type === "thinking") {
+        // Only reasoning this gateway produced goes back; Anthropic's own thinking stays out.
+        if (block.signature === TETHER_REASONING_SIGNATURE && typeof block.thinking === "string") reasoning.push(block.thinking);
+      } else if (block.type === "tool_use") {
         tool_calls.push({ id: block.id, type: "function", function: { name: block.name, arguments: JSON.stringify(block.input ?? {}) } });
       } else if (block.type === "tool_result") {
         const result: string[] = [];
@@ -36,10 +40,15 @@ export function toChatRequest(body: any, { deployment }: DeploymentOptions) {
       }
     }
     if (message.role === "assistant") {
+      // DeepSeek's and Kimi's thinking modes want an assistant turn's reasoning back while it calls
+      // tools (the tool loop); a plain answer's reasoning isn't sent again, as they ask.
       if (text.length || tool_calls.length) messages.push({
         role: "assistant", content: text.length ? text.join("\n") : null,
-        ...(tool_calls.length ? { tool_calls } : {}),
+        ...(tool_calls.length ? { tool_calls, ...(reasoning.length ? { reasoning_content: reasoning.join("") } : {}) } : {}),
       });
+    } else if (message.role === "system") {
+      // Claude Code (2.1.332) sends some context as a system message mid-conversation: kept where it is.
+      if (text.length) messages.push({ role: "system", content: text.join("\n") });
     } else if (content.length) {
       messages.push({ role: "user", content: content.some(part => "image_url" in part) ? content : text.join("\n") });
     }
@@ -81,7 +90,7 @@ export function toChatMessage(response: any) {
   const message = choice?.message;
   const thinking = message?.reasoning_content ?? message?.reasoning;
   const content: object[] = [];
-  if (thinking) content.push({ type: "thinking", thinking });
+  if (thinking) content.push({ type: "thinking", thinking, signature: TETHER_REASONING_SIGNATURE });
   if (message?.content) content.push({ type: "text", text: message.content });
   if (message?.refusal) content.push({ type: "text", text: message.refusal });
   const calls = message?.tool_calls ?? [];

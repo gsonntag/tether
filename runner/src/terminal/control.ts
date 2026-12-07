@@ -1,3 +1,4 @@
+import type { SessionCost } from "../../../shared/costs";
 import { isAccountSource, isSubscriptionSource } from "../../../shared/credentials";
 // Terminal mode (SPEC §8): the harness's own TUI in tmux, mirrored to browsers, and the project's
 // plain shells beside it.
@@ -23,7 +24,7 @@ import { isAccountSource, isSubscriptionSource } from "../../../shared/credentia
 // Every terminal is its own tmux session (tmux.ts), so it survives a runner restart: at start the
 // runner lists them and readopts the TUIs. Each attached browser gets its own PTY (attach.ts).
 
-import { existsSync } from "node:fs";
+import { existsSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { parseSessionId, sessionId as makeId } from "../../../shared/ids";
 import { decodeChunk } from "../../../shared/wire";
@@ -96,9 +97,14 @@ const TIGHTEST_FIRST = ["plan", "default", "dontAsk", "acceptEdits", "auto", "by
 const looseness = (m: string) => (TIGHTEST_FIRST.indexOf(m) < 0 ? TIGHTEST_FIRST.length : TIGHTEST_FIRST.indexOf(m));
 const tighter = (a: string, b: string) => (looseness(a) <= looseness(b) ? a : b);
 
+/** A terminal lease's cost report id: the session its TUI was launched for, and the lease. */
+export const terminalCostId = (launch: string, lease: string) => `terminal:${launch}#${lease}`;
+
 export class TerminalControl {
   readonly attaches: Attaches;
   private hooks?: HookServer;
+  /** The leases each terminal launch has reported costs for (terminalCost), by the session it was launched for. */
+  private leases = new Map<string, Set<string>>();
   /** sessions whose TUI runs in tmux, and its tmux session (a TUI moved on by /clear keeps its name) */
   private tuis = new Map<string, string>();
   /** Back to Tether under way, until the driver is live again */
@@ -168,7 +174,7 @@ export class TerminalControl {
   async start() {
     if (this.o.hookSocket) {
       try {
-        this.hooks = new HookServer(this.o.hookSocket, (r) => this.report(r), this.log);
+        this.hooks = new HookServer(this.o.hookSocket, (r) => this.report(r), this.log, (id, reportId, cost) => this.terminalCost(id, reportId, cost));
         this.hooks.start();
       } catch (e: any) {
         this.log(`terminal hooks are off: can't listen on ${this.o.hookSocket}: ${e?.message ?? e}`);
@@ -397,6 +403,9 @@ export class TerminalControl {
       await this.o.tmux.create({ name, cwd: s.summary.projectPath, argv: launch.argv, env: launch.env, cols: o.cols, rows: o.rows, tags: { kind: "tui", session: s.id, project: s.summary.projectPath } });
     } catch (e: any) {
       const error = `Couldn't open the terminal: ${e?.message ?? e}`;
+      // No launcher will read its cost token.
+      const tokenFile = launch.env?.TETHER_TERMINAL_COST_TOKEN_FILE;
+      if (tokenFile) try { unlinkSync(tokenFile); } catch {}
       // Handed off already: it stays stored rather than pretending to be live.
       if (handoff && !s.live && s.state.mode === "live") this.o.live.setMode(s, "stored", { status: "idle", error });
       this.o.core.o.prefs.set(s.id, { tui: undefined });
@@ -632,6 +641,40 @@ export class TerminalControl {
 
   // ---------------- hooks: Needs you in terminal mode ----------------
 
+  /**
+   * What a terminal's private gateway (Azure, Bedrock) spent, as the launcher's lease totals it. Each
+   * lease's running total is one report, `terminal:<launch session>#<lease>`, on the session the TUI is
+   * on now: when /clear or /resume moves the TUI, the leases of the TUI that moved go with it, and only
+   * those (an earlier terminal's stay where they were spent). The leases seen are known here; after a
+   * runner restart, or a move that couldn't be saved, this report's own lease is moved first, so a
+   * total is never in two sessions. The terminal's mark stays, since reports sent while the runner was
+   * away are lost.
+   */
+  terminalCost(launch: string, lease: string, cost: unknown) {
+    const costs = this.o.core.o.costs;
+    if (!costs) return;
+    const chain = [launch];
+    for (let i = 0; i < 100 && this.moved.has(chain.at(-1)!); i++) chain.push(this.moved.get(chain.at(-1)!)!);
+    const id = chain.at(-1)!;
+    const key = terminalCostId(launch, lease);
+    this.leases.set(launch, new Set([...(this.leases.get(launch) ?? []), lease]));
+    for (const from of chain.slice(0, -1)) costs.moveReports(from, id, (r) => r === key);
+    const total = costs.report(id, key, cost as SessionCost);
+    const s = this.o.core.sessions.get(id);
+    if (s) { s.setState({ cost: total }); this.o.core.touch(s); }
+  }
+
+  private moveTerminalCosts(launch: string, from: Session, to: Session) {
+    const costs = this.o.core.o.costs;
+    if (!costs?.has(from.id)) return;
+    const keys = new Set([...(this.leases.get(launch) ?? [])].map((lease) => terminalCostId(launch, lease)));
+    try {
+      if (!keys.size || !costs.moveReports(from.id, to.id, (r) => keys.has(r))) return;
+      from.setState({ cost: costs.get(from.id) });
+      to.setState({ cost: costs.get(to.id) });
+    } catch { this.log(`${from.id}: couldn't move its terminal's API costs to ${to.id}; the next cost report tries again`); }
+  }
+
   report(r: HookReport) {
     // Hooks keep the URL of the launch; the payload says which session the TUI is on now (it moves
     // with /clear and /resume).
@@ -757,6 +800,8 @@ export class TerminalControl {
       const launch = [...this.moved].find(([, v]) => v === old.id)?.[0] ?? old.id;
       this.moved.set(launch, newId);
       if (launch !== old.id) this.moved.delete(old.id);
+      // The launcher's lease totals follow the TUI, one copy each (terminalCost).
+      this.moveTerminalCosts(launch, old, n);
       await this.o.tmux.tag(name, "launch", launch).catch(() => {});
       await this.o.tmux.tag(name, "session", newId).catch(() => {});
       this.adopt(n, name);

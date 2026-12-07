@@ -37,7 +37,7 @@ test("Responses request pins model and translates signed history, tools, and mix
     tool_choice: { type: "function", name: "lookup" },
     input: [
       { role: "user", content: [{ type: "input_text", text: "Look up two items" }] },
-      { role: "assistant", content: [{ type: "input_text", text: "Checking" }] },
+      { role: "assistant", content: [{ type: "output_text", text: "Checking" }] },
       { type: "function_call", call_id: "call_a", name: "lookup", arguments: '{"n":1}' },
       { type: "function_call", call_id: "call_b", name: "lookup", arguments: '{"n":2}' },
       { type: "function_call_output", call_id: "call_a", output: [{ type: "input_text", text: "Found" }, inputImage] },
@@ -83,6 +83,7 @@ test("Responses SSE preserves UTF-8 and indexed tool arguments with the model ch
   expect(stream.finish()).toEqual([]);
   expect(frames.filter(frame => frame.type === "content_block_delta").map(({ index, delta }) => [index, delta])).toEqual([
     [0, { type: "thinking_delta", thinking: "考える" }],
+    [0, { type: "signature_delta", signature: "tether-azure-reasoning-v1" }],
     [1, { type: "text_delta", text: "Checking 🔎" }],
     [2, { type: "input_json_delta", partial_json: '{"n":' }],
     [3, { type: "input_json_delta", partial_json: '{"n":2}' }],
@@ -105,7 +106,7 @@ test("Responses JSON converts reasoning, refusal, tools, and incomplete output",
     { ...call("a"), arguments: '{"n":1}' },
   ] });
   expect(message.content).toEqual([
-    { type: "thinking", thinking: "Check" }, { type: "text", text: "Done" },
+    { type: "thinking", thinking: "Check", signature: "tether-azure-reasoning-v1" }, { type: "text", text: "Done" },
     { type: "text", text: "Declined" }, { type: "tool_use", id: "a", name: "lookup", input: { n: 1 } },
   ]);
   expect(message.stop_reason).toBe("max_tokens");

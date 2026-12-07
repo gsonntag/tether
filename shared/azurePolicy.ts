@@ -10,15 +10,15 @@ export const AZURE_ANTHROPIC_ANSWER = "Blocked: Anthropic model on Azure";
 const ALIAS = /^(?:opus|sonnet|haiku|fable)(?:[-_.]?\d[\w.-]*)?(?:\[1m\])?$/i;
 
 /**
- * Whether a deployment name or model id names an Anthropic model: `claude…` or `anthropic…` as any
- * part of it (`claude-sonnet-4-5`, `us.anthropic.claude-opus`, `anthropic/claude`, `my-claude`), or a
- * family alias on its own (`opus`, `sonnet-4.5`). Case doesn't matter.
+ * Whether a deployment name or model id names an Anthropic model: `claude` or `anthropic` anywhere in
+ * it (`claude-sonnet-4-5`, `us.anthropic.claude-opus`, `anthropic/claude`, `my-claude`, `prodclaude45`),
+ * or a family alias on its own (`opus`, `sonnet-4.5`). Case doesn't matter.
  */
 export function isAnthropicModelId(value?: string): boolean {
   if (typeof value !== "string") return false;
   const id = value.trim().toLowerCase();
   if (!id) return false;
-  if (id.split(/[^a-z0-9]+/).some((part) => part.startsWith("claude") || part.startsWith("anthropic"))) return true;
+  if (id.includes("claude") || id.includes("anthropic")) return true;
   const last = id.split(/[/:]/).at(-1) ?? id;
   return ALIAS.test(id) || ALIAS.test(last);
 }

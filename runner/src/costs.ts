@@ -108,6 +108,28 @@ export class CostLedger {
     }
     return this.get(to);
   }
+  /**
+   * Moves the reports `which` picks to another session, each still one report: a terminal lease's
+   * running total follows its TUI. Whether any moved.
+   */
+  moveReports(from: string, to: string, which: (reportId: string) => boolean): boolean {
+    const source = Object.hasOwn(this.data.sessions, from) ? this.data.sessions[from]! : undefined;
+    const ids = source ? Object.keys(source.reports).filter(which) : [];
+    if (!ids.length) return false;
+    const hadTarget = Object.hasOwn(this.data.sessions, to);
+    // Where it goes has spent nothing Tether missed as far as these reports go: its coverage is its own.
+    if (!hadTarget) this.data.sessions[to] = { complete: false, reports: Object.create(null), reasons: ["terminal"] };
+    const target = this.data.sessions[to]!;
+    const was = { from: { ...source!.reports }, to: { ...target.reports } };
+    for (const id of ids) { target.reports[id] = source!.reports[id]!; delete source!.reports[id]; }
+    try { this.save(); } catch (error) {
+      source!.reports = Object.assign(Object.create(null), was.from);
+      target.reports = Object.assign(Object.create(null), was.to);
+      if (!hadTarget) delete this.data.sessions[to];
+      throw error;
+    }
+    return true;
+  }
   /** Usage Tether can't see from here on (a terminal's), or before (`earlier-usage`): coverage stops being whole. */
   markUnknown(sessionId: string, reason = "terminal"): SessionCost {
     const hadSession = Object.hasOwn(this.data.sessions, sessionId);

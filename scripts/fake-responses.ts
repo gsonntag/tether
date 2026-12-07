@@ -6,8 +6,10 @@
 // deployment name) with "-in<n>", "-ca<n>", "-wr<n>", "-out<n>" or "-tier<name>" in it reports those input,
 // cached, cache-write and output tokens and that service tier (e2e-keys' Azure prices). A model with
 // "spoofed" in it answers as `claude-sonnet-4-5-20250929` (the Anthropic block's last layer).
-// `/chat/completions` answers too (Azure's Chat Completions deployments), streamed or not, and a model
-// with "-think" in it reasons first (`reasoning_content`). On either API, a user message containing
+// A Responses request with a content part its role can't hold is refused as Azure does (400
+// invalid_value). `/chat/completions` answers too (Azure's Chat Completions deployments), streamed or not, and a model
+// with "-think" in it reasons first (`reasoning_content`) and, as DeepSeek's thinking mode, refuses a
+// tool-calling assistant turn of the current tool loop sent back without it. On either API, a user message containing
 // FAKE_TOOL is answered with a call to the request's Bash tool (`echo fake-tool-ran`), and a tool's
 // result with "Tool said: <its output>".
 //   bun scripts/fake-responses.ts <log file> <port> <cert.pem> <key.pem>
@@ -38,6 +40,14 @@ Bun.serve({
     const tier = name.match(/(?:^|-)tier([a-z]+)(?=-|$)/)?.[1];
     const usage = { input_tokens: tokens.input, output_tokens: tokens.output, total_tokens: tokens.input + tokens.output, input_tokens_details: { cached_tokens: tokens.cached, cache_write_tokens: tokens.writes }, output_tokens_details: { reasoning_tokens: 0 } };
     if (tier) asked.fake = { service_tier: tier, ...asked.fake };
+    // As the Responses API: an assistant message holds only output text and refusals; user,
+    // system and developer messages only input parts.
+    for (const [n, item] of (Array.isArray(asked.input) ? asked.input : []).entries()) {
+      if (!item?.role || !Array.isArray(item.content)) continue;
+      const allowed = item.role === "assistant" ? ["output_text", "refusal"] : ["input_text", "input_image", "input_file"];
+      const bad = item.content.findIndex((part: any) => !allowed.includes(part?.type));
+      if (bad >= 0) return Response.json({ error: { message: `Invalid value: '${item.content[bad]?.type}'. Supported values are: ${allowed.map((a) => `'${a}'`).join(", ")}.`, type: "invalid_request_error", param: `input[${n}].content[${bad}]`, code: "invalid_value" } }, { status: 400 });
+    }
     const model = answeredAs(name);
     const input = Array.isArray(asked.input) ? asked.input : [];
     const last = input.at(-1);
@@ -79,6 +89,11 @@ function chat(body: string) {
   if (name.startsWith("missing-")) return Response.json({ error: { code: "DeploymentNotFound", message: "The API deployment for this resource does not exist." } }, { status: 404 });
   const model = answeredAs(name);
   const messages = Array.isArray(asked.messages) ? asked.messages : [];
+  // As DeepSeek's thinking mode: a tool-calling assistant turn must carry its reasoning back.
+  const turnStart = messages.findLastIndex((m: any) => m?.role === "user");
+  if (name.includes("-think") && messages.slice(turnStart + 1).some((m: any) => m?.role === "assistant" && m.tool_calls?.length && !m.reasoning_content)) {
+    return Response.json({ error: { code: "invalid_request_error", message: "Missing `reasoning_content` field in the assistant message." } }, { status: 400 });
+  }
   const last = messages.at(-1);
   const bash = (asked.tools ?? []).find((t: any) => t?.function?.name === "Bash");
   const call = bash && asksForTool(messages, (m) => ["user", "system", "developer"].includes(m?.role))
