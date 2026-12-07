@@ -208,3 +208,16 @@ test("no database: nothing listed, nothing thrown", async () => {
     restore("OPENCODE_DB", was);
   }
 });
+
+test("a relative OPENCODE_DB is in OpenCode's data folder", async () => {
+  const { ocDbPath, ocDataDir } = await import("./paths");
+  const was = process.env.OPENCODE_DB;
+  try {
+    process.env.OPENCODE_DB = "other.db";
+    expect(ocDbPath()).toBe(join(ocDataDir(), "other.db"));
+    process.env.OPENCODE_DB = "/abs/x.db";
+    expect(ocDbPath()).toBe("/abs/x.db");
+  } finally {
+    restore("OPENCODE_DB", was);
+  }
+});

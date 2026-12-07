@@ -12,7 +12,7 @@ these runs are in `runner/src/adapters/opencode/fixtures/`.
 | Need | What works |
 |---|---|
 | Where things live | `opencode debug paths`: data `$XDG_DATA_HOME/opencode` (db, logs, snapshots), config `$XDG_CONFIG_HOME/opencode`, state, cache `$XDG_CACHE_HOME/opencode` (`models.json`: the models.dev catalog) |
-| Database | `$XDG_DATA_HOME/opencode/opencode.db` (`opencode db path`); `OPENCODE_DB` overrides it |
+| Database | `$XDG_DATA_HOME/opencode/opencode.db` (`opencode db path`); `OPENCODE_DB` overrides it (a relative path is in the data folder). Builds from channels other than latest/beta/prod use `opencode-<channel>.db` (unless `OPENCODE_DISABLE_CHANNEL_DB`) |
 | Inline config | `OPENCODE_CONFIG_CONTENT` (JSON) is **merged** over the global and project config (checked with `opencode debug config`: a config file's `mcp.other` and the inline `mcp.tether` both show) |
 | No self-update | `OPENCODE_DISABLE_AUTOUPDATE=1` and `"autoupdate": false` |
 | Other switches seen in the binary | `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_DISABLE_PROJECT_CONFIG`, `OPENCODE_DISABLE_CLAUDE_CODE{,_PROMPT,_SKILLS}`, `OPENCODE_DISABLE_EXTERNAL_SKILLS`, `OPENCODE_DISABLE_MODELS_FETCH`, `OPENCODE_DISABLE_DEFAULT_PLUGINS`, `OPENCODE_PERMISSION`, `OPENCODE_AUTH_CONTENT`, `OPENCODE_SERVER_PASSWORD`/`_USERNAME`, `OPENCODE_ENABLE_QUESTION_TOOL` |
