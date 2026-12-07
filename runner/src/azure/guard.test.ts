@@ -47,8 +47,11 @@ test("fail closed: no model by the end, a malformed model, or no model within 4 
   expect(none.text).toBe(`REFUSED ${AZURE_MODEL_UNKNOWN}\n`);
   const malformed = await run([sse({ type: "response.created", response: { model: 42 } }), sse({ delta: "x" })]);
   expect(malformed.text).toBe(`REFUSED ${AZURE_MODEL_UNKNOWN}\n`);
-  const empty = await run([sse({ model: "" , choices: [] })]);
+  // Azure's opening chunk (empty model, no choices) is no model yet: with nothing after it, still refused.
+  const empty = await run([sse({ id: "", model: "", choices: [], prompt_filter_results: [{ prompt_index: 0 }] })]);
   expect(empty.text).toBe(`REFUSED ${AZURE_MODEL_UNKNOWN}\n`);
+  // An empty model on a chunk with content is malformed.
+  expect((await run([sse({ model: "", choices: [{ delta: { content: "x" } }] })])).text).toBe(`REFUSED ${AZURE_MODEL_UNKNOWN}\n`);
   const big = await run([sse({ delta: "y".repeat(4.5 * 1024 * 1024) })]);
   expect(big.text).toBe(`REFUSED ${AZURE_MODEL_UNKNOWN}\n`);
 });
@@ -59,4 +62,12 @@ test("a record split across chunks is never passed on in part: a later Claude re
   const cut = later.indexOf("LEAKED") + 3;
   const r = await run([first + later.slice(0, cut), later.slice(cut)]);
   expect(r.text).toBe(first + `REFUSED ${AZURE_ANTHROPIC_ANSWER}\n`);
+});
+
+test("Azure's Chat opening chunk (empty model, prompt filter results) waits for the real model; a big record after it passes", async () => {
+  const opening = sse({ id: "", object: "", created: 0, model: "", choices: [], prompt_filter_results: [{ prompt_index: 0, content_filter_results: {} }] });
+  const body = opening + sse({ model: "DeepSeek-V4", choices: [{ delta: { content: "hi" } }] }) + sse({ model: "DeepSeek-V4", choices: [{ delta: { content: "z".repeat(5 * 1024 * 1024) } }] }) + "data: [DONE]\n\n";
+  const r = await run([body.slice(0, 100), body.slice(100)]);
+  expect(r.blocked).toEqual([]);
+  expect(r.text).toBe(body);
 });

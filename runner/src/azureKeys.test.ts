@@ -142,6 +142,15 @@ describe("named Azure keys", () => {
     }
     expect(() => store.setAzureKey({ name: b62.slice(0, 50), key: fake("k") })).toThrow("must not contain a key");
     expect(store.setAzure({ endpoint: "r", deployments: [{ name: "gpt-4o-2024-08-06", model: "Llama-4-Maverick-17B-128E-Instruct-FP8" }] }).azure.deployments).toHaveLength(1);
+    // Azure's fine-tuned ids end in .ft-<32 hex>: ids, not keys.
+    expect(store.setAzure({ endpoint: "r", deployments: [{ name: "ft", model: "gpt-35-turbo-0613.ft-b044a9d3cf9c4228b5d393567f693b83" }] }).azure.deployments).toHaveLength(1);
+    // A row saved before (written to the file by hand, say) never blocks later saves; only new values are checked.
+    const file = store.file;
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    saved.azureSettings.deployments.push({ name: `old-${hex}`, type: "global" });
+    writeFileSync(file, JSON.stringify(saved), { mode: 0o600 });
+    const again = new CredentialStore(file);
+    expect(again.setAzure({ endpoint: "r", deployments: [...again.azure().deployments, { name: "new" }] }).azure.deployments).toHaveLength(3);
   });
 
   test("a copy carries the named keys, their names and the block; a runner from before sends only the primary key", () => {

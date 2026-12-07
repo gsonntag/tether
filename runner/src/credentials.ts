@@ -176,7 +176,9 @@ function azureSettings(raw: any, knownKeys: Iterable<string>, typed = false, key
   if (typed && block && endpoint !== saved?.endpoint && azureBlockReason({ endpoint })) throw new Error(AZURE_ANTHROPIC_BLOCKED);
   const settings: AzureSettings = { ...(endpoint ? { endpoint } : {}), deployments, ...(typeof raw.blockAnthropic === "boolean" ? { blockAnthropic: raw.blockAnthropic } : {}) };
   if (carriesKey(settings, knownKeys)) throw new Error("Azure settings must not contain a key.");
-  if (typed && [settings.endpoint, ...deployments.flatMap((d) => [d.name, d.model, d.endpoint])].some(looksLikeKey)) throw new Error("Azure settings must not contain a key.");
+  // Only new or changed values: a row saved before stays saveable whatever it holds.
+  const savedValues = new Set([saved?.endpoint, ...(saved?.deployments ?? []).flatMap((d) => [d.name, d.model, d.endpoint])].filter(Boolean));
+  if (typed && [settings.endpoint, ...deployments.flatMap((d) => [d.name, d.model, d.endpoint])].some((v) => v && !savedValues.has(v) && looksLikeKey(v))) throw new Error("Azure settings must not contain a key.");
   return settings;
 }
 /**
@@ -185,6 +187,8 @@ function azureSettings(raw: any, knownKeys: Iterable<string>, typed = false, key
  */
 export function looksLikeKey(value?: string): boolean {
   if (!value) return false;
+  // A fine-tuned model's id ends in `.ft-<32 hex>`: an id, not a key.
+  value = value.replace(/\.ft-[0-9a-f]{32}\b/gi, "");
   return /[0-9a-f]{32,}/i.test(value) || (value.match(/[A-Za-z0-9]{40,}/g) ?? []).some((run) => /[0-9]/.test(run) && /[A-Za-z]/.test(run));
 }
 function savedEndpoint(value: string): string | undefined {

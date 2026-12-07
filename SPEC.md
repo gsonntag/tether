@@ -1386,12 +1386,14 @@ which model answered" when it names none (or garbles it); and every gateway refu
 Anthropic's, ending it at any record naming an Anthropic model or a malformed one, and refusing an answer
 that names none by its end (or within 4 MiB). Turning it on or off restarts idle Azure processes at their
 next send; turned on, a running Codex host applies it from its next request (it reads the credentials
-file). Codex's private host on Azure forwards only `POST /v1/responses`, `POST /v1/responses/compact` and
-`GET /v1/models`, sends every request to the deployment it was started for whatever model it names, and
+file). Codex's private host on Azure forwards only `POST /v1/responses` and `GET /v1/models` (the list
+without Anthropic's models; remote compaction is OpenAI's own), sends every request to the deployment it was started for whatever model it names, and
 checks its final URL; a host started by a runner from before this guard is replaced at its next idle
-send. Settings' Test on a Chat row retries with `max_completion_tokens` when the deployment asks for it
-(gpt-5, o-series). Public metadata shaped like a key (32+ hex digits, or 40+ letters and digits) is refused
-even when no saved key matches. A browser from before saving its one deployment keeps that row's key, API,
+send (an observed thread on one gets a revision no current one matches). Azure's Chat streams open with
+an empty model and no choices: that's no model yet, not a malformed one. Once an answer's model is
+verified, a big record (an image, encrypted reasoning) passes whole. Settings' Test on a Chat row retries with `max_completion_tokens` when the deployment asks for it
+(gpt-5, o-series). New or changed public metadata shaped like a key (32+ hex digits, or 40+ letters and digits;
+a fine-tuned model's `.ft-<32 hex>` aside) is refused even when no saved key matches. A browser from before saving its one deployment keeps that row's key, API,
 model, endpoint and the block.
 
 **Rates come from a dated table** (`shared/azureRates.ts`): Azure OpenAI's Standard (on-demand) rates,
