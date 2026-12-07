@@ -100,7 +100,7 @@ const tighter = (a: string, b: string) => (looseness(a) <= looseness(b) ? a : b)
 /** A terminal lease's cost report id: the TUI (its tmux name) and the lease. */
 export const terminalCostId = (tui: string, lease: string) => `terminal:${tui}#${lease}`;
 /** Where one TUI's provider costs go: the session it's on now, its leases, and sessions they may still sit on. */
-interface CostRoute { session: string; leases: Set<string>; was: Set<string>; drop?: ReturnType<typeof setTimeout> }
+interface CostRoute { session: string; leases: Set<string>; drop?: ReturnType<typeof setTimeout> }
 /** How long a TUI's cost route outlives it: its launcher's last report comes as it exits. */
 const COST_ROUTE_MS = 120_000;
 
@@ -371,7 +371,8 @@ export class TerminalControl {
     if (mine) return this.adopt(s, mine.name);
     // Its usual name may belong to the TUI another session moved on to.
     let name = tuiName(s.id);
-    if (all.some((t) => t.name === name)) name = `${name}-${randomUUID().slice(0, 4)}`;
+    // Nor a name whose last TUI is still being seen out (its cost route, its late reports).
+    if (all.some((t) => t.name === name) || [...this.tuis.values()].includes(name) || this.costRoutes.has(name)) name = `${name}-${randomUUID().slice(0, 4)}`;
     // Checked before anything is handed over: tmux would start the TUI elsewhere.
     if (!existsSync(s.summary.projectPath)) throw new Error(`The session's folder ${s.summary.projectPath} doesn't exist any more.`);
     const handoff = s.capabilities.terminal === "handoff";
@@ -489,10 +490,7 @@ export class TerminalControl {
     const name = this.tuis.get(id);
     if (!name) return;
     const route = this.costRoutes.get(name);
-    if (route && !route.drop) {
-      route.drop = setTimeout(() => { if (this.costRoutes.get(name) === route) this.costRoutes.delete(name); }, COST_ROUTE_MS);
-      route.drop.unref?.();
-    }
+    if (route) this.dropRouteLater(name, route);
     this.tuis.delete(id);
     this.promptSince.delete(id);
     this.askingChecks.delete(id);
@@ -653,50 +651,58 @@ export class TerminalControl {
 
   /**
    * What a terminal's private gateway (Azure, Bedrock) spent, as the launcher's lease totals it. Each
-   * lease's running total is one report, `terminal:<tui>#<lease>`, on the session that TUI is on now.
-   * Routes are per TUI (its tmux name): set at its launch, moved by /clear and /resume (the leases it
-   * reported move with it, and only those), kept a while after it ends for its last report, and
-   * restored from its tmux tags (session, reported leases) when a restarted runner readopts it. A move
-   * that couldn't be saved is redone before the next report, so a total is never in two sessions. The
-   * terminal's mark stays, since reports sent while the runner was away are lost.
+   * lease's running total is one report, `terminal:<tui>#<lease>` (unique to that launch), and the
+   * ledger is what's true: before each report, whichever sessions hold that id give it up to the
+   * session the TUI is on now (claimReport), so a total is in one session whatever happened before (a
+   * move that failed, a report routed before a restart's readopt, a tag that wasn't written). The
+   * route per TUI (its tmux name) is only where it goes: set at launch, moved by /clear and /resume
+   * (which move that TUI's lease reports along), kept a while after it ends, restored from its tmux
+   * tags on readopt. The terminal's mark stays, since reports sent while the runner was away are lost.
    */
   terminalCost(r: { sessionId: string; tui: string; lease: string; cost: unknown }) {
     const costs = this.o.core.o.costs;
     if (!costs) return;
-    // No route (it ended long ago): the session the launch was for.
-    const route = this.costRoutes.get(r.tui) ?? this.routeCosts(r.tui, r.sessionId);
+    // No route (it ended long ago, or a restarted runner hasn't readopted it yet): the session the
+    // launch was for; readopt or the next report puts it right.
+    let route = this.costRoutes.get(r.tui);
+    if (!route) { route = this.routeCosts(r.tui, r.sessionId); this.dropRouteLater(r.tui, route); }
     if (!route.leases.has(r.lease)) {
       route.leases.add(r.lease);
       void this.o.tmux.tag(r.tui, "costs", [...route.leases].join(",")).catch(() => {});
     }
-    this.settleCostMoves(r.tui, route);
-    const total = costs.report(route.session, terminalCostId(r.tui, r.lease), r.cost as SessionCost);
+    const key = terminalCostId(r.tui, r.lease);
+    const moved = costs.claimReport(route.session, key);
+    const total = costs.report(route.session, key, r.cost as SessionCost);
+    if (moved) for (const s of this.o.core.sessions.values()) if (s.id !== route.session && s.state.cost) s.setState({ cost: costs.get(s.id) });
     const s = this.o.core.sessions.get(route.session);
     if (s) { s.setState({ cost: total }); this.o.core.touch(s); }
   }
 
-  /** A TUI's route, new (its launch, or readopted with the leases its tags kept). */
-  private routeCosts(tui: string, session: string, leases: string[] = []): CostRoute {
+  /**
+   * A TUI's route: new at its launch; at readopt, merged with one a report made meanwhile (the
+   * leases joined), pointing where the TUI is now.
+   */
+  private routeCosts(tui: string, session: string, leases: string[] = [], merge = false): CostRoute {
     const had = this.costRoutes.get(tui);
     if (had?.drop) clearTimeout(had.drop);
-    const route: CostRoute = { session, leases: new Set(leases), was: new Set() };
+    const route: CostRoute = { session, leases: new Set([...(merge ? had?.leases ?? [] : []), ...leases]) };
     this.costRoutes.set(tui, route);
     return route;
   }
 
-  /** The TUI's lease reports, from where they were to where it is now. */
-  private settleCostMoves(tui: string, route: CostRoute) {
+  private dropRouteLater(tui: string, route: CostRoute) {
+    if (route.drop) return;
+    route.drop = setTimeout(() => { if (this.costRoutes.get(tui) === route) this.costRoutes.delete(tui); }, COST_ROUTE_MS);
+    route.drop.unref?.();
+  }
+
+  /** At /clear or /resume: the TUI's lease reports go where it went (a failure is put right at the next report). */
+  private moveCosts(tui: string, route: CostRoute) {
     const costs = this.o.core.o.costs;
     if (!costs) return;
-    const keys = new Set([...route.leases].map((lease) => terminalCostId(tui, lease)));
-    for (const from of [...route.was]) {
-      if (from === route.session) { route.was.delete(from); continue; }
-      try {
-        if (costs.moveReports(from, route.session, (id) => keys.has(id))) {
-          for (const id of [from, route.session]) this.o.core.sessions.get(id)?.setState({ cost: costs.get(id) });
-        }
-        route.was.delete(from);
-      } catch { this.log(`${from}: couldn't move its terminal's API costs to ${route.session}; the next cost report tries again`); }
+    for (const lease of route.leases) {
+      try { if (costs.claimReport(route.session, terminalCostId(tui, lease))) for (const s of this.o.core.sessions.values()) s.setState({ cost: costs.has(s.id) ? costs.get(s.id) : s.state.cost }); }
+      catch { this.log(`${route.session}: couldn't move a terminal's API costs here; its next cost report tries again`); }
     }
   }
 
@@ -827,7 +833,7 @@ export class TerminalControl {
       if (launch !== old.id) this.moved.delete(old.id);
       // The launcher's lease totals follow the TUI, one copy each (terminalCost).
       const route = this.costRoutes.get(name);
-      if (route) { route.was.add(old.id); route.session = newId; this.settleCostMoves(name, route); }
+      if (route) { route.session = newId; this.moveCosts(name, route); }
       await this.o.tmux.tag(name, "launch", launch).catch(() => {});
       await this.o.tmux.tag(name, "session", newId).catch(() => {});
       this.adopt(n, name);
@@ -871,7 +877,7 @@ export class TerminalControl {
         }
       }
       if (t.launchedFor && t.launchedFor !== s.id) this.moved.set(t.launchedFor, s.id);
-      this.routeCosts(t.name, s.id, t.costLeases);
+      this.moveCosts(t.name, this.routeCosts(t.name, s.id, t.costLeases, true));
       this.adopt(s, t.name);
       // The baseline from its start stands: what it wrote since is its own.
       const saved = this.o.core.o.prefs.get(s.id).tui?.entries;

@@ -1466,8 +1466,11 @@ reads and deletes). Costs are routed per TUI, not per session: each lease's runn
 (`terminal:<tui>#<lease>`) on the session that TUI is on now. A launch starts its TUI's route afresh; /clear
 and /resume move it, and the reports of the leases that TUI reported (and only those) move with it; a
 route outlives its TUI two minutes for the last report; a readopted TUI's route comes back from its tmux
-tags (its session and reported leases). A move that couldn't be saved is redone before the next report,
-so a total is never counted twice nor left on a dropped launch session. The terminal's "unseen" mark
+tags (its session and reported leases). The ledger is what's true: a lease's report id is unique to its launch,
+and before each report any other session holding it gives it up to where the TUI is now, so a total is
+never counted twice (a move that couldn't be saved, a report that came before a restart's readopt, a
+tag that wasn't written), nor left on a dropped launch session. A new TUI never takes the tmux name of
+one still being seen out. The terminal's "unseen" mark
 stays, as reports sent while the runner was away are lost. A key file that isn't private turns cost
 reports off for that launch, never the launch itself; one that's ours but not whole is replaced (a
 temporary file renamed over it). Token files no launcher read are removed when the launch fails, and

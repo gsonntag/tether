@@ -131,6 +131,29 @@ export class CostLedger {
     }
     return true;
   }
+  /**
+   * Makes `to` the one session holding `reportId`: a copy elsewhere (a move that failed, a report
+   * routed before a restart's readopt) is moved there, or dropped if `to` has it already. Saved at
+   * once, or not at all. Whether anything changed.
+   */
+  claimReport(to: string, reportId: string): boolean {
+    const holders = Object.keys(this.data.sessions).filter((id) => id !== to && Object.hasOwn(this.data.sessions[id]!.reports, reportId));
+    if (!holders.length) return false;
+    const was = holders.map((id) => [id, this.data.sessions[id]!.reports[reportId]!] as const);
+    const hadTarget = Object.hasOwn(this.data.sessions, to);
+    if (!hadTarget) this.data.sessions[to] = { complete: false, reports: Object.create(null), reasons: ["terminal"] };
+    const target = this.data.sessions[to]!;
+    const before = target.reports[reportId];
+    if (!before) target.reports[reportId] = was[0]![1];
+    for (const id of holders) delete this.data.sessions[id]!.reports[reportId];
+    try { this.save(); } catch (error) {
+      for (const [id, report] of was) this.data.sessions[id]!.reports[reportId] = report;
+      if (before) target.reports[reportId] = before; else delete target.reports[reportId];
+      if (!hadTarget) delete this.data.sessions[to];
+      throw error;
+    }
+    return true;
+  }
   /** Usage Tether can't see from here on (a terminal's), or before (`earlier-usage`): coverage stops being whole. */
   markUnknown(sessionId: string, reason = "terminal"): SessionCost {
     const hadSession = Object.hasOwn(this.data.sessions, sessionId);
