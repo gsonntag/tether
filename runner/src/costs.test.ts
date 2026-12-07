@@ -374,3 +374,13 @@ test("claimReport: one session ends up holding a report id, whoever held it befo
   expect(l.reportOf("c", "terminal:t#l")).toBeDefined();
   expect(l.claimReport("c", "terminal:t#l")).toBe(false);
 });
+
+test("claimReport keeps the copy with the higher whole total", async () => {
+  const { CostLedger } = await import("./costs");
+  const l = new CostLedger();
+  for (const s of ["a", "b"]) l.begin(s, true);
+  l.report("a", "terminal:t#l", { usd: 5, estimated: true, complete: true });
+  l.report("b", "terminal:t#l", { usd: 2, estimated: true, complete: true });
+  l.claimReport("b", "terminal:t#l");
+  expect(l.reportOf("b", "terminal:t#l")?.usd).toBe(5);
+});

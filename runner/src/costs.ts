@@ -41,6 +41,10 @@ export class CostLedger {
     } catch (e: any) { if (e?.code !== "ENOENT") this.unreadable = true; }
   }
   has(sessionId: string): boolean { return Object.hasOwn(this.data.sessions, sessionId); }
+  /** Whether the session holds a report `which` picks. */
+  holds(sessionId: string, which: (reportId: string) => boolean): boolean {
+    return this.has(sessionId) && Object.keys(this.data.sessions[sessionId]!.reports).some(which);
+  }
   /** One report as saved (a side query's running total, to add to). */
   reportOf(sessionId: string, reportId: string): SessionCost | undefined {
     const entry = Object.hasOwn(this.data.sessions, sessionId) ? this.data.sessions[sessionId]! : undefined;
@@ -144,7 +148,9 @@ export class CostLedger {
     if (!hadTarget) this.data.sessions[to] = { complete: false, reports: Object.create(null), reasons: ["terminal"] };
     const target = this.data.sessions[to]!;
     const before = target.reports[reportId];
-    if (!before) target.reports[reportId] = was[0]![1];
+    // The copy with the higher whole total stands (cumulative reports only grow).
+    const best = [...(before ? [before] : []), ...was.map(([, r]) => r)].sort((a, b) => (b.complete && validUsd(b.usd) ? b.usd! : -1) - (a.complete && validUsd(a.usd) ? a.usd! : -1))[0]!;
+    target.reports[reportId] = best;
     for (const id of holders) delete this.data.sessions[id]!.reports[reportId];
     try { this.save(); } catch (error) {
       for (const [id, report] of was) this.data.sessions[id]!.reports[reportId] = report;

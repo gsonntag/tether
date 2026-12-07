@@ -1436,7 +1436,8 @@ describe("terminal provider costs, per TUI", () => {
     const costs = new CostLedger();
     const t = await on("claude:b1", { costs });
     const y = "claude:00000021-0000-4000-8000-000000000000", z = "claude:00000022-0000-4000-8000-000000000000";
-    t.term.terminalCost({ sessionId: "claude:b1", tui: tuiOf(t.tmux, "claude:b1"), lease: "l1", cost: usd(3) });
+    const tuiOf0 = tuiOf(t.tmux, "claude:b1");
+    t.term.terminalCost({ sessionId: "claude:b1", tui: tuiOf0, lease: "l1", cost: usd(3) });
     await clear(t, "claude:b1", y);
     expect(costs.get(y)).toMatchObject({ usd: 3 });
     await ended(t, y);
@@ -1446,7 +1447,8 @@ describe("terminal provider costs, per TUI", () => {
     expect(costs.reportOf("claude:b1", terminalCostId(tui, "l2"))).toMatchObject({ usd: 1 });
     await clear(t, "claude:b1", z);
     t.term.terminalCost({ sessionId: "claude:b1", tui, lease: "l2", cost: usd(2) });
-    expect([costs.get("claude:b1").usd ?? 0, costs.get(y).usd, costs.get(z).usd]).toEqual([0, 3, 2]);
+    // y was never used: when its TUI ended, its $3 went back to b1, where it was spent.
+    expect([costs.reportOf("claude:b1", terminalCostId(tuiOf0, "l1"))?.usd, costs.holds(y, () => true), costs.get(z).usd]).toEqual([3, false, 2]);
   });
 
   test("an unused launch session dropped after /clear loses nothing: its TUI's totals went along", async () => {
@@ -1480,6 +1482,24 @@ describe("terminal provider costs, per TUI", () => {
     expect(costs.get(later)).toMatchObject({ usd: 1 });
     second.term.terminalCost({ sessionId: "claude:r1", tui, lease: "l1", cost: usd(4) });
     expect([costs.get(next).usd ?? 0, costs.get(later).usd]).toEqual([0, 4]);
+  });
+
+  test("/clear into a fresh session, then /exit before typing: the spend goes back to where it was made", async () => {
+    const costs = new CostLedger();
+    const t = await on("claude:q1", { costs });
+    const tui = tuiOf(t.tmux, "claude:q1");
+    t.term.terminalCost({ sessionId: "claude:q1", tui, lease: "l1", cost: usd(5) });
+    const y = "claude:00000081-0000-4000-8000-000000000000";
+    await clear(t, "claude:q1", y);
+    expect(costs.get(y)).toMatchObject({ usd: 5 });
+    await ended(t, y);
+    await Bun.sleep(20);
+    expect(t.core.book.all().sessions.some((r) => r.id === y)).toBe(false);
+    expect(costs.get("claude:q1")).toMatchObject({ usd: 5 });
+    expect(costs.holds(y, (id) => id.startsWith("terminal:"))).toBe(false);
+    // A late report from the launcher lands there too.
+    t.term.terminalCost({ sessionId: "claude:q1", tui, lease: "l1", cost: usd(6) });
+    expect(costs.get("claude:q1")).toMatchObject({ usd: 6 });
   });
 
   test("a move that couldn't be saved is redone before the next report: one copy", async () => {

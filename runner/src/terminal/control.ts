@@ -107,6 +107,8 @@ const COST_ROUTE_MS = 120_000;
 export class TerminalControl {
   readonly attaches: Attaches;
   private hooks?: HookServer;
+  /** The session a TUI was on before /clear or /resume moved it, by the one it moved to. */
+  private clearedFrom = new Map<string, string>();
   /** Each TUI's cost route (terminalCost), by its tmux name. */
   private costRoutes = new Map<string, CostRoute>();
   /** sessions whose TUI runs in tmux, and its tmux session (a TUI moved on by /clear keeps its name) */
@@ -513,6 +515,9 @@ export class TerminalControl {
     if (unused) {
       // Messages wait in its queue: it stays, to go on when you send.
       if (s.state.queue.length) return;
+      // A terminal's API costs it holds (claimed after /clear) go back where the TUI came from; with
+      // nowhere to go, it stays rather than take them with it.
+      if (!this.handBackCosts(s, name)) { this.o.core.tail(s); this.o.core.scheduleEvict(s); return; }
       // Nothing was ever typed: nothing of it is in any store, or only local commands (/exit).
       this.o.core.dropFresh(s);
       return;
@@ -696,6 +701,26 @@ export class TerminalControl {
     route.drop.unref?.();
   }
 
+  /**
+   * Before an unused session the TUI was cleared into is dropped: the terminal cost reports it holds
+   * go to the session it was cleared from (the nearest one still listed), and the TUI's route with
+   * them. Whether it holds none now.
+   */
+  private handBackCosts(s: Session, tui: string): boolean {
+    const costs = this.o.core.o.costs;
+    const terminal = (id: string) => id.startsWith("terminal:");
+    if (!costs?.holds(s.id, terminal)) return true;
+    const listed = new Set(this.o.core.book.all().sessions.map((r) => r.id));
+    let home = this.clearedFrom.get(s.id);
+    for (let i = 0; i < 100 && home && !listed.has(home); i++) home = this.clearedFrom.get(home);
+    if (!home || home === s.id) return false;
+    try { costs.moveReports(s.id, home, terminal); } catch { return false; }
+    const route = this.costRoutes.get(tui);
+    if (route?.session === s.id) route.session = home;
+    this.o.core.sessions.get(home)?.setState({ cost: costs.get(home) });
+    return true;
+  }
+
   /** At /clear or /resume: the TUI's lease reports go where it went (a failure is put right at the next report). */
   private moveCosts(tui: string, route: CostRoute) {
     const costs = this.o.core.o.costs;
@@ -834,6 +859,7 @@ export class TerminalControl {
       // The launcher's lease totals follow the TUI, one copy each (terminalCost).
       const route = this.costRoutes.get(name);
       if (route) { route.session = newId; this.moveCosts(name, route); }
+      this.clearedFrom.set(newId, old.id);
       await this.o.tmux.tag(name, "launch", launch).catch(() => {});
       await this.o.tmux.tag(name, "session", newId).catch(() => {});
       this.adopt(n, name);
