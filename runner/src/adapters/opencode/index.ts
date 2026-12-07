@@ -16,6 +16,7 @@ import { MODE_CHOICES, modeOf, modeRules, readOnlyRules } from "./modes";
 import { fetchModels } from "./models";
 import { opencodeAsk } from "./ask";
 import { opencodeFork } from "./fork";
+import { exportHistory } from "./move";
 import { setToolServer } from "./tools";
 import { modelKey, splitModel } from "./parts";
 
@@ -114,6 +115,8 @@ export const opencodeAdapter: Adapter = {
   toolServer: (server) => setToolServer(server),
   ask: opencodeAsk,
   move: {
+    // The whole transcript with its compaction summaries (readHistory leaves those out).
+    exportHistory: (nativeId) => exportHistory(nativeId),
     modes: [
       { mode: "plan", level: LEVELS.readOnly },
       { mode: "default", level: LEVELS.ask },

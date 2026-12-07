@@ -3,7 +3,7 @@
 
 import { basename } from "node:path";
 import { addTotals, emptyTotals, totalTokens, type UsageModel, type UsageProject, type UsageReport, type UsageSource, type UsageTotals } from "../../../../shared/usage";
-import { merge, OWN, PLAN, type FileState, type Rec } from "./parse";
+import { merge, OWN, PLAN, type UsageRecords, type Rec } from "./parse";
 import { priceRec, type Price } from "./price";
 
 export type Source = UsageSource;
@@ -36,12 +36,12 @@ export function dayRange(today: string, days: number): string[] {
 }
 
 export interface ReportInput {
-  files: Iterable<[string, FileState]>;
+  files: Iterable<[string, UsageRecords]>;
   days: number;
   timeZone: string;
   now: number;
   /** what a file's requests drew from (a Codex file's own record decides per request: codexSource) */
-  source: (f: FileState) => Source | SourceSpan;
+  source: (f: UsageRecords) => Source | SourceSpan;
   /** a folder TETHER_HIDE_PROJECTS (or the removed Home agent's old folder) hides */
   hidden?: (path: string) => boolean;
   /** Tether's API cost ledger: whole-session totals by Tether session id */
@@ -76,7 +76,7 @@ export function buildReport(o: ReportInput): Omit<UsageReport, "plans" | "scan">
   const since = o.now / 1000 - (o.days + 1.5) * 86_400;
   // One request, once: copies in several files merge to their largest counts, and belong to the
   // file whose session the entry names (a resumed or forked session's copy doesn't take it).
-  const requests = new Map<string, { r: Rec; f: FileState }>();
+  const requests = new Map<string, { r: Rec; f: UsageRecords }>();
   for (const [, f] of [...o.files].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
     for (const r of f.recs) {
       if (r[1] < since) continue;
@@ -95,7 +95,7 @@ export function buildReport(o: ReportInput): Omit<UsageReport, "plans" | "scan">
   const projects = new Map<string, UsageProject>();
   const hiddenRow: UsageProject = { name: "Hidden projects", hidden: true, ...emptyTotals() };
   const sessions = new Set<string>();
-  const spans = new Map<FileState, SourceSpan>();
+  const spans = new Map<UsageRecords, SourceSpan>();
   for (const { r, f } of requests.values()) {
     const day = days.get(key(r[1]));
     if (!day) continue;
@@ -108,7 +108,9 @@ export function buildReport(o: ReportInput): Omit<UsageReport, "plans" | "scan">
     if (f.harness === "codex") source = codexSource(f, r);
     else if (f.harness === "antigravity") source = r[8] & PLAN ? "plan" : "unknown";
     else if (r[1] * 1000 >= (span.since ?? 0)) source = span.kind;
-    const price = source === "provider" ? undefined : priceRec(f.harness, r, f.harness === "codex" ? f.provider : undefined);
+    const price = f.harness === "opencode"
+      ? r[9] === undefined ? undefined : { usd: r[9], savings: 0 }
+      : source === "provider" ? undefined : priceRec(f.harness, r, f.harness === "codex" ? f.provider : undefined);
     add(total, r, price, source);
     add(day, r, price, source);
     const mk = `${f.harness}\u0000${r[2]}`;
@@ -158,7 +160,7 @@ export function buildReport(o: ReportInput): Omit<UsageReport, "plans" | "scan">
  * key; Azure and other providers are providers; OpenAI's own whose token count carried a plan's
  * limits is the plan; anything else isn't known.
  */
-export function codexSource(f: FileState, r?: Rec): Source {
+export function codexSource(f: UsageRecords, r?: Rec): Source {
   const provider = f.provider ?? "";
   if (provider === "tether_openai") return "key";
   if (provider && provider !== "openai") return "provider";

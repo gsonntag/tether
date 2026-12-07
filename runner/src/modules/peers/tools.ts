@@ -45,7 +45,7 @@ export const TOOL_DEFS = [
     inputSchema: {
       type: "object",
       properties: {
-        harness: { type: "string", enum: ["claude", "codex", "antigravity"], description: "Which agent runs it: claude (Claude Code), codex, or antigravity." },
+        harness: { type: "string", enum: ["claude", "codex", "antigravity", "opencode"], description: "Which agent runs it: claude (Claude Code), codex, antigravity, or opencode." },
         prompt: { type: "string", description: "The complete brief: it starts with no other context." },
         source: { type: "string", description: "Pass subscription, an account ID from tether_models, or a configured key source (anthropic, openai, azure, bedrock). Defaults to the primary subscription. API-key sources require user confirmation. Azure and Bedrock use the models configured in Tether Settings. tether_models lists what's available." },
         model: { type: "string", description: "Its model, when one was asked for (else the agent's default). On Azure or Bedrock, use a configured deployment or model ID. tether_models lists them." },
@@ -65,7 +65,7 @@ export const TOOL_DEFS = [
     name: PEER_TOOLS.models,
     description:
       "Lists, for one agent, the billing sources tether_start can use on this runner (subscription, Anthropic or OpenAI API key, Azure) and the models each offers, with their effort levels. Azure's models are the deployments set in Tether's Settings. Tether sets up each source's provider and key itself.",
-    inputSchema: { type: "object", properties: { harness: { type: "string", enum: ["claude", "codex", "antigravity"], description: "Which agent: claude (Claude Code), codex, or antigravity." } }, required: ["harness"] },
+    inputSchema: { type: "object", properties: { harness: { type: "string", enum: ["claude", "codex", "antigravity", "opencode"], description: "Which agent: claude (Claude Code), codex, antigravity, or opencode." } }, required: ["harness"] },
   },
   {
     name: PEER_TOOLS.archive,

@@ -19,7 +19,7 @@
 import type { HarnessId } from "../../../../shared/transcript";
 
 /** [key, time (s), model, uncached input, output, cache read, cache write (short), cache write (long), flags] */
-export type Rec = [key: string, t: number, model: string, input: number, output: number, cacheRead: number, w1: number, w2: number, flags: number];
+export type Rec = [key: string, t: number, model: string, input: number, output: number, cacheRead: number, w1: number, w2: number, flags: number, usd?: number];
 /** Claude fast mode */
 export const FAST = 1;
 /** Claude US-only inference */
@@ -33,8 +33,17 @@ export const PLAN = 16;
 /** the entry names this file's own session (not a copy from another) */
 export const OWN = 32;
 
-export interface FileState {
+export interface UsageRecords {
   harness: HarnessId;
+  session?: string;
+  project?: string;
+  /** Codex: the thread's model provider and whether it uses a private CODEX_HOME. */
+  provider?: string;
+  private?: boolean;
+  recs: Rec[];
+}
+
+export interface FileState extends UsageRecords {
   size: number;
   mtime: number;
   /** bytes read, up to the end of the last whole line */
@@ -42,14 +51,6 @@ export interface FileState {
   /** a hash of the file's first `headLen` bytes (≤ 256): a different file under the same name is read again */
   head: string;
   headLen?: number;
-  /** the session the file belongs to (Claude: its main session, for a subagent's file too) */
-  session?: string;
-  /** the session's folder */
-  project?: string;
-  /** Codex: the thread's model provider */
-  provider?: string;
-  /** Codex: a private CODEX_HOME (a Tether API-key thread) */
-  private?: boolean;
   /** Codex: the model of the newest turn_context, the service tier last applied, the running total, whether records are written, the newest record's index */
   model?: string;
   tier?: string;
@@ -58,7 +59,6 @@ export interface FileState {
   last?: number;
   /** the line just before was a usage record (its token count comes next) */
   fresh?: boolean;
-  recs: Rec[];
 }
 
 const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
@@ -84,6 +84,7 @@ function put(f: FileState, index: Map<string, number>, r: Rec) {
 export function merge(into: Rec, r: Rec) {
   for (let i = 3; i <= 7; i++) (into as any)[i] = Math.max(into[i] as number, r[i] as number);
   into[8] |= r[8];
+  if (r[9] !== undefined) into[9] = Math.max(into[9] ?? 0, r[9]);
 }
 
 /** How much of a line's start the markers are looked for in. */
@@ -189,10 +190,8 @@ function agyLine(line: string, f: FileState, index: Map<string, number>) {
   if (r[3] || r[4] || r[5] || r[6]) put(f, index, r);
 }
 
-export const lineParser = (h: HarnessId) => ({
+export const lineParser = (h: Exclude<HarnessId, "opencode">) => ({
   claude: { marks: claudeMarks, parse: claudeLine },
   codex: { marks: codexMarks, parse: codexLine },
   antigravity: { marks: (head: string) => head.includes('"agy_turn_usage"'), parse: agyLine },
-  // OpenCode keeps its usage in SQLite, not in logs: nothing here reads it.
-  opencode: { marks: () => false, parse: () => {} },
 })[h];

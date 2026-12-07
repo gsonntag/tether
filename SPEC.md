@@ -1948,7 +1948,9 @@ The `usage` module scans each adapter's
 and the private homes of Tether's key threads, `codex-keys/`; Antigravity's runner-local
 `antigravity-usage/`). Antigravity records one aggregate entry per live Tether prompt with usage in
 its ACP result. It uses the selected model at prompt submission, includes thought tokens in output,
-and leaves the entry unpriced. The page labels this scope. Older turns, standalone CLI or terminal
+and leaves the entry unpriced. The page labels this scope. OpenCode's come from its database,
+read-only (`opencode/usage.ts`): each assistant message's tokens (reasoning counted as output) and
+the cost OpenCode itself recorded, every session's, Tether's or not. Older turns, standalone CLI or terminal
 turns, and work without a prompt result are outside the recording scope. The ledger and the hidden folders come
 through `ModuleContext` (`apiCost`, `hiddenFolder`). A request is one record. Claude: one per message
 id and request id, at the largest counts its streamed entries carry; a compaction's own request isn't
