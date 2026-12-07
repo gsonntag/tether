@@ -71,6 +71,11 @@ export interface HarnessCapabilities {
   settingsApply?: "now" | "nextTurn";
   /** The harness reports commands and skills for the menu in the message box (SPEC §9 Commands). */
   commands?: boolean;
+  /**
+   * Tether shows this harness's sessions but can't drive them yet: no message box, this note in
+   * its place (say where to carry on). Absent: sessions take messages.
+   */
+  transcriptOnly?: string;
   /** An existing session can change source from the next message. Absent: only Move does it. */
   sourceSwitch?: boolean;
   /**

@@ -80,18 +80,22 @@ export function splitModel(model: string): { providerID: string; modelID: string
 
 const STATUS: Record<string, ToolStatus> = { pending: "running", running: "running", completed: "done", error: "error" };
 
+// The JSON is OpenCode's, and a newer version may change a field's type: every field is checked
+// where it's read, a part that still can't be shown is skipped, never the whole transcript.
+const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+const obj = (v: unknown): Record<string, unknown> | undefined => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
+
 /** The subagent session a `task` call started (its metadata names it once it runs). */
-export const taskChild = (p: OcPart): string | undefined => {
-  const id = p.state?.metadata?.sessionId;
-  return typeof id === "string" && id ? id : undefined;
-};
+export const taskChild = (p: OcPart): string | undefined => str(obj(obj(p.state)?.metadata)?.sessionId) || undefined;
 
 /** One tool call as a ToolPart. Its id is the part's (callIDs are the provider's, and may repeat). */
 export function toolOf(p: OcPart): ToolPart {
-  const name = p.tool ?? "tool";
-  const input = p.state?.input ?? {};
-  const status = STATUS[p.state?.status ?? "running"] ?? "running";
-  const output = p.state?.status === "error" ? p.state.error : p.state?.output;
+  const name = str(p.tool) || "tool";
+  const state = obj(p.state) as OcToolState | undefined;
+  const input = obj(state?.input) ?? {};
+  const status = STATUS[str(state?.status) ?? "running"] ?? "running";
+  const output = state?.status === "error" ? str(state.error) : str(state?.output);
   const child = name === "task" ? taskChild(p) : undefined;
   return {
     type: "tool",
@@ -100,60 +104,83 @@ export function toolOf(p: OcPart): ToolPart {
     input,
     status,
     ...classifyTool(name, input),
-    ...(typeof output === "string" ? { output } : {}),
+    ...(output !== undefined ? { output } : {}),
     ...(child ? { childSessionId: `opencode:${child}` } : {}),
   };
 }
 
-/** A part as the transcript shows it; undefined for bookkeeping and for what the model alone sees. */
-export function partOf(p: OcPart): Part | undefined {
+function shownPart(p: OcPart): Part | undefined {
   switch (p.type) {
-    case "text":
+    case "text": {
       // Synthetic text is OpenCode's own (a file's contents read in for the model), not anyone's words.
-      return p.synthetic || p.ignored || !p.text ? undefined : { type: "text", text: p.text };
-    case "reasoning":
-      return p.text ? { type: "thinking", text: p.text } : undefined;
+      const text = str(p.text);
+      return p.synthetic === true || p.ignored === true || !text ? undefined : { type: "text", text };
+    }
+    case "reasoning": {
+      const text = str(p.text);
+      return text ? { type: "thinking", text } : undefined;
+    }
     case "tool":
       return toolOf(p);
     case "file": {
-      const data = p.url?.match(/^data:([^;,]+);base64,(.*)$/s);
-      if (data && p.mime?.startsWith("image/")) return { type: "image", mimeType: p.mime, data: data[2]! };
-      return { type: "text", text: `[Attached: ${p.filename || p.url || "a file"}]` };
+      const url = str(p.url);
+      const mime = str(p.mime);
+      const data = url?.match(/^data:([^;,]+);base64,(.*)$/s);
+      if (data && mime?.startsWith("image/")) return { type: "image", mimeType: mime, data: data[2]! };
+      return { type: "text", text: `[Attached: ${str(p.filename) || url || "a file"}]` };
     }
-    case "agent":
-      return p.name ? { type: "text", text: `@${p.name}` } : undefined;
+    case "agent": {
+      const name = str(p.name);
+      return name ? { type: "text", text: `@${name}` } : undefined;
+    }
     case "subtask":
-      return { type: "text", text: p.prompt || p.description || "" };
+      return { type: "text", text: str(p.prompt) || str(p.description) || "" };
     default:
       return undefined;
   }
 }
 
+/** A part as the transcript shows it; undefined for bookkeeping, for what the model alone sees, and for a part whose JSON isn't a shape Tether knows. */
+export function partOf(p: OcPart): Part | undefined {
+  if (!obj(p) || typeof p.id !== "string" || typeof p.type !== "string") return undefined;
+  try {
+    return shownPart(p);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Why an assistant message ended in error; a stop (abort) isn't an error. */
 export function errorOf(m: OcMessage): string | undefined {
-  if (!m.error || m.error.name === "MessageAbortedError") return undefined;
-  return m.error.data?.message || m.error.name || "Failed";
+  const error = obj(m.error);
+  if (!error || error.name === "MessageAbortedError") return undefined;
+  return str(obj(error.data)?.message) || str(error.name) || "Failed";
 }
 
 /**
  * One OpenCode message as a transcript message; undefined when there's nothing to show (a user
- * message of only synthetic parts, a compaction's summary, which the transcript leaves out).
+ * message of only synthetic parts, a compaction's summary, which the transcript leaves out) or when
+ * it isn't a message Tether can read.
  */
 export function msgOf(m: OcMessage, parts: OcPart[]): Msg | undefined {
-  const ts = m.time?.created ?? 0;
-  if (m.role === "user" && parts.some((p) => p.type === "compaction")) return { id: m.id, role: "notice", level: "info", ts, parts: [{ type: "text", text: "Conversation compacted" }] };
+  if (!obj(m) || typeof m.id !== "string" || (m.role !== "user" && m.role !== "assistant")) return undefined;
+  const list = Array.isArray(parts) ? parts.filter((p) => !!obj(p)) : [];
+  const ts = num(obj(m.time)?.created) ?? 0;
+  if (m.role === "user" && list.some((p) => p.type === "compaction")) return { id: m.id, role: "notice", level: "info", ts, parts: [{ type: "text", text: "Conversation compacted" }] };
   if (m.role === "assistant" && m.summary === true) return undefined;
-  const shown = parts.map(partOf).filter((p): p is Part => !!p);
+  const shown = list.map(partOf).filter((p): p is Part => !!p);
   const error = m.role === "assistant" ? errorOf(m) : undefined;
   if (!shown.length && !error && m.role === "user") return undefined;
-  const model = m.role === "assistant" ? modelKey(m.providerID, m.modelID) : undefined;
+  const model = m.role === "assistant" ? modelKey(str(m.providerID), str(m.modelID)) : undefined;
   return { id: m.id, role: m.role, ts, parts: shown, ...(model ? { model } : {}), ...(error ? { error } : {}) };
 }
 
 /** The context in use after an assistant message: what its last step sent and got (OpenCode's own count). */
 export function usedTokens(t: OcTokens | undefined): number | undefined {
-  if (!t) return undefined;
-  const sum = (t.input ?? 0) + (t.output ?? 0) + (t.reasoning ?? 0) + (t.cache?.read ?? 0) + (t.cache?.write ?? 0);
-  const used = t.total || sum;
+  if (!t || !obj(t)) return undefined;
+  const n = (v: unknown) => num(v) ?? 0;
+  const cache = obj(t.cache);
+  const sum = n(t.input) + n(t.output) + n(t.reasoning) + n(cache?.read) + n(cache?.write);
+  const used = n(t.total) || sum;
   return used > 0 ? used : undefined;
 }
