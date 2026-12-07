@@ -1,4 +1,4 @@
-import type { HarnessAccount } from "../../../shared/harnessLogin";
+import type { HarnessAccount, HarnessLoginStatus } from "../../../shared/harnessLogin";
 import { HARNESS_LABELS, type HarnessId } from "../../../shared/transcript";
 import { HarnessLogin } from "./HarnessLogin";
 import { useEffect, useRef, useState } from "react";
@@ -140,7 +140,31 @@ function RunnerCredentials({ runnerId, first }: { runnerId: string; first?: Harn
       {status && harness === "claude" && slot("anthropic")}
       {status && harness === "codex" && slot("openai")}
     </section>)}
+    <OpenCodeReadiness runnerId={runnerId} />
   </>;
+}
+
+/**
+ * OpenCode: its own config (signed in with `opencode auth login` on the runner), or Tether's keys:
+ * the Anthropic and OpenAI keys above, Settings → Azure and Settings → Bedrock (rows for OpenCode).
+ */
+function OpenCodeReadiness({ runnerId }: { runnerId: string }) {
+  const link = useStore((s) => s.link);
+  const installed = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.harnesses?.some((h) => h.id === "opencode"));
+  const [status, setStatus] = useState<HarnessLoginStatus>();
+  useEffect(() => {
+    if (link !== "open" || !installed) return;
+    let active = true;
+    void rpc(runnerId, "harnessLoginStatus", { harness: "opencode" }).then((s) => active && setStatus(s), () => active && setStatus({ state: "unknown" }));
+    return () => { active = false; };
+  }, [runnerId, link, installed]);
+  if (!installed) return null;
+  const own = status?.state === "signedIn" ? `Its own config: signed in to ${status.organization}` : status?.state === "signedOut" ? "Its own config: no provider signed in (run `opencode auth login` on the runner)" : status ? "Its own config: status unavailable" : "Checking…";
+  return <section className="t-credential-harness">
+    <Heading level={3}>{HARNESS_LABELS.opencode}</Heading>
+    <p className="t-muted">{own}</p>
+    <p className="t-muted">With Tether's keys instead: the Anthropic and OpenAI keys above, Azure, and Bedrock models for OpenCode. Each session on a key runs on a private OpenCode of its own that never sees the key.</p>
+  </section>;
 }
 
 /** A write-only key: the field clears as it's sent, and only Set and its last four come back. */

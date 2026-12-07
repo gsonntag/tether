@@ -2,7 +2,9 @@
 // read its SQLite store directly, read-only (db.ts), so listing sessions starts nothing. Live
 // sessions run on one shared `opencode serve` on the person's own OpenCode config (daemon.ts,
 // driver.ts), which outlives the runner; the Terminal button joins it with `opencode attach`
-// beside Tether (shared). Subagents are child sessions in the same store (`parent_id`).
+// beside Tether (shared). Subagents are child sessions in the same store (`parent_id`). A session
+// on a Tether-managed source (an API key, Azure, Bedrock) runs on a private host of its own
+// (sources.ts, privateHost.ts) and never changes host: another source carries it to a new session.
 
 import { basename } from "node:path";
 import { LEVELS } from "../../../../shared/move";
@@ -18,6 +20,12 @@ import { opencodeAsk } from "./ask";
 import { opencodeFork } from "./fork";
 import { exportHistory } from "./move";
 import { setToolServer } from "./tools";
+import { HARNESS_KEYS, type BillingSource } from "../../../../shared/credentials";
+import { discardHost, ensureHost, hostEndpoint, hostOf, newHost, rememberHost } from "./sources";
+import { sourceBilling } from "./hostConfig";
+import { isOcSource } from "./gateway";
+import { MOVED_MODEL, runImport } from "./import";
+import { CredentialStore } from "../../credentials";
 import { modelKey, splitModel } from "./parts";
 
 /** How often a watched session's store is checked for changes. */
@@ -64,13 +72,13 @@ export function storedSettings(s: OcSession | undefined): StartOpts {
 
 /** Calls `onChange` with the transcript whenever the session's rows change. */
 export function watchSession(nativeId: string, read: () => Msg[] | Promise<Msg[]>, onChange: (msgs: Msg[]) => void): () => void {
-  let file = fileStamp();
+  let file = fileStamp(nativeId);
   let rev = sessionRevision(nativeId) ?? "";
   let stopped = false;
   let reading = false;
   const t = setInterval(async () => {
     if (reading) return;
-    const f = fileStamp();
+    const f = fileStamp(nativeId);
     if (f === file) return;
     file = f;
     const r = sessionRevision(nativeId) ?? "";
@@ -99,24 +107,69 @@ export function watchSession(nativeId: string, read: () => Msg[] | Promise<Msg[]
  */
 export const OPENCODE_QUIT: QuitStep[] = [{ keys: ["C-c"] }, { waitMs: 300 }, { keys: ["C-c"] }];
 
-/** A new session in the shared server, made now with the mode it starts in; its driver joins it. */
+/**
+ * A new session, made now with the mode it starts in; its driver joins it. On the person's own
+ * config, in the shared server; on a Tether-managed source, in a new private host of its own.
+ */
 export async function createSession(projectPath: string, opts: StartOpts): Promise<string> {
-  const c = await daemon();
+  const keyed = opts.credential && opts.credential.source !== "subscription" ? opts.credential : undefined;
+  if (keyed && !isOcSource(keyed.source)) throw new Error("OpenCode can't use that source.");
+  const made = keyed ? await newHost(keyed, opts.model) : undefined;
+  const c = made?.client ?? (await daemon());
   const permission = opts.readOnly ? readOnlyRules() : opts.permissionMode && opts.permissionMode !== "config" ? modeRules(opts.permissionMode) : undefined;
-  const s = await c.req<{ id?: string }>("POST", "/session", { directory: projectPath, body: { ...(permission ? { permission } : {}) } });
-  if (!s?.id) throw new Error("OpenCode didn't make the session.");
-  return s.id;
+  try {
+    const s = await c.req<{ id?: string }>("POST", "/session", { directory: projectPath, body: { ...(permission ? { permission } : {}) } });
+    if (!s?.id) throw new Error("OpenCode didn't make the session.");
+    if (made) rememberHost(s.id, made.host);
+    return s.id;
+  } catch (e) {
+    if (made) await discardHost(made.host.id);
+    throw e;
+  }
 }
+
+/** The session's server, for a call that needs one now (a title, a delete): its host, else the shared one. */
+async function serverOf(nativeId: string) {
+  const host = hostOf(nativeId);
+  if (!host) return daemon();
+  const c = CredentialStore.current?.snapshot(host.source);
+  if (!c) throw new Error("This session's source isn't set up any more.");
+  return ensureHost(host, c);
+}
+
+const billingLabel = (source: BillingSource) => (isOcSource(source) ? sourceBilling(source) : OWN_CONFIG);
 
 export const opencodeAdapter: Adapter = {
   id: "opencode",
-  capabilities: { canSteer: true, terminal: "shared", subagents: { view: true, stop: true, steer: "direct" }, persistent: true, settingsApply: "nextTurn", commands: true, move: { import: "context" }, fork: true, readOnlyMode: "default" },
-  fork: opencodeFork,
+  capabilities: { canSteer: true, terminal: "shared", subagents: { view: true, stop: true, steer: "direct" }, persistent: true, settingsApply: "nextTurn", sourceSwitch: true, sourceCarry: true, commands: true, move: { import: "native" }, fork: true, readOnlyMode: "default" },
+  // A session on a private host is copied instead (a new host for the copy): one session per host.
+  fork: { ...opencodeFork, copyInstead: (nativeId) => !!hostOf(nativeId) },
+  billing: {
+    keys: HARNESS_KEYS.opencode,
+    label: billingLabel,
+    // OpenCode always has a provider of its own (its free models at the least): its config is ready when it's installed.
+    loggedIn: async () => !!Bun.which(HARNESS_BINS.opencode),
+    recorded: (nativeId) => hostOf(nativeId)?.source ?? "subscription",
+  },
+  ownModel: (model) => model !== `${MOVED_MODEL.providerID}/${MOVED_MODEL.modelID}`,
   toolServer: (server) => setToolServer(server),
   ask: opencodeAsk,
   move: {
     // The whole transcript with its compaction summaries (readHistory leaves those out).
     exportHistory: (nativeId) => exportHistory(nativeId),
+    // Into the session `newId` made, by OpenCode's own `opencode import`, then titled.
+    async importHistory(r) {
+      await runImport(r, hostOf(r.nativeId));
+      await (await serverOf(r.nativeId)).req("PATCH", `/session/${r.nativeId}`, { directory: r.projectPath, body: { title: r.title } }).catch(() => {});
+    },
+    imported: async (r) => readMsgs(r.nativeId).length >= r.items.length,
+    async discard(nativeId) {
+      const host = hostOf(nativeId);
+      if (host) return discardHost(host.id);
+      const s = getSession(nativeId);
+      await (await daemon()).req("DELETE", `/session/${nativeId}`, s ? { directory: s.directory } : {}).catch(() => {});
+    },
+    setTitle: async (nativeId, projectPath, title) => void (await (await serverOf(nativeId)).req("PATCH", `/session/${nativeId}`, { directory: projectPath, body: { title } })),
     modes: [
       { mode: "plan", level: LEVELS.readOnly },
       { mode: "default", level: LEVELS.ask },
@@ -173,10 +226,11 @@ export const opencodeAdapter: Adapter = {
     return nativeId ? storedSettings(getSession(nativeId)) : {};
   },
 
-  storedBilling: async () => OWN_CONFIG,
+  storedBilling: async (nativeId) => billingLabel(hostOf(nativeId)?.source ?? "subscription"),
 
-  async listModels() {
+  async listModels(driver) {
     try {
+      if (driver instanceof OcDriver && driver.hostClient) return (await fetchModels(driver.hostClient, undefined, true, driver.hostProviderId)).list;
       return (await fetchModels(await daemon())).list;
     } catch {
       return { models: [{ id: "default", label: "Default" }], efforts: [], permissionModes: MODE_CHOICES };
@@ -196,20 +250,33 @@ export const opencodeAdapter: Adapter = {
 
   terminalSettingsHint: "/models, and Tab for the agent",
 
-  /** The shared server must be up before its TUI can join it. */
-  async prepareTerminal() {
-    await daemon();
-    return OWN_CONFIG;
+  /** The session's server must be up before its TUI can join it: the shared one, or its host on its credential. */
+  async prepareTerminal(nativeId, _projectPath, opts) {
+    const host = hostOf(nativeId);
+    if (!host) {
+      if (opts.credential && opts.credential.source !== "subscription") throw new Error("This OpenCode session is on OpenCode config. Nothing was started.");
+      await daemon();
+      return OWN_CONFIG;
+    }
+    if (!opts.credential || opts.credential.source !== host.source) throw new Error(`This OpenCode session is on ${sourceBilling(host.source).label}. Nothing was started.`);
+    await ensureHost(host, opts.credential);
+    return sourceBilling(host.source);
   },
 
   // Terminal (SPEC §8, shared): OpenCode's TUI joins the session on the shared server, beside
   // Tether's connection; both see each other's turns and requests. The server's password is read
   // from its private file inside the pane, never put on a command line or in tmux's -e.
+  // A key's session joins its private host the same way; the TUI never sees the key (only the host's
+  // password, from its file), and runs without provider or Tether variables.
   terminalCommand(nativeId, projectPath) {
-    const at = knownEndpoint();
+    const host = hostOf(nativeId);
+    const at = host ? hostEndpoint(host.id) : knownEndpoint();
     if (!at) throw new Error("OpenCode's server isn't running. Open the session in Tether first.");
     const argv = [HARNESS_BINS.opencode, "attach", at.url, "--session", nativeId, "--dir", projectPath];
     const withPassword = at.passFile ? ["sh", "-c", 'OPENCODE_SERVER_PASSWORD="$(cat "$0")"; export OPENCODE_SERVER_PASSWORD; exec "$@"', at.passFile, ...argv] : argv;
-    return { argv: withPassword, env: { OPENCODE_DISABLE_AUTOUPDATE: "1" }, quit: OPENCODE_QUIT, billing: OWN_CONFIG };
+    // tmux may have inherited provider keys long before this runner started.
+    const strip = host ? Object.keys(process.env).filter((k) => /^(OPENAI_|AZURE_|ANTHROPIC_|AWS_|TETHER_)|_API_KEY$/.test(k)) : [];
+    const command = strip.length ? ["env", ...strip.flatMap((k) => ["-u", k]), ...withPassword] : withPassword;
+    return { argv: command, env: { OPENCODE_DISABLE_AUTOUPDATE: "1" }, quit: OPENCODE_QUIT, billing: host ? sourceBilling(host.source) : OWN_CONFIG };
   },
 };

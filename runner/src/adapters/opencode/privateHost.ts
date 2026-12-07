@@ -1,0 +1,131 @@
+// A Tether-managed OpenCode server (SPEC, Credentials and billing safety): its own process, outside
+// the runner's lifetime, holding a source's key in a loopback gateway (gateway.ts) and running an
+// `opencode serve` that knows only that gateway. The server runs on isolated XDG folders under the
+// host's home (no auth.json, no config, no data of the person's own OpenCode), without the project's
+// own config, and with no provider, Tether or AWS variables in its environment. Its config is a file
+// in its own config folder (mode 600): one provider, pointing at the gateway with a random
+// capability; Tether's plugin; Tether's MCP server when the peers module runs.
+//
+//   bun privateHost.ts <home> <source> <host id> <endpoint> <opencode binary> [<credentials file> <revision>]
+// Environment: TETHER_GATEWAY_KEY (not for a Bedrock profile), TETHER_GATEWAY_PRICING,
+// TETHER_GATEWAY_DEPLOYMENT, TETHER_GATEWAY_API, TETHER_GATEWAY_BLOCK_ANTHROPIC, TETHER_OC_MODEL,
+// TETHER_OC_MODELS (JSON list), TETHER_OC_EXTRA (JSON config: Tether's MCP server).
+
+import { randomBytes } from "node:crypto";
+import { spawn } from "node:child_process";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { AzurePricing } from "../../../../shared/azureRates";
+import { bedrockGateway } from "../../bedrock";
+import { CostLedger } from "../../costs";
+import { CredentialStore } from "../../credentials";
+import { PROXY_SERVE } from "../codex/privateHost";
+import { isOcSource, ocGateway, type OcSource } from "./gateway";
+import { hostEnv, hostProvider, xdgOf } from "./hostConfig";
+import { PLUGIN } from "./paths";
+
+/** OpenCode's config for a private host: one provider, at the gateway, and nothing else enabled. */
+export function hostConfig(o: { source: OcSource; base: string; bearer: string; model?: string; models: string[]; api?: "responses" | "chat"; extra?: Record<string, unknown> }) {
+  const p = hostProvider(o.source);
+  const npm = o.source === "anthropic" ? "@ai-sdk/anthropic" : o.source === "azure" && o.api === "chat" ? "@ai-sdk/openai-compatible" : "@ai-sdk/openai";
+  const models = Object.fromEntries(o.models.map((m) => [m, { name: m }]));
+  const model = o.model ?? o.models[0];
+  return {
+    $schema: "https://opencode.ai/config.json",
+    autoupdate: false,
+    share: "disabled",
+    enabled_providers: [p.id],
+    ...(model ? { model: `${p.id}/${model}`, small_model: `${p.id}/${model}` } : {}),
+    provider: { [p.id]: { npm, name: p.name, options: { baseURL: o.base, apiKey: o.bearer }, ...(Object.keys(models).length ? { models } : {}) } },
+    plugin: [`file://${PLUGIN}`],
+    ...(o.extra ?? {}),
+  };
+}
+
+export async function servePrivateHost(args = process.argv.slice(2)) {
+  const [home, sourceArg, id, endpoint, bin, file, revision] = args;
+  if (!home || !id || !endpoint || !bin || !isOcSource(sourceArg)) throw new Error("Invalid private OpenCode launch.");
+  const source: OcSource = sourceArg;
+  const key = process.env.TETHER_GATEWAY_KEY;
+  if (!key && source !== "bedrock") throw new Error("No configured API key for private OpenCode.");
+  let pricing: AzurePricing | undefined;
+  try {
+    pricing = JSON.parse(process.env.TETHER_GATEWAY_PRICING ?? "null") ?? undefined;
+  } catch {}
+  const deployment = process.env.TETHER_GATEWAY_DEPLOYMENT || undefined;
+  const api = process.env.TETHER_GATEWAY_API === "chat" ? "chat" : "responses";
+  let models: string[] = [];
+  let extra: Record<string, unknown> | undefined;
+  try {
+    models = JSON.parse(process.env.TETHER_OC_MODELS ?? "[]");
+    extra = JSON.parse(process.env.TETHER_OC_EXTRA ?? "null") ?? undefined;
+  } catch {}
+  const ledger = new CostLedger(join(home, "costs.json"));
+  ledger.begin(id, true);
+  const report = (request: string, cost: Parameters<CostLedger["report"]>[2]) => {
+    try {
+      ledger.report(id, request, cost);
+    } catch {}
+  };
+  const bedrockCredential = source === "bedrock" && file && deployment ? new CredentialStore(file).snapshot("bedrock", deployment) : undefined;
+  if (source === "bedrock" && (!bedrockCredential || bedrockCredential.revision !== revision)) throw new Error("Bedrock credentials changed before launch.");
+  const gateway = ocGateway({
+    source,
+    ...(key ? { key } : {}),
+    endpoint,
+    api,
+    ...(deployment ? { deployment } : {}),
+    ...(pricing ? { pricing } : {}),
+    blockAnthropic: process.env.TETHER_GATEWAY_BLOCK_ANTHROPIC !== "0",
+    ...(bedrockCredential ? { bedrock: bedrockGateway(bedrockCredential, "opencode", report) } : {}),
+    report,
+  });
+  const server = Bun.serve({ ...PROXY_SERVE, fetch: gateway.fetch });
+  const base = `http://127.0.0.1:${server.port}/v1`;
+  const xdg = xdgOf(home);
+  for (const d of Object.values(xdg)) mkdirSync(d, { recursive: true, mode: 0o700 });
+  mkdirSync(join(xdg.config, "opencode"), { recursive: true, mode: 0o700 });
+  const configFile = join(xdg.config, "opencode", "opencode.json");
+  const model = process.env.TETHER_OC_MODEL || deployment;
+  writeFileSync(configFile, JSON.stringify(hostConfig({ source, base, bearer: gateway.bearer, ...(model ? { model } : {}), models, api, ...(extra ? { extra } : {}) }), null, 2), { mode: 0o600 });
+  chmodSync(configFile, 0o600);
+  const password = randomBytes(24).toString("base64url");
+  writeFileSync(join(home, "password"), `${password}\n`, { mode: 0o600 });
+  chmodSync(join(home, "password"), 0o600);
+  const port = (() => {
+    const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+    const p = s.port!;
+    s.stop(true);
+    return p;
+  })();
+  const oc = spawn(bin, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { env: hostEnv(home, password), stdio: ["ignore", "ignore", "ignore"], cwd: home });
+  let ending = false;
+  const end = () => {
+    if (ending) return;
+    ending = true;
+    oc.kill("SIGTERM");
+    server.stop(true);
+  };
+  process.on("SIGTERM", end);
+  process.on("SIGINT", end);
+  oc.on("error", () => {
+    end();
+    process.exitCode = 1;
+  });
+  oc.on("exit", (code) => {
+    end();
+    process.exitCode = code ?? 1;
+  });
+  // Up once it answers: then the runner may connect.
+  for (let i = 0; i < 600 && !ending; i++) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/global/health`, { headers: { authorization: `Basic ${btoa(`opencode:${password}`)}` }, signal: AbortSignal.timeout(2000) });
+      if (r.ok) break;
+    } catch {}
+    await Bun.sleep(100);
+  }
+  if (ending) return;
+  writeFileSync(join(home, "server.json"), JSON.stringify({ url: `http://127.0.0.1:${port}`, revision: revision ?? process.env.TETHER_OC_REVISION ?? "", source, ...(deployment ? { deployment } : {}), opencodePid: oc.pid }), { mode: 0o600 });
+}
+
+if (import.meta.main) await servePrivateHost();

@@ -5,9 +5,12 @@
 // (`<data>/opencode-daemon.pass`, read by `opencode attach` in the terminal). Where it listens is in
 // `<data>/opencode-daemon.json`; a runner that starts again finds it there and joins it if it answers.
 //
-// Tether adds to the person's config only through OPENCODE_CONFIG_CONTENT (merged over theirs, never
-// written to their files): no self-update, and what modules add (Tether's MCP server, SPEC §9a). A
-// server started with other additions is replaced, but only while nothing runs on it.
+// Tether adds to the person's config without touching their files: a config file of its own
+// (`<data>/opencode-daemon.config.json`, mode 600, named by OPENCODE_CONFIG, which OpenCode merges
+// over their global config), or, when they set OPENCODE_CONFIG themselves, merged into
+// OPENCODE_CONFIG_CONTENT. What it adds: no self-update, Tether's plugin (plugin/tether.js), and what
+// modules add (Tether's MCP server, SPEC §9a), whose token so stays out of the server's environment.
+// A server started with other additions is replaced, but only while nothing runs on it.
 
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -17,10 +20,11 @@ import { childEnv } from "../../childEnv";
 import { DATA_DIR } from "../../credentials";
 import { HARNESS_BINS } from "../detect";
 import { OcClient, type OcEndpoint } from "./client";
+import { PLUGIN } from "./paths";
 
 const START_MS = 60_000;
 
-export const daemonFiles = (dir = DATA_DIR) => ({ info: join(dir, "opencode-daemon.json"), pass: join(dir, "opencode-daemon.pass"), log: join(dir, "opencode-daemon.log") });
+export const daemonFiles = (dir = DATA_DIR) => ({ info: join(dir, "opencode-daemon.json"), pass: join(dir, "opencode-daemon.pass"), log: join(dir, "opencode-daemon.log"), config: join(dir, "opencode-daemon.config.json") });
 
 /** What modules add to OpenCode's config for the shared server (Tether's MCP server, its plugin). */
 const additions = new Map<string, Record<string, unknown>>();
@@ -30,7 +34,7 @@ export function addConfig(key: string, config: Record<string, unknown> | undefin
 }
 
 /** Merges `b` over `a`, objects key by key, arrays joined. */
-function merge(a: any, b: any): any {
+export function merge(a: any, b: any): any {
   if (Array.isArray(a) && Array.isArray(b)) return [...a, ...b];
   if (a && b && typeof a === "object" && typeof b === "object" && !Array.isArray(a) && !Array.isArray(b)) {
     const out: any = { ...a };
@@ -40,15 +44,29 @@ function merge(a: any, b: any): any {
   return b;
 }
 
-/** The OPENCODE_CONFIG_CONTENT the server starts with: the person's own (if they set one), then Tether's. */
+/** What Tether adds to OpenCode's config: no self-update, its plugin, and what modules add. */
+export function tetherConfig(): Record<string, unknown> {
+  let c: any = { autoupdate: false, plugin: [`file://${PLUGIN}`] };
+  for (const key of [...additions.keys()].sort()) c = merge(c, additions.get(key));
+  return c;
+}
+
+/** Tether's additions merged into the person's own OPENCODE_CONFIG_CONTENT (when OPENCODE_CONFIG is theirs). */
 export function configContent(env: Record<string, string | undefined> = process.env): string {
   let own: any = {};
   try {
     own = env.OPENCODE_CONFIG_CONTENT ? JSON.parse(env.OPENCODE_CONFIG_CONTENT) : {};
   } catch {}
-  let c = merge(own, { autoupdate: false });
-  for (const key of [...additions.keys()].sort()) c = merge(c, additions.get(key));
-  return JSON.stringify(c);
+  return JSON.stringify(merge(own, tetherConfig()));
+}
+
+/** How the server gets Tether's additions: its own file, unless the person names one in OPENCODE_CONFIG. */
+function configEnv(dir = DATA_DIR): Record<string, string> {
+  if (process.env.OPENCODE_CONFIG) return { OPENCODE_CONFIG_CONTENT: configContent() };
+  const file = daemonFiles(dir).config;
+  writeFileSync(file, JSON.stringify(tetherConfig(), null, 2), { mode: 0o600 });
+  chmodSync(file, 0o600);
+  return { OPENCODE_CONFIG: file };
 }
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
@@ -119,7 +137,7 @@ export function dropDaemon(c: OcClient) {
 
 async function connect(): Promise<OcClient> {
   if (override) return (current = new OcClient(override));
-  const config = configContent();
+  const config = JSON.stringify(tetherConfig());
   const known = readInfo();
   if (known) {
     const c = new OcClient(known);
@@ -156,6 +174,7 @@ async function stopServer(pid: number | undefined) {
 }
 
 async function start(config: string): Promise<OcClient> {
+  // `config` is what the hash covers; configEnv writes the same additions where the server reads them.
   if (!Bun.which(HARNESS_BINS.opencode)) throw new Error("OpenCode isn't installed on this machine.");
   const f = daemonFiles();
   mkdirSync(DATA_DIR, { recursive: true });
@@ -165,7 +184,7 @@ async function start(config: string): Promise<OcClient> {
   const port = await freePort();
   const proc = Bun.spawn(serveArgv(port), {
     cwd: homedir(),
-    env: childEnv({ OPENCODE_SERVER_PASSWORD: password, OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_CONFIG_CONTENT: config, OPENCODE_CLIENT: "tether" }),
+    env: childEnv({ OPENCODE_SERVER_PASSWORD: password, OPENCODE_DISABLE_AUTOUPDATE: "1", ...configEnv(), OPENCODE_CLIENT: "tether" }),
     stdin: "ignore",
     stdout: Bun.file(f.log),
     stderr: Bun.file(f.log),

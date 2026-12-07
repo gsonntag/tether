@@ -11,7 +11,8 @@ import { CostLedger } from "./costs";
 import { meterStream, redactStream } from "./providerStreams";
 
 type Report = (id: string, cost: SessionCost) => void;
-type BedrockHarness = "claude" | "codex";
+/** OpenCode speaks Bedrock's OpenAI-compatible (mantle) Responses API, as Codex does. */
+type BedrockHarness = "claude" | "codex" | "opencode";
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 const eventCodec = new EventStreamCodec((bytes) => decoder.decode(bytes), (text) => encoder.encode(text));
@@ -20,7 +21,7 @@ const errorBody = (harness: BedrockHarness, message: string, status: number) =>
   Response.json(harness === "claude" ? { message } : { error: { message, type: "api_error" } },
     { status, headers: status === 402 && harness === "claude" ? { "x-amzn-errortype": "ValidationException" } : undefined });
 
-export const bedrockEndpoint = (region: string, harness: BedrockHarness) => harness === "codex"
+export const bedrockEndpoint = (region: string, harness: BedrockHarness) => harness !== "claude"
   ? `https://bedrock-mantle.${region}.api.aws/v1`
   : `https://bedrock-runtime.${region}.amazonaws.com${region.startsWith("cn-") ? ".cn" : ""}`;
 
@@ -86,9 +87,9 @@ export function bedrockGateway(credential: CredentialSnapshot, harness: BedrockH
 
   async function handle(req: Request, path: string): Promise<Response> {
     const operation = harness === "claude" ? path.match(/^\/model\/([^/]+)\/(invoke|invoke-with-response-stream|count-tokens)$/) : undefined;
-    const inference = req.method === "POST" && (harness === "codex" ? path === "/responses" : !!operation && operation[2] !== "count-tokens");
+    const inference = req.method === "POST" && (harness !== "claude" ? path === "/responses" : !!operation && operation[2] !== "count-tokens");
     const profiles = harness === "claude" && req.method === "GET" && /^\/inference-profiles(?:\/[^/]+)?$/.test(path);
-    const models = harness === "codex" && req.method === "GET" && path === "/models";
+    const models = harness !== "claude" && req.method === "GET" && path === "/models";
     const count = harness === "claude" && req.method === "POST" && operation?.[2] === "count-tokens";
     if (!inference && !models && !count && !profiles) return errorBody(harness, "Amazon Bedrock does not support this provider operation.", 404);
     const requestId = randomUUID();

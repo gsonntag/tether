@@ -13,5 +13,8 @@ export const ocDataDir = () => join(xdg("XDG_DATA_HOME", ".local/share"), "openc
 /** OpenCode's database: `OPENCODE_DB` when set (OpenCode reads it too), else opencode.db in its data folder. */
 export const ocDbPath = () => process.env.OPENCODE_DB || join(ocDataDir(), "opencode.db");
 
+/** Tether's plugin, in every OpenCode server Tether starts (plugin/tether.js). */
+export const PLUGIN = join(import.meta.dir, "plugin", "tether.js");
+
 /** The models.dev catalog OpenCode caches (provider → models → limits), for context windows. */
 export const ocModelsCache = () => join(xdg("XDG_CACHE_HOME", ".cache"), "opencode", "models.json");

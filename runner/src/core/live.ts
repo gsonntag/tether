@@ -1658,7 +1658,7 @@ export class LiveControl {
    * every request there whatever model it names: Bedrock, and Claude on Azure (its Foundry gateway).
    */
   private pinsDeployment(harness: HarnessId, source?: BillingSource): boolean {
-    return source === "bedrock" || (source === "azure" && harness === "claude");
+    return source === "bedrock" || (source === "azure" && (harness === "claude" || harness === "opencode"));
   }
 
   private sourceModels(harness: HarnessId, source: BillingSource): NonNullable<SourceOption["deployments"]> {

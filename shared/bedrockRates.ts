@@ -11,7 +11,8 @@ export interface BedrockRates extends Omit<TokenRates, "cached"> {
 
 export function bedrockTableRates(region: string, model: Pick<BedrockModel, "id" | "harness">): BedrockRates | undefined {
   if (region !== "us-east-1") return undefined;
-  if (model.harness === "codex") {
+  // OpenCode reaches the same OpenAI-compatible models as Codex (bedrock-mantle).
+  if (model.harness === "codex" || model.harness === "opencode") {
     if (model.id === "openai.gpt-oss-120b") return { input: 0.15, output: 0.60 };
     if (model.id === "openai.gpt-oss-20b") return { input: 0.07, output: 0.30 };
   }

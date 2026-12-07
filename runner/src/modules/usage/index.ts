@@ -4,6 +4,7 @@
 // and the last is over a minute old) and the op answers at once with what's read so far.
 
 import { opencodeUsageSource } from "../../adapters/opencode/usage";
+import { hostStores } from "../../adapters/opencode/hostConfig";
 import { join } from "node:path";
 import { USAGE_DAYS_MAX, validTimeZone, type UsageReport } from "../../../../shared/usage";
 import type { HarnessId } from "../../../../shared/transcript";
@@ -45,7 +46,7 @@ export async function usageReport(ctx: Pick<ModuleContext, "sessions" | "apiCost
     timeZone: validTimeZone(a?.timeZone),
     now,
     // Codex's own records decide per request (report.ts codexSource).
-    source: (f) => (f.harness === "claude" ? claudeSource(f, claude?.latestStart) : "unknown"),
+    source: (f) => (f.harness === "claude" ? claudeSource(f, claude?.latestStart) : f.harness === "opencode" && f.private ? (f.provider === "azure" || f.provider === "bedrock" ? "provider" : "key") : "unknown"),
     hidden: (path) => !!ctx.hiddenFolder?.(path),
     ledger: (id) => ctx.apiCost?.(id),
   });
@@ -64,7 +65,7 @@ export async function usageReport(ctx: Pick<ModuleContext, "sessions" | "apiCost
 export const usageModule: Module = {
   name: "usage",
   start(ctx) {
-    const scanner = new UsageScanner({ roots: () => usageRoots(ctx.sessions.adapters()), sources: () => [opencodeUsageSource()], cacheFile: join(ctx.dataDir, "cache.json"), log: ctx.log });
+    const scanner = new UsageScanner({ roots: () => usageRoots(ctx.sessions.adapters()), sources: () => [opencodeUsageSource(), ...hostStores().map(({ db, source }) => opencodeUsageSource(db, source))], cacheFile: join(ctx.dataDir, "cache.json"), log: ctx.log });
     ctx.ops.register("usage", (a) => usageReport(ctx, scanner, a));
     return () => scanner.stop();
   },

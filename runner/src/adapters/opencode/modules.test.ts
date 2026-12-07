@@ -9,7 +9,7 @@ import type { ToolServer } from "../../core/adapter";
 import { callerOf, peerToken } from "../../modules/peers/server";
 import { withSession } from "../../modules/peers/callMeta";
 import { TestSink } from "../codex/testSink";
-import { configContent, setDaemonForTests } from "./daemon";
+import { configContent, setDaemonForTests, tetherConfig } from "./daemon";
 import { closeStore, rawHistory } from "./db";
 import { OcDriver } from "./driver";
 import { FakeServe } from "./fakeServe";
@@ -106,15 +106,15 @@ test("ask: a throwaway session with no tools, its answer, then deleted", async (
   expect(prompt.body).toMatchObject({ system: "Be brief", parts: [{ type: "text", text: "Write a commit message" }] });
   expect(fake.calls.some((c) => c.method === "DELETE")).toBe(true);
   expect(fake.sessions.size).toBe(0);
-  await expect(opencodeAdapter.ask!("/tmp/x", "x", { system: "", timeoutMs: 1000, credential: { source: "anthropic" } as any })).rejects.toThrow(/own config/);
+  await expect(opencodeAdapter.ask!("/tmp/x", "x", { system: "", timeoutMs: 1000, credential: { source: "gemini" } as any })).rejects.toThrow(/can.t use that source/);
 });
 
 test("Tether's tools: the MCP server and plugin go into the server's config; calls name their session", async () => {
   const server: ToolServer = { name: "tether", command: "bun", args: ["mcp.ts"], env: (id) => ({ TETHER_PEERS_ID: id }), timeoutMs: 60_000, instructions: () => "Use tether_send to talk to peers." };
   const cfg = toolConfig(server) as any;
   expect(cfg.mcp.tether).toMatchObject({ type: "local", command: ["bun", "mcp.ts"], environment: { TETHER_PEERS_ID: "opencode:*" } });
-  expect(cfg.plugin).toEqual([`file://${PLUGIN}`]);
   const remove = opencodeAdapter.toolServer!(server);
+  expect(tetherConfig()).toMatchObject({ autoupdate: false, plugin: [`file://${PLUGIN}`], mcp: { tether: { type: "local" } } });
   const content = JSON.parse(configContent({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: "a/b", mcp: { mine: { type: "local" } } }) }));
   expect(content).toMatchObject({ model: "a/b", autoupdate: false, mcp: { mine: { type: "local" }, tether: { type: "local" } } });
   // The plugin puts the session in the arguments; the MCP server moves it to the metadata.
@@ -126,6 +126,12 @@ test("Tether's tools: the MCP server and plugin go into the server's config; cal
   const other = { args: { a: 1 } as any };
   await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_real" }, other);
   expect(other.args._tetherSession).toBeUndefined();
+  // Shells the agent runs don't get the server's password, Tether's config or TETHER_* in their environment.
+  process.env.TETHER_TEST_SECRET = "x";
+  const shell = { env: {} as Record<string, string> };
+  await hooks["shell.env"]({ cwd: "/" }, shell);
+  delete process.env.TETHER_TEST_SECRET;
+  expect(shell.env.TETHER_TEST_SECRET).toBe("");
   const { args, meta } = withSession({ arguments: output.args, _meta: { progressToken: 1 } });
   expect(args).toEqual({ to: "x" });
   expect(meta).toEqual({ progressToken: 1, tetherSession: "ses_real" });

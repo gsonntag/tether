@@ -498,8 +498,9 @@ Google's coding agent, through its CLI `agy` (1.5.23 or later). Everything goes 
 ### OpenCode
 
 The open-source coding agent `opencode` (probed on 1.19.6; `docs/notes/opencode-probe.md`). Its
-own config and auth decide its providers and keys (Tether-managed sources come later): billing
-shows "OpenCode config", `kind: "unknown"`, as Tether can't tell a plan from a key behind it.
+own config and auth (**OpenCode config**, the `subscription` source) decide its providers and keys:
+billing shows "OpenCode config", `kind: "unknown"`, as Tether can't tell a plan from a key behind it.
+Or Tether's own sources: an OpenAI or Anthropic key, Azure, Bedrock (**Keys** below).
 
 - **Discovery and history: no process.** Its SQLite store (`$XDG_DATA_HOME/opencode/opencode.db`,
   `OPENCODE_DB`), opened read-only: `session` rows (a subagent's has `parent_id`; archived ones
@@ -513,9 +514,14 @@ shows "OpenCode config", `kind: "unknown"`, as Tether can't tell a plan from a k
   command line: it's in the server's environment and in `<data>/opencode-daemon.pass` (600); its
   address in `opencode-daemon.json`. It outlives the runner (under systemd, in a scope of its own),
   and a runner that starts again joins it and watches a turn still running (`observe`). Tether adds
-  to the person's config only through `OPENCODE_CONFIG_CONTENT` (merged over theirs; never their
-  files): `autoupdate: false`, and Tether's tools (§9a). A server started with other additions is
-  replaced once nothing runs on it. One `/global/event` stream serves all sessions; after a gap each
+  to the person's config without touching their files: a file of its own
+  (`<data>/opencode-daemon.config.json`, 600) named by `OPENCODE_CONFIG`, which OpenCode merges over
+  their global config (when they set `OPENCODE_CONFIG` themselves, merged into
+  `OPENCODE_CONFIG_CONTENT` instead): `autoupdate: false`, Tether's plugin, Tether's tools (§9a). A
+  server started with other additions is replaced once nothing runs on it. Tether's plugin
+  (`opencode/plugin/tether.js`) blanks the server's password, its config variables and `TETHER_*` in
+  every shell the agent runs (`shell.env`): checked, the bash tool sees them otherwise. Any process
+  of the same user can still read the server's environment from `/proc`. One `/global/event` stream serves all sessions; after a gap each
   driver reads its latest messages again.
 - **Ids:** OpenCode picks session ids: `newId` makes the session (`POST /session`, with the mode's
   rules). Tether makes each prompt's message id itself, in OpenCode's format, so the message it
@@ -538,6 +544,38 @@ shows "OpenCode config", `kind: "unknown"`, as Tether can't tell a plan from a k
 - **Terminal:** `terminal: "shared"`: `opencode attach <url> --session <id> --dir <folder>`, the
   password read from its file inside the pane. Both type, both answer requests. Quitting is Ctrl-C;
   the server and its turn go on.
+- **Keys** (Tether-managed sources; `HARNESS_KEYS.opencode`: openai, azure, anthropic, bedrock).
+  A session on one runs on a **private host** of its own (`opencode/privateHost.ts`, `sources.ts`),
+  `<data>/opencode-keys/<host>/`, like Codex's private app-servers: a process outside the runner's
+  lifetime holding the key in a loopback gateway (`opencode/gateway.ts`), and an `opencode serve`
+  on isolated XDG folders under the host (no auth, config or data of the person's own OpenCode), with
+  project config off (`OPENCODE_DISABLE_PROJECT_CONFIG`) and no provider, cloud, `*_API_KEY`, Tether
+  or OpenCode variable in its environment. Its config is a file in its own config folder (600):
+  `enabled_providers` only Tether's one provider, at the gateway, with a random capability as its
+  key; OpenAI and Anthropic keep OpenCode's ids (`openai`, `anthropic`: its catalog of their models
+  applies), Azure and Bedrock are `tether-azure` / `tether-bedrock` listing the configured
+  deployments and Bedrock's OpenCode rows. Before anything goes out the driver confirms on
+  `/config/providers` that exactly that provider is offered, at a loopback URL, else nothing is sent.
+  The gateway: OpenAI and Bedrock (its OpenAI-compatible endpoint, `bedrock.ts`, with its daily spend
+  guard) on `/responses`; Azure on the deployment's wire API (`/responses`, or `/chat/completions`
+  with usage asked for), its model pinned to the deployment and `api-key`; Anthropic on `/messages`
+  with `x-api-key`, priced at shared/anthropicRates.ts. Each request reports its cost (incomplete
+  first) to the host's ledger, which the driver passes to the session. Errors are a fixed sentence,
+  a safe code and when to retry; answers go through a key redactor. With the Anthropic block on,
+  an Azure request naming an Anthropic deployment is refused, and an answer naming an Anthropic
+  model is held until its model is known and refused with a 403 before any byte of it reaches
+  OpenCode (a refusal inside the stream, OpenCode retried at once, again and again; checked on
+  1.19.6). A model the source doesn't offer is refused before the send (OpenCode only logs a
+  prompt it can't run). A session never changes host: another source **carries** it
+  (`sourceSwitch`, `sourceCarry`) to a new session on that source's host with its history (`opencode
+  import`, below); a rotated key or another deployment restarts its idle host. Its fork and side
+  chat are copies on a host of their own (`fork.copyInstead`). Its terminal attaches to its host,
+  without provider variables. Discovery and Settings → Usage read the hosts' databases with the
+  person's (a host's requests count as key or provider usage, priced by the ledger, not by OpenCode).
+- **Move in:** native (`move.import "native"`): OpenCode has no import call, but its CLI does:
+  `opencode import <file>` takes `opencode export`'s JSON and fills the session `newId` made (checked
+  on 1.19.6: the session keeps its row and gets the messages; a running server sees them at once).
+  Replies come in as model `tether/moved`, which readers skip.
 - **Subagents** (§6a), **Tether's tools** (§9a), **move** (§15), **fork** (§16) and **side chats**
   (§16a): in those sections. One-shot `ask`: a throwaway session with every tool denied, one
   synchronous prompt on the config's model, then deleted.
@@ -1083,7 +1121,7 @@ event (with the message's text) and the queued message's id from `SessionActions
   (the daemon sets it, not the model). (`dynamicTools` on `thread/start` was the alternative; it
   can't be added to an existing thread.) **OpenCode** starts MCP servers per server, not per
   session, so its shared server's config has Tether's (`opencode/tools.ts`) under `opencode:*`, and a
-  plugin of Tether's (`opencode/plugin/tetherSession.js`, OpenCode's `tool.execute.before` hook)
+  plugin of Tether's (`opencode/plugin/tether.js`, OpenCode's `tool.execute.before` hook)
   puts the calling session in each call's arguments after the model chose them; Tether's MCP server
   moves it to the metadata (`peers/callMeta.ts`). The instructions go as each prompt's `system`
   (checked on 1.19.6). **Antigravity** gets it in `session/load`'s `mcpServers`
@@ -1224,8 +1262,9 @@ runner's Claude Code, Codex and Antigravity sign-in states, plus its keys: **Ant
 Claude and **OpenAI API key** for Codex. Owners can sign in, sign in again and sign out. Claude Code
 and Antigravity open the harness's authorization link in a browser tab and accept the returned code in
 Tether. Codex shows a device code for its authorization page. Each flow expires and can be cancelled.
-OpenCode isn't listed: it signs in to its providers itself (`opencode auth login`), and its sessions
-run on its own config only (`HARNESS_KEYS.opencode` is empty; no Azure, Bedrock or Tether keys yet).
+OpenCode signs in to its providers itself (`opencode auth login`): its section shows the providers
+its own auth file names (never what it holds), and that its sessions can use the Anthropic and
+OpenAI keys above, Azure and Bedrock models marked OpenCode instead (§6 **OpenCode**, Keys).
 The relay sends the challenge only to the requesting browser. The harness keeps its credentials in the
 selected runner's existing CLI profile. An auth failure in a session offers its owner a link back to
 that runner's Credentials, in the transcript and Home inbox.
@@ -1410,7 +1449,7 @@ passes no CLI permission overrides, which remote resume rejects.
 ### Azure
 
 The Azure page has Azure's **keys** (write-only, as any key), the **Resource** and the
-**Deployments**, saved together, for Codex (Responses deployments) and Claude Code (any). Codex's Azure provider uses the v1 API: base URL
+**Deployments**, saved together, for Codex (Responses deployments), Claude Code and OpenCode (any: OpenCode speaks Responses and Chat Completions through its host's gateway, §6 **OpenCode**). Codex's Azure provider uses the v1 API: base URL
 `https://<resource>.openai.azure.com/openai/v1`, `api-key` header, `wire_api = "responses"`, no
 `api-version` (the owner's own `[model_providers.azure]` has that shape). A resource name is made into
 that URL and the page shows it under the field. A full HTTPS URL is taken instead (a Foundry resource's
@@ -2024,9 +2063,9 @@ shared runners it belongs in `MANAGE_OPS` (shared/access.ts), never to view-only
 
 ### Amazon Bedrock
 
-Settings → Bedrock configures one AWS region and authentication by Bedrock API key or a named AWS profile on the runner. The owner's model list is specific to each harness. Claude uses Bedrock Runtime with model IDs and inference profiles. Codex uses a private Responses provider connected to Bedrock Mantle.
+Settings → Bedrock configures one AWS region and authentication by Bedrock API key or a named AWS profile on the runner. The owner's model list is specific to each harness. Claude uses Bedrock Runtime with model IDs and inference profiles. Codex and OpenCode use a private Responses provider connected to Bedrock Mantle (OpenCode's through its host's gateway, its rows marked OpenCode).
 
-Model choices use the provider's IDs. Manual changes to Bedrock keep a configured ID or match an unambiguous alias, with the first configured entry as the default. The destination's own defaults apply when leaving Bedrock. Requests are priced from AWS usage and configured or dated regional rates. The optional USD guard uses recorded spend across both harnesses for the UTC day. See [Amazon Bedrock setup](docs/amazon-bedrock.md).
+Model choices use the provider's IDs. Manual changes to Bedrock keep a configured ID or match an unambiguous alias, with the first configured entry as the default. The destination's own defaults apply when leaving Bedrock. Requests are priced from AWS usage and configured or dated regional rates. The optional USD guard uses recorded spend across every harness for the UTC day. See [Amazon Bedrock setup](docs/amazon-bedrock.md).
 
 ## 11. Phases
 
@@ -2351,7 +2390,7 @@ stay until removed by hand: deleting a session doesn't remove them.
 | From Claude Code | The store's transcript plus each `isCompactSummary` entry's text |
 | Into Antigravity | The `context` route: ACP has no import. Its driver approves reads of the moved history's folder itself |
 | From Antigravity | The replayed transcript (§6 **Antigravity**) and its subagents' |
-| Into OpenCode | The `context` route. The history's folder is outside the project, so OpenCode asks (`external_directory`); its driver approves reads of that folder itself |
+| Into OpenCode | Native: `opencode import` with OpenCode's export format, into the session `newId` made (on its source's host for a key), then titled; read back by count. The history file is outside the project, so OpenCode asks to read it (`external_directory`); its driver approves reads of that folder itself |
 | From OpenCode | The store's transcript, with its compaction summaries |
 | From Codex | The turns (via `thread/turns/list`), what was imported into it, and images a TUI attached by path. Codex's compaction summaries are encrypted, so they can't move; the turns before them stay readable, so nothing is lost |
 

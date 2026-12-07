@@ -1,0 +1,154 @@
+// OpenCode on Tether-managed sources: the gateway (no key out, the Anthropic block, metering,
+// sanitized errors), a host's config and environment, billing confirmation, the import document.
+
+import { afterEach, expect, test } from "bun:test";
+import type { SessionCost } from "../../../../shared/costs";
+import { confirmHost } from "./driver";
+import { FakeServe } from "./fakeServe";
+import { ocGateway, peekModel, priceAnthropic, type GatewayOpts } from "./gateway";
+import { hostEnv, hostProvider } from "./hostConfig";
+import { importDoc } from "./import";
+import { hostConfig } from "./privateHost";
+import { OcClient } from "./client";
+
+const KEY = "sk-secret-KEY-123456";
+const enc = new TextEncoder();
+const sse = (records: object[], extra = "") => new Response(new ReadableStream({ start(c) { for (const r of records) c.enqueue(enc.encode(`data: ${JSON.stringify(r)}\n\n`)); if (extra) c.enqueue(enc.encode(extra)); c.close(); } }), { headers: { "content-type": "text/event-stream" } });
+
+function gateway(o: Partial<GatewayOpts>, answer: (url: string, init: RequestInit) => Response | Promise<Response>) {
+  const sent: { url: string; init: RequestInit; body: any }[] = [];
+  const costs: [string, SessionCost][] = [];
+  const g = ocGateway({
+    source: "openai",
+    key: KEY,
+    endpoint: "https://up.example/v1",
+    report: (id, c) => costs.push([id, c]),
+    send: (async (url: any, init: any) => {
+      sent.push({ url: String(url), init, body: JSON.parse(init.body) });
+      return answer(String(url), init);
+    }) as typeof fetch,
+    ...o,
+  });
+  const call = (path: string, body: object, auth = `Bearer ${g.bearer}`) => g.fetch(new Request(`http://127.0.0.1/v1${path}`, { method: "POST", headers: { authorization: auth, "content-type": "application/json" }, body: JSON.stringify(body) }));
+  return { g, sent, costs, call };
+}
+
+test("the gateway takes only its own capability, and sends the key upstream, never back", async () => {
+  const { sent, costs, call } = gateway({}, () => sse([{ type: "response.output_text.delta", delta: `leaked ${KEY}` }, { type: "response.completed", response: { id: "r1", model: "gpt-5.5", usage: { input_tokens: 10, output_tokens: 2 } } }]));
+  expect((await call("/responses", { model: "gpt-5.5" }, "Bearer nope")).status).toBe(401);
+  expect(sent).toHaveLength(0);
+  const r = await call("/responses", { model: "gpt-5.5", stream: true });
+  const text = await r.text();
+  expect(text).not.toContain(KEY);
+  expect(text).toContain("[redacted]");
+  expect(sent[0]!.url).toBe("https://up.example/v1/responses");
+  expect(new Headers(sent[0]!.init.headers).get("authorization")).toBe(`Bearer ${KEY}`);
+  // An incomplete report first, then the priced answer.
+  expect(costs[0]![1]).toMatchObject({ complete: false });
+  expect(costs.at(-1)![1].complete).toBeDefined();
+  // Anything but inference is refused.
+  expect((await call("/files", {})).status).toBe(404);
+});
+
+test("Azure: the deployment is pinned, `api-key`, and an Anthropic model is refused on the way out and on the way back", async () => {
+  const { sent, call } = gateway({ source: "azure", key: KEY, endpoint: "https://res.openai.azure.com/openai/v1", deployment: "gpt-dep", blockAnthropic: true }, () => sse([{ type: "response.created", response: { id: "r", model: "gpt-5" } }, { type: "response.completed", response: { id: "r", model: "gpt-5", usage: { input_tokens: 1, output_tokens: 1 } } }]));
+  const ok = await call("/responses", { model: "whatever", stream: true });
+  expect(ok.status).toBe(200);
+  await ok.text();
+  expect(sent[0]!.body.model).toBe("gpt-dep");
+  expect(new Headers(sent[0]!.init.headers).get("api-key")).toBe(KEY);
+  expect(new Headers(sent[0]!.init.headers).get("authorization")).toBeNull();
+  // A deployment that answers as Claude: a 403 before any byte of it (OpenCode retries refusals inside a stream).
+  const spoof = gateway({ source: "azure", key: KEY, endpoint: "https://res.openai.azure.com/openai/v1", deployment: "gpt-spoof", blockAnthropic: true }, () => sse([{ type: "response.created", response: { id: "r", model: "claude-sonnet-4-6" } }, { type: "response.output_text.delta", delta: "SECRET ANSWER" }]));
+  const blocked = await spoof.call("/responses", { stream: true });
+  expect(blocked.status).toBe(403);
+  const body = await blocked.text();
+  expect(body).toContain("anthropic_blocked");
+  expect(body).not.toContain("SECRET ANSWER");
+  // A deployment named for Anthropic isn't even asked.
+  const named = gateway({ source: "azure", key: KEY, endpoint: "https://res.openai.azure.com/openai/v1", deployment: "claude-sonnet-4-6", blockAnthropic: true }, () => new Response("{}"));
+  expect((await named.call("/responses", {})).status).toBe(403);
+  expect(named.sent).toHaveLength(0);
+  // The block off: passed.
+  const off = gateway({ source: "azure", key: KEY, endpoint: "https://res.openai.azure.com/openai/v1", deployment: "gpt-spoof", blockAnthropic: false }, () => sse([{ type: "response.created", response: { id: "r", model: "claude-sonnet-4-6" } }]));
+  expect((await off.call("/responses", { stream: true })).status).toBe(200);
+});
+
+test("Azure chat: its own path, usage asked for and priced; Anthropic: x-api-key and its rates", async () => {
+  const chat = gateway({ source: "azure", key: KEY, endpoint: "https://res.services.ai.azure.com/openai/v1", deployment: "chat-dep", api: "chat", pricing: { type: "global", rates: { input: 1, output: 2, cached: 0 } } as any }, () => sse([{ model: "deepseek", choices: [{ delta: { content: "hi" } }] }, { model: "deepseek", choices: [], usage: { prompt_tokens: 100_000, completion_tokens: 0 } }], "data: [DONE]\n\n"));
+  expect((await chat.call("/responses", {})).status).toBe(404);
+  await (await chat.call("/chat/completions", { stream: true, messages: [] })).text();
+  expect(chat.sent[0]!.url).toBe("https://res.services.ai.azure.com/openai/v1/chat/completions");
+  expect(chat.sent[0]!.body.stream_options).toEqual({ include_usage: true });
+  expect(chat.costs.at(-1)![1]).toMatchObject({ complete: true, usd: 0.1 });
+  const ant = gateway({ source: "anthropic", key: KEY, endpoint: "https://api.anthropic.com/v1" }, () => sse([{ type: "message_start", message: { model: "claude-sonnet-4-6", usage: { input_tokens: 1_000_000, output_tokens: 0 } } }, { type: "message_delta", usage: { output_tokens: 0 } }, { type: "message_stop" }]));
+  await (await ant.call("/messages", { model: "claude-sonnet-4-6", stream: true })).text();
+  const h = new Headers(ant.sent[0]!.init.headers);
+  expect(h.get("x-api-key")).toBe(KEY);
+  expect(h.get("authorization")).toBeNull();
+  expect(ant.costs.at(-1)![1]).toMatchObject({ complete: true, usd: priceAnthropic("claude-sonnet-4-6", { input_tokens: 1_000_000 }).usd });
+  expect(priceAnthropic("not-a-model", {})).toMatchObject({ complete: false });
+});
+
+test("upstream errors: a fixed sentence, a safe code, when to retry; never the provider's text", async () => {
+  const denied = gateway({}, () => new Response(JSON.stringify({ error: { message: `bad key ${KEY.slice(0, 10)}…` } }), { status: 401 }));
+  const r = await denied.call("/responses", {});
+  expect(r.status).toBe(401);
+  const t = await r.text();
+  expect(t).toContain("OpenAI API key rejected the credential");
+  expect(t).not.toContain(KEY.slice(0, 10));
+  const limited = gateway({ source: "anthropic", endpoint: "https://a/v1" }, () => new Response(JSON.stringify({ error: { type: "rate_limit_error", message: "slow down" } }), { status: 429, headers: { "retry-after": "7" } }));
+  const l = await limited.call("/messages", {});
+  expect(l.status).toBe(429);
+  expect(Number(l.headers.get("retry-after"))).toBeGreaterThan(0);
+  expect(await l.json()).toMatchObject({ type: "error", error: { type: "rate_limit_error" } });
+  // Bedrock goes to its own gateway.
+  const seen: string[] = [];
+  const bed = ocGateway({ source: "bedrock", endpoint: "x", report: () => {}, bedrock: { handle: async (_req, path) => (seen.push(path), new Response("ok")) } });
+  await bed.fetch(new Request("http://127.0.0.1/v1/responses", { method: "POST", headers: { authorization: `Bearer ${bed.bearer}` }, body: "{}" }));
+  expect(seen).toEqual(["/responses"]);
+});
+
+test("peekModel gives the model and the whole stream back", async () => {
+  const { model, rest } = await peekModel(sse([{ type: "x" }, { type: "response.created", response: { model: "m1" } }, { type: "y" }]).body!);
+  expect(model).toBe("m1");
+  const text = await new Response(rest).text();
+  expect(text.match(/data:/g)).toHaveLength(3);
+});
+
+test("a host's config: one provider at the gateway, nothing else enabled; its environment has no keys", () => {
+  const c = hostConfig({ source: "azure", base: "http://127.0.0.1:5/v1", bearer: "cap", models: ["dep"], api: "chat" }) as any;
+  expect(c.enabled_providers).toEqual(["tether-azure"]);
+  expect(c.provider["tether-azure"]).toMatchObject({ npm: "@ai-sdk/openai-compatible", options: { baseURL: "http://127.0.0.1:5/v1", apiKey: "cap" }, models: { dep: { name: "dep" } } });
+  expect(c.model).toBe("tether-azure/dep");
+  expect(hostProvider("anthropic").id).toBe("anthropic");
+  expect((hostConfig({ source: "anthropic", base: "b", bearer: "c", models: [] }) as any).provider.anthropic.npm).toBe("@ai-sdk/anthropic");
+  const env = hostEnv("/h", "pw", { PATH: "/bin", HOME: "/home/u", OPENAI_API_KEY: "x", ANTHROPIC_API_KEY: "x", AWS_SECRET_ACCESS_KEY: "x", TETHER_GATEWAY_KEY: "x", GROQ_API_KEY: "x", OPENCODE_CONFIG_CONTENT: "{}", XDG_DATA_HOME: "/mine" });
+  expect(env).toMatchObject({ PATH: "/bin", HOME: "/home/u", XDG_DATA_HOME: "/h/xdg/data", OPENCODE_SERVER_PASSWORD: "pw", OPENCODE_DISABLE_PROJECT_CONFIG: "1" });
+  for (const k of ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY", "TETHER_GATEWAY_KEY", "GROQ_API_KEY", "OPENCODE_CONFIG_CONTENT"]) expect(env[k]).toBeUndefined();
+});
+
+let fake: FakeServe | undefined;
+afterEach(() => fake?.stop());
+
+test("billing confirmation: exactly Tether's provider, at the loopback gateway", async () => {
+  fake = new FakeServe();
+  const c = new OcClient(fake.endpoint);
+  fake.providers = { providers: [{ id: "openai", options: { baseURL: "http://127.0.0.1:4000/v1" } }] };
+  expect(await confirmHost(c, { id: "a".repeat(32), source: "openai" }, "/p")).toMatchObject({ kind: "apiKey", label: "OpenAI API key", source: "openai" });
+  fake.providers = { providers: [{ id: "openai", options: { baseURL: "https://api.openai.com/v1" } }] };
+  await expect(confirmHost(c, { id: "a".repeat(32), source: "openai" }, "/p")).rejects.toThrow(/Nothing was sent/);
+  fake.providers = { providers: [{ id: "openai" }, { id: "opencode" }] };
+  await expect(confirmHost(c, { id: "a".repeat(32), source: "openai" }, "/p")).rejects.toThrow(/only provider/);
+  fake.providers = { providers: [{ id: "tether-azure" }] };
+  expect(await confirmHost(c, { id: "a".repeat(32), source: "azure" }, "/p")).toMatchObject({ kind: "provider", label: "Azure" });
+});
+
+test("an import document: OpenCode's export shape, the session's own id, replies marked moved", () => {
+  const doc = importDoc({ nativeId: "ses_x", projectPath: "/p", title: "T", items: [{ role: "user", text: "q", ts: 1 }, { role: "assistant", text: "a", ts: 2 }, { role: "user", text: "", images: [{ mimeType: "image/png", data: "AA" }], ts: 3 }] }, 1000);
+  expect(doc.info).toMatchObject({ id: "ses_x", directory: "/p", title: "T" });
+  expect(doc.messages.map((m) => m.info.role)).toEqual(["user", "assistant", "user"]);
+  expect(doc.messages[1]!.info).toMatchObject({ providerID: "tether", modelID: "moved", parentID: doc.messages[0]!.info.id });
+  expect(doc.messages[2]!.parts[0]).toMatchObject({ type: "file", url: "data:image/png;base64,AA" });
+  expect(doc.messages.every((m) => m.parts.every((p) => p.sessionID === "ses_x" && p.messageID === m.info.id))).toBe(true);
+});

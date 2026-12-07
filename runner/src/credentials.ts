@@ -203,7 +203,7 @@ function cleanBedrock(input: BedrockSettings, knownKeys: Iterable<string>): Bedr
   if (containsKey(profile) || containsKey(input.region)) throw new Error("Bedrock settings must not contain a key.");
   const seen = new Set<string>();
   const models = input.models.map((model): BedrockModel => {
-    if (!model || (model.harness !== "claude" && model.harness !== "codex") || modelIdProblem(model.id) || model.id === "default" || (model.alias !== undefined && modelIdProblem(model.alias))) throw new Error("Enter a valid Bedrock model ID or inference profile.");
+    if (!model || (model.harness !== "claude" && model.harness !== "codex" && model.harness !== "opencode") || modelIdProblem(model.id) || model.id === "default" || (model.alias !== undefined && modelIdProblem(model.alias))) throw new Error("Enter a valid Bedrock model ID or inference profile.");
     if (containsKey(model.id) || containsKey(model.alias)) throw new Error("Bedrock settings must not contain a key.");
     if (seen.has(`${model.harness}:${model.id}`)) throw new Error("A Bedrock model is listed twice for the same harness.");
     seen.add(`${model.harness}:${model.id}`);

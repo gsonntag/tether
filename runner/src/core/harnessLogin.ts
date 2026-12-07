@@ -4,6 +4,8 @@ import { CSWAP_RELOGIN } from "../adapters/claude/cswap";
 import { isAccountSource, type AccountSource } from "../../../shared/credentials";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { normalizedOrganization, type HarnessAccount, type HarnessLoginFlow, type HarnessLoginStatus } from "../../../shared/harnessLogin";
 import { HARNESS_LABELS, type HarnessId } from "../../../shared/transcript";
 import { AcpClient } from "../adapters/acp/client";
@@ -16,6 +18,15 @@ import type { OpRegistry } from "./ops";
 import type { Prefs } from "./prefs";
 
 const FLOW_MS = 15 * 60_000;
+/** The providers OpenCode's own auth file names (never what it holds). */
+export function opencodeAuthProviders(file = join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode", "auth.json")): string[] {
+  try {
+    const auth = JSON.parse(readFileSync(file, "utf8"));
+    return auth && typeof auth === "object" && !Array.isArray(auth) ? Object.keys(auth).filter((k) => /^[\w.-]{1,64}$/.test(k)).sort() : [];
+  } catch {
+    return [];
+  }
+}
 const OPENCODE_OWN_LOGIN = "OpenCode signs in to its providers itself: run `opencode auth login` in a terminal.";
 const READ_MS = 10_000;
 const SIGN_IN_PAGES: Record<HarnessId, string[]> = {
@@ -72,9 +83,11 @@ async function loginStatus(harness: HarnessId, configDir?: string): Promise<Harn
         const info = result?._meta?.antigravity;
         return account(info?.email, info?.tier?.name);
       }
-      case "opencode":
-        // Its own config and auth, per provider: there is no one account to report.
-        return { state: "unknown" };
+      case "opencode": {
+        // Its own config's readiness: the providers it's signed in to (`opencode auth login`), by name only.
+        const providers = opencodeAuthProviders();
+        return providers.length ? { state: "signedIn", organization: providers.join(", ") } : { state: "signedOut" };
+      }
     }
   } catch (e) {
     return { state: harness === "antigravity" && e instanceof Error && e.message === "Authentication required" ? "signedOut" : "unknown" };
