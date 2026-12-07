@@ -17,6 +17,7 @@ export class FakeServe {
   providers: any = { providers: [], default: {} };
   config: any = {};
   commands: any[] = [];
+  answer = "an answer";
   private streams = new Set<ReadableStreamDefaultController<Uint8Array>>();
   private server: ReturnType<typeof Bun.serve>;
   private n = 0;
@@ -97,10 +98,22 @@ export class FakeServe {
       const s = this.sessions.get(m[1]!);
       if (!s) return new Response("not found", { status: 404 });
       if (req.method === "PATCH" && body?.permission) s.permission = [...(s.permission ?? []), ...body.permission];
+      if (req.method === "PATCH" && body?.title) s.title = body.title;
+      if (req.method === "DELETE") this.sessions.delete(m[1]!);
       return Response.json(s);
     }
     m = p.match(/^\/session\/([^/]+)\/message$/);
+    if (m && req.method === "POST") return Response.json({ info: { id: "msg_answer", role: "assistant" }, parts: [{ id: "prt_a", type: "text", text: this.answer }] });
     if (m) return Response.json(this.messages.get(m[1]!) ?? []);
+    m = p.match(/^\/session\/([^/]+)\/fork$/);
+    if (m) {
+      const id = `ses_fork${++this.n}`;
+      const all = this.messages.get(m[1]!) ?? [];
+      const cut = body?.messageID ? all.findIndex((x) => x.info.id === body.messageID) : all.length;
+      this.messages.set(id, all.slice(0, cut < 0 ? all.length : cut));
+      this.sessions.set(id, { id, directory: u.searchParams.get("directory"), title: "fork" });
+      return Response.json(this.sessions.get(id));
+    }
     if (/^\/session\/[^/]+\/(prompt_async|abort|command)$/.test(p)) return p.endsWith("prompt_async") ? new Response(null, { status: 204 }) : Response.json(true);
     if (/^\/(permission|question)\/[^/]+\/(reply|reject)$/.test(p)) return Response.json(true);
     return new Response("not found", { status: 404 });

@@ -1,0 +1,159 @@
+// OpenCode's modules (SPEC §6a, §9a, §16, §16a): live subagents from a recorded stream, fork,
+// one-shot ask, Tether's tools, side chats.
+
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ToolServer } from "../../core/adapter";
+import { callerOf, peerToken } from "../../modules/peers/server";
+import { withSession } from "../../modules/peers/callMeta";
+import { TestSink } from "../codex/testSink";
+import { configContent, setDaemonForTests } from "./daemon";
+import { closeStore, rawHistory } from "./db";
+import { OcDriver } from "./driver";
+import { FakeServe } from "./fakeServe";
+import { forkBefore } from "./fork";
+import { opencodeAdapter } from ".";
+import { PLUGIN, toolConfig } from "./tools";
+
+const MAIN = "ses_dad8dd443ffeBQZleG9cAAs0nU";
+let fake: FakeServe;
+const tmp = mkdtempSync(join(tmpdir(), "tether-oc-mod-"));
+const was = process.env.OPENCODE_DB;
+
+beforeAll(() => {
+  copyFileSync(join(import.meta.dir, "fixtures", "opencode.db"), join(tmp, "opencode.db"));
+  process.env.OPENCODE_DB = join(tmp, "opencode.db");
+  closeStore();
+});
+afterAll(() => {
+  closeStore();
+  if (was === undefined) delete process.env.OPENCODE_DB;
+  else process.env.OPENCODE_DB = was;
+  rmSync(tmp, { recursive: true, force: true });
+});
+beforeEach(() => {
+  fake = new FakeServe();
+  setDaemonForTests(fake.endpoint);
+});
+afterEach(() => {
+  setDaemonForTests(undefined);
+  fake.stop();
+});
+
+async function until(f: () => boolean, ms = 3000) {
+  for (let t = 0; t < ms && !f(); t += 20) await Bun.sleep(20);
+  expect(f()).toBe(true);
+}
+
+test("a subagent opens its own session from the parent's task call, and ends with it", async () => {
+  const lines = readFileSync(join(import.meta.dir, "fixtures", "events-task.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const parent = lines.find((e) => e.type === "session.created" && !e.properties.info.parentID).properties.info.id;
+  const child = lines.find((e) => e.type === "session.created" && e.properties.info.parentID).properties.info.id;
+  fake.sessions.set(parent, { id: parent, directory: tmp });
+  const sink = new TestSink();
+  const d = await OcDriver.open(parent, tmp, {}, sink);
+  await d.send("go", [], {});
+  // The child's session and its first events come before the parent's call names it.
+  for (const e of lines.filter((e) => e.type !== "server.connected" && e.type !== "session.idle")) fake.push(e);
+  await until(() => sink.starts.length === 1);
+  const start = sink.starts[0]!;
+  expect(start).toMatchObject({ nativeId: child, title: "Look around", agentType: "general", prompt: "List files please" });
+  expect(sink.cardFirst[0]).toBe(true);
+  const kid = sink.children.get(child)!;
+  await until(() => kid.t.newest(10).messages.some((m) => m.role === "assistant"));
+  expect(kid.t.newest(10).messages[0]).toMatchObject({ role: "user", parts: [{ type: "text", text: "List files please" }] });
+  await until(() => kid.endedCount === 1);
+  expect(d.busy()).toBe(false);
+  // Stop and steer go to the child's own session.
+  await expect(d.stopSubagent("ses_other")).rejects.toThrow();
+  await d.stopSubagent(child);
+  expect(fake.posted(`/session/${child}/abort`)).toHaveLength(1);
+  await expect(d.steerSubagent(child, "more")).rejects.toThrow(/finished/);
+  await d.close();
+});
+
+test("fork: up to a message is the server's fork before the next one, titled, read back", async () => {
+  const all = rawHistory(MAIN);
+  fake.messages.set(MAIN, all);
+  const ids = all.map((m) => m.info.id);
+  expect(forkBefore(ids, ids[1])).toBe(ids[2]);
+  expect(forkBefore(ids, ids.at(-1))).toBeUndefined();
+  expect(forkBefore(ids, undefined)).toBeUndefined();
+  expect(() => forkBefore(ids, "msg_nope")).toThrow();
+  const id = await opencodeAdapter.fork!.fork({ nativeId: MAIN, projectPath: "/tmp/ocp/proj", upTo: ids[1], title: "My fork" });
+  expect(fake.posted(`/session/${MAIN}/fork`)[0]!.body).toEqual({ messageID: ids[2] });
+  expect(fake.sessions.get(id).title).toBe("My fork");
+  expect(fake.sessions.get(id).permission).toBeUndefined();
+  // A side chat's fork is read-only before anything runs in it.
+  const side = await opencodeAdapter.fork!.fork({ nativeId: MAIN, projectPath: "/tmp/ocp/proj", title: "Side", readOnly: true });
+  expect(fake.posted(`/session/${MAIN}/fork`)[1]!.body).toEqual({});
+  expect(fake.sessions.get(side).permission.some((r: any) => r.permission === "*" && r.action === "deny")).toBe(true);
+  // One that doesn't read back is deleted.
+  fake.messages.set(MAIN, []);
+  await expect(opencodeAdapter.fork!.fork({ nativeId: MAIN, projectPath: "/tmp/ocp/proj", title: "Bad" })).rejects.toThrow(/read back/);
+  expect([...fake.sessions.keys()].some((k) => fake.sessions.get(k).title === "fork")).toBe(false);
+});
+
+test("ask: a throwaway session with no tools, its answer, then deleted", async () => {
+  fake.answer = "feat: a commit message";
+  const answer = await opencodeAdapter.ask!("/tmp/x", "Write a commit message", { system: "Be brief", timeoutMs: 5000 });
+  expect(answer).toBe("feat: a commit message");
+  const made = fake.posted("/session")[0]!;
+  expect(made.body.permission).toEqual([{ permission: "*", pattern: "*", action: "deny" }]);
+  const prompt = fake.calls.find((c) => c.method === "POST" && /\/session\/[^/]+\/message$/.test(c.path))!;
+  expect(prompt.body).toMatchObject({ system: "Be brief", parts: [{ type: "text", text: "Write a commit message" }] });
+  expect(fake.calls.some((c) => c.method === "DELETE")).toBe(true);
+  expect(fake.sessions.size).toBe(0);
+  await expect(opencodeAdapter.ask!("/tmp/x", "x", { system: "", timeoutMs: 1000, credential: { source: "anthropic" } as any })).rejects.toThrow(/own config/);
+});
+
+test("Tether's tools: the MCP server and plugin go into the server's config; calls name their session", async () => {
+  const server: ToolServer = { name: "tether", command: "bun", args: ["mcp.ts"], env: (id) => ({ TETHER_PEERS_ID: id }), timeoutMs: 60_000, instructions: () => "Use tether_send to talk to peers." };
+  const cfg = toolConfig(server) as any;
+  expect(cfg.mcp.tether).toMatchObject({ type: "local", command: ["bun", "mcp.ts"], environment: { TETHER_PEERS_ID: "opencode:*" } });
+  expect(cfg.plugin).toEqual([`file://${PLUGIN}`]);
+  const remove = opencodeAdapter.toolServer!(server);
+  const content = JSON.parse(configContent({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: "a/b", mcp: { mine: { type: "local" } } }) }));
+  expect(content).toMatchObject({ model: "a/b", autoupdate: false, mcp: { mine: { type: "local" }, tether: { type: "local" } } });
+  // The plugin puts the session in the arguments; the MCP server moves it to the metadata.
+  const mod = await import(PLUGIN);
+  const hooks = await (Object.values(mod)[0] as () => Promise<any>)();
+  const output = { args: { to: "x", _tetherSession: "forged" } };
+  await hooks["tool.execute.before"]({ tool: "tether_tether_send", sessionID: "ses_real" }, output);
+  expect(output.args._tetherSession).toBe("ses_real");
+  const other = { args: { a: 1 } as any };
+  await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_real" }, other);
+  expect(other.args._tetherSession).toBeUndefined();
+  const { args, meta } = withSession({ arguments: output.args, _meta: { progressToken: 1 } });
+  expect(args).toEqual({ to: "x" });
+  expect(meta).toEqual({ progressToken: 1, tetherSession: "ses_real" });
+  const secret = "s".repeat(64);
+  expect(callerOf(secret, { id: "opencode:*", token: peerToken(secret, "opencode:*"), meta })).toBe("opencode:ses_real");
+  // A session: its prompts carry the instructions, and Tether's tools are approved without asking.
+  fake.sessions.set("ses_tools", { id: "ses_tools", directory: tmp });
+  const sink = new TestSink();
+  const d = await OcDriver.open("ses_tools", tmp, { permissionMode: "default" }, sink);
+  await d.send("hi", [], {});
+  expect(fake.posted("/prompt_async")[0]!.body.system).toBe("Use tether_send to talk to peers.");
+  fake.push({ type: "permission.asked", properties: { id: "per_t", sessionID: "ses_tools", permission: "tether_tether_send", patterns: ["*"], metadata: {}, tool: {} } });
+  await until(() => fake.posted("/reply").length === 1);
+  expect(fake.posted("/reply")[0]!.body).toEqual({ reply: "once" });
+  expect(sink.asks).toHaveLength(0);
+  // Reading a move's history outside the project is approved; anything else outside asks.
+  const { movedDir } = await import("../../core/moved");
+  fake.push({ type: "permission.asked", properties: { id: "per_m", sessionID: "ses_tools", permission: "external_directory", patterns: [`${movedDir("opencode:ses_tools")}/*`], metadata: {}, tool: {} } });
+  await until(() => fake.posted("/reply").length === 2);
+  fake.push({ type: "permission.asked", properties: { id: "per_x", sessionID: "ses_tools", permission: "external_directory", patterns: ["/etc/*"], metadata: {}, tool: {} } });
+  await until(() => sink.asks.length === 1);
+  await d.close();
+  // A side chat gets no instructions (and its rules deny the tools).
+  fake.sessions.set("ses_side", { id: "ses_side", directory: tmp });
+  const side = await OcDriver.open("ses_side", tmp, { readOnly: true }, new TestSink());
+  await side.send("hi", [], {});
+  expect(fake.posted("/prompt_async")[1]!.body.system).toBeUndefined();
+  await side.close();
+  remove();
+  expect(JSON.parse(configContent({})).mcp).toBeUndefined();
+});

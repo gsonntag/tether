@@ -226,3 +226,8 @@ export function storedContext(id: string): ContextUse | undefined {
   }
   return undefined;
 }
+
+/** Approvals saved as "always" for a session's project (OpenCode's `permission` table): `<permission> <pattern>` each. */
+export function savedAllows(sessionId: string): string[] {
+  return rows<{ action: string; resource: string }>("SELECT p.action AS action, p.resource AS resource FROM permission p JOIN session s ON s.project_id = p.project_id WHERE s.id = ?", sessionId).map((r) => `${r.action} ${r.resource}`.trim());
+}

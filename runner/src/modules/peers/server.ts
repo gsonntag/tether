@@ -55,7 +55,8 @@ export function callerOf(secret: string, body: any): string | undefined {
   if (!timingSafeEqual(want, Buffer.from(token, "hex"))) return undefined;
   if (!id.endsWith(":*")) return id;
   // The harness names its thread itself.
-  const thread = body?.meta?.threadId ?? body?.meta?.["x-codex-turn-metadata"]?.thread_id;
+  // Codex puts its thread in the call's metadata; OpenCode's session comes from Tether's plugin there.
+  const thread = body?.meta?.threadId ?? body?.meta?.["x-codex-turn-metadata"]?.thread_id ?? body?.meta?.tetherSession;
   return typeof thread === "string" && /^[\w.-]{1,200}$/.test(thread) ? `${id.slice(0, -1)}${thread}` : undefined;
 }
 
