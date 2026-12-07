@@ -4,7 +4,7 @@
 
 import { CostLedger } from "../costs";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TERMINAL_BUSY, type RunnerToServer } from "../../../shared/protocol";
@@ -1411,5 +1411,48 @@ test("/clear moves a terminal lease's costs with the TUI: one copy, never left o
   // Later reports (still naming the launch) replace that one total, on the session the TUI is on.
   term.terminalCost(sessionId, "azure-1", { usd: 0.05, estimated: true, complete: true });
   expect(costs.get(next)).toMatchObject({ usd: 0.05 });
-  expect(costs.reportOf(sessionId, "terminal:azure-1")).toBeUndefined();
+  expect(costs.reportOf(sessionId, `terminal:${sessionId}#azure-1`)).toBeUndefined();
+});
+
+test("/clear moves only this launch's lease totals: an earlier terminal's stay on the session that spent them", async () => {
+  const costs = new CostLedger();
+  const { adapter, core, term } = setup({ costs });
+  adapter.addStored("s1", [{ id: "m1", role: "user", ts: 1, parts: [{ type: "text", text: "hi" }] }]);
+  await core.subscribe("claude:s1");
+  costs.begin("claude:s1", true);
+  // A finished terminal on claude:s1 spent $5 on an earlier lease.
+  costs.report("claude:s1", "terminal:claude:s1#azure-old", { usd: 5, estimated: true, complete: true });
+  await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24 });
+  term.terminalCost("claude:s1", "azure-new", { usd: 0.25, estimated: true, complete: true });
+  const next = "claude:00000007-0000-4000-8000-000000000000";
+  term.report({ sessionId: "claude:s1", event: "SessionStart", nativeId: next.slice(7), source: "clear" });
+  await until(() => core.sessions.get(next)?.state.mode === "terminal");
+  // Both came from terminals launched on claude:s1: only the lease of the TUI that moved goes.
+  expect(costs.reportOf(next, "terminal:claude:s1#azure-new")).toMatchObject({ usd: 0.25 });
+  expect(costs.reportOf(next, "terminal:claude:s1#azure-old")).toBeUndefined();
+  expect(costs.reportOf("claude:s1", "terminal:claude:s1#azure-old")).toMatchObject({ usd: 5 });
+});
+
+test("a move that couldn't be saved is done at the next report: the total is in one session", () => {
+  const costs = new CostLedger();
+  const { term } = setup({ costs });
+  costs.begin("claude:a", true);
+  costs.report("claude:a", "terminal:claude:a#l1", { usd: 1, estimated: true, complete: true });
+  (term as any).moved.set("claude:a", "claude:b");
+  term.terminalCost("claude:a", "l1", { usd: 2, estimated: true, complete: true });
+  expect(costs.reportOf("claude:a", "terminal:claude:a#l1")).toBeUndefined();
+  expect(costs.get("claude:b")).toMatchObject({ usd: 2 });
+});
+
+test("a launch tmux couldn't start leaves no cost token file behind", async () => {
+  const { adapter, core, term, tmux } = setup();
+  adapter.addStored("s9", [{ id: "m1", role: "user", ts: 1, parts: [{ type: "text", text: "hi" }] }]);
+  await core.subscribe("claude:s9");
+  const token = join(mkdtempSync(join(tmpdir(), "tether-tok-")), "cost-000000000000000000.token");
+  writeFileSync(token, "t", { mode: 0o600 });
+  const launch = adapter.terminalCommand.bind(adapter);
+  adapter.terminalCommand = (n, p, o) => ({ ...launch(n, p, o), env: { TETHER_TERMINAL_COST_TOKEN_FILE: token } });
+  tmux.create = async () => { throw new Error("no tmux"); };
+  await expect(term.open({ sessionId: "claude:s9", attachId: "a1", cols: 80, rows: 24 })).rejects.toThrow("Couldn't open the terminal");
+  expect(existsSync(token)).toBe(false);
 });

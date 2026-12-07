@@ -8,7 +8,7 @@
 // reaches the next one.
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -47,10 +47,14 @@ function terminalCostSecret(socketPath: string): Buffer {
   const known = costSecrets.get(file);
   if (known) return known;
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  try {
-    const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  if (!existsSync(file)) {
+    // Written whole to a temporary file, then linked into place: never seen half-written, and a
+    // runner racing this one keeps whichever key got there first.
+    const temp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+    const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     try { writeFileSync(fd, randomBytes(32).toString("hex")); } finally { closeSync(fd); }
-  } catch (e: any) { if (e?.code !== "EEXIST") throw e; }
+    try { linkSync(temp, file); } catch (e: any) { if (e?.code !== "EEXIST") throw e; } finally { try { unlinkSync(temp); } catch {} }
+  }
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const st = fstatSync(fd);
@@ -68,6 +72,7 @@ export const terminalCostToken = (socketPath: string, sessionId: string) => crea
  * read for as long as it runs): the launcher reads it and deletes it.
  */
 export function terminalCostTokenFile(socketPath: string, sessionId: string): string {
+  // Kept in the files' name: a sweep at the runner's start (and the launch's own failure) removes it.
   const file = join(dirname(socketPath), `cost-${randomBytes(9).toString("hex")}.token`);
   const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try { writeFileSync(fd, terminalCostToken(socketPath, sessionId)); } finally { closeSync(fd); }
@@ -75,9 +80,21 @@ export function terminalCostTokenFile(socketPath: string, sessionId: string): st
 }
 const costTokenMatches = (socketPath: string, sessionId: string, token: unknown) => {
   if (typeof token !== "string") return false;
-  const want = Buffer.from(terminalCostToken(socketPath, sessionId)), given = Buffer.from(token);
+  let want: Buffer;
+  try { want = Buffer.from(terminalCostToken(socketPath, sessionId)); } catch { return false; }
+  const given = Buffer.from(token);
   return want.length === given.length && timingSafeEqual(want, given);
 };
+/** Token files no launcher read (a launch that failed, a crash): gone after a minute. */
+export function sweepCostTokenFiles(socketPath: string, olderThanMs = 60_000, now = Date.now()) {
+  const dir = dirname(socketPath);
+  let names: string[] = [];
+  try { names = readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    if (!/^cost-[0-9a-f]{18}\.token$/.test(name)) continue;
+    try { if (now - statSync(join(dir, name)).mtimeMs > olderThanMs) unlinkSync(join(dir, name)); } catch {}
+  }
+}
 
 /** What a hook reported, for one Tether session. */
 export interface HookReport {
@@ -178,6 +195,7 @@ export class HookServer {
   }
 
   start() {
+    sweepCostTokenFiles(this.socketPath);
     // A socket left behind by a runner that didn't stop cleanly.
     if (existsSync(this.socketPath)) {
       try {

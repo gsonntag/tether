@@ -109,12 +109,12 @@ export class CostLedger {
     return this.get(to);
   }
   /**
-   * Moves the reports whose ids start with `prefix` to another session, each still one report: a
-   * terminal lease's running total follows its TUI. Whether any moved.
+   * Moves the reports `which` picks to another session, each still one report: a terminal lease's
+   * running total follows its TUI. Whether any moved.
    */
-  moveReports(from: string, to: string, prefix: string): boolean {
+  moveReports(from: string, to: string, which: (reportId: string) => boolean): boolean {
     const source = Object.hasOwn(this.data.sessions, from) ? this.data.sessions[from]! : undefined;
-    const ids = source ? Object.keys(source.reports).filter((id) => id.startsWith(prefix)) : [];
+    const ids = source ? Object.keys(source.reports).filter(which) : [];
     if (!ids.length) return false;
     const hadTarget = Object.hasOwn(this.data.sessions, to);
     // Where it goes has spent nothing Tether missed as far as these reports go: its coverage is its own.

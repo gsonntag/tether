@@ -142,3 +142,29 @@ test("a terminal's cost token survives a runner restart: its key is a private fi
   expect(await new Response(p.stdout).text()).toBe(here);
   expect(terminalCostToken(sock, "claude:other")).not.toBe(here);
 });
+
+test("a cost key file that isn't private or whole: reports are refused, nothing throws; stale token files are swept", async () => {
+  const { terminalCostTokenFile, sweepCostTokenFiles } = await import("./hooks");
+  const { writeFileSync, chmodSync, existsSync, utimesSync, mkdirSync } = await import("node:fs");
+  const bad = join(dir, "badkey");
+  mkdirSync(bad, { mode: 0o700 });
+  writeFileSync(join(bad, "terminal-cost.key"), "");
+  chmodSync(join(bad, "terminal-cost.key"), 0o600);
+  const sock = join(bad, "h.sock");
+  expect(() => terminalCostTokenFile(sock, "claude:s")).toThrow("invalid");
+  const got: unknown[] = [];
+  const srv = new HookServer(sock, () => {}, () => {}, (...a) => got.push(a));
+  servers.push(srv);
+  srv.start();
+  const res = await fetch("http://tether/cost?s=claude%3As", { method: "POST", unix: sock, body: JSON.stringify({ id: "azure-1", token: "x".repeat(64), cost: { usd: 1, estimated: true, complete: true } }) } as any);
+  expect(res.status).toBe(204);
+  expect(got).toEqual([]);
+  // Sweep: a token file older than a minute goes, a fresh one stays.
+  const good = join(dir, "sweep");
+  mkdirSync(good, { mode: 0o700 });
+  const gsock = join(good, "h.sock");
+  const old = terminalCostTokenFile(gsock, "claude:a"), fresh = terminalCostTokenFile(gsock, "claude:b");
+  utimesSync(old, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+  sweepCostTokenFiles(gsock);
+  expect([existsSync(old), existsSync(fresh)]).toEqual([false, true]);
+});

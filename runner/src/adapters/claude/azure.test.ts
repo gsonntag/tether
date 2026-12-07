@@ -110,3 +110,19 @@ test("the terminal launcher's Azure lease reports its costs to the runner's hook
     expect(last[2]).toMatchObject({ usd: (1000 + 1000) / 1e6, complete: true });
   } finally { hooks.stop(); upstream.stop(true); }
 }, 20_000);
+
+test("a broken cost key never stops a terminal launch: it goes without a cost token", async () => {
+  const { mkdirSync, mkdtempSync, writeFileSync, chmodSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const root = "/tmp/claude-1001/keys/unit"; mkdirSync(root, { recursive: true });
+  const dir = mkdtempSync(join(root, "badkey-"));
+  writeFileSync(join(dir, "terminal-cost.key"), "half");
+  chmodSync(join(dir, "terminal-cost.key"), 0o600);
+  const good = mkdtempSync(join(root, "goodkey-"));
+  const credential = { source: "subscription" as const, revision: "s", file: join(dir, "credentials.json") };
+  const broken = claudeAdapter.terminalCommand("n1", "/tmp", { fresh: true, credential, report: { socketPath: join(dir, "h.sock"), sessionId: "claude:n1", tui: "t" } } as any);
+  expect(broken.env?.TETHER_TERMINAL_COST_TOKEN_FILE).toBeUndefined();
+  expect(broken.argv.length).toBeGreaterThan(3);
+  const ok = claudeAdapter.terminalCommand("n1", "/tmp", { fresh: true, credential, report: { socketPath: join(good, "h.sock"), sessionId: "claude:n1", tui: "t" } } as any);
+  expect(ok.env?.TETHER_TERMINAL_COST_TOKEN_FILE).toStartWith(join(good, "cost-"));
+});
