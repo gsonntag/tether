@@ -20,7 +20,7 @@ import { answerBlocked, answerModel, anthropicGuardStream } from "../../azure/gu
 const AZURE_ROUTES: [string, string][] = [["POST", "/v1/responses"], ["POST", "/v1/responses/compact"], ["GET", "/v1/models"]];
 
 /** Whether the credentials file says Anthropic models are blocked now. Unreadable: they are. */
-function currentlyBlocked(file?: string): boolean {
+export function currentlyBlocked(file?: string): boolean {
   if (!file) return false;
   try { return JSON.parse(readFileSync(file, "utf8"))?.azureSettings?.blockAnthropic !== false; } catch { return true; }
 }

@@ -166,3 +166,32 @@ test("a whole answer that names no model is refused while the block is on", asyn
   expect(await res.text()).not.toContain("SECRET");
   expect(await (await azureAnthropicGateway(credential({ blockAnthropic: false })).handle(messages({ stream: false }))).text()).toContain("SECRET");
 });
+
+test("a Chat deployment that wants max_completion_tokens gets it, then straight away", async () => {
+  seen.length = 0;
+  answer = (body) => body.max_tokens !== undefined
+    ? Response.json({ error: { code: "unsupported_parameter", message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead." } }, { status: 400 })
+    : Response.json({ id: "c", model: "gpt-5", choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] });
+  expect((await azureAnthropicGateway(credential({ deployment: "gpt5chat" })).handle(messages({ stream: false }))).status).toBe(200);
+  expect((await azureAnthropicGateway(credential({ deployment: "gpt5chat" })).handle(messages({ stream: false }))).status).toBe(200);
+  expect(seen.map((r) => [r.body.max_tokens, r.body.max_completion_tokens])).toEqual([[100, undefined], [undefined, 100], [undefined, 100]]);
+});
+
+test("fail closed on the stream too: a malformed model ends it; the block turned on in the file applies to the next request", async () => {
+  answer = () => sse([chunk({ role: "assistant", content: "" }, null, 5 as any), chunk({ content: "SECRET" }, null, 5 as any), chunk({}, "stop", 5 as any)]);
+  const text = await (await azureAnthropicGateway(credential()).handle(messages())).text();
+  expect(text).not.toContain("SECRET");
+  expect(text).toContain("error");
+  const { mkdirSync, mkdtempSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const root = "/tmp/claude-1001/keys/unit"; mkdirSync(root, { recursive: true });
+  const file = join(mkdtempSync(join(root, "gw-policy-")), "credentials.json");
+  writeFileSync(file, JSON.stringify({ version: 3, azureSettings: { deployments: [], blockAnthropic: false } }), { mode: 0o600 });
+  answer = () => Response.json({ id: "c", model: "claude-opus-4-5", choices: [{ message: { role: "assistant", content: "SECRET" }, finish_reason: "stop" }] });
+  const gw = azureAnthropicGateway(credential({ blockAnthropic: false, file }));
+  expect(await (await gw.handle(messages({ stream: false }))).text()).toContain("SECRET");
+  writeFileSync(file, JSON.stringify({ version: 3, azureSettings: { deployments: [] } }), { mode: 0o600 });
+  const now = await gw.handle(messages({ stream: false }));
+  expect(now.status).toBe(403);
+  expect(await now.text()).not.toContain("SECRET");
+});

@@ -14,6 +14,21 @@ function nearest(efforts: string[], asked: string): string | undefined {
   return below ?? efforts.filter((e) => order(e) > order(asked)).sort((a, b) => order(a) - order(b))[0];
 }
 
+const completionTokens = new Set<string>();
+/** Chat deployments that take max_completion_tokens, not max_tokens (gpt-5, o-series): applied before a request goes. */
+export function applyChatTokenLimit(key: string, body: any) {
+  if (!completionTokens.has(key) || body.max_tokens === undefined) return;
+  body.max_completion_tokens = body.max_tokens;
+  delete body.max_tokens;
+}
+/** A Chat refusal asking for max_completion_tokens: the request changed, and the deployment remembered. */
+export function relaxChatTokens(key: string, body: any, errorText: string): boolean {
+  if (body.max_tokens === undefined || !/max_completion_tokens/.test(errorText)) return false;
+  completionTokens.add(key);
+  applyChatTokenLimit(key, body);
+  return true;
+}
+
 /** Applies what's known of the deployment to a request before it goes. */
 export function applyReasoningLimit(key: string, body: any) {
   const limit = limits.get(key);

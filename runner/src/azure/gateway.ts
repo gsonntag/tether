@@ -7,11 +7,11 @@ import { azureBlockReason } from "../../../shared/azurePolicy";
 import type { CredentialSnapshot } from "../credentials";
 import { CostLedger, priceChatCompletion, priceResponse } from "../costs";
 import { redactStream } from "../providerStreams";
-import { readErrorPrefix, retryAtFromHeaders, safeProviderErrorCode } from "../adapters/codex/privateHost";
+import { currentlyBlocked, readErrorPrefix, retryAtFromHeaders, safeProviderErrorCode } from "../adapters/codex/privateHost";
 import { upstreamHeaders, upstreamUrl } from "../adapters/codex/upstream";
 import { azurePath } from "./upstream";
-import { answerBlocked } from "./guard";
-import { applyReasoningLimit, relaxReasoning } from "./reasoning";
+import { answerBlocked, answerModel } from "./guard";
+import { applyChatTokenLimit, applyReasoningLimit, relaxChatTokens, relaxReasoning } from "./reasoning";
 import { ChatStream, toChatMessage, toChatRequest } from "./toChat";
 import { ResponsesStream, toResponsesMessage, toResponsesRequest } from "./toResponses";
 
@@ -69,8 +69,9 @@ export function azureAnthropicGateway(credential: CredentialSnapshot, report: Re
   if (credential.source !== "azure" || !key || !endpoint || !deployment) throw new Error("Choose an Azure deployment in Settings, Azure.");
   const pinned: string = deployment;
   const chat = credential.api === "chat";
-  const block = credential.blockAnthropic !== false;
-  const blockedConfig = block ? azureBlockReason({ endpoint, deployment, model: pricing?.model }) : undefined;
+  // The block as at the process's start, and on again from the next request when the owner turns it on
+  // (the credentials file says so; unreadable is on). Turning it off waits for the restart it brings.
+  const blocking = () => credential.blockAnthropic !== false || currentlyBlocked(credential.file);
 
   async function handle(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname.replace(/^\/anthropic(?=\/)/, "");
@@ -78,6 +79,8 @@ export function azureAnthropicGateway(credential: CredentialSnapshot, report: Re
     let body: any;
     try { body = await req.json(); } catch { return anthropicError(400, "The request body isn't JSON."); }
     if (path.endsWith("/count_tokens")) return Response.json({ input_tokens: countTokens(body) });
+    const block = blocking();
+    const blockedConfig = block ? azureBlockReason({ endpoint, deployment, model: pricing?.model }) : undefined;
     if (blockedConfig) return anthropicError(403, blockedConfig);
     const requestId = `azure-${randomUUID()}`;
     let settled = false;
@@ -95,6 +98,7 @@ export function azureAnthropicGateway(credential: CredentialSnapshot, report: Re
     if (!chat) upstreamBody.store = false;
     const reasoningKey = `${endpoint}|${pinned}`;
     if (!chat) applyReasoningLimit(reasoningKey, upstreamBody);
+    else applyChatTokenLimit(reasoningKey, upstreamBody);
     const post = () => send(upstreamUrl(endpoint!, azurePath(credential.api)), {
       method: "POST", headers: upstreamHeaders("azure", key!, { "content-type": "application/json", accept: stream ? "text/event-stream" : "application/json" }),
       body: JSON.stringify(upstreamBody), redirect: "error", signal: req.signal,
@@ -105,9 +109,10 @@ export function azureAnthropicGateway(credential: CredentialSnapshot, report: Re
       upstream = await post();
       // Claude Code always asks for thinking; a deployment may refuse its effort, its summary or
       // reasoning at all. Each refusal changes just that, and the request goes again (reasoning.ts).
-      for (let step = 0; step < 3 && !chat && upstream.status === 400 && upstreamBody.reasoning; step++) {
+      // On Chat, gpt-5 and o-series deployments want max_completion_tokens for max_tokens.
+      for (let step = 0; step < 3 && upstream.status === 400 && (chat || upstreamBody.reasoning); step++) {
         read = await readErrorPrefix(upstream.body, 16 * 1024, req.signal);
-        if (!relaxReasoning(reasoningKey, upstreamBody, read)) break;
+        if (!(chat ? relaxChatTokens(reasoningKey, upstreamBody, read) : relaxReasoning(reasoningKey, upstreamBody, read))) break;
         read = undefined;
         upstream = await post();
       }
@@ -126,12 +131,13 @@ export function azureAnthropicGateway(credential: CredentialSnapshot, report: Re
       try { json = JSON.parse((await upstream.text()).replaceAll(key!, "[redacted]")); } catch { unknown(); return anthropicError(502, "Azure returned an answer that isn't JSON."); }
       price(json?.usage);
       // Fail closed, as the stream does: an answer that doesn't name its model can't be shown not to be Anthropic's.
-      const blocked = block ? (typeof json?.model === "string" ? answerBlocked(json.model) : "Azure didn't say which model answered, so it isn't passed on while Anthropic models are blocked (Settings → Azure).") : undefined;
+      // Fail closed, as the stream does: no model, or a malformed one, isn't passed on.
+      const blocked = block ? answerBlocked(answerModel(json)) : undefined;
       if (blocked) return anthropicError(403, blocked);
       try { return Response.json(chat ? toChatMessage(json) : toResponsesMessage(json)); } catch { return anthropicError(502, "Azure returned an error."); }
     }
     let blocked: string | undefined;
-    const translator = new (chat ? ChatStream : ResponsesStream)({ onModel: (model: string) => { blocked = block ? answerBlocked(model) : undefined; return !blocked; } });
+    const translator = new (chat ? ChatStream : ResponsesStream)({ onModel: (model: unknown) => { blocked = block ? answerBlocked(typeof model === "string" ? model : null) : undefined; return !blocked; } });
     const reader = upstream.body.pipeThrough(redactStream(key!)).getReader();
     const end = () => price(translator.usage);
     return new Response(new ReadableStream<Uint8Array>({
