@@ -135,35 +135,42 @@ test("a hook's permission_mode is read (and nothing odd passes)", () => {
 test("a terminal's cost token survives a runner restart: its key is a private file beside the socket", async () => {
   const { terminalCostToken } = await import("./hooks");
   const sock = join(dir, "cost.sock");
-  const here = terminalCostToken(sock, "claude:s");
+  const here = terminalCostToken(sock, "claude:s", "t-a");
   expect(statSync(join(dir, "terminal-cost.key")).mode & 0o777).toBe(0o600);
   // Another process (the next runner) gets the same token for the session, and another session's differs.
-  const p = Bun.spawn([process.execPath, "-e", `const { terminalCostToken } = await import(${JSON.stringify(join(import.meta.dir, "hooks.ts"))}); process.stdout.write(terminalCostToken(${JSON.stringify(sock)}, "claude:s"));`], { stdout: "pipe" });
+  const p = Bun.spawn([process.execPath, "-e", `const { terminalCostToken } = await import(${JSON.stringify(join(import.meta.dir, "hooks.ts"))}); process.stdout.write(terminalCostToken(${JSON.stringify(sock)}, "claude:s", "t-a"));`], { stdout: "pipe" });
   expect(await new Response(p.stdout).text()).toBe(here);
-  expect(terminalCostToken(sock, "claude:other")).not.toBe(here);
+  expect(terminalCostToken(sock, "claude:other", "t-a")).not.toBe(here);
+  expect(terminalCostToken(sock, "claude:s", "t-b")).not.toBe(here);
 });
 
-test("a cost key file that isn't private or whole: reports are refused, nothing throws; stale token files are swept", async () => {
+test("a cost key file that isn't private: reports are refused, nothing throws; one that isn't whole is replaced; stale token files are swept", async () => {
   const { terminalCostTokenFile, sweepCostTokenFiles } = await import("./hooks");
-  const { writeFileSync, chmodSync, existsSync, utimesSync, mkdirSync } = await import("node:fs");
+  const { writeFileSync, chmodSync, existsSync, utimesSync, mkdirSync, readFileSync } = await import("node:fs");
   const bad = join(dir, "badkey");
   mkdirSync(bad, { mode: 0o700 });
-  writeFileSync(join(bad, "terminal-cost.key"), "");
-  chmodSync(join(bad, "terminal-cost.key"), 0o600);
+  writeFileSync(join(bad, "terminal-cost.key"), "a".repeat(64));
+  chmodSync(join(bad, "terminal-cost.key"), 0o644);
   const sock = join(bad, "h.sock");
-  expect(() => terminalCostTokenFile(sock, "claude:s")).toThrow("invalid");
+  expect(() => terminalCostTokenFile(sock, "claude:s", "t")).toThrow("private");
   const got: unknown[] = [];
-  const srv = new HookServer(sock, () => {}, () => {}, (...a) => got.push(a));
+  const srv = new HookServer(sock, () => {}, () => {}, (r) => { got.push(r); });
   servers.push(srv);
   srv.start();
-  const res = await fetch("http://tether/cost?s=claude%3As", { method: "POST", unix: sock, body: JSON.stringify({ id: "azure-1", token: "x".repeat(64), cost: { usd: 1, estimated: true, complete: true } }) } as any);
+  const res = await fetch("http://tether/cost?s=claude%3As&t=t", { method: "POST", unix: sock, body: JSON.stringify({ id: "azure-1", token: "x".repeat(64), cost: { usd: 1, estimated: true, complete: true } }) } as any);
   expect(res.status).toBe(204);
   expect(got).toEqual([]);
+  // Ours, but cut short (a crash mid-write): replaced with a whole one.
+  const torn = join(dir, "tornkey");
+  mkdirSync(torn, { mode: 0o700 });
+  writeFileSync(join(torn, "terminal-cost.key"), "abc", { mode: 0o600 });
+  expect(existsSync(terminalCostTokenFile(join(torn, "h.sock"), "claude:s", "t"))).toBe(true);
+  expect(readFileSync(join(torn, "terminal-cost.key"), "utf8")).toMatch(/^[0-9a-f]{64}$/);
   // Sweep: a token file older than a minute goes, a fresh one stays.
   const good = join(dir, "sweep");
   mkdirSync(good, { mode: 0o700 });
   const gsock = join(good, "h.sock");
-  const old = terminalCostTokenFile(gsock, "claude:a"), fresh = terminalCostTokenFile(gsock, "claude:b");
+  const old = terminalCostTokenFile(gsock, "claude:a", "t"), fresh = terminalCostTokenFile(gsock, "claude:b", "t");
   utimesSync(old, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
   sweepCostTokenFiles(gsock);
   expect([existsSync(old), existsSync(fresh)]).toEqual([false, true]);

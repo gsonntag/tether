@@ -107,7 +107,9 @@ function chat(body: string) {
       choices: [{ index: 0, finish_reason: finish, message: { role: "assistant", content: call ? null : text, ...(reasoning ? { reasoning_content: reasoning } : {}), ...(call ? { tool_calls: [call] } : {}) } }] });
   }
   const chunk = (delta: object, finish_reason: string | null = null, extra: object = {}) => `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: 1, model, choices: [{ index: 0, delta, finish_reason }], ...extra })}\n\n`;
-  const parts = [chunk({ role: "assistant", content: "" })];
+  // As Azure opens a Chat stream: an empty model, no choices, its prompt filter results.
+  const opening = `data: ${JSON.stringify({ id: "", object: "", created: 0, model: "", choices: [], prompt_filter_results: [{ prompt_index: 0, content_filter_results: {} }] })}\n\n`;
+  const parts = [opening, chunk({ role: "assistant", content: "" })];
   if (reasoning) parts.push(chunk({ reasoning_content: reasoning.slice(0, 8) }), chunk({ reasoning_content: reasoning.slice(8) }));
   if (call) {
     const args = call.function.arguments;

@@ -1488,12 +1488,14 @@ which model answered" when it names none (or garbles it); and every gateway refu
 Anthropic's, ending it at any record naming an Anthropic model or a malformed one, and refusing an answer
 that names none by its end (or within 4 MiB). Turning it on or off restarts idle Azure processes at their
 next send; turned on, a running Codex host applies it from its next request (it reads the credentials
-file). Codex's private host on Azure forwards only `POST /v1/responses`, `POST /v1/responses/compact` and
-`GET /v1/models`, sends every request to the deployment it was started for whatever model it names, and
+file). Codex's private host on Azure forwards only `POST /v1/responses` and `GET /v1/models` (the list
+without Anthropic's models; remote compaction is OpenAI's own), sends every request to the deployment it was started for whatever model it names, and
 checks its final URL; a host started by a runner from before this guard is replaced at its next idle
-send. Settings' Test on a Chat row retries with `max_completion_tokens` when the deployment asks for it
-(gpt-5, o-series). Public metadata shaped like a key (32+ hex digits, or 40+ letters and digits) is refused
-even when no saved key matches. A browser from before saving its one deployment keeps that row's key, API,
+send (an observed thread on one gets a revision no current one matches). Azure's Chat streams open with
+an empty model and no choices: that's no model yet, not a malformed one. Once an answer's model is
+verified, a big record (an image, encrypted reasoning) passes whole. Settings' Test on a Chat row retries with `max_completion_tokens` when the deployment asks for it
+(gpt-5, o-series). New or changed public metadata shaped like a key (32+ hex digits, or 40+ letters and digits;
+a fine-tuned model's `.ft-<32 hex>` aside) is refused even when no saved key matches. A browser from before saving its one deployment keeps that row's key, API,
 model, endpoint and the block.
 
 **Rates come from a dated table** (`shared/azureRates.ts`): Azure OpenAI's Standard (on-demand) rates,
@@ -1560,16 +1562,18 @@ different deployments, keys or sources run side by side, each with its own gatew
 on a live Claude process waits for the next send (its gateway is pinned), which restarts Claude priced
 for the new one. The terminal launcher starts its own lease from the credentials file and reports its
 costs to the runner's hooks socket (`/cost`, one at a time, the last before it exits, each with a
-token only that launch has: an HMAC of the session id with a key kept in a private file beside the
-socket, so it survives a runner restart, handed to the launcher in a private file it reads and deletes).
-Each lease's running total is one report (`terminal:<launch session>#<lease>`) on the session the TUI is
-on now; when /clear or /resume moves the TUI, the leases that TUI reported move too (an earlier
-terminal's stay where they were spent), and a move that couldn't be saved is redone at the lease's next
-report, so a total is never counted twice nor left on a dropped launch session. A key file that isn't
-private or whole turns cost reports off for that launch, never the launch itself (written via a
-temporary file and a link); token files no launcher read are removed when the launch fails, and swept
-after a minute at the runner's start. The terminal's "unseen" mark stays, as reports sent while the runner was away are lost.
-Bedrock's terminal lease does the same. gitDraft's side query runs on the session's deployment with no tools. A provider's own reasoning
+token only that launch has: an HMAC of the session and the TUI's tmux name with a key kept in a private
+file beside the socket, so it survives a runner restart, handed to the launcher in a private file it
+reads and deletes). Costs are routed per TUI, not per session: each lease's running total is one report
+(`terminal:<tui>#<lease>`) on the session that TUI is on now. A launch starts its TUI's route afresh; /clear
+and /resume move it, and the reports of the leases that TUI reported (and only those) move with it; a
+route outlives its TUI two minutes for the last report; a readopted TUI's route comes back from its tmux
+tags (its session and reported leases). A move that couldn't be saved is redone before the next report,
+so a total is never counted twice nor left on a dropped launch session. The terminal's "unseen" mark
+stays, as reports sent while the runner was away are lost. A key file that isn't private turns cost
+reports off for that launch, never the launch itself; one that's ours but not whole is replaced (a
+temporary file renamed over it). Token files no launcher read are removed when the launch fails, and
+swept after a minute at the runner's start. Bedrock's terminal lease does the same. gitDraft's side query runs on the session's deployment with no tools. A provider's own reasoning
 (`reasoning_content`, Responses' reasoning summaries) shows as thinking signed `tether-azure-reasoning-v1`;
 on Chat Completions that reasoning goes back as `reasoning_content` on an assistant turn that called
 tools (DeepSeek's and Kimi's thinking modes require it), and thinking with any other signature
