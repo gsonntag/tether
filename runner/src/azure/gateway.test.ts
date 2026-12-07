@@ -195,3 +195,11 @@ test("fail closed on the stream too: a malformed model ends it; the block turned
   expect(now.status).toBe(403);
   expect(await now.text()).not.toContain("SECRET");
 });
+
+test("Azure's Chat opening chunk (empty model, prompt filter results) doesn't stop a stream", async () => {
+  const opening = { id: "", object: "", created: 0, model: "", choices: [], prompt_filter_results: [{ prompt_index: 0, content_filter_results: {} }] };
+  answer = () => sse([opening, chunk({ role: "assistant", content: "" }), chunk({ content: "Hello" }), chunk({}, "stop"), usage]);
+  const out = frames(await (await azureAnthropicGateway(credential()).handle(messages())).text());
+  expect(out.find((f) => f.type === "error")).toBeUndefined();
+  expect(out.filter((f) => f.type === "content_block_delta").map((f) => f.delta.text).join("")).toBe("Hello");
+});
