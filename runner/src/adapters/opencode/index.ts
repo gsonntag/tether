@@ -74,17 +74,22 @@ const SETTLE_MS = 2000;
 export function watchSession(nativeId: string, read: () => Msg[] | Promise<Msg[]>, onChange: (msgs: Msg[]) => void): () => void {
   let file = fileStamp();
   let rev = quiet(() => sessionRevision(nativeId));
+  /** the session's newest row when last looked (ms) */
+  let lastAt = quiet(() => sessionStamp(nativeId)?.at) ?? 0;
   let shown: bigint | number | undefined;
   let stopped = false;
   let reading = false;
   const t = setInterval(async () => {
     if (reading || stopped) return;
     const f = fileStamp();
-    if (f === file) return;
+    // Unchanged files, unless the session's newest write is still settling: a write in the same
+    // tick as the last stamp with the WAL's size unchanged leaves the stamp as it was (coarse mtimes).
+    if (f === file && !(Date.now() - lastAt < SETTLE_MS)) return;
     reading = true;
     try {
-      const now = sessionStamp(nativeId);
+      const now = f === file ? sessionStamp(nativeId, true) : sessionStamp(nativeId);
       const r = now?.rev ?? "";
+      lastAt = now?.at ?? 0;
       if (r === rev && !(now && Date.now() - now.at < SETTLE_MS)) {
         file = f;
         return;
