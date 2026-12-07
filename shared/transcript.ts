@@ -40,6 +40,8 @@ export const agentOf = (sessionId: string | undefined): string => AGENT_NAMES[(s
  * on these, never on the harness id.
  */
 export interface HarnessCapabilities {
+  /** False when the adapter can read stored sessions only. */
+  canStart?: boolean;
   /** a message can go into a running turn */
   canSteer: boolean;
   /** "handoff": the TUI takes over the session; "shared": the TUI joins the live thread */

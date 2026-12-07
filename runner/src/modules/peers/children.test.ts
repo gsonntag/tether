@@ -936,3 +936,16 @@ describe("CleanupWaits", () => {
     expect(await b).toBe("slow");
   });
 });
+
+test("OpenCode MCP peer names resolve and the read-only adapter declines starts", async () => {
+  expect(peerAction("tether_tether_start")).toBe("start");
+  expect(peerAction("tether_tether_models")).toBe("models");
+  expect(peerAction("other_tether_tether_start")).toBeUndefined();
+  const t = setup();
+  (t.peers as any).ctx.sessions.adapters = () => [{ id: "opencode", capabilities: { canStart: false } }];
+  expect(await t.start({ harness: "opencode", prompt: "go" })).toMatchObject({
+    isError: true,
+    text: expect.stringContaining("OpenCode can't start sessions"),
+  });
+  expect(t.created).toHaveLength(0);
+});

@@ -88,7 +88,7 @@ const notYet = () => Promise.reject(new Error("Tether shows OpenCode sessions re
 
 export const opencodeAdapter: Adapter = {
   id: "opencode",
-  capabilities: { canSteer: false, terminal: "shared", subagents: { view: true, stop: false, steer: false }, commands: false },
+  capabilities: { canStart: false, canSteer: false, terminal: "shared", subagents: { view: true, stop: false, steer: false }, commands: false },
   move: {
     modes: [
       { mode: "plan", level: LEVELS.readOnly },

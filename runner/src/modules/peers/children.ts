@@ -53,7 +53,7 @@ export const REPORT_MAX = 20_000;
 /** How long a request stays open before the starter hears of it (a policy may decide it at once). */
 export const WAIT_DELAY_MS = 800;
 
-const HARNESSES: HarnessId[] = ["claude", "codex", "antigravity"];
+const HARNESSES: HarnessId[] = ["claude", "codex", "antigravity", "opencode"];
 
 /** Whether a session is at work for the fan-out cap: a turn, work outside it, background work, an open request, a message due in its queue. */
 const working = (look: SessionLook) => look.status !== "idle" || look.busy || look.background || look.requests.length > 0 || waitingNow(look.state.queue ?? [], Date.now());
@@ -313,7 +313,9 @@ export class Children {
     if (!prompt) throw new Error("the prompt is empty.");
     const harness = (a.harness ?? "").trim() as HarnessId;
     if (!HARNESSES.includes(harness)) throw new Error(`harness must be one of ${HARNESSES.join(", ")}.`);
-    if (!s.adapters().some((x) => x.id === harness)) throw new Error(`${HARNESS_LABELS[harness]} isn't available on this runner.`);
+    const adapter = s.adapters().find((x) => x.id === harness);
+    if (!adapter) throw new Error(`${HARNESS_LABELS[harness]} isn't available on this runner.`);
+    if (adapter.capabilities?.canStart === false) throw new Error(`${HARNESS_LABELS[harness]} can't start sessions on this runner yet.`);
     const me = await this.look(from);
     if (!me) throw new Error("Tether can't find this session.");
     // The caller's own level (a side chat's is read only), but its session is the starter.
