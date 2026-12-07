@@ -17,8 +17,9 @@ import { azureBlockReason, isAnthropicModelId } from "../../../../shared/azurePo
 import { answerBlocked, answerModel, anthropicGuardStream } from "../../azure/guard";
 
 /**
- * What Codex asks an Azure provider for: inference and the model list. (Remote compaction,
- * `/responses/compact`, is OpenAI's own: its answer names no model, so it couldn't pass the block.)
+ * What Codex asks an Azure provider for: inference and the model list. Remote compaction
+ * (`/responses/compact`, older Codex builds; 0.171.0 doesn't) goes only while the block is off: its
+ * answer names no model, so it couldn't pass the block.
  */
 const AZURE_ROUTES: [string, string][] = [["POST", "/v1/responses"], ["GET", "/v1/models"]];
 
@@ -146,7 +147,9 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
       if (!url.pathname.startsWith("/v1/")) return new Response("Not found", { status: 404 });
       if (bedrock) return bedrock.handle(req, url.pathname.slice(3));
       // Azure: only what Codex asks a provider for. Anything else never leaves this host.
-      if (source === "azure" && !AZURE_ROUTES.some(([method, path]) => req.method === method && url.pathname === path)) return Response.json({ error: { message: "Not a route Codex uses on Azure.", type: "invalid_request_error" } }, { status: 404 });
+      // Remote compaction (older Codex builds) only while the block is off: its answer names no model.
+      const compact = req.method === "POST" && url.pathname === "/v1/responses/compact" && !blockAnthropic();
+      if (source === "azure" && !compact && !AZURE_ROUTES.some(([method, path]) => req.method === method && url.pathname === path)) return Response.json({ error: { message: "Not a route Codex uses on Azure.", type: "invalid_request_error" } }, { status: 404 });
       const headers = upstreamHeaders(source, key!, req.headers);
       const inference = req.method === "POST" && url.pathname.endsWith("/responses");
       const requestId = `request-${randomUUID()}`;
