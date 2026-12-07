@@ -37,6 +37,8 @@ export interface CredentialSnapshot {
   api?: AzureWireApi;
   /** Azure: whether Anthropic models are refused (Settings, Azure); on unless turned off */
   blockAnthropic?: boolean;
+  /** Codex, observed: its private host is from before the Anthropic guard, so it's replaced at the next send */
+  staleHost?: boolean;
 }
 interface Secret { key: string; revision: string }
 interface NamedSecret extends Secret { name: string }

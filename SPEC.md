@@ -1500,9 +1500,11 @@ Anthropic's, ending it at any record naming an Anthropic model or a malformed on
 that names none by its end (or within 4 MiB). Turning it on or off restarts idle Azure processes at their
 next send; turned on, a running Codex host applies it from its next request (it reads the credentials
 file). Codex's private host on Azure forwards only `POST /v1/responses` and `GET /v1/models` (the list
-without Anthropic's models; remote compaction is OpenAI's own), sends every request to the deployment it was started for whatever model it names, and
+without Anthropic's models), and `POST /v1/responses/compact` (remote compaction, which older Codex builds
+use and 0.171.0 doesn't) only while the block is off, since its answer names no model, sends every request to the deployment it was started for whatever model it names, and
 checks its final URL; a host started by a runner from before this guard is replaced at its next idle
-send (an observed thread on one gets a revision no current one matches). Azure's Chat streams open with
+send (a thread observed on one joins with its billing checked as usual, marked stale, so its next real
+send restarts it). Azure's Chat streams open with
 an empty model and no choices: that's no model yet, not a malformed one. Once an answer's model is
 verified, a big record (an image, encrypted reasoning) passes whole. Settings' Test on a Chat row retries with `max_completion_tokens` when the deployment asks for it
 (gpt-5, o-series). New or changed public metadata shaped like a key (32+ hex digits, or 40+ letters and digits;
@@ -1579,8 +1581,13 @@ reads and deletes). Costs are routed per TUI, not per session: each lease's runn
 (`terminal:<tui>#<lease>`) on the session that TUI is on now. A launch starts its TUI's route afresh; /clear
 and /resume move it, and the reports of the leases that TUI reported (and only those) move with it; a
 route outlives its TUI two minutes for the last report; a readopted TUI's route comes back from its tmux
-tags (its session and reported leases). A move that couldn't be saved is redone before the next report,
-so a total is never counted twice nor left on a dropped launch session. The terminal's "unseen" mark
+tags (its session and reported leases). The ledger is what's true: a lease's report id is unique to its launch,
+and before each report any other session holding it gives it up to where the TUI is now, so a total is
+never counted twice (a move that couldn't be saved, a report that came before a restart's readopt, a
+tag that wasn't written), nor left on a dropped launch session; an unused session the TUI was cleared into hands
+its terminal costs back to the session it was cleared from before it's dropped (or, with nowhere to
+go, isn't dropped). Of two copies of a report, the higher whole total stands. A new TUI never takes the tmux name of
+one still being seen out. The terminal's "unseen" mark
 stays, as reports sent while the runner was away are lost. A key file that isn't private turns cost
 reports off for that launch, never the launch itself; one that's ours but not whole is replaced (a
 temporary file renamed over it). Token files no launcher read are removed when the launch fails, and
