@@ -60,3 +60,15 @@ test("Test: a Chat Completions deployment goes to /chat/completions; an answer f
   expect(await testAzure({ ...snap, blockAnthropic: true })).toEqual({ ok: false, text: "Blocked: Anthropic model on Azure" });
   expect(await testAzure({ ...snap, blockAnthropic: false })).toEqual({ ok: true, text: "OK · claude-sonnet-4-5-20250929" });
 });
+
+test("Test fails closed on an answer naming no model, and retries a Chat row with max_completion_tokens", async () => {
+  answer = () => Response.json({ id: "r", output: [] });
+  expect(await testAzure(snap)).toEqual({ ok: false, text: "Blocked: Azure didn't say which model answered" });
+  expect(await testAzure({ ...snap, blockAnthropic: false })).toEqual({ ok: true, text: "OK" });
+  seen.length = 0;
+  answer = () => seen.at(-1)!.body.max_tokens !== undefined
+    ? Response.json({ error: { code: "unsupported_parameter", message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead." } }, { status: 400 })
+    : Response.json({ id: "c", model: "gpt-5", choices: [] });
+  expect(await testAzure({ ...snap, api: "chat" })).toEqual({ ok: true, text: "OK · gpt-5" });
+  expect(seen.map((r) => [r.body.max_tokens, r.body.max_completion_tokens])).toEqual([[16, undefined], [undefined, 16]]);
+});

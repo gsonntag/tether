@@ -49,6 +49,7 @@ const DEFAULT_KEY_NAME = "Default";
 function keyName(value: unknown): string {
   const name = typeof value === "string" ? value.trim() : "";
   if (!name || name.length > 64 || /[\x00-\x1f\x7f]/.test(name)) throw new Error("Enter a key name of up to 64 characters.");
+  if (looksLikeKey(name)) throw new Error("A key name must not contain a key.");
   return name;
 }
 /**
@@ -135,7 +136,7 @@ const MODEL = /^[A-Za-z0-9._:-]{1,128}$/;
  * saved keys (`keyIds`) and, while the block is on, no Anthropic endpoint or model; a file is never
  * refused for those: its rows just can't start (`snapshot`).
  */
-function azureSettings(raw: any, knownKeys: Iterable<string>, typed = false, keyIds?: ReadonlySet<string>): AzureSettings {
+function azureSettings(raw: any, knownKeys: Iterable<string>, typed = false, keyIds?: ReadonlySet<string>, saved?: AzureSettings): AzureSettings {
   if (!raw || typeof raw !== "object") throw new Error("Enter valid Azure settings.");
   const endpointOf = (value: unknown, message: string) => {
     if (value === undefined || value === "" || value === null) return undefined;
@@ -165,14 +166,26 @@ function azureSettings(raw: any, knownKeys: Iterable<string>, typed = false, key
     const keyId = d?.keyId === undefined || d.keyId === AZURE_DEFAULT_KEY ? undefined : d.keyId;
     if (keyId !== undefined && (typeof keyId !== "string" || !AZURE_KEY_ID.test(keyId) || (typed && keyIds && !keyIds.has(keyId)))) throw new Error(`Deployment ${name}: choose a saved Azure key.`);
     const own = endpointOf(d?.endpoint, `Deployment ${name}: enter a resource name or HTTPS endpoint.`);
-    if (typed && block && azureBlockReason({ endpoint: own ?? endpoint, deployment: name, model })) throw new Error(`Deployment ${name}: ${AZURE_ANTHROPIC_BLOCKED}`);
+    // A new or changed Anthropic row is refused; one saved before stays (marked in Settings, never
+    // started), so turning the block on never makes the owner delete rows first.
+    const kept = saved?.deployments.some((x) => x.name === name && (x.model ?? undefined) === model && (x.endpoint ?? saved.endpoint) === (own ?? endpoint));
+    if (typed && block && !kept && azureBlockReason({ endpoint: own ?? endpoint, deployment: name, model })) throw new Error(`Deployment ${name}: ${AZURE_ANTHROPIC_BLOCKED}`);
     return { name, ...(model ? { model } : {}), type, ...(d?.rates ? { rates: { input: d.rates.input, output: d.rates.output, cached: d.rates.cached, ...(d.rates.cacheWrite !== undefined ? { cacheWrite: d.rates.cacheWrite } : {}) } } : {}),
       ...(d?.api === "chat" ? { api: "chat" as const } : {}), ...(keyId ? { keyId } : {}), ...(own ? { endpoint: own } : {}) };
   });
-  if (typed && block && azureBlockReason({ endpoint })) throw new Error(AZURE_ANTHROPIC_BLOCKED);
+  if (typed && block && endpoint !== saved?.endpoint && azureBlockReason({ endpoint })) throw new Error(AZURE_ANTHROPIC_BLOCKED);
   const settings: AzureSettings = { ...(endpoint ? { endpoint } : {}), deployments, ...(typeof raw.blockAnthropic === "boolean" ? { blockAnthropic: raw.blockAnthropic } : {}) };
   if (carriesKey(settings, knownKeys)) throw new Error("Azure settings must not contain a key.");
+  if (typed && [settings.endpoint, ...deployments.flatMap((d) => [d.name, d.model, d.endpoint])].some(looksLikeKey)) throw new Error("Azure settings must not contain a key.");
   return settings;
+}
+/**
+ * Whether public metadata holds something shaped like a key, saved or not: 32 or more hex digits, or
+ * 40 or more letters and digits with both in them (Azure's keys are either). Names never are.
+ */
+export function looksLikeKey(value?: string): boolean {
+  if (!value) return false;
+  return /[0-9a-f]{32,}/i.test(value) || (value.match(/[A-Za-z0-9]{40,}/g) ?? []).some((run) => /[0-9]/.test(run) && /[A-Za-z]/.test(run));
 }
 function savedEndpoint(value: string): string | undefined {
   try {
@@ -365,8 +378,13 @@ export class CredentialStore {
     if (!validSource(source) || typeof key !== "string" || key.length < 16 || key.length > 8192 || /\s|[\x00-\x1f\x7f]/.test(key)) throw new Error("Enter a valid key.");
     let settings = this.saved.azureSettings;
     if (source === "azure" && endpoint !== undefined) {
-      const kept = (settings?.deployments ?? []).filter((d) => d.name !== deployment);
-      settings = azureSettings({ endpoint, deployments: deployment ? [{ name: deployment, ...(rates ? { rates } : {}) }, ...kept] : kept }, [key, ...secrets], true);
+      // A browser from before: its one deployment merges into the row of that name (its key, API,
+      // model and endpoint kept), and the block stays as it was.
+      const list = settings?.deployments ?? [];
+      const was = list.find((d) => d.name === deployment);
+      const row = deployment ? { ...was, name: deployment, ...(rates ? { rates } : {}) } : undefined;
+      const rest = list.filter((d) => d.name !== deployment);
+      settings = azureSettings({ endpoint, deployments: row ? [row, ...rest] : rest, ...(settings?.blockAnthropic !== undefined ? { blockAnthropic: settings.blockAnthropic } : {}) }, [key, ...secrets], true, this.azureKeyIds(), settings);
     }
     if (carriesKey(settings, [key]) || this.keyNamesCarry([key])) throw new Error("Azure settings must not contain a key.");
     if (this.saved.bedrockSettings) cleanBedrock(this.saved.bedrockSettings, [key]);
@@ -423,7 +441,7 @@ export class CredentialStore {
   setAzure(input: { endpoint?: unknown; deployments?: unknown; blockAnthropic?: unknown }): CredentialStatus {
     // A browser from before doesn't send the block: it stays as it was.
     const blockAnthropic = input?.blockAnthropic === undefined ? this.saved.azureSettings?.blockAnthropic : input.blockAnthropic;
-    const settings = azureSettings({ ...input, ...(blockAnthropic === undefined ? {} : { blockAnthropic }) }, secrets, true, this.azureKeyIds());
+    const settings = azureSettings({ ...input, ...(blockAnthropic === undefined ? {} : { blockAnthropic }) }, secrets, true, this.azureKeyIds(), this.saved.azureSettings);
     this.save({ ...this.saved, azureSettings: settings });
     return this.status();
   }
