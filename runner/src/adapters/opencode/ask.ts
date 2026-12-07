@@ -33,9 +33,23 @@ export function askCost(info: OcMessage | undefined): SessionCost | undefined {
   return { estimated: true, complete: false, reasons: [info.modelID ? `model:${reasonValue(info.modelID)}` : "no-usage"] };
 }
 
-/** Removes the throwaway session: aborted first when its prompt may still run, the delete tried a few times. */
-async function discard(c: OcClient, id: string, dir: { directory: string }, running: boolean) {
-  if (running) await c.req("POST", `/session/${id}/abort`, { ...dir, timeoutMs: 10_000 }).catch(() => {});
+/** What the session's answers cost so far (a prompt that ran out of time may still have spent). */
+async function spent(c: OcClient, id: string, dir: { directory: string }): Promise<SessionCost | undefined> {
+  const list = await c.req<{ info?: OcMessage }[]>("GET", `/session/${id}/message`, { ...dir, timeoutMs: 10_000 }).catch(() => undefined);
+  const last = (Array.isArray(list) ? list : []).map((m) => m?.info).filter((m): m is OcMessage => m?.role === "assistant").at(-1);
+  return askCost(last);
+}
+
+/**
+ * Removes the throwaway session: when its prompt may still run, aborted first and what it spent
+ * reported (the delete takes its messages with it); the delete tried a few times.
+ */
+async function discard(c: OcClient, id: string, dir: { directory: string }, running: boolean, onCost?: (c: SessionCost) => void) {
+  if (running) {
+    await c.req("POST", `/session/${id}/abort`, { ...dir, timeoutMs: 10_000 }).catch(() => {});
+    const cost = onCost ? await spent(c, id, dir) : undefined;
+    if (cost) onCost!(cost);
+  }
   for (let i = 0; i < 3; i++) {
     try {
       await c.req("DELETE", `/session/${id}`, { ...dir, timeoutMs: 10_000 });
@@ -86,6 +100,6 @@ async function askOn(c: OcClient, projectPath: string, prompt: string, opts: Par
     if (!text) throw new Error("OpenCode gave no answer.");
     return text;
   } finally {
-    await discard(c, s.id, dir, running);
+    await discard(c, s.id, dir, running, opts.onCost);
   }
 }

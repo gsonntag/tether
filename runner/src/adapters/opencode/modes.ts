@@ -40,11 +40,10 @@ const MCP_READ = rule("read", "ask", "mcp:*");
 /**
  * The rules that put a session in `mode` (appended after whatever it had).
  *
- * A subagent's session doesn't get these: OpenCode gives a `task` child only its parent's *deny*
- * rules (and `external_directory`), so its asks and allows are its agent's own (probed on 1.19.6:
- * a child of an Ask first session ran bash unasked). So outside Bypass permissions `task` asks
- * first, saying so; the driver also puts the mode on a child once it appears (OcDriver.childCreated,
- * best effort: its first steps can come before). Plan's `edit` deny is a deny: children keep it.
+ * A subagent's session gets them too: OpenCode itself gives a `task` child only its parent's
+ * *deny* rules (probed on 1.19.6: a child of an Ask first session ran bash unasked), so Tether's
+ * plugin (plugin/tetherModes.js) makes the child with the parent's whole ruleset before `task`
+ * runs. That's why `task` itself can be allowed here.
  */
 export function modeRules(mode: string): OcRule[] {
   const mark = rule(MARK, "deny", mode);
@@ -52,12 +51,12 @@ export function modeRules(mode: string): OcRule[] {
     case "bypassPermissions":
       return [mark, rule("*", "allow")];
     case "acceptEdits":
-      return [mark, rule("*", "ask"), ...READS.map((p) => rule(p, "allow")), MCP_READ, rule("edit", "allow")];
+      return [mark, rule("*", "ask"), ...READS.map((p) => rule(p, "allow")), MCP_READ, rule("task", "allow"), rule("edit", "allow")];
     case "plan":
       // The plan agent's prompt does the planning; these keep it from editing whatever it's told.
-      return [mark, rule("*", "ask"), ...READS.map((p) => rule(p, "allow")), MCP_READ, rule("edit", "deny")];
+      return [mark, rule("*", "ask"), ...READS.map((p) => rule(p, "allow")), MCP_READ, rule("task", "allow"), rule("edit", "deny")];
     default:
-      return [mark, rule("*", "ask"), ...READS.map((p) => rule(p, "allow")), MCP_READ];
+      return [mark, rule("*", "ask"), ...READS.map((p) => rule(p, "allow")), MCP_READ, rule("task", "allow")];
   }
 }
 

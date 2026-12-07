@@ -176,10 +176,13 @@ test("ask: its cost goes to the ledger before the delete; one that runs out of t
   await opencodeAdapter.ask!("/tmp/x", "q", { system: "", timeoutMs: 5000, onCost: (c) => costs.push(c) });
   expect(costs[1]).toEqual({ estimated: true, complete: false, reasons: ["model:m"] });
   fake.answerDelayMs = 1500;
+  fake.answerInfo = { cost: 0.01, tokens: { input: 50 }, modelID: "m" };
   const before = fake.calls.length;
-  await expect(opencodeAdapter.ask!("/tmp/x", "q", { system: "", timeoutMs: 300 })).rejects.toThrow();
+  await expect(opencodeAdapter.ask!("/tmp/x", "q", { system: "", timeoutMs: 300, onCost: (c) => costs.push(c) })).rejects.toThrow();
   const after = fake.calls.slice(before).filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.path.replace(/ses_\w+/, "S")}`);
   expect(after.slice(-2)).toEqual(["POST /session/S/abort", "DELETE /session/S"]);
+  // What it spent before it was stopped is still reported.
+  expect(costs.at(-1)).toEqual({ usd: 0.01, estimated: true, complete: true });
   fake.answerDelayMs = 0;
 });
 
@@ -217,6 +220,9 @@ test("Tether's tools by exact name; commands don't inherit the server's secrets;
   // A model's `_tetherSession` in Codex's call names nothing.
   expect(callerOf(secret, { id: "codex:*", token: peerToken(secret, "codex:*"), meta: { tetherSession: "ses_x" } })).toBeUndefined();
   expect(callerOf(secret, { id: "opencode:*", token: peerToken(secret, "opencode:*"), meta: { threadId: "t" } })).toBeUndefined();
+  // OpenCode's calls name their session only through the wildcard (checked); a plain id is refused.
+  expect(callerOf(secret, { id: "opencode:ses_x", token: peerToken(secret, "opencode:ses_x") })).toBeUndefined();
+  expect(callerOf(secret, { id: "claude:x", token: peerToken(secret, "claude:x") })).toBe("claude:x");
 });
 
 test("a caller's session is believed while OpenCode has its call of that tool running", async () => {
@@ -253,4 +259,29 @@ test("a background subagent outlives its parent's turn and ends with its own idl
   expect(kids.running()).toEqual(["ses_bg"]);
   kids.event("ses_bg", { type: "session.idle", properties: { sessionID: "ses_bg" } });
   expect(kids.running()).toEqual([]);
+});
+
+test("a background subagent whose idle fell in a stream gap ends when the status after it says so", async () => {
+  const sink = new TestSink();
+  const kids = new OcChildren("ses_p", () => sink, () => {});
+  for (const id of ["ses_gone", "ses_busy", "ses_late"]) {
+    kids.created(id);
+    kids.taskPart({ id: `prt_${id}`, type: "tool", tool: "task", state: { status: "completed", input: {}, metadata: { sessionId: id, background: true } } });
+  }
+  kids.watch();
+  // While the status was fetched, ses_late said it's busy again: that's newer than the snapshot.
+  kids.event("ses_late", { type: "session.status", properties: { sessionID: "ses_late", status: { type: "busy" } } });
+  kids.reconcile(new Set(["ses_busy"]));
+  expect(kids.running().sort()).toEqual(["ses_busy", "ses_late"]);
+  // Through the driver: a gap, then the server lists nothing busy.
+  fake.sessions.set("ses_g", { id: "ses_g", directory: tmp });
+  const dsink = new TestSink();
+  const d = await OcDriver.open("ses_g", tmp, { permissionMode: "default" }, dsink);
+  fake.push({ type: "session.created", properties: { info: { id: "ses_gk", parentID: "ses_g" } } }, tmp);
+  fake.push({ type: "message.part.updated", properties: { part: { id: "prt_bg", messageID: "msg_x", sessionID: "ses_g", type: "tool", tool: "task", state: { status: "completed", input: { description: "bg" }, metadata: { sessionId: "ses_gk", background: true } } } } }, tmp);
+  await until(() => d.busy());
+  fake.status = {};
+  fake.drop();
+  await until(() => !d.busy());
+  await d.close();
 });

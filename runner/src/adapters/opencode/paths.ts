@@ -24,6 +24,8 @@ export const ocDbPath = () => {
 
 /** Tether's plugin, in every OpenCode server Tether starts (plugin/tether.js). */
 export const PLUGIN = join(import.meta.dir, "plugin", "tether.js");
+/** Tether's modes plugin: a subagent runs under its parent's mode (plugin/tetherModes.js). */
+export const MODES_PLUGIN = join(import.meta.dir, "plugin", "tetherModes.js");
 
 /** The models.dev catalog OpenCode caches (provider → models → limits), for context windows. */
 export const ocModelsCache = () => join(xdg("XDG_CACHE_HOME", ".cache"), "opencode", "models.json");

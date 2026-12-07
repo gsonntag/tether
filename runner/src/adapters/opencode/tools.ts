@@ -46,8 +46,10 @@ export const isTetherTool = (permission: unknown) => {
 
 /**
  * Whether a session is running a call of Tether's `tool` now: the plugin names the session a call
- * comes from, and this checks OpenCode itself has that session's call of it running (a forged name
- * from elsewhere finds none). Asked of the main server, where live sessions run.
+ * comes from, and this checks OpenCode itself has that session's call of it running, so a name
+ * forged from elsewhere finds none unless that session happens to be making the same call. It
+ * keeps sessions apart; it isn't a security boundary against code running as the same user (see
+ * peers/server.ts). Asked of the main server, where live sessions run.
  */
 export async function callingNow(nativeId: string, tool: string): Promise<boolean> {
   const name = `${current?.name ?? PEER_SERVER}_${tool}`;

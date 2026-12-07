@@ -20,8 +20,7 @@ import { daemon, dropDaemon, liveFolders } from "./daemon";
 import { ensureHost, existingHost, hostCost, hostOf, hostRevision, providerOf, retireHost, type HostRef } from "./sources";
 import { hostProvider, sourceBilling } from "./hostConfig";
 import { contextWindow } from "./db";
-import { reachesReadOnly } from "./modes";
-import { agentOf, CONFIG_MODE, isReadOnly, lastMark, modeOf, modeRules, MODES, readOnlyRules } from "./modes";
+import { agentOf, CONFIG_MODE, isReadOnly, lastMark, modeOf, modeRules, reachesReadOnly, readOnlyRules } from "./modes";
 import { fetchModels } from "./models";
 import { modelKey, splitModel, usedTokens, type OcMessage, type OcPart } from "./parts";
 import { OcStream } from "./stream";
@@ -72,7 +71,7 @@ export async function confirmHost(c: OcClient, host: HostRef, directory: string)
   const plugins = Array.isArray(config.plugin) ? config.plugin : [];
   const servers = Object.keys(config.mcp ?? {});
   const tools = toolServer()?.name;
-  if (plugins.some((p) => typeof p !== "string" || !p.endsWith("/plugin/tether.js")) || servers.some((s) => s !== tools)) {
+  if (plugins.some((p) => typeof p !== "string" || !/\/plugin\/tether(Modes)?\.js$/.test(p)) || servers.some((s) => s !== tools)) {
     throw new Error(`OpenCode for ${sourceLabel(host.source)} loaded plugins or MCP servers that aren't Tether's (${[...plugins, ...servers].join(", ")}). Nothing was sent.`);
   }
   return sourceBilling(host.source);
@@ -171,7 +170,9 @@ export class OcDriver implements Driver {
     this.readOnly = !!opts.readOnly;
     if (this.readOnly) {
       // An approval saved as "always" in OpenCode's store outlives any rule Tether puts on the
-      // session. Only one that reaches what a side chat may call matters: a tool it denies outright
+      // session. (1.19.6 keeps a new Always only in its server's memory, and writes none here: the
+      // real protection is that side chats run on a server of their own, daemon.ts "side". This
+      // check covers stores another version or client wrote to.) Only one that reaches what a side chat may call matters: a tool it denies outright
       // isn't offered at all (modes.ts), but `read` is, and an approval can open MCP resources to it.
       const saved = savedAllows(this.nativeId).filter(reachesReadOnly);
       if (saved.length) throw new Error(`OpenCode has saved "always" approvals for this project that a read-only side chat can't rule out (${saved.slice(0, 3).join(", ")}${saved.length > 3 ? ", …" : ""}).`);
@@ -228,6 +229,7 @@ export class OcDriver implements Driver {
    */
   private async snapshot(emit: boolean) {
     this.stream.watch();
+    this.kids.watch();
     this.statusSeen = false;
     const [list, status] = await Promise.all([
       this.c.req<{ info: OcMessage; parts: OcPart[] }[]>("GET", `/session/${this.nativeId}/message`, { ...this.dir, query: { limit: "30" } }).catch(() => undefined),
@@ -243,6 +245,8 @@ export class OcDriver implements Driver {
         else this.running();
       } else if (emit) this.ended();
     }
+    // Subagents too: one whose idle came during the gap has ended (a background one would stay running).
+    if (status && typeof status === "object" && emit) this.kids.reconcile(new Set(Object.entries(status).filter(([, v]) => v?.type && v.type !== "idle").map(([id]) => id)));
   }
 
   /** This session's subagents (and theirs) as the server has them, for their requests. */
@@ -324,9 +328,9 @@ export class OcDriver implements Driver {
     const p = e.properties ?? {};
     const sid: string | undefined = p.sessionID ?? p.info?.sessionID ?? p.part?.sessionID;
     if (e.type === "session.created" && typeof p.info?.id === "string" && (p.info.parentID === this.nativeId || this.children.has(p.info.parentID)) && !this.children.has(p.info.id)) {
+      // Its mode is the session's already (plugin/tetherModes.js made it so); its requests ask here.
       if (p.info.parentID === this.nativeId) this.kids.created(p.info.id);
       this.children.add(p.info.id);
-      void this.childCreated(p.info.id);
     }
     if (sid && sid !== this.nativeId) {
       if (this.kids.has(sid)) this.childEvent(sid, e);
@@ -398,18 +402,6 @@ export class OcDriver implements Driver {
     else if (e.type === "question.asked") void this.question(p, sink, this.kids.get(sid)?.stream);
     else if (e.type === "permission.replied" || e.type === "question.replied" || e.type === "question.rejected") this.answeredElsewhere(p.requestID);
     else this.kids.event(sid, e);
-  }
-
-  /**
-   * A subagent appeared: it gets the session's mode. OpenCode gives a child only its parent's deny
-   * rules, so without this its agent's own permissions decide (modes.ts). This is best effort (the
-   * child's first steps can run before it lands, as the acceptance run shows with an instant
-   * model); what holds is that `task` asks first in every mode but Bypass, and says so.
-   */
-  private async childCreated(id: string) {
-    const mode = this.settings.permissionMode;
-    if (this.readOnly || !mode || mode === CONFIG_MODE || mode === "bypassPermissions" || !(MODES as readonly string[]).includes(mode)) return;
-    await this.patchRules(modeRules(mode), mode, id).catch((e) => console.warn("opencode: a subagent's mode didn't apply:", e?.message ?? e));
   }
 
   /** The model or effort changed elsewhere (the TUI): shown. */
@@ -513,11 +505,7 @@ export class OcDriver implements Driver {
       ...(tags.path ? { path: tags.path } : {}),
       ...(part ? { toolId: part.id } : {}),
       ...(title ? { title } : {}),
-      ...(p.permission === "task"
-        ? { reason: "Starts a subagent. OpenCode runs it under its own agent's permissions: of this session's mode only what it denies carries over. Tether puts the mode on it once it appears, which can be after its first steps." }
-        : p.permission && p.permission !== name
-          ? { reason: `OpenCode asks for “${p.permission}”` }
-          : {}),
+      ...(p.permission && p.permission !== name ? { reason: `OpenCode asks for “${p.permission}”` } : {}),
     };
     const d = await this.decide(id, ask, sink, typeof p?.sessionID === "string" ? p.sessionID : undefined);
     if (!d) return;

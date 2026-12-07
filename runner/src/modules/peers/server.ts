@@ -53,7 +53,8 @@ export function callerOf(secret: string, body: any): string | undefined {
   if (!/^[a-z]+:\S+$/.test(id) || !/^[0-9a-f]{64}$/.test(token)) return undefined;
   const want = Buffer.from(peerToken(secret, id), "hex");
   if (!timingSafeEqual(want, Buffer.from(token, "hex"))) return undefined;
-  if (!id.endsWith(":*")) return id;
+  // OpenCode's MCP server is shared by all its sessions: only the wildcard (with the plugin's word, checked by verifyToolCall) names one.
+  if (!id.endsWith(":*")) return id.startsWith("opencode:") ? undefined : id;
   // The harness names its thread itself, each its own way: Codex's daemon in the call's metadata,
   // OpenCode's session from Tether's plugin (callMeta.ts). Only the harness's own way counts: a
   // `_tetherSession` a model put in another harness's call names nothing.

@@ -78,6 +78,7 @@ export class OcChildren {
   event(id: string, e: OcEvent) {
     const k = this.kids.get(id);
     if (!k) return;
+    if (e.type === "session.status" || e.type === "session.idle") this.statusSince?.add(id);
     if (!k.sink) {
       k.early.push(e);
       return;
@@ -116,6 +117,23 @@ export class OcChildren {
     k.sink?.state({ status: "idle" });
     k.sink?.ended?.();
     this.onChange();
+  }
+
+  /** Children a status event came for since `watch()` (newer than a status snapshot being fetched). */
+  private statusSince?: Set<string>;
+  watch() {
+    this.statusSince = new Set();
+  }
+
+  /**
+   * The server's status, after a gap in its event stream: a child still marked running that the
+   * server doesn't list as busy has ended (its idle fell in the gap), unless an event about it came
+   * since the status was asked for. A background child would otherwise keep the session busy forever.
+   */
+  reconcile(busy: Set<string>) {
+    const since = this.statusSince;
+    this.statusSince = undefined;
+    for (const k of this.kids.values()) if (k.running && !busy.has(k.id) && !since?.has(k.id)) this.done(k);
   }
 
   /** The parent's turn ended or stopped: its children did too, but those in the background (they end with their own idle). */

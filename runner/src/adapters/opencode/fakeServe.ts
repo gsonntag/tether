@@ -117,6 +117,8 @@ export class FakeServe {
     if (m) return Response.json([...this.sessions.values()].filter((s) => s.parentID === m![1]));
     m = p.match(/^\/session\/([^/]+)\/message$/);
     if (m && req.method === "POST") {
+      // What it has spent shows in its history while it runs.
+      this.messages.set(m[1]!, [...(this.messages.get(m[1]!) ?? []), { info: { id: "msg_answer", role: "assistant", ...this.answerInfo }, parts: [] }]);
       if (this.answerDelayMs) await Bun.sleep(this.answerDelayMs);
       return Response.json({ info: { id: "msg_answer", role: "assistant", ...this.answerInfo }, parts: [{ id: "prt_a", type: "text", text: this.answer }] });
     }

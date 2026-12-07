@@ -32,10 +32,11 @@ import { DATA_DIR } from "../../credentials";
 import { HARNESS_BINS } from "../detect";
 import { OcClient, type OcEndpoint } from "./client";
 import { recentDirectories } from "./db";
-import { PLUGIN } from "./paths";
+import { MODES_PLUGIN, PLUGIN } from "./paths";
 import { isServer, processStart, type ServerId } from "./proc";
 
 const START_MS = 60_000;
+export { MODES_PLUGIN } from "./paths";
 
 /** "main": live sessions; "side": side chats and one-shot asks, apart from any approval (see the top). */
 export type DaemonKind = "main" | "side";
@@ -63,7 +64,9 @@ function merge(a: any, b: any): any {
 
 /** What Tether adds to OpenCode's config: no self-update, its plugin, and (main server) what modules add. */
 export function tetherConfig(kind: DaemonKind = "main"): Record<string, unknown> {
-  let c: any = { autoupdate: false, plugin: [`file://${PLUGIN}`] };
+  // Always both plugins: Tether's (sessions of its tools, secrets out of shells) and its modes' (a
+  // subagent runs under its parent's mode, plugin/tetherModes.js).
+  let c: any = { autoupdate: false, plugin: [`file://${PLUGIN}`, `file://${MODES_PLUGIN}`] };
   if (kind === "main") for (const key of [...additions.keys()].sort()) c = merge(c, additions.get(key));
   return c;
 }

@@ -22,7 +22,7 @@ import { CredentialStore } from "../../credentials";
 import { PROXY_SERVE } from "../codex/privateHost";
 import { isOcSource, ocGateway, type OcSource } from "./gateway";
 import { hostEnv, hostHomeDir, hostProvider, xdgOf } from "./hostConfig";
-import { PLUGIN } from "./paths";
+import { MODES_PLUGIN, PLUGIN } from "./paths";
 
 /** OpenCode's config for a private host: one provider, at the gateway, and nothing else enabled. */
 export function hostConfig(o: { source: OcSource; base: string; bearer: string; model?: string; models: string[]; api?: "responses" | "chat"; extra?: Record<string, unknown> }) {
@@ -37,7 +37,7 @@ export function hostConfig(o: { source: OcSource; base: string; bearer: string; 
     enabled_providers: [p.id],
     ...(model ? { model: `${p.id}/${model}`, small_model: `${p.id}/${model}` } : {}),
     provider: { [p.id]: { npm, name: p.name, options: { baseURL: o.base, apiKey: o.bearer }, ...(Object.keys(models).length ? { models } : {}) } },
-    plugin: [`file://${PLUGIN}`],
+    plugin: [`file://${PLUGIN}`, `file://${MODES_PLUGIN}`],
     ...(o.extra ?? {}),
   };
 }

@@ -10,7 +10,7 @@ import { TestSink } from "../codex/testSink";
 import { setDaemonForTests } from "./daemon";
 import { OcDriver, parseCommand } from "./driver";
 import { FakeServe } from "./fakeServe";
-import { modeOf } from "./modes";
+import { modeOf, modeRules } from "./modes";
 import { opencodeAdapter } from ".";
 
 let fake: FakeServe;
@@ -296,21 +296,44 @@ test("modes: Plan shown for OpenCode's plan agent is installed; config never sho
   expect(fake.sessions.get("ses_m2").permission.length).toBe(once);
 });
 
-test("a subagent gets the session's mode as it appears; `task` asks outside Bypass", async () => {
-  const { d } = await open("ses_s1");
-  fake.sessions.set("ses_s1c", { id: "ses_s1c", parentID: "ses_s1", directory: dir });
-  fake.push({ type: "session.created", properties: { info: { id: "ses_s1c", parentID: "ses_s1" } } });
-  await until(() => !!fake.sessions.get("ses_s1c").permission);
-  expect(modeOf(fake.sessions.get("ses_s1c").permission)).toBe("default");
-  const { modeRules } = await import("./modes");
+test("a subagent's session is made with its parent's mode before `task` runs (the plugin), and fails closed", async () => {
+  const { MODES_PLUGIN } = await import("./daemon");
+  const mod = await import(MODES_PLUGIN);
+  const made: any[] = [];
+  const sessions: Record<string, any> = { ses_p: { id: "ses_p", permission: modeRules("default") }, ses_cfg: { id: "ses_cfg" } };
+  const client = {
+    session: {
+      get: async ({ path }: any) => (sessions[path.id] ? { data: sessions[path.id] } : { error: { name: "NotFound" } }),
+      create: async ({ body }: any) => (made.push(body), { data: { id: "ses_kid", ...body } }),
+      update: async ({ path, body }: any) => ((sessions[path.id].permission = [...(sessions[path.id].permission ?? []), ...body.permission]), { data: sessions[path.id] }),
+    },
+  };
+  const hooks = await (Object.values(mod)[0] as any)({ client, directory: "/p" });
+  const out = { args: { description: "Look", subagent_type: "explore", prompt: "x" } as any };
+  await hooks["tool.execute.before"]({ tool: "task", sessionID: "ses_p" }, out);
+  expect(out.args.task_id).toBe("ses_kid");
+  expect(made[0]).toMatchObject({ parentID: "ses_p", title: "Look (@explore subagent)", agent: "explore" });
+  expect(modeOf(made[0].permission)).toBe("default");
   const last = (rules: any[], perm: string) => [...rules].reverse().find((r) => r.permission === perm || r.permission === "*")?.action;
-  for (const m of ["default", "acceptEdits", "plan"]) {
-    expect(last(modeRules(m), "task")).toBe("ask");
-    // Reading an MCP resource runs the MCP server: it asks, as MCP tools do.
-    expect(modeRules(m).filter((r) => r.permission === "read").at(-1)).toEqual({ permission: "read", pattern: "mcp:*", action: "ask" });
-  }
-  expect(last(modeRules("bypassPermissions"), "task")).toBe("allow");
-  await d.close();
+  expect(last(made[0].permission, "bash")).toBe("ask");
+  expect(last(made[0].permission, "task")).toBe("deny");
+  // A session Tether never set a mode on is OpenCode's own business.
+  const cfg = { args: { description: "x" } as any };
+  await hooks["tool.execute.before"]({ tool: "task", sessionID: "ses_cfg" }, cfg);
+  expect(cfg.args.task_id).toBeUndefined();
+  // A child the model names gets the mode; one that isn't the caller's is refused.
+  sessions.ses_old = { id: "ses_old", parentID: "ses_p" };
+  await hooks["tool.execute.before"]({ tool: "task", sessionID: "ses_p" }, { args: { task_id: "ses_old" } });
+  expect(modeOf(sessions.ses_old.permission)).toBe("default");
+  sessions.ses_alien = { id: "ses_alien", parentID: "ses_other" };
+  await expect(hooks["tool.execute.before"]({ tool: "task", sessionID: "ses_p" }, { args: { task_id: "ses_alien" } })).rejects.toThrow();
+  // Can't read the parent: the call fails rather than run a child without its mode.
+  await expect(hooks["tool.execute.before"]({ tool: "task", sessionID: "ses_gone" }, { args: {} })).rejects.toThrow();
+  // `task` itself needs no ask any more; the plugin is in every server's config.
+  for (const m of ["default", "acceptEdits", "plan", "bypassPermissions"]) expect(last(modeRules(m), "task")).toBe("allow");
+  for (const m of ["default", "acceptEdits", "plan"]) expect(modeRules(m).filter((r) => r.permission === "read").at(-1)).toEqual({ permission: "read", pattern: "mcp:*", action: "ask" });
+  const { configContent } = await import("./daemon");
+  expect(JSON.parse(configContent({})).plugin).toContain(`file://${MODES_PLUGIN}`);
 });
 
 test("a steer counts as Tether's: the turn it starts isn't another client's", async () => {
