@@ -40,7 +40,16 @@ Bun.spawnSync(["git", "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q
 // A stand-in for the runner's peers socket: records what Tether's MCP server (the real mcp.ts) sends.
 const socketPath = join(root, "peers.sock");
 const calls: any[] = [];
-const peers = Bun.serve({ unix: socketPath, fetch: async (req) => (calls.push(await req.json()), Response.json({ text: "sessions: none" })) });
+const peers = Bun.serve({
+  unix: socketPath,
+  fetch: async (req) => {
+    const call = await req.json();
+    // What the runner checks of a wildcard caller: OpenCode has that session's call of the tool running now.
+    call.verified = await opencodeAdapter.verifyToolCall!(String(call.meta?.tetherSession ?? ""), String(call.tool)).catch((e: Error) => e.message);
+    calls.push(call);
+    return Response.json({ text: "sessions: none" });
+  },
+});
 
 const { opencodeAdapter } = await import("../runner/src/adapters/opencode");
 const { OcDriver } = await import("../runner/src/adapters/opencode/driver");
@@ -84,6 +93,11 @@ try {
   // Tether's tools: the call reaches the peers socket naming this session, unasked.
   await turn("TOOL:tether_tether_sessions {}");
   check(`Tether's tool named its session (${calls[0]?.meta?.tetherSession})`, calls[0]?.meta?.tetherSession === id && calls[0]?.id === "opencode:*" && !("_tetherSession" in (calls[0]?.args ?? {})));
+  check(`and OpenCode confirms that session is making the call (${calls[0]?.verified})`, calls[0]?.verified === true && (await opencodeAdapter.verifyToolCall!(id, "tether_sessions")) === false);
+  // A command the agent runs doesn't get the server's password or its config (with the peers token).
+  await turn('TOOL:bash {"command":"env > env.txt","description":"Env"}');
+  const env = readFileSync(join(cwd, "env.txt"), "utf8");
+  check("commands don't inherit the server's password or inline config", !/OPENCODE_SERVER_PASSWORD=\S/.test(env) && !/OPENCODE_CONFIG_CONTENT=\S/.test(env) && !env.includes("TETHER_PEERS_TOKEN"));
   const log = readFileSync(join(root, "fake.log"), "utf8");
   check("each prompt carries Tether's instructions", log.includes("You can use Tether's tools."));
 
@@ -147,6 +161,8 @@ try {
   const offered = (JSON.parse(sideLog.body).tools ?? []).map((t: any) => t.function?.name);
   check(`a side chat offers only reading tools (${offered.join(", ")})`, !offered.includes("bash") && !offered.includes("edit") && !offered.some((t: string) => t.startsWith("tether_")));
   check("and wrote nothing", !(await Bun.file(join(cwd, "side-chat-wrote")).exists()));
+  const urlOf = (kind: "main" | "side") => JSON.parse(readFileSync(daemonFiles(undefined, kind).info, "utf8")).url;
+  check(`side chats run on a server of their own (${urlOf("side")} beside ${urlOf("main")})`, urlOf("side") !== urlOf("main"));
   await sd.close();
 
   // The one-shot ask.
