@@ -82,7 +82,11 @@ const server = Bun.serve({
       const parts = d.tool
         ? [chunk({ role: "assistant", tool_calls: [{ index: 0, id: `call_${id}`, type: "function", function: { name: d.tool.name, arguments: d.tool.args } }] }), chunk({}, "tool_calls")]
         : [chunk({ role: "assistant", content: d.text }), chunk({}, "stop")];
-      return sse([...parts, `data: ${JSON.stringify({ id: `chat_${id}`, object: "chat.completion.chunk", model: answeredModel, choices: [], usage })}\n\n`, "data: [DONE]\n\n"]);
+      // As Azure's do: an opening record with no model and its prompt filter results, and (its
+      // asynchronous filter) a record with only filter results mid-stream, model empty again.
+      const opening = `data: ${JSON.stringify({ choices: [], created: 0, id: "", model: "", object: "", prompt_filter_results: [{ prompt_index: 0, content_filter_results: { hate: { filtered: false, severity: "safe" } } }] })}\n\n`;
+      const filter = `data: ${JSON.stringify({ choices: [{ index: 0, finish_reason: null, content_filter_results: { hate: { filtered: false, severity: "safe" } }, content_filter_offsets: { check_offset: 0, start_offset: 0, end_offset: 10 } }], created: 0, id: "", model: "", object: "" })}\n\n`;
+      return sse([opening, parts[0]!, filter, ...parts.slice(1), `data: ${JSON.stringify({ id: `chat_${id}`, object: "chat.completion.chunk", model: answeredModel, choices: [], usage })}\n\n`, "data: [DONE]\n\n"]);
     }
     if (url.pathname.endsWith("/messages")) {
       const msgs: any[] = asked.messages ?? [];

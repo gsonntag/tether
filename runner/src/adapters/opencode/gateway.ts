@@ -25,9 +25,30 @@ import { answerBlocked, answerModel, anthropicGuardStream } from "../../azure/gu
 export type OcSource = "openai" | "azure" | "anthropic" | "bedrock";
 export const isOcSource = (s: unknown): s is OcSource => s === "openai" || s === "azure" || s === "anthropic" || s === "bedrock";
 
-/** Where OpenAI's and Anthropic's APIs are (the runner's env can point them at a proxy, or a test's fake). */
-export const OPENAI_BASE = () => process.env.TETHER_OPENAI_BASE_URL || "https://api.openai.com/v1";
-export const ANTHROPIC_BASE = () => process.env.TETHER_ANTHROPIC_BASE_URL || "https://api.anthropic.com/v1";
+const warned = new Set<string>();
+/**
+ * An override of where a provider's API is (TETHER_OPENAI_BASE_URL, TETHER_ANTHROPIC_BASE_URL),
+ * for tests and local proxies: taken only on this machine (a loopback address), or anywhere with
+ * TETHER_DEV_UPSTREAMS=1, and said in the log whenever it's taken or refused.
+ */
+export function upstreamOverride(name: string, env: Record<string, string | undefined> = process.env): string | undefined {
+  const value = env[name];
+  if (!value) return undefined;
+  let host = "";
+  try {
+    host = new URL(value).hostname;
+  } catch {}
+  const ok = ["127.0.0.1", "localhost", "[::1]", "::1"].includes(host) || env.TETHER_DEV_UPSTREAMS === "1";
+  if (!warned.has(`${name}=${value}`)) {
+    warned.add(`${name}=${value}`);
+    console.warn(ok ? `opencode: ${name} sends this source's requests to ${value}, not the provider` : `opencode: ${name} ignored: not a loopback address (set TETHER_DEV_UPSTREAMS=1 to allow it)`);
+  }
+  return ok ? value : undefined;
+}
+
+/** Where OpenAI's and Anthropic's APIs are. */
+export const OPENAI_BASE = () => upstreamOverride("TETHER_OPENAI_BASE_URL") || "https://api.openai.com/v1";
+export const ANTHROPIC_BASE = () => upstreamOverride("TETHER_ANTHROPIC_BASE_URL") || "https://api.anthropic.com/v1";
 
 export interface GatewayOpts {
   source: OcSource;
@@ -252,7 +273,8 @@ export function ocGateway(o: GatewayOpts) {
       } else headers.set("authorization", `Bearer ${key}`);
       const upstream = await send(upstreamUrl(o.endpoint, wire), { method: "POST", headers, body: sent, redirect: "error", signal: req.signal, timeout: false } as RequestInit);
       if (!upstream.ok) {
-        if (upstream.status === 401 || upstream.status === 403 || upstream.status === 404) free();
+        // Refused: nothing was billed for it (as Bedrock's noBedrockCharge).
+        free();
         return upstreamError(o.source, upstream, req.signal);
       }
       const out = new Headers();

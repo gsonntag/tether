@@ -15,12 +15,24 @@ export function answerModel(json: any): string | null | undefined {
   for (const holder of holders) {
     if (!holder || typeof holder !== "object" || !("model" in holder)) continue;
     if (typeof holder.model === "string" && holder.model.trim()) return holder.model;
-    // Azure's Chat streams open with `"model": ""`, empty choices and its prompt filter results:
-    // no model yet, not a malformed one. Anything carrying content with an empty model is.
-    if (holder.model === "" && !json?.choices?.length && json?.delta === undefined && json?.output === undefined) return undefined;
+    // Azure's Chat streams open with `"model": ""`, empty choices and its prompt filter results, and
+    // its asynchronous filter sends `"model": ""` records mid-stream with only filter results in
+    // their choices: no model, not a malformed one, and nothing of the answer. Anything carrying
+    // content with an empty model is malformed.
+    if (holder.model === "" && contentFree(json)) return undefined;
     return null;
   }
   return undefined;
+}
+
+/** A delta with nothing of the answer in it (an empty one, or only the role). */
+const emptyDelta = (d: any) => !d || typeof d !== "object" || Object.entries(d).every(([k, v]) => k === "role" || v === null || v === "" || (Array.isArray(v) && !v.length));
+
+/** A Chat Completions record with no answer in it: no usage, and choices with empty deltas (filter results, a finish reason). */
+export function contentFree(json: any): boolean {
+  if (json?.delta !== undefined || json?.output !== undefined || json?.usage || json?.message !== undefined) return false;
+  const choices = Array.isArray(json?.choices) ? json.choices : [];
+  return choices.every((c: any) => c && typeof c === "object" && emptyDelta(c.delta) && c.message === undefined && c.text === undefined);
 }
 
 /** Why an answer naming this model is refused while the block is on, if it is: Anthropic's, or no model at all. */

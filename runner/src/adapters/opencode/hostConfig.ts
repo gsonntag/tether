@@ -9,7 +9,10 @@ import { BEDROCK_LABEL } from "../../../../shared/credentials";
 import { childEnv } from "../../childEnv";
 import type { OcSource } from "./gateway";
 
-export const keysDir = () => join(DATA_DIR, "opencode-keys");
+let keysOverride: string | undefined;
+/** Tests: hosts somewhere of their own. */
+export const setKeysDirForTests = (dir: string | undefined) => void (keysOverride = dir);
+export const keysDir = () => keysOverride ?? join(DATA_DIR, "opencode-keys");
 export const hostHome = (id: string) => join(keysDir(), id);
 export const HOST_ID = /^[a-f0-9]{32}$/;
 
@@ -69,12 +72,29 @@ export const sourceBilling = (source: OcSource): Billing =>
 const STRIPPED = /^(OPENAI_|AZURE_|ANTHROPIC_|AWS_|TETHER_|OPENCODE_|CLAUDE_|CODEX_|GOOGLE_|GEMINI_|VERTEX|OPENROUTER_|GROQ_|MISTRAL_|XAI_|DEEPSEEK_|TOGETHER_|FIREWORKS_|CEREBRAS_|HF_|HUGGINGFACE|COPILOT_|GITHUB_COPILOT)|_API_KEY$/;
 
 /** The environment a host's `opencode serve` runs with. */
+/** The HOME a host's OpenCode runs with: OpenCode reads `~/.opencode` (providers, plugins, its own installs) there. */
+export const hostHomeDir = (home: string) => join(home, "home");
+
+/**
+ * The environment a host's `opencode serve` (and `opencode import`) runs with. Its HOME is the
+ * host's own (`<host>/home`): OpenCode reads providers and plugins from `~/.opencode` and installs
+ * into it, so the person's would otherwise reach a key's session. Tether's plugin gives the shells
+ * the agent runs their real HOME back (TETHER_OC_HOME).
+ */
 export function hostEnv(home: string, password: string, from: Record<string, string | undefined> = process.env): Record<string, string> {
   const env = childEnv({}, from);
   for (const k of Object.keys(env)) if (STRIPPED.test(k)) delete env[k];
   const x = xdgOf(home);
+  const realHome = from.HOME;
   return {
     ...env,
+    HOME: hostHomeDir(home),
+    ...(realHome ? { TETHER_OC_HOME: realHome } : {}),
+    // OpenCode installs its own packages (its plugin API) into a new config folder with npm, and the
+    // first session waits for it: npm's package cache stays the person's (a cache, not config), else
+    // every new host downloads it again (about 120 MB, two minutes; measured on 1.19.6).
+    ...(!from.npm_config_cache && realHome ? { npm_config_cache: join(realHome, ".npm") } : {}),
+    npm_config_prefer_offline: "true",
     XDG_CONFIG_HOME: x.config,
     XDG_DATA_HOME: x.data,
     XDG_STATE_HOME: x.state,

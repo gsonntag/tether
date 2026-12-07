@@ -71,3 +71,23 @@ test("Azure's Chat opening chunk (empty model, prompt filter results) waits for 
   expect(r.blocked).toEqual([]);
   expect(r.text).toBe(body);
 });
+
+test("Azure's asynchronous filter records (model empty, only filter results) pass mid-stream; an empty-model record with content doesn't", async () => {
+  const { anthropicGuardStream, contentFree } = await import("./guard");
+  const filter = { choices: [{ index: 0, finish_reason: null, content_filter_results: {}, content_filter_offsets: { check_offset: 0 } }], id: "", model: "" };
+  expect(contentFree(filter)).toBe(true);
+  expect(contentFree({ choices: [{ delta: { role: "assistant" } }], model: "" })).toBe(true);
+  expect(contentFree({ choices: [{ delta: { content: "x" } }], model: "" })).toBe(false);
+  expect(contentFree({ choices: [], usage: { prompt_tokens: 1 }, model: "" })).toBe(false);
+  const enc = new TextEncoder();
+  const run = async (records: object[]) => {
+    const body = new ReadableStream({ start(c) { for (const r of records) c.enqueue(enc.encode(`data: ${JSON.stringify(r)}\n\n`)); c.close(); } });
+    return new Response(body.pipeThrough(anthropicGuardStream((r) => enc.encode(`REFUSED ${r}\n`)))).text();
+  };
+  const ok = await run([{ choices: [], model: "", prompt_filter_results: [] }, { model: "gpt-x", choices: [{ delta: { content: "a" } }] }, filter, { model: "gpt-x", choices: [{ delta: { content: "b" } }] }]);
+  expect(ok).not.toContain("REFUSED");
+  expect(ok).toContain('"b"');
+  const bad = await run([{ model: "gpt-x", choices: [{ delta: { content: "a" } }] }, { model: "", choices: [{ delta: { content: "hidden" } }] }]);
+  expect(bad).toContain("REFUSED");
+  expect(bad).not.toContain("hidden");
+});

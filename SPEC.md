@@ -515,12 +515,15 @@ Or Tether's own sources: an OpenAI or Anthropic key, Azure, Bedrock (**Keys** be
   address in `opencode-daemon.json`. It outlives the runner (under systemd, in a scope of its own),
   and a runner that starts again joins it and watches a turn still running (`observe`). Tether adds
   to the person's config without touching their files: a file of its own
-  (`<data>/opencode-daemon.config.json`, 600) named by `OPENCODE_CONFIG`, which OpenCode merges over
-  their global config (when they set `OPENCODE_CONFIG` themselves, merged into
-  `OPENCODE_CONFIG_CONTENT` instead): `autoupdate: false`, Tether's plugin, Tether's tools (§9a). A
-  server started with other additions is replaced once nothing runs on it. Tether's plugin
-  (`opencode/plugin/tether.js`) blanks the server's password, its config variables and `TETHER_*` in
-  every shell the agent runs (`shell.env`): checked, the bash tool sees them otherwise. Any process
+  (`<data>/opencode-<server>.config.json`, 600) named by `OPENCODE_CONFIG`, which OpenCode merges
+  over their global config but under a project's own `opencode.json` (so a project's config can
+  override Tether's additions on the person's own OpenCode; when they set `OPENCODE_CONFIG`
+  themselves, Tether's go into `OPENCODE_CONFIG_CONTENT`, above the project's): `autoupdate: false`,
+  Tether's plugin, Tether's tools (§9a). A server started with other additions is replaced once
+  nothing runs on it. Tether's plugin (`opencode/plugin/tether.js`) blanks in every shell the agent
+  runs (`shell.env`) what Tether gave the server: its password, Tether's own config file or inline
+  config (the person's own `OPENCODE_CONFIG*` stay) and `TETHER_*`; checked, the bash tool sees
+  them otherwise. Any process
   of the same user can still read the server's environment from `/proc`. One `/global/event` stream serves all sessions; after a gap each
   driver reads its latest messages again.
 - **Ids:** OpenCode picks session ids: `newId` makes the session (`POST /session`, with the mode's
@@ -548,14 +551,17 @@ Or Tether's own sources: an OpenAI or Anthropic key, Azure, Bedrock (**Keys** be
   A session on one runs on a **private host** of its own (`opencode/privateHost.ts`, `sources.ts`),
   `<data>/opencode-keys/<host>/`, like Codex's private app-servers: a process outside the runner's
   lifetime holding the key in a loopback gateway (`opencode/gateway.ts`), and an `opencode serve`
-  on isolated XDG folders under the host (no auth, config or data of the person's own OpenCode), with
-  project config off (`OPENCODE_DISABLE_PROJECT_CONFIG`) and no provider, cloud, `*_API_KEY`, Tether
-  or OpenCode variable in its environment. Its config is a file in its own config folder (600):
+  on isolated XDG folders and a HOME of its own under the host (no auth, config, `~/.opencode`
+  providers or plugins, or data of the person's own OpenCode; the plugin gives the agent's shells the
+  real HOME back), with project config off (`OPENCODE_DISABLE_PROJECT_CONFIG`) and no provider,
+  cloud, `*_API_KEY`, Tether or OpenCode variable in its environment. Its config is a file in its own config folder (600):
   `enabled_providers` only Tether's one provider, at the gateway, with a random capability as its
   key; OpenAI and Anthropic keep OpenCode's ids (`openai`, `anthropic`: its catalog of their models
   applies), Azure and Bedrock are `tether-azure` / `tether-bedrock` listing the configured
-  deployments and Bedrock's OpenCode rows. Before anything goes out the driver confirms on
-  `/config/providers` that exactly that provider is offered, at a loopback URL, else nothing is sent.
+  deployments and Bedrock's OpenCode rows. Before anything goes out (a session's first message, a
+  one-shot ask) the driver confirms on `/config/providers` that exactly that provider is offered, at
+  a loopback URL, and on `/config` that no plugin or MCP server but Tether's is loaded, else nothing
+  is sent.
   The gateway: OpenAI and Bedrock (its OpenAI-compatible endpoint, `bedrock.ts`, with its daily spend
   guard) on `/responses`; Azure on the deployment's wire API (`/responses`, or `/chat/completions`
   with usage asked for), its model pinned to the deployment and `api-key`; Anthropic on `/messages`
@@ -563,14 +569,19 @@ Or Tether's own sources: an OpenAI or Anthropic key, Azure, Bedrock (**Keys** be
   first) to the host's ledger, which the driver passes to the session. Errors are a fixed sentence,
   a safe code and when to retry; answers go through a key redactor. With the Anthropic block on,
   an Azure request naming an Anthropic deployment is refused, and an answer naming an Anthropic
-  model is held until its model is known and refused with a 403 before any byte of it reaches
-  OpenCode (a refusal inside the stream, OpenCode retried at once, again and again; checked on
-  1.19.6). A model the source doesn't offer is refused before the send (OpenCode only logs a
+  model (or none) is held until its model is known and refused with a 403 before any byte of it
+  reaches OpenCode (a refusal inside the stream, OpenCode retried at once, again and again; checked
+  on 1.19.6). Azure's content-free records with an empty model (Chat's opening prompt-filter record,
+  its asynchronous filter's records mid-stream) name no model and pass (azure/guard.ts
+  `contentFree`); an empty model on anything with content is refused. A refused upstream request
+  reports nothing billed. A model the source doesn't offer is refused before the send (OpenCode only logs a
   prompt it can't run). A session never changes host: another source **carries** it
   (`sourceSwitch`, `sourceCarry`) to a new session on that source's host with its history (`opencode
   import`, below); a rotated key or another deployment restarts its idle host. Its fork and side
   chat are copies on a host of their own (`fork.copyInstead`). Its terminal attaches to its host,
-  without provider variables. Discovery and Settings → Usage read the hosts' databases with the
+  without provider variables. An import, a title or a delete on a key's session joins its running
+  host, else starts it again for the deployment or model it was made for. Discovery and Settings →
+  Usage read the hosts' databases with the
   person's (a host's requests count as key or provider usage, priced by the ledger, not by OpenCode).
 - **Move in:** native (`move.import "native"`): OpenCode has no import call, but its CLI does:
   `opencode import <file>` takes `opencode export`'s JSON and fills the session `newId` made (checked

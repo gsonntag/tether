@@ -5,7 +5,7 @@
 // existing session keeps its row and gets the messages; a running server sees them at once).
 // It's run with the session's own store's environment: the person's, or the private host's folders.
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PortableItem } from "../../../../shared/move";
@@ -13,7 +13,7 @@ import type { ImportRequest } from "../../core/adapter";
 import { childEnv } from "../../childEnv";
 import { HARNESS_BINS } from "../detect";
 import { ocId } from "./client";
-import { hostEnv, hostHome } from "./hostConfig";
+import { hostEnv, hostHome, hostHomeDir } from "./hostConfig";
 import type { HostRef } from "./sources";
 
 /** What a moved-in reply says produced it: no model of the session's (readers skip it). */
@@ -45,6 +45,7 @@ export async function runImport(r: ImportRequest, host: HostRef | undefined) {
   const file = join(dir, "session.json");
   try {
     writeFileSync(file, JSON.stringify(importDoc(r)), { mode: 0o600 });
+    if (host) mkdirSync(hostHomeDir(hostHome(host.id)), { recursive: true, mode: 0o700 });
     const env = host ? hostEnv(hostHome(host.id), "") : childEnv({ OPENCODE_DISABLE_AUTOUPDATE: "1" });
     const p = Bun.spawn([HARNESS_BINS.opencode, "import", file], { cwd: r.projectPath, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     const [code, out] = await Promise.all([p.exited, new Response(p.stdout).text()]);

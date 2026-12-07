@@ -66,6 +66,15 @@ export async function confirmHost(c: OcClient, host: HostRef, directory: string)
   const want = hostProvider(host.source).id;
   const at = (r?.providers ?? []).every((p) => p.options?.baseURL === undefined || /^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(p.options.baseURL));
   if (ids.length !== 1 || ids[0] !== want || !at) throw new Error(`OpenCode didn't confirm ${sourceLabel(host.source)} as its only provider. Nothing was sent.`);
+  // Nothing else of anyone's loaded: only Tether's plugin, and no MCP server but Tether's.
+  const config = await c.req<{ plugin?: unknown; mcp?: Record<string, unknown> }>("GET", "/config", { directory }).catch(() => undefined);
+  if (!config) throw new Error(`OpenCode didn't show its config for ${sourceLabel(host.source)}. Nothing was sent.`);
+  const plugins = Array.isArray(config.plugin) ? config.plugin : [];
+  const servers = Object.keys(config.mcp ?? {});
+  const tools = toolServer()?.name;
+  if (plugins.some((p) => typeof p !== "string" || !p.endsWith("/plugin/tether.js")) || servers.some((s) => s !== tools)) {
+    throw new Error(`OpenCode for ${sourceLabel(host.source)} loaded plugins or MCP servers that aren't Tether's (${[...plugins, ...servers].join(", ")}). Nothing was sent.`);
+  }
   return sourceBilling(host.source);
 }
 

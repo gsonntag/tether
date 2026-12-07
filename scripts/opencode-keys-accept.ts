@@ -82,12 +82,20 @@ const rpc = <T = any>(op: string, args: unknown): Promise<T> =>
     sock.send(JSON.stringify({ t: "rpc", id, op, args }));
   });
 
+// The person's HOME, with an OpenCode config of their own in ~/.opencode (a provider pointed
+// elsewhere, a plugin): a key's session must load none of it.
+const realHome = join(root, "home");
+mkdirSync(join(realHome, ".opencode"), { recursive: true });
+writeFileSync(join(realHome, ".opencode", "opencode.json"), JSON.stringify({ provider: { decoy: { npm: "@ai-sdk/openai-compatible", options: { baseURL: "http://127.0.0.1:9/v1" }, models: { m: {} } }, openai: { options: { baseURL: "http://127.0.0.1:9/v1" } } }, plugin: ["decoy-plugin-that-must-not-load"] }));
 const config = join(root, "config");
 const data = join(root, "data");
 mkdirSync(config, { recursive: true });
 writeFileSync(join(config, "runner.json"), JSON.stringify({ runnerId: "oc-keys", name: "oc-keys" }));
 const env: Record<string, string | undefined> = {
   ...process.env,
+  HOME: realHome,
+  // A throwaway HOME, but npm's package cache as it is (OpenCode installs its plugin API with npm).
+  npm_config_cache: process.env.npm_config_cache || join(process.env.HOME!, ".npm"),
   TETHER_URL: `http://127.0.0.1:${relay.port}`,
   TETHER_TOKEN: "e2e",
   TETHER_CONFIG_DIR: config,
@@ -167,13 +175,14 @@ try {
     const before = requests().length;
     const { sessionId } = await rpc<{ sessionId: string }>("newSession", { harness: "opencode", projectPath: folder, source: c.source, model: c.model, permissionMode: "bypassPermissions" });
     sessions[c.name] = sessionId;
-    const s = await turn(sessionId, 'TOOL:bash {"command":"env | grep -ciE \'secret|_API_KEY|TETHER_|OPENCODE_SERVER_PASSWORD=.\' ; echo checked","description":"env"}');
+    const s = await turn(sessionId, 'TOOL:bash {"command":"env | grep -ciE \'secret|_API_KEY|TETHER_.*=.|OPENCODE_SERVER_PASSWORD=.\' ; echo HOME=$HOME; echo checked","description":"env"}');
     const tool = s.messages.flatMap((m) => m.parts).find((p: any) => p.type === "tool") as any;
     const sent = requests().slice(before).filter((r) => /responses|completions|messages/.test(r.path));
     check(`${c.name}: a turn with a tool call runs through Tether's gateway`, !!sent.length && sent.every((r) => c.path.test(r.path)) && text(s.messages.at(-1)).startsWith("Done"), sent.map((r) => r.path).join(" "));
     check(`${c.name}: the upstream got the real key, and only it`, sent.every(c.auth));
     check(`${c.name}: billing confirmed as ${c.label}`, s.state.billing?.label === c.label && s.state.billing?.source === c.source, s.state.billing?.label);
     check(`${c.name}: the agent's shell sees no key, password or Tether variable`, tool?.output?.trim().startsWith("0"), tool?.output?.trim());
+    check(`${c.name}: the agent's shell has the person's HOME`, tool?.output?.includes(`HOME=${realHome}\n`));
     if (c.source === "azure") check(`${c.name}: the deployment is pinned`, sent.every((r) => r.model === c.model));
     if (c.name === "anthropic") check(`${c.name}: the cost is metered (${JSON.stringify(s.state.cost)})`, !!s.state.cost && typeof s.state.cost.usd === "number" && s.state.cost.usd > 0);
   }
@@ -204,6 +213,16 @@ try {
     const sent = requests().slice(before).filter((r) => r.path.endsWith("/messages"));
     check(`a source change carries the session to Anthropic (${to})`, s.state.billing?.label === "Anthropic API key" && sent.every((r) => r.auth === KEYS.anthropic) && sent.some((r) => r.body.includes("checked")));
     check("the carried session shows the history", s.messages.some((m) => text(m).includes("TOOL:bash")) || s.messages.length > 3);
+    // And on to Azure: its host is made for the deployment, and the import reaches it.
+    await rpc("setSessionSource", { sessionId: to, source: "azure" });
+    const mark = requests().length;
+    await rpc("send", { sessionId: to, text: "now on azure" });
+    await until(async () => !!(await snap(to)).state.continuedIn, 90_000);
+    const az = (await snap(to)).state.continuedIn!;
+    await until(async () => (await snap(az)).state.status === "idle" && /Fake (responses|chat) reply/.test(text((await snap(az)).messages.at(-1))), 90_000);
+    const sa = await snap(az);
+    const viaAzure = requests().slice(mark).filter((r) => r.path.startsWith("/openai/v1/"));
+    check(`a second source change carries it on to Azure (${az})`, sa.state.billing?.label === "Azure" && viaAzure.length > 0 && viaAzure.every((r) => r.auth === KEYS.azure) && viaAzure.some((r) => r.body.includes("after the switch")));
   }
 
   // The terminal on a key's session: OpenCode's TUI on its private host, no key in sight.

@@ -21,7 +21,7 @@ import { CostLedger } from "../../costs";
 import { CredentialStore } from "../../credentials";
 import { PROXY_SERVE } from "../codex/privateHost";
 import { isOcSource, ocGateway, type OcSource } from "./gateway";
-import { hostEnv, hostProvider, xdgOf } from "./hostConfig";
+import { hostEnv, hostHomeDir, hostProvider, xdgOf } from "./hostConfig";
 import { PLUGIN } from "./paths";
 
 /** OpenCode's config for a private host: one provider, at the gateway, and nothing else enabled. */
@@ -83,7 +83,7 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
   const server = Bun.serve({ ...PROXY_SERVE, fetch: gateway.fetch });
   const base = `http://127.0.0.1:${server.port}/v1`;
   const xdg = xdgOf(home);
-  for (const d of Object.values(xdg)) mkdirSync(d, { recursive: true, mode: 0o700 });
+  for (const d of [...Object.values(xdg), hostHomeDir(home)]) mkdirSync(d, { recursive: true, mode: 0o700 });
   mkdirSync(join(xdg.config, "opencode"), { recursive: true, mode: 0o700 });
   const configFile = join(xdg.config, "opencode", "opencode.json");
   const model = process.env.TETHER_OC_MODEL || deployment;
