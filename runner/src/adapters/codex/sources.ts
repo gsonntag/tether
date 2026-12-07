@@ -141,7 +141,7 @@ async function ensurePrivate(source: PrivateSource, credential?: CredentialSnaps
   }
   const unit = process.env.INVOCATION_ID && Bun.which("systemd-run") ? `tether-key-${source.id}.scope` : undefined;
   const command = unit ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${unit}`, ...argv] : argv;
-  const p = spawn(command[0]!, command.slice(1), { env: { ...privateEnvironment(home, undefined, source.source), ...(source.source === "bedrock" ? { AWS_CONFIG_FILE: process.env.AWS_CONFIG_FILE, AWS_SHARED_CREDENTIALS_FILE: process.env.AWS_SHARED_CREDENTIALS_FILE } : { TETHER_GATEWAY_KEY: use.key }), ...(use.pricing ? { TETHER_GATEWAY_PRICING: JSON.stringify(use.pricing) } : {}), ...(use.deployment ? { TETHER_GATEWAY_DEPLOYMENT: use.deployment } : {}) }, detached: true, stdio: "ignore", cwd: source.projectPath });
+  const p = spawn(command[0]!, command.slice(1), { env: { ...privateEnvironment(home, undefined, source.source), ...(source.source === "bedrock" ? { AWS_CONFIG_FILE: process.env.AWS_CONFIG_FILE, AWS_SHARED_CREDENTIALS_FILE: process.env.AWS_SHARED_CREDENTIALS_FILE } : { TETHER_GATEWAY_KEY: use.key }), ...(use.pricing ? { TETHER_GATEWAY_PRICING: JSON.stringify(use.pricing) } : {}), ...(use.deployment ? { TETHER_GATEWAY_DEPLOYMENT: use.deployment } : {}), ...(source.source === "azure" ? { TETHER_GATEWAY_BLOCK_ANTHROPIC: use.blockAnthropic === false ? "0" : "1" } : {}) }, detached: true, stdio: "ignore", cwd: source.projectPath });
   let failed = false;
   p.on("error", () => { failed = true; });
   p.unref();

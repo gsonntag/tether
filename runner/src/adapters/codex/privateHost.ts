@@ -13,6 +13,11 @@ export { meterStream, redactStream } from "../../providerStreams";
 import { bedrockGateway } from "../../bedrock";
 import { CredentialStore } from "../../credentials";
 import { safeRetryAt } from "../../rateLimit";
+import { azureBlockReason } from "../../../../shared/azurePolicy";
+import { answerBlocked, answerModel, anthropicGuardStream } from "../../azure/guard";
+
+/** What Codex gets when Azure answers with an Anthropic model: a failed response, nothing of the answer. */
+export const blockedResponseEvent = (reason: string) => new TextEncoder().encode(`event: response.failed\ndata: ${JSON.stringify({ type: "response.failed", response: { id: `blocked-${randomUUID()}`, object: "response", status: "failed", error: { code: "anthropic_blocked", message: reason } } })}\n\n`);
 
 const SAFE_ERROR_CODES = new Map<string, string>([
   ...["rate_limit_error", "rate_limit_exceeded", "rateLimitExceeded", "responseTooManyFailedAttempts", "insufficient_quota", "quota_exceeded", "billing_hard_limit_reached", "usage_limit_exceeded", "unauthorized", "authentication_error", "invalid_api_key"].map((x): [string, string] => [x.toLowerCase(), x]),
@@ -103,6 +108,8 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
   try { pricing = JSON.parse(process.env.TETHER_GATEWAY_PRICING ?? "null") ?? undefined; } catch {}
   // Azure: the deployment the pricing is for. A request naming another isn't priced with it.
   const deployment = process.env.TETHER_GATEWAY_DEPLOYMENT || undefined;
+  // Settings, Azure: on unless the runner said it's off.
+  const blockAnthropic = source === "azure" && process.env.TETHER_GATEWAY_BLOCK_ANTHROPIC !== "0";
   const ledger = new CostLedger(join(home, "costs.json"));
   ledger.begin(id, true);
   const bedrockCredential = source === "bedrock" && file && model ? new CredentialStore(file).snapshot("bedrock", model) : undefined;
@@ -132,6 +139,15 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
         if (inference) unknown();
         // Whole, for pricing: bytes, because only the upstream has to understand them.
         const sent = inference ? await req.arrayBuffer() : undefined;
+        if (blockAnthropic) {
+          let model: unknown;
+          try { model = sent && JSON.parse(new TextDecoder().decode(sent)).model; } catch {}
+          const reason = azureBlockReason({ endpoint, deployment: typeof model === "string" ? model : undefined });
+          if (reason) {
+            if (inference) ledger.report(id, requestId, { usd: 0, estimated: false, complete: true });
+            return Response.json({ error: { message: reason, type: "invalid_request_error", code: "anthropic_blocked" } }, { status: 403 });
+          }
+        }
         const target = upstreamUrl(endpoint, url.pathname.slice(3) + url.search);
         const upstream = await fetch(target, { method: req.method, headers, body: sent ?? req.body, redirect: "error", signal: req.signal, timeout: false });
         if (!upstream.ok) {
@@ -159,6 +175,21 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
         for (const h of ["content-length", "content-encoding", "transfer-encoding", "connection"]) out.delete(h);
         for (const [h,v] of out) if (h.includes(key!)) out.delete(h); else out.set(h, v.replaceAll(key!, "[redacted]"));
         let body = upstream.body?.pipeThrough(redactStream(key!));
+        if (blockAnthropic && body) {
+          if ((upstream.headers.get("content-type") ?? "").includes("text/event-stream")) body = body.pipeThrough(anthropicGuardStream(blockedResponseEvent));
+          else {
+            const text = await new Response(body).text();
+            let json: any;
+            try { json = JSON.parse(text); } catch {}
+            const reason = answerBlocked(answerModel(json));
+            if (reason) {
+              // Billed, maybe, but its text never reaches Codex.
+              if (inference) ledger.report(id, requestId, priceResponse("azure", json, { pricing: deploymentPricing(pricing, deployment, sent && new TextDecoder().decode(sent)) }));
+              return Response.json({ error: { message: reason, type: "invalid_request_error", code: "anthropic_blocked" } }, { status: 403 });
+            }
+            body = new Response(text).body!;
+          }
+        }
         if (inference && upstream.ok && body) body = body.pipeThrough(meterStream((response) => {
           const request = sent && new TextDecoder().decode(sent);
           const cost = priceResponse(source === "azure" ? "azure" : "openai", response, { pricing: deploymentPricing(pricing, deployment, request), request });

@@ -12,7 +12,7 @@ import { CLAUDE_BIN } from "./bin";
 import { chainContext, keepBilling, keptBilling, keptPlan, keptPlanEntries, keptStart } from "./context";
 import { BEDROCK_LABEL, isAccountSource, HARNESS_KEYS } from "../../../../shared/credentials";
 import { claudeAsk } from "./ask";
-import { claudeAccountLabel, claudeAuthSettings, claudeLoggedIn, claudePrimaryIdentity, claudeTerminalScripts, prepareClaudeTerminal } from "./credentials";
+import { AZURE_LABEL, claudeAccountLabel, claudeAuthSettings, claudeLoggedIn, claudePrimaryIdentity, claudeTerminalScripts, prepareClaudeTerminal } from "./credentials";
 import { claudeNeverStarted, claudeProjects, claudeSessionInfo, claudeSessions, claudeStoredMode, claudeSubagents } from "./discovery";
 import { ClaudeDriver } from "./driver";
 import { CLAUDE_UNSET } from "../../../../shared/transcript";
@@ -159,13 +159,13 @@ export const claudeAdapter: Adapter = {
   fork: claudeFork,
   billing: {
     keys: HARNESS_KEYS.claude,
-    label: (source) => (isAccountSource(source) ? { kind: "plan", label: claudeAccountLabel(source), source } : source === "bedrock" ? { kind: "provider", label: BEDROCK_LABEL } : source === "anthropic" ? { kind: "apiKey", label: "Anthropic API key" } : { kind: "plan", label: "Claude plan" }),
+    label: (source) => (isAccountSource(source) ? { kind: "plan", label: claudeAccountLabel(source), source } : source === "bedrock" ? { kind: "provider", label: BEDROCK_LABEL } : source === "azure" ? { kind: "provider", label: AZURE_LABEL } : source === "anthropic" ? { kind: "apiKey", label: "Anthropic API key" } : { kind: "plan", label: "Claude plan" }),
     loggedIn: () => claudeLoggedIn(CLAUDE_BIN ?? "claude"),
     primaryIdentity: () => claudePrimaryIdentity(CLAUDE_BIN ?? "claude"),
     // What it last ran on, as Claude Code confirmed. Nothing recorded: not a key by surprise.
     recorded: (nativeId) => {
       const billing = keptBilling(splitNative(nativeId).session);
-      return billing.source ?? (billing.label === BEDROCK_LABEL ? "bedrock" : billing.label === "Anthropic API key" ? "anthropic" : "subscription");
+      return billing.source ?? (billing.label === BEDROCK_LABEL ? "bedrock" : billing.label === AZURE_LABEL ? "azure" : billing.label === "Anthropic API key" ? "anthropic" : "subscription");
     },
   },
 
@@ -272,7 +272,8 @@ export const claudeAdapter: Adapter = {
   resume: (nativeId, projectPath, opts, sink) => ClaudeDriver.open(nativeId, projectPath, opts, sink, true),
 
   listModels(driver?: Driver) {
-    return claudeModels(driver instanceof ClaudeDriver ? () => driver.models() : undefined);
+    // A process on Azure or Bedrock lists what its provider offers, not the first-party list every other session shares.
+    return claudeModels(driver instanceof ClaudeDriver && !driver.onProvider() ? () => driver.models() : undefined);
   },
 
   listCommands: (projectPath, driver) => (driver instanceof ClaudeDriver ? driver.commands() : claudeCommands(projectPath)),

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RunnerToServer } from "../../../shared/protocol";
 import { ClaudeAccounts } from "../adapters/claude/accounts";
@@ -18,11 +18,11 @@ import { SessionCore } from "./sessions";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((f) => f()));
-function setup(claudeAccountsOf?: (dir: string) => ClaudeAccounts) {
+function setup(claudeAccountsOf?: (dir: string) => ClaudeAccounts, harness: "claude" | "codex" = "claude") {
   const base = "/tmp/claude-1001/keys/unit"; mkdirSync(base, { recursive: true });
   const dir = mkdtempSync(join(base, "core-")), file = join(dir, "runner.json");
   saveConfig({ runnerId: "keys-test" }, file);
-  const adapter = new FakeAdapter(), credentials = new CredentialStore(join(dir, "credentials.json"));
+  const adapter = new FakeAdapter(harness), credentials = new CredentialStore(join(dir, "credentials.json"));
   adapter.addStored("one", []);
   const frames: RunnerToServer[] = [], prefs = new Prefs(file, 0);
   const core = new SessionCore({ adapters: [adapter], bus: new EventBus<CoreEvents>(), send: (m) => (frames.push(m), true), prefs, epoch: "keys", log: () => {} });
@@ -127,6 +127,31 @@ describe("credential process boundaries", () => {
     credentials.setAzure({ endpoint: "my-res", deployments: [] });
     await expect(live.send(sessionId, "nothing")).rejects.toThrow("Azure deployment d-two was removed");
     expect((await live.sources("claude")).options.map((o) => o.source)).not.toContain("azure");
+  });
+  test("Azure: blocked and key-less deployments aren't offered; a session on one stops naming why, nothing sent", async () => {
+    const { live, adapter, credentials, core, dir } = setup();
+    adapter.billing = { ...adapter.billing!, keys: ["azure"] };
+    credentials.setAzure({ endpoint: "my-res", deployments: [{ name: "claude-sonnet" }, { name: "gpt" }], blockAnthropic: false });
+    // No key yet: nothing to offer.
+    expect((await live.sources("claude")).options.map((o) => o.source)).not.toContain("azure");
+    const other = credentials.setAzureKey({ name: "Other", key: `fake-other-${crypto.randomUUID()}` }).azure.keys![1]!.id;
+    credentials.setAzure({ endpoint: "my-res", deployments: [{ name: "claude-sonnet" }, { name: "gpt", keyId: other, api: "chat" }] });
+    // Only the named key is set: its deployment makes Azure a source.
+    expect((await live.sources("claude")).options.find((o) => o.source === "azure")?.deployments).toEqual([{ name: "claude-sonnet" }, { name: "gpt", api: "chat" }]);
+    credentials.set("azure", `fake-azure-${crypto.randomUUID()}`);
+    const { sessionId } = await live.newSession({ harness: "claude", projectPath: dir, source: "azure", model: "claude-sonnet" });
+    await live.send(sessionId, "first");
+    expect(adapter.drivers.at(-1)!.opts.credential).toMatchObject({ deployment: "claude-sonnet", blockAnthropic: false });
+    // The block turned on (by hand in the file, as an old row would be): no longer offered, and the session stops.
+    const saved = JSON.parse(readFileSync(join(dir, "credentials.json"), "utf8"));
+    delete saved.azureSettings.blockAnthropic;
+    writeFileSync(join(dir, "credentials.json"), JSON.stringify(saved), { mode: 0o600 });
+    const reloaded = new CredentialStore(join(dir, "credentials.json"));
+    const fresh = new LiveControl(core, new RequestBroker(), { credentials: reloaded, idleMs: 60_000 });
+    expect((await fresh.sources("claude")).options.find((o) => o.source === "azure")?.deployments).toEqual([{ name: "gpt", api: "chat" }]);
+    expect(() => fresh.credentialFor("claude", "azure", "claude-sonnet")).toThrow("Anthropic models through Azure are blocked");
+    expect(() => fresh.credentialFor("codex", "azure", "gpt")).toThrow("uses Chat Completions, which Codex can't use");
+    expect(fresh.credentialFor("claude", "azure", "gpt")).toMatchObject({ api: "chat", keyId: other });
   });
   test("Azure: a session from before deployment lists runs on the one deployment it had, which is then kept", async () => {
     const { live, adapter, credentials, prefs } = setup();
@@ -439,11 +464,11 @@ describe("credential process boundaries", () => {
 
 describe("Azure model changes on the same session", () => {
   async function azureSession() {
-    const t = setup();
+    const t = setup(undefined, "codex");
     t.adapter.billing = { ...t.adapter.billing, keys: ["azure"] };
     t.credentials.set("azure", `fake-${crypto.randomUUID()}`);
     t.credentials.setAzure({ endpoint: "test-resource", deployments: [{ name: "one", model: "gpt-6-luna" }, { name: "two", rates: { input: 2, output: 8, cached: 0.5 } }] });
-    const { sessionId } = await t.live.newSession({ harness: "claude", projectPath: t.dir, source: "azure", model: "one" });
+    const { sessionId } = await t.live.newSession({ harness: "codex", projectPath: t.dir, source: "azure", model: "one" });
     await t.live.send(sessionId, "first turn");
     return { ...t, sessionId, s: await t.core.open(sessionId) };
   }
@@ -579,6 +604,26 @@ describe("Azure model changes on the same session", () => {
     await expect(t.live.setModel(t.sessionId, "gpt-6-luna")).rejects.toThrow("isn't a deployment");
     expect(t.s.state.nextDeployment).toBeUndefined();
     expect(t.s.state.model).toBe("one");
+  });
+
+  test("Claude on Azure: its gateway pins the deployment, so a pick waits for the next send even when idle", async () => {
+    const t = setup();
+    t.adapter.billing = { ...t.adapter.billing, keys: ["azure"] };
+    t.credentials.set("azure", `fake-${crypto.randomUUID()}`);
+    t.credentials.setAzure({ endpoint: "test-resource", deployments: [{ name: "one", model: "DeepSeek-V4", api: "chat" }, { name: "two", model: "Kimi-K2", api: "chat" }] });
+    const { sessionId } = await t.live.newSession({ harness: "claude", projectPath: t.dir, source: "azure", model: "one" });
+    await t.live.send(sessionId, "first turn");
+    const first = t.adapter.drivers.at(-1)!;
+    expect(first.opts).toMatchObject({ model: "one", credential: { deployment: "one", api: "chat" } });
+    const s = await t.core.open(sessionId);
+    await t.live.setModel(sessionId, "two");
+    expect(s.state.nextDeployment).toBe("two");
+    expect(first.closed).toBe(false);
+    await t.live.send(sessionId, "second turn");
+    const second = t.adapter.drivers.at(-1)!;
+    expect(first.closed).toBe(true);
+    expect(second.opts).toMatchObject({ model: "two", credential: { deployment: "two" } });
+    expect(t.prefs.get(sessionId)).toMatchObject({ deployment: "two", model: "two" });
   });
 });
 

@@ -48,3 +48,15 @@ test("a deployment's pricing prices only requests to it", () => {
   expect(deploymentPricing(rates, undefined, JSON.stringify({ model: "other" }))).toEqual(rates);
   expect(deploymentPricing(undefined, "d-one", JSON.stringify({ model: "d-one" }))).toBeUndefined();
 });
+
+test("Test: a Chat Completions deployment goes to /chat/completions; an answer from an Anthropic model fails while the block is on", async () => {
+  seen.length = 0;
+  answer = () => Response.json({ id: "c", object: "chat.completion", model: "DeepSeek-V4", choices: [] });
+  expect(await testAzure({ ...snap, api: "chat" })).toEqual({ ok: true, text: "OK · DeepSeek-V4" });
+  expect(seen[0]).toMatchObject({ path: "/openai/v1/chat/completions", apiKey: key, auth: null });
+  expect(seen[0]!.body).toMatchObject({ model: "d-one", max_tokens: 16, messages: [{ role: "user", content: "Reply OK." }] });
+  answer = () => Response.json({ id: "r", model: "claude-sonnet-4-5-20250929", output: [] });
+  expect(await testAzure(snap)).toEqual({ ok: false, text: "Blocked: Anthropic model on Azure" });
+  expect(await testAzure({ ...snap, blockAnthropic: true })).toEqual({ ok: false, text: "Blocked: Anthropic model on Azure" });
+  expect(await testAzure({ ...snap, blockAnthropic: false })).toEqual({ ok: true, text: "OK · claude-sonnet-4-5-20250929" });
+});
