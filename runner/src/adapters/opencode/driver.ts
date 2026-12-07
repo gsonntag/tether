@@ -15,9 +15,9 @@ import { nativeImages } from "../../core/attachments";
 import { RESOLVED_ELSEWHERE, SendCancelled, type Decision, type Driver, type RequestAsk, type SendHooks, type Sink, type StartOpts } from "../../core/adapter";
 import { classifyTool } from "../toolKind";
 import { ocId, type OcClient, type OcEvent } from "./client";
-import { daemon, dropDaemon } from "./daemon";
+import { daemon, dropDaemon, liveFolders } from "./daemon";
 import { contextWindow } from "./db";
-import { agentOf, CONFIG_MODE, modeOf, modeRules, readOnlyRules } from "./modes";
+import { agentOf, CONFIG_MODE, isReadOnly, lastMark, modeOf, modeRules, MODES, readOnlyRules } from "./modes";
 import { fetchModels } from "./models";
 import { modelKey, splitModel, usedTokens, type OcMessage, type OcPart } from "./parts";
 import { OcStream } from "./stream";
@@ -58,6 +58,13 @@ export class OcDriver implements Driver {
   private settings: Settings = {};
   private readOnly = false;
   private asks = new Map<string, AbortController>();
+  /** the mode Tether's rules on the session say (their last mark), as written; undefined: none */
+  private marked?: string;
+  /** a session.status event came while a snapshot was being fetched: newer than the snapshot's status */
+  private statusSeen = false;
+  /** a resync running (one at a time; another gap meanwhile runs it again) */
+  private resyncing?: Promise<void>;
+  private resyncAgain = false;
   /** this session's subagents (child sessions), by id */
   readonly children = new Set<string>();
   onExit?: (error?: string) => void;
@@ -82,6 +89,11 @@ export class OcDriver implements Driver {
     return d;
   }
 
+  /** The session's folder (OpenCode's own, once it answered). */
+  get folder() {
+    return this.projectPath;
+  }
+
   private get dir() {
     return { directory: this.projectPath };
   }
@@ -95,15 +107,22 @@ export class OcDriver implements Driver {
       throw new Error(`OpenCode has no session ${this.nativeId}: ${(e as Error).message}`);
     });
     if (typeof info?.directory === "string" && info.directory) this.projectPath = info.directory;
-    await this.seed(false);
-    const status = await this.c.req<Record<string, { type: string }>>("GET", "/session/status", this.dir).catch(() => ({}) as Record<string, { type: string }>);
-    this.busyNow = this.foreign = !!status?.[this.nativeId] && status[this.nativeId]!.type !== "idle";
+    liveFolders.add(this.projectPath);
+    await this.loadChildren();
+    await this.snapshot(false);
+    this.marked = lastMark(info?.permission);
     const stored = modeOf(info?.permission, info?.agent);
     const own = info?.model ? { model: modelKey(info.model.providerID, info.model.id), effort: info.model.variant && info.model.variant !== "default" ? info.model.variant : undefined } : {};
-    // A rejoined turn is only watched; otherwise the session takes what Tether shows.
-    const mode = this.readOnly ? "default" : opts.observe ? stored : (opts.permissionMode ?? stored);
-    if (this.readOnly && stored !== "readOnly") await this.patchRules(readOnlyRules());
-    else if (!this.readOnly && mode !== stored && mode !== CONFIG_MODE) await this.patchRules(modeRules(mode));
+    // A rejoined turn is only watched; otherwise the session takes what Tether shows. Never
+    // "OpenCode config" over a ruleset of Tether's: its rules are what the session runs.
+    let mode = this.readOnly ? "default" : opts.observe ? stored : (opts.permissionMode ?? stored);
+    if (mode === CONFIG_MODE && this.marked) mode = stored === CONFIG_MODE ? "default" : stored;
+    if (this.readOnly) {
+      if (!isReadOnly(info?.permission)) await this.patchRules(readOnlyRules(), "readOnly");
+    } else if (!opts.observe && mode !== CONFIG_MODE && this.marked !== mode) {
+      // Plan shown for OpenCode's plan agent isn't Tether's Plan until its rules are on the session.
+      await this.patchRules(modeRules(mode), mode);
+    }
     this.settings = {
       model: opts.observe ? own.model : (opts.model ?? own.model),
       effort: opts.observe ? own.effort : (opts.effort ?? own.effort),
@@ -112,26 +131,89 @@ export class OcDriver implements Driver {
     const last = this.stream.lastAssistant();
     const context = this.contextOf(last);
     this.sink.state({ ...this.settings, billing: OWN_CONFIG, ...(context ? { context } : {}), ...(this.busyNow ? { status: "running" } : {}) });
+    await this.reconcileRequests();
     // Context windows of config-defined models come with the model list.
     void fetchModels(this.c, this.projectPath).catch(() => {});
   }
 
-  private async patchRules(rules: unknown[]) {
-    await this.c.req("PATCH", `/session/${this.nativeId}`, { ...this.dir, body: { permission: rules } });
+  private async patchRules(rules: unknown[], mark: string, session = this.nativeId) {
+    await this.c.req("PATCH", `/session/${session}`, { ...this.dir, body: { permission: rules } });
+    if (session === this.nativeId) this.marked = mark;
   }
 
-  /** The latest messages as the server has them: silently on start, as replacements after a gap. */
-  private async seed(emit: boolean) {
-    const list = await this.c.req<{ info: OcMessage; parts: OcPart[] }[]>("GET", `/session/${this.nativeId}/message`, { ...this.dir, query: { limit: "30" } }).catch(() => []);
+  /**
+   * The latest messages and the status as the server has them: silently on start, as
+   * replacements after a gap. Events keep coming meanwhile; what they change is newer than the
+   * snapshot and isn't overwritten (OcStream.watch), and a status event wins over the fetched one.
+   */
+  private async snapshot(emit: boolean) {
+    this.stream.watch();
+    this.statusSeen = false;
+    const [list, status] = await Promise.all([
+      this.c.req<{ info: OcMessage; parts: OcPart[] }[]>("GET", `/session/${this.nativeId}/message`, { ...this.dir, query: { limit: "30" } }).catch(() => undefined),
+      this.c.req<Record<string, { type: string }>>("GET", "/session/status", this.dir).catch(() => undefined),
+    ]);
     this.stream.seed(Array.isArray(list) ? list : [], emit);
     this.flush();
+    if (status && typeof status === "object" && !this.statusSeen) {
+      const t = status[this.nativeId]?.type;
+      // Only busy sessions are listed: absent is idle.
+      if (t && t !== "idle") {
+        if (!emit) this.busyNow = this.foreign = true;
+        else this.running();
+      } else if (emit) this.ended();
+    }
   }
 
-  private async resync() {
+  /** This session's subagents (and theirs) as the server has them, for their requests. */
+  private async loadChildren() {
+    const queue = [this.nativeId];
+    for (let n = 0; queue.length && n < 200; n++) {
+      const id = queue.shift()!;
+      const kids = await this.c.req<{ id?: string }[]>("GET", `/session/${id}/children`, this.dir).catch(() => []);
+      for (const k of Array.isArray(kids) ? kids : [])
+        if (typeof k?.id === "string" && !this.children.has(k.id)) {
+          this.children.add(k.id);
+          queue.push(k.id);
+        }
+    }
+  }
+
+  /**
+   * Permission and question requests as the server has them pending, for this session and its
+   * subagents: one asked while Tether wasn't listening is asked now; one Tether still shows that's
+   * no longer pending (answered in the TUI meanwhile) is closed.
+   */
+  private async reconcileRequests() {
     if (this.closed) return;
-    await this.seed(true);
-    const status = await this.c.req<Record<string, { type: string }>>("GET", "/session/status", this.dir).catch(() => undefined);
-    if (status && !status[this.nativeId] && this.busyNow) this.ended();
+    const [perms, questions] = await Promise.all([
+      this.c.req<any[]>("GET", "/permission", this.dir).catch(() => undefined),
+      this.c.req<any[]>("GET", "/question", this.dir).catch(() => undefined),
+    ]);
+    const mine = (r: any) => typeof r?.id === "string" && (r.sessionID === this.nativeId || this.children.has(r.sessionID));
+    const pending = new Set<string>();
+    for (const p of Array.isArray(perms) ? perms.filter(mine) : []) pending.add(p.id), void this.permission(p, this.sink);
+    for (const q of Array.isArray(questions) ? questions.filter(mine) : []) pending.add(q.id), void this.question(q, this.sink);
+    // Closed only when both lists came: an unknown one says nothing.
+    if (!Array.isArray(perms) || !Array.isArray(questions)) return;
+    for (const id of [...this.asks.keys()]) if (!pending.has(id)) this.answeredElsewhere(id);
+  }
+
+  private resync(): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    if (this.resyncing) {
+      this.resyncAgain = true;
+      return this.resyncing;
+    }
+    this.resyncing = (async () => {
+      do {
+        this.resyncAgain = false;
+        await this.loadChildren();
+        await this.snapshot(true);
+        await this.reconcileRequests();
+      } while (this.resyncAgain && !this.closed);
+    })().finally(() => (this.resyncing = undefined));
+    return this.resyncing;
   }
 
   private lost(why: string) {
@@ -159,7 +241,10 @@ export class OcDriver implements Driver {
     if (this.closed) return;
     const p = e.properties ?? {};
     const sid: string | undefined = p.sessionID ?? p.info?.sessionID ?? p.part?.sessionID;
-    if (e.type === "session.created" && p.info?.parentID === this.nativeId && typeof p.info?.id === "string") this.children.add(p.info.id);
+    if (e.type === "session.created" && typeof p.info?.id === "string" && (p.info.parentID === this.nativeId || this.children.has(p.info.parentID)) && !this.children.has(p.info.id)) {
+      this.children.add(p.info.id);
+      void this.childCreated(p.info.id);
+    }
     if (sid && sid !== this.nativeId) {
       if (this.children.has(sid)) this.childEvent(sid, e);
       return;
@@ -185,10 +270,12 @@ export class OcDriver implements Driver {
         this.stream.removed(p.messageID, p.partID);
         break;
       case "session.status":
+        this.statusSeen = true;
         if (p.status?.type === "busy" || p.status?.type === "retry") this.running();
         else if (p.status?.type === "idle") this.ended();
         break;
       case "session.idle":
+        this.statusSeen = true;
         this.ended();
         break;
       case "session.error":
@@ -218,6 +305,18 @@ export class OcDriver implements Driver {
     if (e.type === "permission.asked") void this.permission(p, this.sink);
     else if (e.type === "question.asked") void this.question(p, this.sink);
     else if (e.type === "permission.replied" || e.type === "question.replied" || e.type === "question.rejected") this.answeredElsewhere(p.requestID);
+  }
+
+  /**
+   * A subagent appeared: it gets the session's mode. OpenCode gives a child only its parent's deny
+   * rules, so without this its agent's own permissions decide (modes.ts). This is best effort (the
+   * child's first steps can run before it lands, as the acceptance run shows with an instant
+   * model); what holds is that `task` asks first in every mode but Bypass, and says so.
+   */
+  private async childCreated(id: string) {
+    const mode = this.settings.permissionMode;
+    if (this.readOnly || !mode || mode === CONFIG_MODE || mode === "bypassPermissions" || !(MODES as readonly string[]).includes(mode)) return;
+    await this.patchRules(modeRules(mode), mode, id).catch((e) => console.warn("opencode: a subagent's mode didn't apply:", e?.message ?? e));
   }
 
   /** The model or effort changed elsewhere (the TUI): shown. */
@@ -298,7 +397,11 @@ export class OcDriver implements Driver {
       ...(tags.path ? { path: tags.path } : {}),
       ...(part ? { toolId: part.id } : {}),
       ...(title ? { title } : {}),
-      ...(p.permission && p.permission !== name ? { reason: `OpenCode asks for “${p.permission}”` } : {}),
+      ...(p.permission === "task"
+        ? { reason: "Starts a subagent. OpenCode runs it under its own agent's permissions: of this session's mode only what it denies carries over. Tether puts the mode on it once it appears, which can be after its first steps." }
+        : p.permission && p.permission !== name
+          ? { reason: `OpenCode asks for “${p.permission}”` }
+          : {}),
     };
     const d = await this.decide(id, ask, sink);
     if (!d) return;
@@ -370,7 +473,7 @@ export class OcDriver implements Driver {
     if (this.closed) throw new Error("OpenCode's server isn't connected.");
     if (this.busyNow && this.foreign) throw new Error("OpenCode is working on a turn started elsewhere. Stop it first, or wait for it to finish.");
     const pin = this.pins({ model: shown.model, effort: shown.effort, permissionMode: this.readOnly ? undefined : shown.permissionMode });
-    if (!this.readOnly && pin.mode && pin.mode !== this.settings.permissionMode) await this.setPermissionMode(pin.mode);
+    if (!this.readOnly && pin.mode && (pin.mode !== this.settings.permissionMode || (pin.mode !== CONFIG_MODE && this.marked !== pin.mode))) await this.setPermissionMode(pin.mode);
     const command = parseCommand(text);
     const isCmd = command ? await this.isCommand(text) : false;
     if (hooks?.beforeEnqueue && !hooks.beforeEnqueue()) throw new SendCancelled();
@@ -413,6 +516,8 @@ export class OcDriver implements Driver {
     const { send, shown, origin } = this.parts(text, attachments);
     this.stream.prompt(messageID, shown, origin);
     this.flush();
+    // Tether's own: a turn it starts (one that just ended) isn't another client's.
+    this.sentAt = Date.now();
     const { mode: _m, ...pins } = pin;
     await this.c.req("POST", `/session/${this.nativeId}/prompt_async`, { ...this.dir, body: { messageID, parts: send, ...pins } });
   }
@@ -440,9 +545,13 @@ export class OcDriver implements Driver {
 
   async setPermissionMode(mode: string) {
     if (this.readOnly) throw new Error("A side chat stays read-only.");
+    if (mode === CONFIG_MODE) {
+      if (this.marked) throw new Error("Once Tether has set this session's permissions, OpenCode's own config can't take over again. Pick one of Tether's modes.");
+    } else if (this.marked !== mode) {
+      // Appended only when the session's rules don't already end in this mode.
+      await this.patchRules(modeRules(mode), mode);
+    }
     if (mode === this.settings.permissionMode) return;
-    if (mode === CONFIG_MODE) throw new Error("Once Tether has set this session's permissions, OpenCode's own config can't take over again. Pick one of Tether's modes.");
-    await this.patchRules(modeRules(mode));
     this.settings.permissionMode = mode;
     this.sink.state({ permissionMode: mode });
   }

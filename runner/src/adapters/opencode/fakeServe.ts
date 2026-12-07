@@ -17,6 +17,11 @@ export class FakeServe {
   providers: any = { providers: [], default: {} };
   config: any = {};
   commands: any[] = [];
+  /** pending requests, as `GET /permission` and `GET /question` list them */
+  permissions: any[] = [];
+  questions: any[] = [];
+  /** a route answering 500, to test what's done when the server can't say */
+  failing = new Set<string>();
   private streams = new Set<ReadableStreamDefaultController<Uint8Array>>();
   private server: ReturnType<typeof Bun.serve>;
   private n = 0;
@@ -82,7 +87,10 @@ export class FakeServe {
       });
       return new Response(stream, { headers: { "content-type": "text/event-stream" } });
     }
+    if (this.failing.has(p)) return new Response("failing", { status: 500 });
     if (p === "/session/status") return Response.json(this.status);
+    if (p === "/permission") return Response.json(this.permissions);
+    if (p === "/question") return Response.json(this.questions);
     if (p === "/config/providers") return Response.json(this.providers);
     if (p === "/config") return Response.json(this.config);
     if (p === "/command") return Response.json(this.commands);
@@ -99,6 +107,8 @@ export class FakeServe {
       if (req.method === "PATCH" && body?.permission) s.permission = [...(s.permission ?? []), ...body.permission];
       return Response.json(s);
     }
+    m = p.match(/^\/session\/([^/]+)\/children$/);
+    if (m) return Response.json([...this.sessions.values()].filter((s) => s.parentID === m![1]));
     m = p.match(/^\/session\/([^/]+)\/message$/);
     if (m) return Response.json(this.messages.get(m[1]!) ?? []);
     if (/^\/session\/[^/]+\/(prompt_async|abort|command)$/.test(p)) return p.endsWith("prompt_async") ? new Response(null, { status: 204 }) : Response.json(true);

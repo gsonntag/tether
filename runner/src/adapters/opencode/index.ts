@@ -188,9 +188,10 @@ export const opencodeAdapter: Adapter = {
 
   storedBilling: async () => OWN_CONFIG,
 
-  async listModels() {
+  async listModels(driver) {
     try {
-      return (await fetchModels(await daemon())).list;
+      // A live session's list is its folder's (a project's config can add models); else the server's own.
+      return (await fetchModels(await daemon(), driver instanceof OcDriver ? driver.folder : undefined)).list;
     } catch {
       return { models: [{ id: "default", label: "Default" }], efforts: [], permissionModes: MODE_CHOICES };
     }

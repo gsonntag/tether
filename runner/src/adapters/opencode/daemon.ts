@@ -7,7 +7,11 @@
 //
 // Tether adds to the person's config only through OPENCODE_CONFIG_CONTENT (merged over theirs, never
 // written to their files): no self-update, and what modules add (Tether's MCP server, SPEC §9a). A
-// server started with other additions is replaced, but only while nothing runs on it.
+// server started with other additions is replaced, but only while nothing is known to run on it.
+//
+// The written-down server is trusted only when it's still the process Tether started: the same
+// PID, started at the same time, `opencode serve` on that port, and the one listening there
+// (proc.ts). Until then no request (and so no password) goes to the port, and no signal to the PID.
 
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -17,6 +21,8 @@ import { childEnv } from "../../childEnv";
 import { DATA_DIR } from "../../credentials";
 import { HARNESS_BINS } from "../detect";
 import { OcClient, type OcEndpoint } from "./client";
+import { recentDirectories } from "./db";
+import { isServer, processStart, type ServerId } from "./proc";
 
 const START_MS = 60_000;
 
@@ -63,6 +69,8 @@ export function serveArgv(port: number, env: Record<string, string | undefined> 
 interface Info {
   url: string;
   pid?: number;
+  /** the process's own start time (proc.ts), so a recycled PID isn't taken for it */
+  pidStart?: string;
   config: string;
   startedAt: number;
 }
@@ -117,42 +125,82 @@ export function dropDaemon(c: OcClient) {
   current = undefined;
 }
 
+/** The server as written down, when it's the one Tether started (proc.ts); its port and PID otherwise belong to someone else. */
+function serverOf(info: Info): ServerId | undefined {
+  const port = Number(new URL(info.url).port);
+  return info.pid && info.pidStart && port ? { pid: info.pid, start: info.pidStart, port } : undefined;
+}
+
+/** Health checks before a server that is still ours (by its process) is taken for hung: it may be busy starting an instance. */
+const HEALTH_TRIES = [3000, 10_000, 20_000];
+
 async function connect(): Promise<OcClient> {
   if (override) return (current = new OcClient(override));
   const config = configContent();
   const known = readInfo();
-  if (known) {
+  const id = known && serverOf(known);
+  if (known && id && (await isServer(id))) {
     const c = new OcClient(known);
-    if (await c.healthy()) {
-      // Started with other additions: replaced while nothing runs on it, else joined as it is.
+    let healthy = false;
+    for (const ms of HEALTH_TRIES) if ((healthy = await c.healthy(ms))) break;
+    if (healthy) {
+      // Started with other additions: replaced only while nothing is known to run on it, else joined as it is.
       if (known.config === hash(config) || (await busyAnywhere(c))) return (current = c);
-      await stopServer(known.pid);
     }
+    // Hung, or to be replaced: it goes before another starts (two servers would both write OpenCode's store).
+    await stopServer(id);
   }
   return (current = await start(config));
 }
 
-/** Whether any session runs a turn on the server. */
-async function busyAnywhere(c: OcClient): Promise<boolean> {
-  const s = await c.req<Record<string, { type: string }>>("GET", "/session/status").catch(() => ({}));
-  return Object.values(s ?? {}).some((x) => x?.type && x.type !== "idle");
+/** How far back a folder's activity makes it one to ask about (a turn waiting on a person writes nothing). */
+const BUSY_LOOKBACK_MS = 24 * 3600_000;
+const BUSY_MAX_FOLDERS = 40;
+
+/**
+ * Whether any session may be running a turn on the server. Its status route answers for one
+ * folder's instance only, so every folder with recent sessions (from OpenCode's store) and every
+ * folder Tether has a live session in is asked; anything unknown (a failed answer, too many
+ * folders, an unreadable store) counts as busy, and the server is kept.
+ */
+export async function busyAnywhere(c: OcClient, folders: Iterable<string> = liveFolders): Promise<boolean> {
+  let dirs: string[];
+  try {
+    dirs = [...new Set([...recentDirectories(Date.now() - BUSY_LOOKBACK_MS), ...folders])].filter((d) => existsSync(d));
+  } catch {
+    return true;
+  }
+  if (dirs.length > BUSY_MAX_FOLDERS) return true;
+  try {
+    for (const directory of dirs) {
+      const s = await c.req<Record<string, { type?: string }>>("GET", "/session/status", { directory, timeoutMs: 10_000 });
+      if (!s || typeof s !== "object") return true;
+      if (Object.values(s).some((x) => x?.type && x.type !== "idle")) return true;
+    }
+  } catch {
+    return true;
+  }
+  return false;
 }
 
-async function stopServer(pid: number | undefined) {
-  if (!pid) return;
-  try {
-    process.kill(pid, "SIGTERM");
-  } catch {
-    return;
-  }
-  for (let i = 0; i < 20; i++) {
-    await Bun.sleep(100);
+/** The folders Tether's live sessions are in (the driver adds each). */
+export const liveFolders = new Set<string>();
+
+/** Stops the server Tether started (TERM, then KILL), checking before each signal that the PID is still it. Throws if it won't go. */
+async function stopServer(id: ServerId) {
+  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+    if (!(await isServer(id, { listening: false }))) return;
     try {
-      process.kill(pid, 0);
+      process.kill(id.pid, signal);
     } catch {
       return;
     }
+    for (let i = 0; i < 30; i++) {
+      await Bun.sleep(100);
+      if (!(await isServer(id, { listening: false }))) return;
+    }
   }
+  throw new Error(`OpenCode's server (PID ${id.pid}) doesn't stop, so another can't start beside it.`);
 }
 
 async function start(config: string): Promise<OcClient> {
@@ -185,6 +233,7 @@ async function start(config: string): Promise<OcClient> {
     }
     await Bun.sleep(250);
   }
-  writeFileSync(f.info, JSON.stringify({ url: endpoint.url, pid: proc.pid, config: hash(config), startedAt: Date.now() } satisfies Info), { mode: 0o600 });
+  const pidStart = await processStart(proc.pid);
+  writeFileSync(f.info, JSON.stringify({ url: endpoint.url, pid: proc.pid, ...(pidStart ? { pidStart } : {}), config: hash(config), startedAt: Date.now() } satisfies Info), { mode: 0o600 });
   return c;
 }
