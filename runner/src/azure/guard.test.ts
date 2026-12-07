@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { AZURE_ANTHROPIC_ANSWER } from "../../../shared/azurePolicy";
-import { answerModel, anthropicGuardStream } from "./guard";
+import { AZURE_MODEL_UNKNOWN, answerModel, anthropicGuardStream } from "./guard";
 
 const sse = (o: object) => `data: ${JSON.stringify(o)}\n\n`;
 async function run(chunks: string[]) {
@@ -15,6 +15,7 @@ test("the model is read from Responses events, Chat chunks and whole answers", (
   expect(answerModel({ object: "chat.completion.chunk", model: "DeepSeek-V4" })).toBe("DeepSeek-V4");
   expect(answerModel({ type: "message_start", message: { model: "m" } })).toBe("m");
   expect(answerModel({})).toBeUndefined();
+  expect(answerModel({ model: 7 })).toBeNull();
 });
 
 test("an answer naming a non-Anthropic model passes unchanged, split anywhere", async () => {
@@ -40,7 +41,22 @@ test("an Anthropic model ends the stream before any of its text, wherever it sho
   expect(later.text).toEndWith(`REFUSED ${AZURE_ANTHROPIC_ANSWER}\n`);
 });
 
-test("a stream naming no model passes whole at its end", async () => {
-  const body = sse({ type: "ping" }) + "event: x\ndata: not json\n\n";
-  expect(await run([body])).toEqual({ text: body, blocked: [] });
+test("fail closed: no model by the end, a malformed model, or no model within 4 MiB is refused, nothing released", async () => {
+  const body = sse({ type: "response.output_text.delta", delta: "unverified" }) + "event: x\ndata: not json\n\n";
+  const none = await run([body]);
+  expect(none.text).toBe(`REFUSED ${AZURE_MODEL_UNKNOWN}\n`);
+  const malformed = await run([sse({ type: "response.created", response: { model: 42 } }), sse({ delta: "x" })]);
+  expect(malformed.text).toBe(`REFUSED ${AZURE_MODEL_UNKNOWN}\n`);
+  const empty = await run([sse({ model: "" , choices: [] })]);
+  expect(empty.text).toBe(`REFUSED ${AZURE_MODEL_UNKNOWN}\n`);
+  const big = await run([sse({ delta: "y".repeat(4.5 * 1024 * 1024) })]);
+  expect(big.text).toBe(`REFUSED ${AZURE_MODEL_UNKNOWN}\n`);
+});
+
+test("a record split across chunks is never passed on in part: a later Claude record leaks nothing", async () => {
+  const first = sse({ type: "response.created", response: { model: "gpt-6" } });
+  const later = sse({ type: "response.output_text.delta", response: { model: "claude-opus-4-5" }, delta: "LEAKED" });
+  const cut = later.indexOf("LEAKED") + 3;
+  const r = await run([first + later.slice(0, cut), later.slice(cut)]);
+  expect(r.text).toBe(first + `REFUSED ${AZURE_ANTHROPIC_ANSWER}\n`);
 });

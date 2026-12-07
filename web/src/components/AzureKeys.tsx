@@ -43,6 +43,7 @@ function AddAzureKey({ runnerId, disabled, change, done }: { runnerId: string; d
     const key = secret.current?.value;
     if (disabled || !key || !name.trim()) return;
     if (secret.current) secret.current.value = "";
+    setHasKey(false);
     void change(rpc(runnerId, "setAzureKey", { name: name.trim(), key })).then((ok) => { if (ok) done(); });
   }}>
     <div className="t-credential-title"><span>New key</span></div>

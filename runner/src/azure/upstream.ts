@@ -19,16 +19,22 @@ export async function testAzure(c?: CredentialSnapshot): Promise<{ ok: boolean; 
   if (!c?.key || !c.endpoint || !c.deployment) return { ok: false, text: !c ? "Save it, with the key, first" : "Not saved" };
   const chat = c.api === "chat";
   let res: Response;
+  const post = (body: object) => fetch(upstreamUrl(c.endpoint!, azurePath(c.api)), {
+    method: "POST",
+    headers: upstreamHeaders("azure", c.key!, { "content-type": "application/json" }),
+    body: JSON.stringify(body),
+    redirect: "error",
+    signal: AbortSignal.timeout(TEST_MS),
+  });
   try {
-    res = await fetch(upstreamUrl(c.endpoint, azurePath(c.api)), {
-      method: "POST",
-      headers: upstreamHeaders("azure", c.key, { "content-type": "application/json" }),
-      body: JSON.stringify(chat
-        ? { model: c.deployment, messages: [{ role: "user", content: "Reply OK." }], max_tokens: 16, stream: false }
-        : { model: c.deployment, input: "Reply OK.", max_output_tokens: 16, stream: false, store: false }),
-      redirect: "error",
-      signal: AbortSignal.timeout(TEST_MS),
-    });
+    const chatBody = { model: c.deployment, messages: [{ role: "user", content: "Reply OK." }], max_tokens: 16, stream: false };
+    res = await post(chat ? chatBody : { model: c.deployment, input: "Reply OK.", max_output_tokens: 16, stream: false, store: false });
+    // gpt-5 and o-series Chat deployments take max_completion_tokens instead: once more with it.
+    if (chat && res.status === 400) {
+      const text = await res.text();
+      if (/max_completion_tokens/.test(text)) res = await post({ ...chatBody, max_tokens: undefined, max_completion_tokens: 16 });
+      else res = new Response(text, { status: 400 });
+    }
   } catch (e) {
     return { ok: false, text: (e as Error)?.name === "TimeoutError" ? "No answer in 30 s" : "Can't reach the endpoint" };
   }

@@ -114,8 +114,34 @@ describe("named Azure keys", () => {
     expect(again.azureProblem("claude-sonnet-4-5")).toBe(AZURE_ANTHROPIC_BLOCKED);
     // Toggling restarts an idle process on the other rows, so its gateway learns the new setting.
     expect(again.snapshot("azure", "gpt")!.revision).not.toBe(gptOff);
-    expect(() => again.setAzure({ endpoint: "r", deployments: [{ name: "claude-sonnet-4-5" }] })).toThrow(AZURE_ANTHROPIC_BLOCKED);
+    // Saving with the block on keeps a row saved before (marked, never started); a new or changed one is refused.
+    expect(again.setAzure({ endpoint: "r", deployments: [{ name: "claude-sonnet-4-5" }, { name: "gpt" }], blockAnthropic: true }).azure.deployments).toHaveLength(2);
+    expect(again.snapshot("azure", "claude-sonnet-4-5")).toBeUndefined();
+    expect(() => again.setAzure({ endpoint: "r", deployments: [{ name: "claude-sonnet-4-5", model: "claude-sonnet-4-5" }] })).toThrow(AZURE_ANTHROPIC_BLOCKED);
+    expect(() => again.setAzure({ endpoint: "r", deployments: [{ name: "claude-opus" }] })).toThrow(AZURE_ANTHROPIC_BLOCKED);
     expect(() => again.setAzure({ endpoint: "r", deployments: [], blockAnthropic: "no" })).toThrow("valid Azure settings");
+  });
+
+  test("a browser from before saving its one deployment keeps the row's key, API, model, endpoint and the block", () => {
+    const store = new CredentialStore(join(dir(), "credentials.json"));
+    store.set("azure", fake("p"));
+    const id = store.setAzureKey({ name: "Other", key: fake("o") }).azure.keys![1]!.id;
+    store.setAzure({ endpoint: "r", deployments: [{ name: "ds", model: "DeepSeek-V4", api: "chat", keyId: id, endpoint: "east" }, { name: "b" }], blockAnthropic: false });
+    store.set("azure", fake("p2"), "r", "ds", { input: 1, output: 2, cached: 0.5 });
+    expect(store.status().azure.deployments![0]).toEqual({ name: "ds", model: "DeepSeek-V4", type: "global", api: "chat", keyId: id, endpoint: "https://east.openai.azure.com/openai/v1", rates: { input: 1, output: 2, cached: 0.5 } });
+    expect(store.status().azure.deployments).toHaveLength(2);
+    expect(store.status().azure.blockAnthropic).toBe(false);
+  });
+
+  test("a value shaped like a key is refused in public metadata, saved or not", () => {
+    const store = new CredentialStore(join(dir(), "credentials.json"));
+    const hex = "0123456789abcdef0123456789abcdef";
+    const b62 = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7cDe0fGh3iJk6lMn9oPq2rSt5uVw8xYz1aBc";
+    for (const d of [{ name: `d-${hex}` }, { name: "d", model: b62.slice(0, 48) }, { name: "d", endpoint: `https://x.openai.azure.com/${hex}` }]) {
+      expect(() => store.setAzure({ endpoint: "r", deployments: [d] })).toThrow("must not contain a key");
+    }
+    expect(() => store.setAzureKey({ name: b62.slice(0, 50), key: fake("k") })).toThrow("must not contain a key");
+    expect(store.setAzure({ endpoint: "r", deployments: [{ name: "gpt-4o-2024-08-06", model: "Llama-4-Maverick-17B-128E-Instruct-FP8" }] }).azure.deployments).toHaveLength(1);
   });
 
   test("a copy carries the named keys, their names and the block; a runner from before sends only the primary key", () => {

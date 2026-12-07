@@ -1374,15 +1374,25 @@ aren't the defaults, so a deployment saved before keeps its revision.
 
 **Block Anthropic models through Azure** (a checkbox, on by default; `blockAnthropic`, absent is on) keeps
 Anthropic's models off Azure for every harness. A deployment is Anthropic's when its name or model has
-`claude` or `anthropic` in any part (`claude-sonnet-4-5`, `us.anthropic.claude…`, `anthropic/claude`) or is
+`claude` or `anthropic` anywhere in it (`claude-sonnet-4-5`, `us.anthropic.claude…`, `myclaude`) or is
 a family alias (`opus`, `sonnet-4.5`, `haiku`, `fable`), and an endpoint is when its path is Foundry's
-`/anthropic` (`shared/azurePolicy.ts`). While it's on: Save refuses such a row or endpoint (the page marks
-the row first); a row saved while it was off, or written to the file, stays listed with its mark but isn't
-offered and doesn't start ("Anthropic models through Azure are blocked (Settings → Azure)."); Test fails
-"Blocked: Anthropic model on Azure" when Azure's answer names an Anthropic model; and every gateway
-refuses a request naming one (HTTP 403) and reads the model each answer names before passing any of it
-on, ending the answer there if it is Anthropic's (Codex's private host gets `TETHER_GATEWAY_BLOCK_ANTHROPIC`).
-Turning it on or off restarts idle Azure processes at their next send.
+`/anthropic` (`shared/azurePolicy.ts`). While it's on: Save refuses a new or changed such row or endpoint
+(the page marks the row first); a row saved before (while it was off, or written to the file) is kept, so
+turning the block on never needs rows deleted, and stays listed with its mark but isn't offered and
+doesn't start ("Anthropic models through Azure are blocked (Settings → Azure)."); Test fails "Blocked:
+Anthropic model on Azure" when Azure's answer names an Anthropic model, and "Blocked: Azure didn't say
+which model answered" when it names none (or garbles it); and every gateway refuses a request for one
+(HTTP 403) and passes on an answer record by record only once a record has named a model that isn't
+Anthropic's, ending it at any record naming an Anthropic model or a malformed one, and refusing an answer
+that names none by its end (or within 4 MiB). Turning it on or off restarts idle Azure processes at their
+next send; turned on, a running Codex host applies it from its next request (it reads the credentials
+file). Codex's private host on Azure forwards only `POST /v1/responses`, `POST /v1/responses/compact` and
+`GET /v1/models`, sends every request to the deployment it was started for whatever model it names, and
+checks its final URL; a host started by a runner from before this guard is replaced at its next idle
+send. Settings' Test on a Chat row retries with `max_completion_tokens` when the deployment asks for it
+(gpt-5, o-series). Public metadata shaped like a key (32+ hex digits, or 40+ letters and digits) is refused
+even when no saved key matches. A browser from before saving its one deployment keeps that row's key, API,
+model, endpoint and the block.
 
 **Rates come from a dated table** (`shared/azureRates.ts`): Azure OpenAI's Standard (on-demand) rates,
 West US, USD per 1M tokens, as on the pricing page the owner pasted on 2026-11-01, for Global and Data

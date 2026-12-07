@@ -1,72 +1,90 @@
 // The block's last layer: what Azure says answered. A deployment named for one model can run
-// another, so every gateway reads the model its answer names before passing any of it on.
+// another, so every gateway reads the model its answer names before passing any of it on, and,
+// while the block is on, passes nothing it can't tie to a model that isn't Anthropic's.
 import { azureBlockReason } from "../../../shared/azurePolicy";
 
-/** The model a Responses event, a Chat Completions chunk or a whole JSON answer names. */
-export function answerModel(json: any): string | undefined {
-  const model = json?.response?.model ?? json?.model ?? json?.message?.model;
-  return typeof model === "string" ? model : undefined;
+/** What's refused when an answer doesn't say (or garbles) which model answered. */
+export const AZURE_MODEL_UNKNOWN = "Blocked: Azure didn't say which model answered";
+
+/**
+ * The model a Responses event, a Chat Completions chunk or a whole JSON answer names: a string, or
+ * `null` when a model field is there but isn't one (malformed), or undefined when there's none.
+ */
+export function answerModel(json: any): string | null | undefined {
+  const holders = [json?.response, json, json?.message];
+  for (const holder of holders) {
+    if (holder && typeof holder === "object" && "model" in holder) return typeof holder.model === "string" && holder.model.trim() ? holder.model : null;
+  }
+  return undefined;
 }
 
-/** Why an answer naming this model is refused, if it is. */
-export const answerBlocked = (model?: string) => azureBlockReason({ responseModel: model });
+/** Why an answer naming this model is refused while the block is on, if it is: Anthropic's, or no model at all. */
+export const answerBlocked = (model: string | null | undefined) => typeof model === "string" ? azureBlockReason({ responseModel: model }) : AZURE_MODEL_UNKNOWN;
 
 const HOLD_MAX = 4 * 1024 * 1024;
 
 /**
- * Holds an SSE answer until one of its records names the model, then passes it on, and keeps
- * reading every record: one naming an Anthropic model ends the stream there with `refusal(reason)`'s
- * bytes, and nothing after it reaches the harness. A stream naming no model passes unchanged.
+ * An SSE answer, passed on record by record, only once a record has named a model that isn't
+ * Anthropic's: until then whole records are held. Every record is read: one naming an Anthropic
+ * model, or a model field that isn't a model, ends the stream there with `refusal(reason)`'s bytes,
+ * and nothing after it reaches the harness. A stream that never names a model (by its end, or within
+ * 4 MiB) is refused whole. Incomplete records are never passed on until they're whole.
  */
 export function anthropicGuardStream(refusal: (reason: string) => Uint8Array, onBlock: (reason: string) => void = () => {}): TransformStream<Uint8Array, Uint8Array> {
   const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
   let pending = "";
-  let held: Uint8Array[] = [];
-  let heldBytes = 0;
+  let held = "";
   let verified = false;
-  let blocked = false;
-  const scan = (): string | undefined => {
-    pending = pending.replace(/\r\n/g, "\n");
-    let boundary: number;
-    while ((boundary = pending.indexOf("\n\n")) >= 0) {
-      const record = pending.slice(0, boundary); pending = pending.slice(boundary + 2);
-      const data = record.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
-      if (!data || data === "[DONE]") continue;
-      let json: any;
-      try { json = JSON.parse(data); } catch { continue; }
-      const model = answerModel(json);
-      if (model === undefined) continue;
-      const reason = answerBlocked(model);
-      if (reason) return reason;
-      verified = true;
-    }
-    if (pending.length > HOLD_MAX) pending = pending.slice(-64 * 1024);
-    return undefined;
-  };
+  let done = false;
   const refuse = (controller: TransformStreamDefaultController<Uint8Array>, reason: string) => {
-    blocked = true; held = [];
+    done = true; held = ""; pending = "";
     onBlock(reason);
     controller.enqueue(refusal(reason));
     controller.terminate();
   };
+  /** The reason to refuse at this record, if any. */
+  const check = (record: string): string | undefined => {
+    const data = record.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+    if (!data || data === "[DONE]") return undefined;
+    let json: any;
+    try { json = JSON.parse(data); } catch { return undefined; }
+    const model = answerModel(json);
+    if (model === undefined) return undefined;
+    const reason = answerBlocked(model);
+    if (!reason) verified = true;
+    return reason;
+  };
+  const records = (controller: TransformStreamDefaultController<Uint8Array>, final: boolean) => {
+    for (;;) {
+      const match = /\r?\n\r?\n/.exec(pending);
+      if (!match) break;
+      const record = pending.slice(0, match.index + match[0].length);
+      pending = pending.slice(match.index + match[0].length);
+      const reason = check(record);
+      if (reason) return refuse(controller, reason);
+      held += record;
+      if (verified) { controller.enqueue(encoder.encode(held)); held = ""; }
+    }
+    if (final && pending) {
+      const reason = check(pending);
+      if (reason) return refuse(controller, reason);
+      held += pending; pending = "";
+      if (verified) { controller.enqueue(encoder.encode(held)); held = ""; }
+    }
+    if (!verified && (final ? held.length > 0 : held.length + pending.length > HOLD_MAX)) return refuse(controller, AZURE_MODEL_UNKNOWN);
+    if (verified && pending.length > HOLD_MAX) return refuse(controller, AZURE_MODEL_UNKNOWN);
+  };
   return new TransformStream({
     transform(chunk, controller) {
-      if (blocked) return;
+      if (done) return;
       pending += decoder.decode(chunk, { stream: true });
-      const reason = scan();
-      if (reason) return refuse(controller, reason);
-      if (verified || heldBytes + chunk.length > HOLD_MAX) {
-        for (const part of held) controller.enqueue(part);
-        held = []; heldBytes = 0; verified = true;
-        controller.enqueue(chunk);
-      } else { held.push(chunk); heldBytes += chunk.length; }
+      records(controller, false);
     },
     flush(controller) {
-      if (blocked) return;
-      pending += decoder.decode() + "\n\n";
-      const reason = scan();
-      if (reason) return refuse(controller, reason);
-      for (const part of held) controller.enqueue(part);
+      if (done) return;
+      pending += decoder.decode();
+      records(controller, true);
     },
   });
 }
