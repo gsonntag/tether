@@ -31,6 +31,13 @@ const READS = ["read", "glob", "grep", "list", "lsp", "todowrite", "todoread", "
 const rule = (permission: string, action: OcRule["action"], pattern = "*"): OcRule => ({ permission, pattern, action });
 
 /**
+ * An MCP server's resources are read through `read` too, as `mcp:<server>:<uri>` (OpenCode's
+ * `read_mcp_resource` and friends; probed on 1.19.6): that runs the server's code, so it asks like
+ * any other MCP tool.
+ */
+const MCP_READ = rule("read", "ask", "mcp:*");
+
+/**
  * The rules that put a session in `mode` (appended after whatever it had).
  *
  * A subagent's session doesn't get these: OpenCode gives a `task` child only its parent's *deny*
@@ -45,12 +52,12 @@ export function modeRules(mode: string): OcRule[] {
     case "bypassPermissions":
       return [mark, rule("*", "allow")];
     case "acceptEdits":
-      return [mark, rule("*", "ask"), ...READS.map((p) => rule(p, "allow")), rule("edit", "allow")];
+      return [mark, rule("*", "ask"), ...READS.map((p) => rule(p, "allow")), MCP_READ, rule("edit", "allow")];
     case "plan":
       // The plan agent's prompt does the planning; these keep it from editing whatever it's told.
-      return [mark, rule("*", "ask"), ...READS.map((p) => rule(p, "allow")), rule("edit", "deny")];
+      return [mark, rule("*", "ask"), ...READS.map((p) => rule(p, "allow")), MCP_READ, rule("edit", "deny")];
     default:
-      return [mark, rule("*", "ask"), ...READS.map((p) => rule(p, "allow"))];
+      return [mark, rule("*", "ask"), ...READS.map((p) => rule(p, "allow")), MCP_READ];
   }
 }
 

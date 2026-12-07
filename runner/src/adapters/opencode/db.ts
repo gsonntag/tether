@@ -204,10 +204,10 @@ export function readMsgs(id: string): Msg[] {
 const stamps = new Map<string, { file: string; rev: string; at: number }>();
 const STAMPS_KEPT = 200;
 
-export function sessionStamp(id: string): { rev: string; at: number } | undefined {
+export function sessionStamp(id: string, fresh = false): { rev: string; at: number } | undefined {
   const file = fileStamp();
   const had = stamps.get(id);
-  if (had?.file === file) return had;
+  if (had?.file === file && !fresh) return had;
   const r = rows<{ s: number; mn: number; mu: number | null; ms: number; pn: number; pu: number | null; ps: number }>(
     `SELECT s.time_updated AS s,
        (SELECT count(*) FROM message WHERE session_id = ?1) AS mn, (SELECT max(time_updated) FROM message WHERE session_id = ?1) AS mu, (SELECT total(time_updated) FROM message WHERE session_id = ?1) AS ms,

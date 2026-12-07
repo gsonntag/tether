@@ -304,7 +304,11 @@ test("a subagent gets the session's mode as it appears; `task` asks outside Bypa
   expect(modeOf(fake.sessions.get("ses_s1c").permission)).toBe("default");
   const { modeRules } = await import("./modes");
   const last = (rules: any[], perm: string) => [...rules].reverse().find((r) => r.permission === perm || r.permission === "*")?.action;
-  for (const m of ["default", "acceptEdits", "plan"]) expect(last(modeRules(m), "task")).toBe("ask");
+  for (const m of ["default", "acceptEdits", "plan"]) {
+    expect(last(modeRules(m), "task")).toBe("ask");
+    // Reading an MCP resource runs the MCP server: it asks, as MCP tools do.
+    expect(modeRules(m).filter((r) => r.permission === "read").at(-1)).toEqual({ permission: "read", pattern: "mcp:*", action: "ask" });
+  }
   expect(last(modeRules("bypassPermissions"), "task")).toBe("allow");
   await d.close();
 });

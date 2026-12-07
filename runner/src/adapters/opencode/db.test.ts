@@ -229,3 +229,16 @@ test("Move exports compaction summaries on their portable notices", async () => 
   const history = await exportHistory(MAIN);
   expect(history.find((m) => m.id === "msg_compact")).toMatchObject({ role: "notice", compactSummary: "Keep the chosen database." });
 });
+
+test("a relative OPENCODE_DB is in OpenCode's data folder", async () => {
+  const { ocDbPath, ocDataDir } = await import("./paths");
+  const was = process.env.OPENCODE_DB;
+  try {
+    process.env.OPENCODE_DB = "other.db";
+    expect(ocDbPath()).toBe(join(ocDataDir(), "other.db"));
+    process.env.OPENCODE_DB = "/abs/x.db";
+    expect(ocDbPath()).toBe("/abs/x.db");
+  } finally {
+    restore("OPENCODE_DB", was);
+  }
+});
