@@ -65,6 +65,9 @@ test("Azure: the deployment is pinned, `api-key`, and an Anthropic model is refu
   const body = await blocked.text();
   expect(body).toContain("anthropic_blocked");
   expect(body).not.toContain("SECRET ANSWER");
+  // An answer that never says which model answered is refused too (fail closed).
+  const silent = gateway({ source: "azure", key: KEY, endpoint: "https://res.openai.azure.com/openai/v1", deployment: "gpt-dep", blockAnthropic: true }, () => sse([{ type: "response.output_text.delta", delta: "who am I" }]));
+  expect((await silent.call("/responses", { stream: true })).status).toBe(403);
   // A deployment named for Anthropic isn't even asked.
   const named = gateway({ source: "azure", key: KEY, endpoint: "https://res.openai.azure.com/openai/v1", deployment: "claude-sonnet-4-6", blockAnthropic: true }, () => new Response("{}"));
   expect((await named.call("/responses", {})).status).toBe(403);

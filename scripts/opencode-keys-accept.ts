@@ -271,6 +271,7 @@ try {
   } catch {}
   upstream.kill();
   relay.stop(true);
+  Bun.spawnSync(["tmux", "-L", `tether-oc-keys-${process.pid}`, "kill-server"]);
 }
 console.log(failed ? `${failed} failed` : "all passed");
 process.exit(failed ? 1 : 0);

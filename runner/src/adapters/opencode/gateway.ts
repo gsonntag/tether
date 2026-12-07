@@ -153,15 +153,16 @@ function sseMeter(read: (json: any, done: (x: any) => void) => void, report: (x:
 
 /**
  * Reads an SSE answer until a record names its model (or it ends, or 4 MB), and gives back the
- * model and the whole stream again, from its start.
+ * model (null: a model field that isn't one; undefined: none, which the block refuses too) and the
+ * whole stream again, from its start.
  */
-export async function peekModel(body: ReadableStream<Uint8Array>): Promise<{ model?: string; rest: ReadableStream<Uint8Array> }> {
+export async function peekModel(body: ReadableStream<Uint8Array>): Promise<{ model?: string | null; rest: ReadableStream<Uint8Array> }> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const held: Uint8Array[] = [];
   let pending = "";
   let size = 0;
-  let model: string | undefined;
+  let model: string | null | undefined;
   let done = false;
   while (model === undefined && size < 4 * 1024 * 1024) {
     const r = await reader.read();
