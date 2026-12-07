@@ -37,7 +37,7 @@ test("Responses request pins model and translates signed history, tools, and mix
     tool_choice: { type: "function", name: "lookup" },
     input: [
       { role: "user", content: [{ type: "input_text", text: "Look up two items" }] },
-      { role: "assistant", content: [{ type: "input_text", text: "Checking" }] },
+      { role: "assistant", content: [{ type: "output_text", text: "Checking" }] },
       { type: "function_call", call_id: "call_a", name: "lookup", arguments: '{"n":1}' },
       { type: "function_call", call_id: "call_b", name: "lookup", arguments: '{"n":2}' },
       { type: "function_call_output", call_id: "call_a", output: [{ type: "input_text", text: "Found" }, inputImage] },

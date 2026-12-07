@@ -2,6 +2,7 @@
 // seam, held queued messages, typing into the TUI, hook status, TUIs that exit, readoption after
 // a restart, the shared path (Codex, P4), and project shells.
 
+import { CostLedger } from "../costs";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -120,7 +121,7 @@ class TermAdapter extends FakeAdapter {
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((f) => f()));
 
-function setup(o: { adapter?: TermAdapter; adapters?: Adapter[]; tmux?: FakeTmux; prefsFile?: string; hookSocket?: string; pollMs?: number; screenRetryMs?: number; clearAfterMs?: number } = {}) {
+function setup(o: { adapter?: TermAdapter; adapters?: Adapter[]; tmux?: FakeTmux; prefsFile?: string; hookSocket?: string; pollMs?: number; screenRetryMs?: number; clearAfterMs?: number; costs?: CostLedger } = {}) {
   const adapters = o.adapters ?? [o.adapter ?? new TermAdapter()];
   const tmux = o.tmux ?? new FakeTmux();
   const bus = new EventBus<CoreEvents>();
@@ -129,7 +130,7 @@ function setup(o: { adapter?: TermAdapter; adapters?: Adapter[]; tmux?: FakeTmux
   if (!o.prefsFile) saveConfig({ runnerId: "test" }, prefsFile);
   const prefs = new Prefs(prefsFile);
   const send = (m: RunnerToServer) => (frames.push(m), true);
-  const core = new SessionCore({ adapters, bus, send, epoch: crypto.randomUUID(), prefs, evictMs: 20, log: () => {} });
+  const core = new SessionCore({ adapters, bus, send, epoch: crypto.randomUUID(), prefs, evictMs: 20, log: () => {}, ...(o.costs ? { costs: o.costs } : {}) });
   const broker = new RequestBroker([], { saved: prefs.requests(), persist: (l) => prefs.setRequests(l) });
   const live = new LiveControl(core, broker, { idleMs: 60_000 });
   const term = new TerminalControl({ core, live, tmux, send, buffered: () => 0, hookSocket: o.hookSocket ?? null, spawn: (argv, opts) => new FakePty(argv, opts), pollMs: o.pollMs ?? 10, quitTimeoutMs: 200, shell: "sh", screenRetryMs: o.screenRetryMs ?? 1, clearAfterMs: o.clearAfterMs ?? 30, log: () => {} });
@@ -1376,4 +1377,18 @@ describe("a harness Tether always tells its model and effort (Adapter.unset)", (
     expect(said(adapter).effort).toBeUndefined();
     expect(state(core, id).model).toBeUndefined();
   });
+});
+
+
+test("a terminal lease's running totals go to the session it was launched for, replacing, never added twice", () => {
+  const costs = new CostLedger();
+  costs.begin("claude:launched", true);
+  const t = setup({ costs });
+  t.term.terminalCost("claude:launched", "azure-1", { usd: 0.01, estimated: true, complete: true });
+  t.term.terminalCost("claude:launched", "azure-1", { usd: 0.03, estimated: true, complete: true });
+  // The same lease's total again, as after /clear moved the TUI on: still one total, on the launch's session.
+  t.term.terminalCost("claude:launched", "azure-1", { usd: 0.03, estimated: true, complete: true });
+  expect(costs.get("claude:launched")).toMatchObject({ usd: 0.03, complete: true });
+  expect(costs.has("claude:moved-to")).toBe(false);
+  expect(() => t.term.terminalCost("claude:launched", "azure-2", { usd: -1 })).toThrow();
 });

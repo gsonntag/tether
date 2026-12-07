@@ -1447,15 +1447,20 @@ fixed sentence, never Azure's body; `retry-after` is kept. Every request is pric
 different deployments, keys or sources run side by side, each with its own gateway. A deployment change
 on a live Claude process waits for the next send (its gateway is pinned), which restarts Claude priced
 for the new one. The terminal launcher starts its own lease from the credentials file and reports its
-costs to the runner's hooks socket (`/cost`), which adds them to the session's total (the terminal's
-"unseen" mark stays: reports sent while the runner was away are lost); Bedrock's terminal lease does the
-same. gitDraft's side query runs on the session's deployment with no tools. A provider's own reasoning
+costs to the runner's hooks socket (`/cost`, one at a time, the last before it exits, each with a
+token only that launch has), which adds them to the total of the session the terminal was launched for
+(always that one: a running total followed after /clear would count twice; the terminal's "unseen" mark
+stays, as reports sent while the runner was away are lost); Bedrock's terminal lease does the same. gitDraft's side query runs on the session's deployment with no tools. A provider's own reasoning
 (`reasoning_content`, Responses' reasoning summaries) shows as thinking signed `tether-azure-reasoning-v1`;
 on Chat Completions that reasoning goes back as `reasoning_content` on an assistant turn that called
 tools (DeepSeek's and Kimi's thinking modes require it), and thinking with any other signature
 (Anthropic's) never goes to Azure. Claude Code's mid-conversation `system` messages stay system messages
-in place. Claude Code always asks for thinking; a Responses deployment that refuses the reasoning setting
-(HTTP 400 naming it) gets the request once more without it, and later requests to it go without it.
+in place. Claude Code always asks for thinking; when a Responses deployment refuses part of the reasoning setting
+(HTTP 400 naming `reasoning.effort` or `reasoning.summary`), the request goes again with only that part
+changed: an effort it doesn't take lowered to the highest it lists, the summary dropped, or reasoning
+dropped when it doesn't reason; what it refused is remembered for later requests. On Responses an
+assistant turn's text goes back as `output_text` (images in an assistant turn can't). A whole (not
+streamed) answer that names no model is refused while the block is on, as a stream is.
 Azure error codes are named only from a fixed list. Claude Code doesn't know a deployment's context
 window and assumes 1M tokens.
 

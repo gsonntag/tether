@@ -23,7 +23,7 @@ import { pinStore, readStore } from "./jsonl";
 import { claudeModels } from "./models";
 import { claudeCommandRoute, claudeCommands } from "./commands";
 import { projectsDir, sessionFile, splitNative, storedSubagents } from "./paths";
-import { hookSettings } from "../../terminal/hooks";
+import { hookSettings, terminalCostToken } from "../../terminal/hooks";
 import { claudeTools } from "./setup";
 
 /**
@@ -313,6 +313,6 @@ export const claudeAdapter: Adapter = {
         if (path) profileEnv[name] = path;
       }
     }
-    return { argv: [process.execPath, scripts.launcher, credential.file, credential.revision, credential.source, ...(credential.claudeAccount ? [credential.claudeAccount.configDir, credential.claudeAccount.identityFile ?? join(credential.claudeAccount.configDir, ".tether-account.json")] : []), ...argv], env: { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR ?? "", ...profileEnv, ...(opts.report ? { TETHER_TERMINAL_COST_SOCKET: opts.report.socketPath, TETHER_TERMINAL_COST_SESSION: opts.report.sessionId } : {}) }, quit: CLAUDE_QUIT, quitAtPrompt: CLAUDE_EXIT, screen: claudeScreen };
+    return { argv: [process.execPath, scripts.launcher, credential.file, credential.revision, credential.source, ...(credential.claudeAccount ? [credential.claudeAccount.configDir, credential.claudeAccount.identityFile ?? join(credential.claudeAccount.configDir, ".tether-account.json")] : []), ...argv], env: { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR ?? "", ...profileEnv, ...(opts.report ? { TETHER_TERMINAL_COST_SOCKET: opts.report.socketPath, TETHER_TERMINAL_COST_SESSION: opts.report.sessionId, TETHER_TERMINAL_COST_TOKEN: terminalCostToken(opts.report.sessionId) } : {}) }, quit: CLAUDE_QUIT, quitAtPrompt: CLAUDE_EXIT, screen: claudeScreen };
   },
 };

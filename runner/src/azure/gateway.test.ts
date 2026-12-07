@@ -129,7 +129,7 @@ test("an error code is named only from a fixed list: a key in error.code never r
 test("a Responses deployment that doesn't reason: refused once with reasoning, sent again without, remembered", async () => {
   seen.length = 0;
   answer = (body) => body.reasoning
-    ? Response.json({ error: { code: "unsupported_parameter", message: "Unsupported parameter: 'reasoning.effort' is not supported with this model." } }, { status: 400 })
+    ? Response.json({ error: { code: "unsupported_parameter", param: "reasoning.effort", message: "Unsupported parameter: 'reasoning.effort' is not supported with this model." } }, { status: 400 })
     : Response.json({ id: "r", model: "gpt-4.1", output: [{ type: "message", content: [{ type: "output_text", text: "plain" }] }], usage: { input_tokens: 1, output_tokens: 1, input_tokens_details: { cached_tokens: 0 } } });
   const gw = azureAnthropicGateway(credential({ api: "responses", deployment: "gpt41" }));
   const thinking = { stream: false, thinking: { type: "adaptive" }, output_config: { effort: "high" } };
@@ -147,4 +147,22 @@ test("a Responses deployment that doesn't reason: refused once with reasoning, s
   expect(other.status).toBe(400);
   expect(seen).toHaveLength(1);
   expect((await other.json() as any).error.message).toContain("context_length_exceeded");
+});
+
+test("an effort the deployment doesn't take is clamped, reasoning kept", async () => {
+  seen.length = 0;
+  answer = (body) => body.reasoning?.effort === "xhigh"
+    ? Response.json({ error: { code: "unsupported_value", param: "reasoning.effort", message: "Unsupported value: 'xhigh' is not supported with this model. Supported values are: 'low', 'medium' and 'high'." } }, { status: 400 })
+    : Response.json({ id: "r", model: "gpt-6", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }], usage: { input_tokens: 1, output_tokens: 1, input_tokens_details: { cached_tokens: 0 } } });
+  const res = await azureAnthropicGateway(credential({ api: "responses", deployment: "effortful" })).handle(messages({ stream: false, output_config: { effort: "max" } }));
+  expect(res.status).toBe(200);
+  expect(seen.map((r) => r.body.reasoning)).toEqual([{ effort: "xhigh", summary: "auto" }, { effort: "high", summary: "auto" }]);
+});
+
+test("a whole answer that names no model is refused while the block is on", async () => {
+  answer = () => Response.json({ id: "c", choices: [{ message: { role: "assistant", content: "SECRET" }, finish_reason: "stop" }] });
+  const res = await azureAnthropicGateway(credential()).handle(messages({ stream: false }));
+  expect(res.status).toBe(403);
+  expect(await res.text()).not.toContain("SECRET");
+  expect(await (await azureAnthropicGateway(credential({ blockAnthropic: false })).handle(messages({ stream: false }))).text()).toContain("SECRET");
 });

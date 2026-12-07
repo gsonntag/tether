@@ -234,12 +234,15 @@ const normalizedOrganization = ${normalizedOrganization.toString()};
 const [file, revision, source, ...argv] = process.argv.slice(2);
 let server, socket, bedrock, azure;
 // A provider lease's costs go to the runner's hooks socket, for the session's ledger (read before the env is cleaned).
-const costSocket = process.env.TETHER_TERMINAL_COST_SOCKET, costSession = process.env.TETHER_TERMINAL_COST_SESSION;
+// One at a time, in order (each is the lease's running total), and the last awaited before exit.
+const costSocket = process.env.TETHER_TERMINAL_COST_SOCKET, costSession = process.env.TETHER_TERMINAL_COST_SESSION, costToken = process.env.TETHER_TERMINAL_COST_TOKEN;
+let costs = Promise.resolve();
 const reportCost = (cost) => {
-  if (!costSocket || !costSession) return;
+  if (!costSocket || !costSession || !costToken) return;
   const { id, ...total } = cost;
-  void fetch("http://tether/cost?s=" + encodeURIComponent(costSession), { method: "POST", unix: costSocket, headers: { "content-type": "application/json" }, body: JSON.stringify({ id, cost: total }), signal: AbortSignal.timeout(3000) }).catch(() => {});
+  costs = costs.then(() => fetch("http://tether/cost?s=" + encodeURIComponent(costSession), { method: "POST", unix: costSocket, headers: { "content-type": "application/json" }, body: JSON.stringify({ id, token: costToken, cost: total }), signal: AbortSignal.timeout(3000) }).catch(() => {}));
 };
+const costsSent = () => Promise.race([costs, Bun.sleep(5000)]);
 try {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(TETHER_|OPENAI_|AZURE_|CODEX_API_KEY)/.test(k) && !(source === "bedrock" && k.startsWith("AWS_")) && !${JSON.stringify(CLAUDE_AUTH_ENV)}.includes(k)));
   for (const k of ${JSON.stringify(CLAUDE_AUTH_ENV)}) delete env[k];
@@ -326,11 +329,13 @@ try {
   // Never flush a held key prefix at exit.
   await bedrock?.close();
   await azure?.close();
+  await costsSent();
   server?.stop(true); if (socket) try { unlinkSync(socket); } catch {}
   process.exit(status);
 } catch {
   await bedrock?.close();
   await azure?.close();
+  await costsSent();
   server?.stop(true); if (socket) try { unlinkSync(socket); } catch {}
   console.error("Claude terminal billing could not be confirmed. Reopen the terminal after checking Credentials.");
   process.exit(1);

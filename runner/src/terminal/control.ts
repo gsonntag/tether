@@ -635,17 +635,16 @@ export class TerminalControl {
 
   /**
    * What a terminal's private gateway (Azure, Bedrock) spent, as the launcher's lease totals it. It
-   * joins the session's ledger under its own id; the terminal's mark stays, since reports sent while
-   * the runner was away are lost.
+   * joins the ledger of the session the terminal was launched for, under the lease's id, always: a
+   * running total followed to wherever /clear moved the TUI would count twice. The terminal's mark
+   * stays, since reports sent while the runner was away are lost.
    */
   terminalCost(sessionId: string, reportId: string, cost: unknown) {
     const costs = this.o.core.o.costs;
-    let id = sessionId;
-    for (let i = 0; i < 100 && this.moved.has(id); i++) id = this.moved.get(id)!;
-    const s = this.o.core.sessions.get(id);
-    if (!costs || !s) return;
-    s.setState({ cost: costs.report(s.id, `terminal:${reportId}`, cost as SessionCost) });
-    this.o.core.touch(s);
+    if (!costs) return;
+    const total = costs.report(sessionId, `terminal:${reportId}`, cost as SessionCost);
+    const s = this.o.core.sessions.get(sessionId);
+    if (s) { s.setState({ cost: total }); this.o.core.touch(s); }
   }
 
   report(r: HookReport) {

@@ -11,6 +11,7 @@ import { readErrorPrefix, retryAtFromHeaders, safeProviderErrorCode } from "../a
 import { upstreamHeaders, upstreamUrl } from "../adapters/codex/upstream";
 import { azurePath } from "./upstream";
 import { answerBlocked } from "./guard";
+import { applyReasoningLimit, relaxReasoning } from "./reasoning";
 import { ChatStream, toChatMessage, toChatRequest } from "./toChat";
 import { ResponsesStream, toResponsesMessage, toResponsesRequest } from "./toResponses";
 
@@ -51,13 +52,6 @@ async function upstreamError(upstream: Response, signal: AbortSignal, read?: str
   const fatal = code && ["insufficient_quota", "quota_exceeded", "billing_hard_limit_reached", "usage_limit_exceeded"].includes(code);
   return anthropicError(fatal ? 400 : status, message, headers);
 }
-
-/**
- * Responses deployments that refused a reasoning setting (a model that doesn't reason, gpt-4.1 say),
- * by endpoint and deployment: later requests to them go without it. Learned once per runner process.
- */
-const NO_REASONING = new Set<string>();
-const REASONING_REFUSED = /reasoning|summary/i;
 
 /** Claude Code's pre-flight token count, answered here: Azure has no count endpoint. About 4 characters a token. */
 export function countTokens(body: any): number {
@@ -100,7 +94,7 @@ export function azureAnthropicGateway(credential: CredentialSnapshot, report: Re
     if (chat && stream) upstreamBody.stream_options = { ...upstreamBody.stream_options, include_usage: true };
     if (!chat) upstreamBody.store = false;
     const reasoningKey = `${endpoint}|${pinned}`;
-    if (!chat && NO_REASONING.has(reasoningKey)) delete upstreamBody.reasoning;
+    if (!chat) applyReasoningLimit(reasoningKey, upstreamBody);
     const post = () => send(upstreamUrl(endpoint!, azurePath(credential.api)), {
       method: "POST", headers: upstreamHeaders("azure", key!, { "content-type": "application/json", accept: stream ? "text/event-stream" : "application/json" }),
       body: JSON.stringify(upstreamBody), redirect: "error", signal: req.signal,
@@ -109,16 +103,13 @@ export function azureAnthropicGateway(credential: CredentialSnapshot, report: Re
     let read: string | undefined;
     try {
       upstream = await post();
-      // Claude Code always asks for thinking; a deployment that doesn't reason refuses the setting.
-      // Once: again without it, remembered for the deployment.
-      if (!chat && upstream.status === 400 && upstreamBody.reasoning) {
+      // Claude Code always asks for thinking; a deployment may refuse its effort, its summary or
+      // reasoning at all. Each refusal changes just that, and the request goes again (reasoning.ts).
+      for (let step = 0; step < 3 && !chat && upstream.status === 400 && upstreamBody.reasoning; step++) {
         read = await readErrorPrefix(upstream.body, 16 * 1024, req.signal);
-        if (REASONING_REFUSED.test(read)) {
-          NO_REASONING.add(reasoningKey);
-          delete upstreamBody.reasoning;
-          read = undefined;
-          upstream = await post();
-        }
+        if (!relaxReasoning(reasoningKey, upstreamBody, read)) break;
+        read = undefined;
+        upstream = await post();
       }
     } catch {
       unknown();
@@ -134,7 +125,8 @@ export function azureAnthropicGateway(credential: CredentialSnapshot, report: Re
       let json: any;
       try { json = JSON.parse((await upstream.text()).replaceAll(key!, "[redacted]")); } catch { unknown(); return anthropicError(502, "Azure returned an answer that isn't JSON."); }
       price(json?.usage);
-      const blocked = block ? answerBlocked(json?.model) : undefined;
+      // Fail closed, as the stream does: an answer that doesn't name its model can't be shown not to be Anthropic's.
+      const blocked = block ? (typeof json?.model === "string" ? answerBlocked(json.model) : "Azure didn't say which model answered, so it isn't passed on while Anthropic models are blocked (Settings → Azure).") : undefined;
       if (blocked) return anthropicError(403, blocked);
       try { return Response.json(chat ? toChatMessage(json) : toResponsesMessage(json)); } catch { return anthropicError(502, "Azure returned an error."); }
     }

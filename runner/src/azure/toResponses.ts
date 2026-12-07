@@ -38,6 +38,9 @@ export function toResponsesRequest(body: any, { deployment }: DeploymentOptions)
         const parts = blocks(block.content).map(inputPart).filter(Boolean);
         const output = parts.some(part => part?.type === "input_image") ? parts : parts.map(part => part?.text).join("\n");
         input.push({ type: "function_call_output", call_id: block.tool_use_id, output });
+      } else if (role === "assistant") {
+        // The Responses API takes only output text in an assistant message; an image there can't go.
+        if (block.type === "text" && block.text) content.push({ type: "output_text", text: block.text });
       } else {
         const part = inputPart(block);
         if (part) content.push(part);
