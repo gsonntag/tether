@@ -13,7 +13,12 @@ export const AZURE_MODEL_UNKNOWN = "Blocked: Azure didn't say which model answer
 export function answerModel(json: any): string | null | undefined {
   const holders = [json?.response, json, json?.message];
   for (const holder of holders) {
-    if (holder && typeof holder === "object" && "model" in holder) return typeof holder.model === "string" && holder.model.trim() ? holder.model : null;
+    if (!holder || typeof holder !== "object" || !("model" in holder)) continue;
+    if (typeof holder.model === "string" && holder.model.trim()) return holder.model;
+    // Azure's Chat streams open with `"model": ""`, empty choices and its prompt filter results:
+    // no model yet, not a malformed one. Anything carrying content with an empty model is.
+    if (holder.model === "" && !json?.choices?.length && json?.delta === undefined && json?.output === undefined) return undefined;
+    return null;
   }
   return undefined;
 }
@@ -72,8 +77,8 @@ export function anthropicGuardStream(refusal: (reason: string) => Uint8Array, on
       held += pending; pending = "";
       if (verified) { controller.enqueue(encoder.encode(held)); held = ""; }
     }
+    // Once verified, a big record (an image, encrypted reasoning) just waits until it's whole.
     if (!verified && (final ? held.length > 0 : held.length + pending.length > HOLD_MAX)) return refuse(controller, AZURE_MODEL_UNKNOWN);
-    if (verified && pending.length > HOLD_MAX) return refuse(controller, AZURE_MODEL_UNKNOWN);
   };
   return new TransformStream({
     transform(chunk, controller) {

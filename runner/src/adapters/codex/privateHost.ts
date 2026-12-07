@@ -13,11 +13,14 @@ export { meterStream, redactStream } from "../../providerStreams";
 import { bedrockGateway } from "../../bedrock";
 import { CredentialStore } from "../../credentials";
 import { safeRetryAt } from "../../rateLimit";
-import { azureBlockReason } from "../../../../shared/azurePolicy";
+import { azureBlockReason, isAnthropicModelId } from "../../../../shared/azurePolicy";
 import { answerBlocked, answerModel, anthropicGuardStream } from "../../azure/guard";
 
-/** What Codex asks an Azure provider for: inference (and its compaction) and the model list. */
-const AZURE_ROUTES: [string, string][] = [["POST", "/v1/responses"], ["POST", "/v1/responses/compact"], ["GET", "/v1/models"]];
+/**
+ * What Codex asks an Azure provider for: inference and the model list. (Remote compaction,
+ * `/responses/compact`, is OpenAI's own: its answer names no model, so it couldn't pass the block.)
+ */
+const AZURE_ROUTES: [string, string][] = [["POST", "/v1/responses"], ["GET", "/v1/models"]];
 
 /** Whether the credentials file says Anthropic models are blocked now. Unreadable: they are. */
 function currentlyBlocked(file?: string): boolean {
@@ -206,6 +209,11 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
             const text = await new Response(body).text();
             let json: any;
             try { json = JSON.parse(text); } catch {}
+            // The model list names no answering model: it goes through without Anthropic's.
+            if (req.method === "GET" && url.pathname === "/v1/models") {
+              const data = Array.isArray(json?.data) ? json.data.filter((m: any) => typeof m?.id === "string" && !isAnthropicModelId(m.id)) : [];
+              return Response.json({ ...(json && typeof json === "object" ? json : {}), object: "list", data }, { status: upstream.status });
+            }
             const reason = answerBlocked(answerModel(json));
             if (reason) {
               // Billed, maybe, but its text never reaches Codex.

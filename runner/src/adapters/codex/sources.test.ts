@@ -115,3 +115,12 @@ test("an Azure private host started before the Anthropic guard isn't reused; oth
   expect(currentHost(azure, { pid: 1, birth: "1", revision: "r", host: PRIVATE_HOST_VERSION })).toBe(true);
   expect(currentHost({ ...azure, source: "openai" }, { pid: 1, birth: "1", revision: "r" })).toBe(true);
 });
+
+test("an Azure thread observed on a host from before the guard gets a revision no current one matches", async () => {
+  const { observedCredential } = await import("./sources");
+  rememberIn(undefined);
+  remember("old-azure", { source: { id: randomUUID().replaceAll("-", ""), source: "azure", projectPath: "/tmp" } });
+  expect(observedCredential("old-azure").revision).toBe("stale-host");
+  remember("old-openai", { source: { id: randomUUID().replaceAll("-", ""), source: "openai", projectPath: "/tmp" } });
+  expect(observedCredential("old-openai").revision).toBe("unknown");
+});

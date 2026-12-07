@@ -12,6 +12,7 @@ const asked: { path: string; model: string }[] = [];
 const upstream = Bun.serve({
   hostname: "127.0.0.1", port: 0,
   async fetch(req) {
+    if (req.method === "GET") return Response.json({ object: "list", data: [{ id: "gpt-6-luna" }, { id: "claude-sonnet-4-5" }, { id: 7 }] });
     const body = await req.json().catch(() => ({})) as any;
     asked.push({ path: new URL(req.url).pathname, model: body.model });
     const model = body.model === "spoofed" ? "claude-sonnet-4-5-20250929" : body.model;
@@ -46,10 +47,17 @@ test("Azure inference is pinned to the host's deployment; only Codex's routes go
   // Whatever model a request names (an Anthropic one too), it goes to the deployment.
   expect(await (await send("claude-sonnet-4-5")).text()).toContain("SECRET TEXT");
   expect(asked).toEqual([{ path: "/openai/v1/responses", model: "gpt" }]);
-  for (const [path, method] of [["/files", "GET"], ["/chat/completions", "POST"], ["/responses/abc", "GET"], ["/models", "POST"]]) {
+  for (const [path, method] of [["/files", "GET"], ["/chat/completions", "POST"], ["/responses/abc", "GET"], ["/models", "POST"], ["/responses/compact", "POST"]]) {
     expect((await send("gpt", true, path, method)).status).toBe(404);
   }
   expect(asked).toHaveLength(1);
+}, 20_000);
+
+test("the model list goes through, without Anthropic's", async () => {
+  const send = await host("gpt");
+  const res = await send("", true, "/models", "GET");
+  expect(res.status).toBe(200);
+  expect((await res.json() as any).data).toEqual([{ id: "gpt-6-luna" }]);
 }, 20_000);
 
 test("on by default: an Anthropic deployment is refused, and an answer from one never reaches Codex", async () => {
