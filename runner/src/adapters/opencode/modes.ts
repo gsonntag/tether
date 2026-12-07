@@ -54,26 +54,26 @@ export function modeRules(mode: string): OcRule[] {
   }
 }
 
-/** OpenCode's tools for MCP servers' resources: their `read` asks are `mcp:<server>:<uri>`. */
-const MCP_RESOURCE_TOOLS = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
-
 /**
- * A side chat (SPEC §16a): reading only. No commands, edits, fetches, subagents or MCP tools. A
- * tool denied for every pattern isn't offered to the model at all (OpenCode drops it from the
- * request, and a call to it fails as unavailable: probed on 1.19.6, also with an "Always" for it
- * granted in another session), so an approval saved elsewhere can't bring one back. `read` is
- * allowed for files only: MCP resources (which run an MCP server's code) are denied by pattern and
- * their tools by name. These are all deny or allow-for-reading, and a `task` child (there can't be
- * one: `task` is denied) would inherit the denies.
+ * A side chat (SPEC §16a): reading only. No commands, edits, fetches, subagents or MCP tools.
+ * Probed on 1.19.6: a tool denied for every pattern isn't offered to the model at all (OpenCode
+ * drops it from the request, and a call to it anyway fails as unavailable), and an "Always" given
+ * for it in another session doesn't bring it back. MCP resources are the exception: their tools
+ * (`list_mcp_resources`, `read_mcp_resource`…) ask for `read` with `mcp:<server>:…` patterns, so
+ * they're offered while `read` is allowed; that pattern is denied. A pattern deny is where an
+ * Always given elsewhere on the same server wins (probed), so side chats run on a server of their
+ * own (daemon.ts "side"). `task` is denied, so there's no subagent to escape the rules either.
  */
 export function readOnlyRules(): OcRule[] {
-  return [
-    rule(MARK, "deny", READ_ONLY),
-    rule("*", "deny"),
-    ...READS.filter((p) => p !== "question").map((p) => rule(p, "allow")),
-    rule("read", "deny", "mcp:*"),
-    ...MCP_RESOURCE_TOOLS.map((t) => rule(t, "deny")),
-  ];
+  return [rule(MARK, "deny", READ_ONLY), rule("*", "deny"), ...READS.filter((p) => p !== "question").map((p) => rule(p, "allow")), rule("read", "deny", "mcp:*")];
+}
+
+/** An approval (`<permission> <pattern>`, as savedAllows gives it) that would let a side chat past its rules: `read` of MCP resources, or anything. */
+export function reachesReadOnly(saved: string): boolean {
+  const [permission = "", pattern = ""] = saved.split(" ", 2);
+  if (permission !== "read" && permission !== "*") return false;
+  const re = new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`);
+  return pattern.startsWith("mcp:") || re.test("mcp:x:y") || !pattern;
 }
 
 /** The agent a mode runs: plan mode is OpenCode's plan agent, every other its build agent. */

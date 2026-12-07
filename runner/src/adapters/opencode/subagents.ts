@@ -17,6 +17,8 @@ export interface Child {
   stream: OcStream;
   sink?: Sink;
   running: boolean;
+  /** started with `background: true`: its task call returns at once, and it ends with its own idle */
+  background?: boolean;
   /** what came before its sink opened, replayed into it then */
   early: OcEvent[];
 }
@@ -51,8 +53,11 @@ export class OcChildren {
     if (!id) return;
     if (!this.kids.has(id)) this.created(id);
     const k = this.kids.get(id)!;
+    if (p.state?.metadata?.background === true) k.background = true;
+    // A background child's call ends as it starts: the child ends with its own idle (or an error of the call).
+    const ended = p.state?.status === "error" || (p.state?.status === "completed" && !k.background);
     if (k.sink) {
-      if (p.state?.status === "completed" || p.state?.status === "error") this.done(k);
+      if (ended) this.done(k);
       return;
     }
     const input = (p.state?.input ?? {}) as { description?: string; prompt?: string; subagent_type?: string };
@@ -66,7 +71,7 @@ export class OcChildren {
     k.sink.state({ status: k.running ? "running" : "idle" });
     for (const e of k.early.splice(0)) this.apply(k, e);
     this.flush(k);
-    if (p.state?.status === "completed" || p.state?.status === "error") this.done(k);
+    if (ended) this.done(k);
   }
 
   /** A child's event (its transcript and status). Requests are the driver's. */
@@ -113,9 +118,9 @@ export class OcChildren {
     this.onChange();
   }
 
-  /** The parent's turn ended or stopped: its children did too. */
-  endAll() {
-    for (const k of this.kids.values()) this.done(k);
+  /** The parent's turn ended or stopped: its children did too, but those in the background (they end with their own idle). */
+  endAll(stopped = false) {
+    for (const k of this.kids.values()) if (stopped || !k.background) this.done(k);
   }
 
   sinkOf(id: string): Sink | undefined {

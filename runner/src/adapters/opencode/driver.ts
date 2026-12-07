@@ -18,6 +18,7 @@ import { classifyTool } from "../toolKind";
 import { ocId, type OcClient, type OcEvent } from "./client";
 import { daemon, dropDaemon, liveFolders } from "./daemon";
 import { contextWindow } from "./db";
+import { reachesReadOnly } from "./modes";
 import { agentOf, CONFIG_MODE, isReadOnly, lastMark, modeOf, modeRules, MODES, readOnlyRules } from "./modes";
 import { fetchModels } from "./models";
 import { modelKey, splitModel, usedTokens, type OcMessage, type OcPart } from "./parts";
@@ -62,6 +63,8 @@ export class OcDriver implements Driver {
   private settings: Settings = {};
   private readOnly = false;
   private asks = new Map<string, AbortController>();
+  /** the session each open ask is from */
+  private askFrom = new Map<string, string>();
   /** this session's subagents (child sessions) */
   private kids: OcChildren;
   /** what each prompt tells the agent of Tether's tools (none in a side chat) */
@@ -88,7 +91,8 @@ export class OcDriver implements Driver {
 
   static async open(nativeId: string, projectPath: string, opts: StartOpts, sink: Sink): Promise<OcDriver> {
     if (!existsSync(projectPath)) throw new Error(`The session's folder ${projectPath} doesn't exist any more.`);
-    const c = await daemon();
+    // A side chat runs on the side server, where no approval given in a live session reaches it (daemon.ts).
+    const c = await daemon(opts.readOnly ? "side" : "main");
     const d = new OcDriver(nativeId, projectPath, sink, c);
     try {
       await d.start(opts);
@@ -111,9 +115,11 @@ export class OcDriver implements Driver {
   private async start(opts: StartOpts) {
     this.readOnly = !!opts.readOnly;
     if (this.readOnly) {
-      // An approval saved as "always" in OpenCode outlives any rule Tether puts on the session.
-      const saved = savedAllows(this.nativeId);
-      if (saved.length) throw new Error(`OpenCode has saved "always" approvals for this project (${saved.slice(0, 3).join(", ")}${saved.length > 3 ? ", …" : ""}), so a side chat can't be kept read-only.`);
+      // An approval saved as "always" in OpenCode's store outlives any rule Tether puts on the
+      // session. Only one that reaches what a side chat may call matters: a tool it denies outright
+      // isn't offered at all (modes.ts), but `read` is, and an approval can open MCP resources to it.
+      const saved = savedAllows(this.nativeId).filter(reachesReadOnly);
+      if (saved.length) throw new Error(`OpenCode has saved "always" approvals for this project that a read-only side chat can't rule out (${saved.slice(0, 3).join(", ")}${saved.length > 3 ? ", …" : ""}).`);
     }
     this.instructions = this.readOnly ? undefined : toolServer()?.instructions?.();
     // Listening first: nothing the session does from here on is missed.
@@ -123,7 +129,7 @@ export class OcDriver implements Driver {
       throw new Error(`OpenCode has no session ${this.nativeId}: ${(e as Error).message}`);
     });
     if (typeof info?.directory === "string" && info.directory) this.projectPath = info.directory;
-    liveFolders.add(this.projectPath);
+    liveFolders[this.readOnly ? "side" : "main"].add(this.projectPath);
     await this.loadChildren();
     await this.snapshot(false);
     this.marked = lastMark(info?.permission);
@@ -373,7 +379,7 @@ export class OcDriver implements Driver {
     this.busyNow = false;
     this.foreign = false;
     this.stopping = false;
-    this.abortAsks();
+    this.abortAsks(true);
     this.kids.endAll();
     const err = this.lastError;
     this.lastError = undefined;
@@ -383,9 +389,14 @@ export class OcDriver implements Driver {
 
   // ---------- requests (SPEC §7) ----------
 
-  private abortAsks() {
-    for (const a of this.asks.values()) a.abort();
-    this.asks.clear();
+  /** Closes open asks; `turnEnded`: only those not from a subagent still running in the background (it outlives the turn). */
+  private abortAsks(turnEnded = false) {
+    for (const [id, a] of [...this.asks]) {
+      const from = this.askFrom.get(id);
+      if (turnEnded && from && from !== this.nativeId && this.kids.get(from)?.background && this.kids.get(from)?.running) continue;
+      a.abort();
+      this.asks.delete(id);
+    }
   }
 
   private answeredElsewhere(requestID: string | undefined) {
@@ -395,14 +406,15 @@ export class OcDriver implements Driver {
     a.abort(RESOLVED_ELSEWHERE);
   }
 
-  private async decide(id: string, ask: RequestAsk, sink: Sink): Promise<Decision | undefined> {
+  private async decide(id: string, ask: RequestAsk, sink: Sink, from?: string): Promise<Decision | undefined> {
     const abort = new AbortController();
     this.asks.set(id, abort);
+    if (from) this.askFrom.set(id, from);
     try {
       const d = await sink.request(ask, abort.signal);
       return abort.signal.aborted ? undefined : d;
     } finally {
-      if (this.asks.get(id) === abort) this.asks.delete(id);
+      if (this.asks.get(id) === abort) this.asks.delete(id), this.askFrom.delete(id);
     }
   }
 
@@ -433,7 +445,7 @@ export class OcDriver implements Driver {
           ? { reason: `OpenCode asks for “${p.permission}”` }
           : {}),
     };
-    const d = await this.decide(id, ask, sink);
+    const d = await this.decide(id, ask, sink, typeof p?.sessionID === "string" ? p.sessionID : undefined);
     if (!d) return;
     if (d.allow) {
       if (d.mode) await this.setPermissionMode(d.mode).catch(() => {});
@@ -476,7 +488,7 @@ export class OcDriver implements Driver {
       questions,
       ...(part ? { toolId: part.id } : {}),
     };
-    const d = await this.decide(id, ask, sink);
+    const d = await this.decide(id, ask, sink, typeof p?.sessionID === "string" ? p.sessionID : undefined);
     if (!d) return;
     if (!d.allow) return void this.c.req("POST", `/question/${id}/reject`, this.dir).catch(() => {});
     const answers = questions.map((q, i) => {

@@ -18,6 +18,9 @@ export class FakeServe {
   config: any = {};
   commands: any[] = [];
   answer = "an answer";
+  /** the one-shot answer's info (cost, tokens) and how long it takes */
+  answerInfo: any = {};
+  answerDelayMs = 0;
   /** pending requests, as `GET /permission` and `GET /question` list them */
   permissions: any[] = [];
   questions: any[] = [];
@@ -113,7 +116,10 @@ export class FakeServe {
     m = p.match(/^\/session\/([^/]+)\/children$/);
     if (m) return Response.json([...this.sessions.values()].filter((s) => s.parentID === m![1]));
     m = p.match(/^\/session\/([^/]+)\/message$/);
-    if (m && req.method === "POST") return Response.json({ info: { id: "msg_answer", role: "assistant" }, parts: [{ id: "prt_a", type: "text", text: this.answer }] });
+    if (m && req.method === "POST") {
+      if (this.answerDelayMs) await Bun.sleep(this.answerDelayMs);
+      return Response.json({ info: { id: "msg_answer", role: "assistant", ...this.answerInfo }, parts: [{ id: "prt_a", type: "text", text: this.answer }] });
+    }
     if (m) return Response.json(this.messages.get(m[1]!) ?? []);
     m = p.match(/^\/session\/([^/]+)\/fork$/);
     if (m) {

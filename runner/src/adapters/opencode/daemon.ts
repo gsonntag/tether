@@ -12,6 +12,12 @@
 // The written-down server is trusted only when it's still the process Tether started: the same
 // PID, started at the same time, `opencode serve` on that port, and the one listening there
 // (proc.ts). Until then no request (and so no password) goes to the port, and no signal to the PID.
+//
+// A second server, "side", runs side chats and one-shot asks (SPEC §16a): OpenCode keeps "Always"
+// approvals in its process's memory and lets them win over a session's own rules (probed on
+// 1.19.6: an Always for an MCP resource given in one session let a side chat on the same server
+// read it despite its deny), so what must stay read-only runs where nobody approves anything. It
+// starts on the person's config without Tether's additions (no tools of Tether's to offer there).
 
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -26,7 +32,11 @@ import { isServer, processStart, type ServerId } from "./proc";
 
 const START_MS = 60_000;
 
-export const daemonFiles = (dir = DATA_DIR) => ({ info: join(dir, "opencode-daemon.json"), pass: join(dir, "opencode-daemon.pass"), log: join(dir, "opencode-daemon.log") });
+/** "main": live sessions; "side": side chats and one-shot asks, apart from any approval (see the top). */
+export type DaemonKind = "main" | "side";
+const STEM: Record<DaemonKind, string> = { main: "opencode-daemon", side: "opencode-side" };
+
+export const daemonFiles = (dir = DATA_DIR, kind: DaemonKind = "main") => ({ info: join(dir, `${STEM[kind]}.json`), pass: join(dir, `${STEM[kind]}.pass`), log: join(dir, `${STEM[kind]}.log`) });
 
 /** What modules add to OpenCode's config for the shared server (Tether's MCP server, its plugin). */
 const additions = new Map<string, Record<string, unknown>>();
@@ -47,13 +57,13 @@ function merge(a: any, b: any): any {
 }
 
 /** The OPENCODE_CONFIG_CONTENT the server starts with: the person's own (if they set one), then Tether's. */
-export function configContent(env: Record<string, string | undefined> = process.env): string {
+export function configContent(env: Record<string, string | undefined> = process.env, kind: DaemonKind = "main"): string {
   let own: any = {};
   try {
     own = env.OPENCODE_CONFIG_CONTENT ? JSON.parse(env.OPENCODE_CONFIG_CONTENT) : {};
   } catch {}
   let c = merge(own, { autoupdate: false });
-  for (const key of [...additions.keys()].sort()) c = merge(c, additions.get(key));
+  if (kind === "main") for (const key of [...additions.keys()].sort()) c = merge(c, additions.get(key));
   return JSON.stringify(c);
 }
 
@@ -63,7 +73,7 @@ const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0
 export function serveArgv(port: number, env: Record<string, string | undefined> = process.env, hasSystemdRun = !!Bun.which("systemd-run")): string[] {
   const argv = [HARNESS_BINS.opencode, "serve", "--hostname", "127.0.0.1", "--port", String(port)];
   if (!env.INVOCATION_ID || !hasSystemdRun) return argv;
-  return ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=tether-opencode-${Date.now()}`, ...argv];
+  return ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=tether-opencode-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ...argv];
 }
 
 interface Info {
@@ -75,8 +85,8 @@ interface Info {
   startedAt: number;
 }
 
-function readInfo(dir = DATA_DIR): (Info & { password: string }) | undefined {
-  const f = daemonFiles(dir);
+function readInfo(kind: DaemonKind = "main", dir = DATA_DIR): (Info & { password: string }) | undefined {
+  const f = daemonFiles(dir, kind);
   try {
     const info = JSON.parse(readFileSync(f.info, "utf8")) as Info;
     const password = readFileSync(f.pass, "utf8").trim();
@@ -93,36 +103,43 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-let current: OcClient | undefined;
-let starting: Promise<OcClient> | undefined;
-/** Tests: a server of their own instead of the real one. */
+const current = new Map<DaemonKind, OcClient>();
+const starting = new Map<DaemonKind, Promise<OcClient>>();
+/** Tests: a server of their own instead of the real one (both kinds). */
 let override: OcEndpoint | undefined;
 export function setDaemonForTests(endpoint: OcEndpoint | undefined) {
   override = endpoint;
-  current?.close();
-  current = undefined;
-  starting = undefined;
+  for (const c of current.values()) c.close();
+  current.clear();
+  starting.clear();
 }
 
-/** The server's endpoint as written down, for the terminal (no request made). */
+/** The main server's endpoint as written down, for the terminal (no request made). */
 export function knownEndpoint(): { url: string; passFile: string } | undefined {
   if (override) return { url: override.url, passFile: "" };
   const info = readInfo();
   return info ? { url: info.url, passFile: daemonFiles().pass } : undefined;
 }
 
-/** The shared server's client, joining the running server or starting one. */
-export function daemon(): Promise<OcClient> {
-  if (current && !current.closed) return Promise.resolve(current);
-  starting ??= connect().finally(() => (starting = undefined));
-  return starting;
+/** A server's client, joining the running server or starting one. */
+export function daemon(kind: DaemonKind = "main"): Promise<OcClient> {
+  const c = current.get(kind);
+  if (c && !c.closed) return Promise.resolve(c);
+  let s = starting.get(kind);
+  if (!s) {
+    s = connect(kind).finally(() => starting.delete(kind));
+    starting.set(kind, s);
+  }
+  return s;
 }
 
 /** Forgets the client (the server stopped): the next call joins or starts it again. */
 export function dropDaemon(c: OcClient) {
-  if (current !== c) return;
-  c.close();
-  current = undefined;
+  for (const [kind, had] of current)
+    if (had === c) {
+      c.close();
+      current.delete(kind);
+    }
 }
 
 /** The server as written down, when it's the one Tether started (proc.ts); its port and PID otherwise belong to someone else. */
@@ -134,10 +151,11 @@ function serverOf(info: Info): ServerId | undefined {
 /** Health checks before a server that is still ours (by its process) is taken for hung: it may be busy starting an instance. */
 const HEALTH_TRIES = [3000, 10_000, 20_000];
 
-async function connect(): Promise<OcClient> {
-  if (override) return (current = new OcClient(override));
-  const config = configContent();
-  const known = readInfo();
+async function connect(kind: DaemonKind): Promise<OcClient> {
+  const keep = (c: OcClient) => (current.set(kind, c), c);
+  if (override) return keep(new OcClient(override));
+  const config = configContent(process.env, kind);
+  const known = readInfo(kind);
   const id = known && serverOf(known);
   if (known && id && (await isServer(id))) {
     const c = new OcClient(known);
@@ -145,12 +163,13 @@ async function connect(): Promise<OcClient> {
     for (const ms of HEALTH_TRIES) if ((healthy = await c.healthy(ms))) break;
     if (healthy) {
       // Started with other additions: replaced only while nothing is known to run on it, else joined as it is.
-      if (known.config === hash(config) || (await busyAnywhere(c))) return (current = c);
+      if (known.config === hash(config) || (await busyAnywhere(c, liveFolders[kind]))) return keep(c);
     }
-    // Hung, or to be replaced: it goes before another starts (two servers would both write OpenCode's store).
+    c.close();
+    // Hung, or to be replaced: it goes before another starts (two of Tether's would serve one store at once).
     await stopServer(id);
   }
-  return (current = await start(config));
+  return keep(await start(config, kind));
 }
 
 /** How far back a folder's activity makes it one to ask about (a turn waiting on a person writes nothing). */
@@ -163,7 +182,7 @@ const BUSY_MAX_FOLDERS = 40;
  * folder Tether has a live session in is asked; anything unknown (a failed answer, too many
  * folders, an unreadable store) counts as busy, and the server is kept.
  */
-export async function busyAnywhere(c: OcClient, folders: Iterable<string> = liveFolders): Promise<boolean> {
+export async function busyAnywhere(c: OcClient, folders: Iterable<string> = liveFolders.main): Promise<boolean> {
   let dirs: string[];
   try {
     dirs = [...new Set([...recentDirectories(Date.now() - BUSY_LOOKBACK_MS), ...folders])].filter((d) => existsSync(d));
@@ -183,8 +202,8 @@ export async function busyAnywhere(c: OcClient, folders: Iterable<string> = live
   return false;
 }
 
-/** The folders Tether's live sessions are in (the driver adds each). */
-export const liveFolders = new Set<string>();
+/** The folders Tether's live sessions are in, by server (the driver adds each). */
+export const liveFolders: Record<DaemonKind, Set<string>> = { main: new Set(), side: new Set() };
 
 /** Stops the server Tether started (TERM, then KILL), checking before each signal that the PID is still it. Throws if it won't go. */
 async function stopServer(id: ServerId) {
@@ -203,9 +222,9 @@ async function stopServer(id: ServerId) {
   throw new Error(`OpenCode's server (PID ${id.pid}) doesn't stop, so another can't start beside it.`);
 }
 
-async function start(config: string): Promise<OcClient> {
+async function start(config: string, kind: DaemonKind): Promise<OcClient> {
   if (!Bun.which(HARNESS_BINS.opencode)) throw new Error("OpenCode isn't installed on this machine.");
-  const f = daemonFiles();
+  const f = daemonFiles(DATA_DIR, kind);
   mkdirSync(DATA_DIR, { recursive: true });
   const password = randomBytes(24).toString("base64url");
   writeFileSync(f.pass, `${password}\n`, { mode: 0o600 });

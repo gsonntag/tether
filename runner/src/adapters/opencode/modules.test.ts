@@ -15,7 +15,9 @@ import { OcDriver } from "./driver";
 import { FakeServe } from "./fakeServe";
 import { forkBefore } from "./fork";
 import { opencodeAdapter } from ".";
-import { PLUGIN, toolConfig } from "./tools";
+import { PLUGIN, tetherToolNames, toolConfig } from "./tools";
+import { reachesReadOnly, readOnlyRules } from "./modes";
+import { OcChildren } from "./subagents";
 
 const MAIN = "ses_dad8dd443ffeBQZleG9cAAs0nU";
 let fake: FakeServe;
@@ -156,4 +158,77 @@ test("Tether's tools: the MCP server and plugin go into the server's config; cal
   await side.close();
   remove();
   expect(JSON.parse(configContent({})).mcp).toBeUndefined();
+});
+
+test("ask: its cost goes to the ledger before the delete; one that runs out of time is aborted, then deleted", async () => {
+  fake.answerInfo = { cost: 0.02, tokens: { input: 100, output: 5 }, modelID: "m", providerID: "p" };
+  const costs: any[] = [];
+  await opencodeAdapter.ask!("/tmp/x", "q", { system: "", timeoutMs: 5000, onCost: (c) => costs.push(c) });
+  expect(costs).toEqual([{ usd: 0.02, estimated: true, complete: true }]);
+  // A model OpenCode has no price for: unpriced, not free.
+  fake.answerInfo = { cost: 0, tokens: { input: 100, output: 5 }, modelID: "m", providerID: "p" };
+  await opencodeAdapter.ask!("/tmp/x", "q", { system: "", timeoutMs: 5000, onCost: (c) => costs.push(c) });
+  expect(costs[1]).toEqual({ estimated: true, complete: false, reasons: ["model:m"] });
+  fake.answerDelayMs = 1500;
+  const before = fake.calls.length;
+  await expect(opencodeAdapter.ask!("/tmp/x", "q", { system: "", timeoutMs: 300 })).rejects.toThrow();
+  const after = fake.calls.slice(before).filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.path.replace(/ses_\w+/, "S")}`);
+  expect(after.slice(-2)).toEqual(["POST /session/S/abort", "DELETE /session/S"]);
+  fake.answerDelayMs = 0;
+});
+
+test("Tether's tools by exact name; commands don't inherit the server's secrets; a caller is believed only its harness's way", async () => {
+  const mod = await import(PLUGIN);
+  const hooks = await (Object.values(mod)[0] as () => Promise<any>)();
+  // The plugin's list is Tether's tools, as the driver knows them.
+  const listed = /const TETHER_TOOLS = (\[[^\]]*\])/.exec(readFileSync(PLUGIN, "utf8"))![1]!;
+  expect(JSON.parse(listed).sort()).toEqual(tetherToolNames().sort());
+  for (const name of ["tether_x_run", "tether_tether_sessionsX"]) {
+    const out = { args: {} as any };
+    await hooks["tool.execute.before"]({ tool: name, sessionID: "s" }, out);
+    expect(out.args._tetherSession).toBeUndefined();
+  }
+  const env = { env: { KEEP: "1" } as Record<string, string> };
+  await hooks["shell.env"]({ cwd: "/" }, env);
+  expect(env.env).toMatchObject({ KEEP: "1", OPENCODE_CONFIG_CONTENT: "", OPENCODE_SERVER_PASSWORD: "" });
+  const secret = "s".repeat(64);
+  // A model's `_tetherSession` in Codex's call names nothing.
+  expect(callerOf(secret, { id: "codex:*", token: peerToken(secret, "codex:*"), meta: { tetherSession: "ses_x" } })).toBeUndefined();
+  expect(callerOf(secret, { id: "opencode:*", token: peerToken(secret, "opencode:*"), meta: { threadId: "t" } })).toBeUndefined();
+});
+
+test("a caller's session is believed while OpenCode has its call of that tool running", async () => {
+  const server: ToolServer = { name: "tether", command: "bun", args: ["mcp.ts"], env: (id) => ({ TETHER_PEERS_ID: id }), timeoutMs: 60_000 };
+  const remove = opencodeAdapter.toolServer!(server);
+  fake.sessions.set("ses_v", { id: "ses_v", directory: tmp });
+  fake.messages.set("ses_v", [{ info: { id: "msg_1", role: "assistant" }, parts: [{ id: "prt_1", type: "tool", tool: "tether_tether_send", state: { status: "running" } }] }]);
+  expect(await opencodeAdapter.verifyToolCall!("ses_v", "tether_send")).toBe(true);
+  expect(await opencodeAdapter.verifyToolCall!("ses_v", "tether_ask")).toBe(false);
+  fake.messages.set("ses_v", [{ info: { id: "msg_1", role: "assistant" }, parts: [{ id: "prt_1", type: "tool", tool: "tether_tether_send", state: { status: "completed" } }] }]);
+  expect(await opencodeAdapter.verifyToolCall!("ses_v", "tether_send")).toBe(false);
+  remove();
+});
+
+test("side chats: read is allowed for files only; only a saved approval that could open MCP resources refuses one", () => {
+  const rules = readOnlyRules();
+  expect(rules.at(-1)).toEqual({ permission: "read", pattern: "mcp:*", action: "deny" });
+  expect(rules.some((r) => r.permission === "task" && r.action === "allow")).toBe(false);
+  expect(reachesReadOnly("bash echo *")).toBe(false);
+  expect(reachesReadOnly("edit *")).toBe(false);
+  expect(reachesReadOnly("read /home/me/*")).toBe(false);
+  expect(reachesReadOnly("read mcp:probe:*")).toBe(true);
+  expect(reachesReadOnly("read *")).toBe(true);
+  expect(reachesReadOnly("* *")).toBe(true);
+});
+
+test("a background subagent outlives its parent's turn and ends with its own idle", async () => {
+  const sink = new TestSink();
+  const kids = new OcChildren("ses_p", () => sink, () => {});
+  kids.created("ses_bg");
+  kids.taskPart({ id: "prt_t", type: "tool", tool: "task", state: { status: "completed", input: { description: "bg" }, metadata: { sessionId: "ses_bg", background: true } } });
+  expect(kids.running()).toEqual(["ses_bg"]);
+  kids.endAll();
+  expect(kids.running()).toEqual(["ses_bg"]);
+  kids.event("ses_bg", { type: "session.idle", properties: { sessionID: "ses_bg" } });
+  expect(kids.running()).toEqual([]);
 });

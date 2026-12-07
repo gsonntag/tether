@@ -286,6 +286,11 @@ export interface Adapter {
   id: HarnessId;
   /** Gives every session this harness starts from now on Tether's MCP server. Returns the function that takes it away. */
   toolServer?(server: ToolServer): () => void;
+  /**
+   * A call to Tether's MCP server that names its session the harness's own way (a wildcard
+   * identity): whether that session is making a call of `tool` now. Absent: the harness's word stands.
+   */
+  verifyToolCall?(nativeId: string, tool: string): Promise<boolean>;
   capabilities: HarnessCapabilities;
   /** Absent: it has no choice of source, and its sessions are on its own login. */
   billing?: AdapterBilling;

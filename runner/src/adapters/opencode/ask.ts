@@ -1,26 +1,61 @@
 // A one-shot side query (Adapter.ask: a commit message, a PR's text) on OpenCode's own config: a
-// throwaway session on the shared server with every tool denied (OpenCode then offers the model no
-// tools at all; probed on 1.19.6), one synchronous prompt (`POST /session/:id/message` answers with
-// the reply), then the session is deleted. Its model is the config's own (Default).
+// throwaway session with every tool denied (OpenCode then offers the model no tools at all; probed
+// on 1.19.6), one synchronous prompt (`POST /session/:id/message` answers with the reply), then the
+// session is deleted. Its model is the config's own (Default). It runs on the side server
+// (daemon.ts), where no approval given in a live session can reach it.
+//
+// What it cost is reported first (`onCost`): deleting the session deletes its messages, so the
+// usage scan won't see it. A prompt that runs out of time is aborted before the delete (deleting a
+// busy session doesn't stop its turn), and the delete is tried again before giving up.
 
+import { reasonValue, type SessionCost } from "../../../../shared/costs";
 import type { Adapter } from "../../core/adapter";
+import type { OcClient } from "./client";
 import { daemon } from "./daemon";
-import type { OcPart } from "./parts";
+import { usedTokens, type OcMessage, type OcPart } from "./parts";
 
 const NO_TOOLS = [{ permission: "*", pattern: "*", action: "deny" }];
 
+/** The answer's cost as the ledger takes it: OpenCode's own figure; 0 for tokens used is a model it has no price for. */
+export function askCost(info: OcMessage | undefined): SessionCost | undefined {
+  if (!info) return undefined;
+  const used = usedTokens(info.tokens) ?? 0;
+  const cost = typeof info.cost === "number" && Number.isFinite(info.cost) && info.cost >= 0 ? info.cost : undefined;
+  if (cost !== undefined && (cost > 0 || !used)) return { usd: cost, estimated: true, complete: true };
+  if (!used && cost === undefined) return undefined;
+  return { estimated: true, complete: false, reasons: [info.modelID ? `model:${reasonValue(info.modelID)}` : "no-usage"] };
+}
+
+/** Removes the throwaway session: aborted first when its prompt may still run, the delete tried a few times. */
+async function discard(c: OcClient, id: string, dir: { directory: string }, running: boolean) {
+  if (running) await c.req("POST", `/session/${id}/abort`, { ...dir, timeoutMs: 10_000 }).catch(() => {});
+  for (let i = 0; i < 3; i++) {
+    try {
+      await c.req("DELETE", `/session/${id}`, { ...dir, timeoutMs: 10_000 });
+      return;
+    } catch {
+      await Bun.sleep(500 * (i + 1));
+    }
+  }
+  console.warn(`opencode: the one-shot session ${id} couldn't be deleted`);
+}
+
 export const opencodeAsk: NonNullable<Adapter["ask"]> = async (projectPath, prompt, opts) => {
   if (opts.credential && opts.credential.source !== "subscription") throw new Error("OpenCode answers only on its own config.");
-  const c = await daemon();
+  const c = await daemon("side");
   const dir = { directory: projectPath };
   const s = await c.req<{ id?: string }>("POST", "/session", { ...dir, body: { title: "Tether one-shot", permission: NO_TOOLS } });
   if (!s?.id) throw new Error("OpenCode didn't make the session.");
+  let running = true;
   try {
-    const r = await c.req<{ info?: { error?: { data?: { message?: string }; name?: string } }; parts?: OcPart[] }>("POST", `/session/${s.id}/message`, {
+    const r = await c.req<{ info?: OcMessage; parts?: OcPart[] }>("POST", `/session/${s.id}/message`, {
       ...dir,
       body: { parts: [{ type: "text", text: prompt }], system: opts.system, agent: "build" },
       timeoutMs: opts.timeoutMs,
     });
+    running = false;
+    const cost = askCost(r?.info);
+    if (cost) opts.onCost?.(cost);
     if (r?.info?.error) throw new Error(`OpenCode: ${r.info.error.data?.message ?? r.info.error.name ?? "failed"}`);
     const text = (r?.parts ?? [])
       .filter((p) => p.type === "text" && !p.synthetic)
@@ -30,6 +65,6 @@ export const opencodeAsk: NonNullable<Adapter["ask"]> = async (projectPath, prom
     if (!text) throw new Error("OpenCode gave no answer.");
     return text;
   } finally {
-    await c.req("DELETE", `/session/${s.id}`, dir).catch(() => {});
+    await discard(c, s.id, dir, running);
   }
 };
