@@ -1387,9 +1387,11 @@ Anthropic's, ending it at any record naming an Anthropic model or a malformed on
 that names none by its end (or within 4 MiB). Turning it on or off restarts idle Azure processes at their
 next send; turned on, a running Codex host applies it from its next request (it reads the credentials
 file). Codex's private host on Azure forwards only `POST /v1/responses` and `GET /v1/models` (the list
-without Anthropic's models; remote compaction is OpenAI's own), sends every request to the deployment it was started for whatever model it names, and
+without Anthropic's models), and `POST /v1/responses/compact` (remote compaction, which older Codex builds
+use and 0.171.0 doesn't) only while the block is off, since its answer names no model, sends every request to the deployment it was started for whatever model it names, and
 checks its final URL; a host started by a runner from before this guard is replaced at its next idle
-send (an observed thread on one gets a revision no current one matches). Azure's Chat streams open with
+send (a thread observed on one joins with its billing checked as usual, marked stale, so its next real
+send restarts it). Azure's Chat streams open with
 an empty model and no choices: that's no model yet, not a malformed one. Once an answer's model is
 verified, a big record (an image, encrypted reasoning) passes whole. Settings' Test on a Chat row retries with `max_completion_tokens` when the deployment asks for it
 (gpt-5, o-series). New or changed public metadata shaped like a key (32+ hex digits, or 40+ letters and digits;

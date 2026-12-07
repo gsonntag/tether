@@ -80,7 +80,10 @@ test("turned off, a spoofed answer goes through; turned on in the credentials fi
   writeFileSync(file, JSON.stringify({ version: 3, azureSettings: { deployments: [], blockAnthropic: false } }), { mode: 0o600 });
   const send = await host("spoofed", { block: "0", file });
   expect(await (await send("x")).text()).toContain("SECRET TEXT");
+  // Remote compaction (older Codex builds) only while the block is off.
+  expect((await send("x", false, "/responses/compact")).status).toBe(200);
   writeFileSync(file, JSON.stringify({ version: 3, azureSettings: { deployments: [] } }), { mode: 0o600 });
+  expect((await send("x", false, "/responses/compact")).status).toBe(404);
   const now = await (await send("x")).text();
   expect(now).not.toContain("SECRET TEXT");
   expect(now).toContain(AZURE_ANTHROPIC_ANSWER);

@@ -256,10 +256,11 @@ export function observedCredential(nativeId: string): CredentialSnapshot {
   const deployment = source.source === "azure" ? deploymentOfRevision(CredentialStore.current, revision)
     : source.source === "bedrock" ? CredentialStore.current?.bedrock()?.models.find((m) => CredentialStore.current?.snapshot("bedrock", m.id)?.revision === revision)?.id : undefined;
   const current = deployment && CredentialStore.current?.snapshot(source.source, deployment);
-  // A host from before the Anthropic guard is joined to observe, but its revision never matches a
-  // current one: the next real send restarts it (ensurePrivate replaces it).
+  // A host from before the Anthropic guard is joined to observe (its billing checks as it is), but is
+  // marked: its driver isn't current (credentialRevision), so the next real send restarts it and
+  // ensurePrivate replaces the host.
   const stale = !currentHost(source, processRecord(source));
-  return { ...(current || {}), source: source.source, revision: stale ? "stale-host" : revision, endpoint: confirmedProxy(source).endpoint, ...(deployment ? { deployment } : {}) };
+  return { ...(current || {}), source: source.source, revision, endpoint: confirmedProxy(source).endpoint, ...(deployment ? { deployment } : {}), ...(stale ? { staleHost: true } : {}) };
 
 }
 export async function threadCall<T = any>(nativeId: string, method: string, params: unknown, timeout?: number): Promise<T> {
