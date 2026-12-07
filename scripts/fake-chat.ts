@@ -22,7 +22,7 @@ const server = Bun.serve({
   async fetch(req) {
     const url = new URL(req.url);
     const body = await req.text();
-    if (log) appendFileSync(log, `${JSON.stringify({ path: url.pathname, auth: req.headers.get("authorization") ? "set" : "none", body: body.slice(0, 20000) })}\n`);
+    if (log) appendFileSync(log, `${JSON.stringify({ path: url.pathname, auth: req.headers.get("authorization") ? "set" : "none", body })}\n`);
     if (url.pathname.endsWith("/models")) return Response.json({ object: "list", data: [{ id: "fake-model", object: "model" }] });
     if (!url.pathname.endsWith("/chat/completions")) return new Response("not found", { status: 404 });
     let asked: any = {};
