@@ -115,7 +115,9 @@ export class OcDriver implements Driver {
     this.readOnly = !!opts.readOnly;
     if (this.readOnly) {
       // An approval saved as "always" in OpenCode's store outlives any rule Tether puts on the
-      // session. Only one that reaches what a side chat may call matters: a tool it denies outright
+      // session. (1.19.6 keeps a new Always only in its server's memory, and writes none here: the
+      // real protection is that side chats run on a server of their own, daemon.ts "side". This
+      // check covers stores another version or client wrote to.) Only one that reaches what a side chat may call matters: a tool it denies outright
       // isn't offered at all (modes.ts), but `read` is, and an approval can open MCP resources to it.
       const saved = savedAllows(this.nativeId).filter(reachesReadOnly);
       if (saved.length) throw new Error(`OpenCode has saved "always" approvals for this project that a read-only side chat can't rule out (${saved.slice(0, 3).join(", ")}${saved.length > 3 ? ", …" : ""}).`);
@@ -169,6 +171,7 @@ export class OcDriver implements Driver {
    */
   private async snapshot(emit: boolean) {
     this.stream.watch();
+    this.kids.watch();
     this.statusSeen = false;
     const [list, status] = await Promise.all([
       this.c.req<{ info: OcMessage; parts: OcPart[] }[]>("GET", `/session/${this.nativeId}/message`, { ...this.dir, query: { limit: "30" } }).catch(() => undefined),
@@ -184,6 +187,8 @@ export class OcDriver implements Driver {
         else this.running();
       } else if (emit) this.ended();
     }
+    // Subagents too: one whose idle came during the gap has ended (a background one would stay running).
+    if (status && typeof status === "object" && emit) this.kids.reconcile(new Set(Object.entries(status).filter(([, v]) => v?.type && v.type !== "idle").map(([id]) => id)));
   }
 
   /** This session's subagents (and theirs) as the server has them, for their requests. */

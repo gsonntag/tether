@@ -4,7 +4,9 @@
 //   can't name another session. Tether's MCP server (modules/peers/mcp.ts) takes it out of the
 //   arguments, and the runner checks that session is really making that call (peers/server.ts).
 // - commands the agent runs (the bash tool, `!` commands, terminals) don't get the server's
-//   password or its inline config (which holds the peers token): `shell.env` blanks them.
+//   password or its inline config (which holds the peers token) in their environment:
+//   `shell.env` blanks them. That keeps them out of casual reach (an `env` in a transcript), not a
+//   boundary: a command running as the same user can still read the server's /proc/<pid>/environ.
 // Plain JavaScript with no imports: OpenCode loads it as it is (probed on 1.19.6).
 
 /** Tether's tools as OpenCode names them (`<server>_<tool>`); modules.test.ts keeps this in step with shared/peers.ts. Not exported: OpenCode calls every export as a plugin. */
