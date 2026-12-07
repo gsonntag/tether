@@ -80,7 +80,8 @@ try {
       // Between turns: the next send restarts Claude on the new deployment, its reasoning as thinking.
       await call("setModel", { sessionId, model: "kimi-think" });
       const at = requests().length;
-      const switched = await turn(sessionId, "Again, please.", "Fake reply");
+      // A thinking-mode deployment: its reasoning on the tool call must go back with the tool's result.
+      const switched = await turn(sessionId, "Again, with FAKE_TOOL.", "Tool said: fake-tool-ran");
       const after = requests().slice(at).filter((r) => r.path.endsWith("/chat/completions"));
       assert(after.length && after.every((r) => r.body.model === "kimi-think"), `switch: ${JSON.stringify(after.map((r) => r.body.model))}`);
       assert(switched.state.model === "kimi-think", `switch: model ${switched.state.model}`);

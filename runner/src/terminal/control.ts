@@ -1,3 +1,4 @@
+import type { SessionCost } from "../../../shared/costs";
 import { isAccountSource, isSubscriptionSource } from "../../../shared/credentials";
 // Terminal mode (SPEC §8): the harness's own TUI in tmux, mirrored to browsers, and the project's
 // plain shells beside it.
@@ -168,7 +169,7 @@ export class TerminalControl {
   async start() {
     if (this.o.hookSocket) {
       try {
-        this.hooks = new HookServer(this.o.hookSocket, (r) => this.report(r), this.log);
+        this.hooks = new HookServer(this.o.hookSocket, (r) => this.report(r), this.log, (id, reportId, cost) => this.terminalCost(id, reportId, cost));
         this.hooks.start();
       } catch (e: any) {
         this.log(`terminal hooks are off: can't listen on ${this.o.hookSocket}: ${e?.message ?? e}`);
@@ -631,6 +632,21 @@ export class TerminalControl {
   }
 
   // ---------------- hooks: Needs you in terminal mode ----------------
+
+  /**
+   * What a terminal's private gateway (Azure, Bedrock) spent, as the launcher's lease totals it. It
+   * joins the session's ledger under its own id; the terminal's mark stays, since reports sent while
+   * the runner was away are lost.
+   */
+  terminalCost(sessionId: string, reportId: string, cost: unknown) {
+    const costs = this.o.core.o.costs;
+    let id = sessionId;
+    for (let i = 0; i < 100 && this.moved.has(id); i++) id = this.moved.get(id)!;
+    const s = this.o.core.sessions.get(id);
+    if (!costs || !s) return;
+    s.setState({ cost: costs.report(s.id, `terminal:${reportId}`, cost as SessionCost) });
+    this.o.core.touch(s);
+  }
 
   report(r: HookReport) {
     // Hooks keep the URL of the launch; the payload says which session the TUI is on now (it moves

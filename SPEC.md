@@ -1446,8 +1446,17 @@ fixed sentence, never Azure's body; `retry-after` is kept. Every request is pric
 / `accountInfo` reporting `apiProvider: "foundry"` (label "Azure"), else nothing is sent. Sessions on
 different deployments, keys or sources run side by side, each with its own gateway. A deployment change
 on a live Claude process waits for the next send (its gateway is pinned), which restarts Claude priced
-for the new one. The terminal launcher starts its own lease from the credentials file; gitDraft's side
-query runs on the session's deployment with no tools. Claude Code doesn't know a deployment's context
+for the new one. The terminal launcher starts its own lease from the credentials file and reports its
+costs to the runner's hooks socket (`/cost`), which adds them to the session's total (the terminal's
+"unseen" mark stays: reports sent while the runner was away are lost); Bedrock's terminal lease does the
+same. gitDraft's side query runs on the session's deployment with no tools. A provider's own reasoning
+(`reasoning_content`, Responses' reasoning summaries) shows as thinking signed `tether-azure-reasoning-v1`;
+on Chat Completions that reasoning goes back as `reasoning_content` on an assistant turn that called
+tools (DeepSeek's and Kimi's thinking modes require it), and thinking with any other signature
+(Anthropic's) never goes to Azure. Claude Code's mid-conversation `system` messages stay system messages
+in place. Claude Code always asks for thinking; a Responses deployment that refuses the reasoning setting
+(HTTP 400 naming it) gets the request once more without it, and later requests to it go without it.
+Azure error codes are named only from a fixed list. Claude Code doesn't know a deployment's context
 window and assumes 1M tokens.
 
 **Other model or deployment…** is the last item of a Codex session's Model menu, on every source. It

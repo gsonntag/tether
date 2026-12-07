@@ -9,6 +9,13 @@ export interface TranslationOptions {
   onModel?: (model: string) => boolean | void;
 }
 
+/**
+ * The signature Tether gives the provider's own reasoning (DeepSeek's or Kimi's `reasoning_content`)
+ * shown as a thinking block. It isn't Anthropic's: it marks a block the gateway may hand back to the
+ * provider (Chat Completions wants it on an assistant turn that called tools), and no other.
+ */
+export const TETHER_REASONING_SIGNATURE = "tether-azure-reasoning-v1";
+
 export type StopReason = "end_turn" | "tool_use" | "max_tokens";
 type Block = { type: "text" | "thinking" } | { type: "tool_use"; id: string; name: string };
 
@@ -142,6 +149,7 @@ export abstract class AnthropicStream<Usage> {
     const block = this.blocks.get(key);
     if (!block) return;
     this.blocks.delete(key);
+    if (block.type === "thinking") this.frames.push(anthropicSse("content_block_delta", { index: block.index, delta: { type: "signature_delta", signature: TETHER_REASONING_SIGNATURE } }));
     this.frames.push(anthropicSse("content_block_stop", { index: block.index }));
   }
 

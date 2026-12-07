@@ -313,6 +313,6 @@ export const claudeAdapter: Adapter = {
         if (path) profileEnv[name] = path;
       }
     }
-    return { argv: [process.execPath, scripts.launcher, credential.file, credential.revision, credential.source, ...(credential.claudeAccount ? [credential.claudeAccount.configDir, credential.claudeAccount.identityFile ?? join(credential.claudeAccount.configDir, ".tether-account.json")] : []), ...argv], env: { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR ?? "", ...profileEnv }, quit: CLAUDE_QUIT, quitAtPrompt: CLAUDE_EXIT, screen: claudeScreen };
+    return { argv: [process.execPath, scripts.launcher, credential.file, credential.revision, credential.source, ...(credential.claudeAccount ? [credential.claudeAccount.configDir, credential.claudeAccount.identityFile ?? join(credential.claudeAccount.configDir, ".tether-account.json")] : []), ...argv], env: { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR ?? "", ...profileEnv, ...(opts.report ? { TETHER_TERMINAL_COST_SOCKET: opts.report.socketPath, TETHER_TERMINAL_COST_SESSION: opts.report.sessionId } : {}) }, quit: CLAUDE_QUIT, quitAtPrompt: CLAUDE_EXIT, screen: claudeScreen };
   },
 };

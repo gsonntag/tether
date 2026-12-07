@@ -113,3 +113,38 @@ test("the lease: Foundry env with a random capability, never the key; the capabi
   } finally { await lease.close(); }
   expect(isGatewayCapability(new Request("http://x", { headers: { authorization: "Bearer abc" } }), "abc")).toBe(true);
 });
+
+test("an error code is named only from a fixed list: a key in error.code never reaches Claude", async () => {
+  for (const code of [key, `x${key}`, key.toUpperCase()]) {
+    answer = () => Response.json({ error: { code, message: "bad" } }, { status: 400 });
+    const body = await (await azureAnthropicGateway(credential()).handle(messages())).text();
+    expect(body).not.toContain(key);
+    expect(body.toLowerCase()).not.toContain(key.toLowerCase());
+    expect(JSON.parse(body).error.message).toBe("Azure request failed (HTTP 400).");
+  }
+  answer = () => Response.json({ error: { code: "DEPLOYMENTNOTFOUND" } }, { status: 400 });
+  expect(JSON.parse(await (await azureAnthropicGateway(credential()).handle(messages())).text()).error.message).toBe("Azure request failed (HTTP 400 · DeploymentNotFound).");
+});
+
+test("a Responses deployment that doesn't reason: refused once with reasoning, sent again without, remembered", async () => {
+  seen.length = 0;
+  answer = (body) => body.reasoning
+    ? Response.json({ error: { code: "unsupported_parameter", message: "Unsupported parameter: 'reasoning.effort' is not supported with this model." } }, { status: 400 })
+    : Response.json({ id: "r", model: "gpt-4.1", output: [{ type: "message", content: [{ type: "output_text", text: "plain" }] }], usage: { input_tokens: 1, output_tokens: 1, input_tokens_details: { cached_tokens: 0 } } });
+  const gw = azureAnthropicGateway(credential({ api: "responses", deployment: "gpt41" }));
+  const thinking = { stream: false, thinking: { type: "adaptive" }, output_config: { effort: "high" } };
+  const first = await gw.handle(messages(thinking));
+  expect(first.status).toBe(200);
+  expect(JSON.stringify(await first.json())).toContain("plain");
+  expect(seen.map((r) => !!r.body.reasoning)).toEqual([true, false]);
+  // Learned: the next request (another lease, same deployment) goes without it straight away.
+  await azureAnthropicGateway(credential({ api: "responses", deployment: "gpt41" })).handle(messages(thinking));
+  expect(seen.map((r) => !!r.body.reasoning)).toEqual([true, false, false]);
+  // Another 400 is not retried.
+  seen.length = 0;
+  answer = () => Response.json({ error: { code: "context_length_exceeded" } }, { status: 400 });
+  const other = await azureAnthropicGateway(credential({ api: "responses", deployment: "luna2" })).handle(messages(thinking));
+  expect(other.status).toBe(400);
+  expect(seen).toHaveLength(1);
+  expect((await other.json() as any).error.message).toContain("context_length_exceeded");
+});

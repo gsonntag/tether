@@ -82,6 +82,7 @@ test("Chat stream assembles split UTF-8, reasoning aliases, and indexed parallel
   ]);
   expect(frames.filter(frame => frame.type === "content_block_delta").map(({ index, delta }) => [index, delta])).toEqual([
     [0, { type: "thinking_delta", thinking: "計" }], [0, { type: "thinking_delta", thinking: "算" }],
+    [0, { type: "signature_delta", signature: "tether-azure-reasoning-v1" }],
     [1, { type: "text_delta", text: "🔎" }],
     [2, { type: "input_json_delta", partial_json: '{"n":' }],
     [3, { type: "input_json_delta", partial_json: '{"n":2}' }],
@@ -101,7 +102,7 @@ test("Chat JSON and streams map finish reasons, including filter and length", ()
     }] });
     expect(message.stop_reason).toBe(expected);
     expect(message.content).toEqual([
-      { type: "thinking", thinking: "think" }, { type: "text", text: "text" },
+      { type: "thinking", thinking: "think", signature: "tether-azure-reasoning-v1" }, { type: "text", text: "text" },
       { type: "tool_use", id: "a", name: "lookup", input: { n: 1 } },
     ]);
     expect(message.usage.cache_read_input_tokens).toBe(30);

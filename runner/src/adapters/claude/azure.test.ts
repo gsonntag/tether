@@ -53,3 +53,49 @@ test("claudeAsk on Azure runs on the session's deployment and reports the gatewa
   expect(options.maxBudgetUsd).toBeUndefined();
   expect(costs).toEqual([{ usd: 0.01, estimated: true, complete: true }]);
 });
+
+test("the terminal launcher's Azure lease reports its costs to the runner's hooks socket", async () => {
+  const { mkdirSync, mkdtempSync, readFileSync, writeFileSync, chmodSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { CredentialStore } = await import("../../credentials");
+  const { HookServer } = await import("../../terminal/hooks");
+  const { claudeTerminalScripts } = await import("./credentials");
+  const root = "/tmp/claude-1001/keys/unit"; mkdirSync(root, { recursive: true });
+  const dir = mkdtempSync(join(root, "azure-term-"));
+  const upstream = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(
+    [{ id: "c", model: "DeepSeek-V4", choices: [{ index: 0, delta: { role: "assistant", content: "hi" }, finish_reason: null }] },
+      { id: "c", model: "DeepSeek-V4", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+      { id: "c", model: "DeepSeek-V4", choices: [], usage: { prompt_tokens: 1000, completion_tokens: 500 } }].map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n",
+    { headers: { "content-type": "text/event-stream" } }) });
+  const costs: [string, string, any][] = [];
+  const hooks = new HookServer(join(dir, "h.sock"), () => {}, () => {}, (s, id, cost) => costs.push([s, id, cost]));
+  hooks.start();
+  try {
+    const file = join(dir, "credentials.json");
+    const store = new CredentialStore(file);
+    store.set("azure", `fake-term-${crypto.randomUUID()}`);
+    store.setAzure({ endpoint: `https://placeholder.openai.azure.com/openai/v1`, deployments: [] });
+    // The fake upstream is plain HTTP on loopback: written into the file as the deployment's endpoint.
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    saved.azureSettings.deployments = [{ name: "ds", api: "chat", type: "global", rates: { input: 1, cached: 0.1, output: 2 }, endpoint: `https://x.invalid/openai/v1` }];
+    writeFileSync(file, JSON.stringify(saved), { mode: 0o600 });
+    // A stand-in for claude: one request through the lease's gateway, as Claude Code's Foundry provider sends it.
+    const fakeClaude = join(dir, "claude");
+    writeFileSync(fakeClaude, `#!/usr/bin/env bun\nconst r = await fetch(process.env.ANTHROPIC_FOUNDRY_BASE_URL + "/v1/messages?beta=true", { method: "POST", headers: { "x-api-key": process.env.ANTHROPIC_FOUNDRY_API_KEY }, body: JSON.stringify({ model: "x", max_tokens: 5, stream: true, messages: [{ role: "user", content: "hi" }] }) });\nawait r.text();\nawait Bun.sleep(300);\n`);
+    chmodSync(fakeClaude, 0o755);
+    const credential = new CredentialStore(file).snapshot("azure", "ds")!;
+    const { launcher } = claudeTerminalScripts(file);
+    // Route the deployment's https endpoint to the fake: the gateway fetches through this preload.
+    const preload = join(dir, "route.ts");
+    writeFileSync(preload, `const real = globalThis.fetch; globalThis.fetch = (u, o) => real(String(u).replace("https://x.invalid", "http://127.0.0.1:${upstream.port}"), o);\n`);
+    const p = Bun.spawn([process.execPath, "--preload", preload, launcher, file, credential.revision, "azure", fakeClaude, "--settings", "{}", "--model", "ds"], {
+      env: { ...process.env, TETHER_TERMINAL_COST_SOCKET: hooks.socketPath, TETHER_TERMINAL_COST_SESSION: "claude:term" }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    });
+    expect(await p.exited).toBe(0);
+    for (let i = 0; i < 40 && !costs.some(([, , c]) => c.complete); i++) await Bun.sleep(50);
+    const last = costs.at(-1)!;
+    expect(last[0]).toBe("claude:term");
+    expect(last[1]).toStartWith("azure-");
+    expect(last[2]).toMatchObject({ usd: (1000 + 1000) / 1e6, complete: true });
+  } finally { hooks.stop(); upstream.stop(true); }
+}, 20_000);

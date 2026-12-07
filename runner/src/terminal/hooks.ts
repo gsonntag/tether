@@ -126,6 +126,8 @@ export class HookServer {
     wanted: string,
     private onReport: (r: HookReport) => void,
     log?: (l: string) => void,
+    /** A terminal launcher's lease (Azure, Bedrock) reporting what its gateway's requests cost. */
+    private onCost?: (sessionId: string, reportId: string, cost: unknown) => void,
   ) {
     this.socketPath = hookSocketPath(wanted, log);
   }
@@ -141,6 +143,14 @@ export class HookServer {
       unix: this.socketPath,
       fetch: async (req) => {
         const url = new URL(req.url);
+        if (req.method === "POST" && url.pathname === "/cost" && this.onCost) {
+          const body = await req.json().catch(() => null) as { id?: unknown; cost?: unknown } | null;
+          const sessionId = url.searchParams.get("s");
+          if (sessionId && typeof body?.id === "string" && /^[A-Za-z0-9:_-]{1,100}$/.test(body.id)) {
+            try { this.onCost(sessionId, body.id, body.cost); } catch (e) { console.error("terminal cost report failed:", e); }
+          }
+          return new Response("", { status: 204 });
+        }
         if (req.method !== "POST" || url.pathname !== "/hook") return new Response("not found", { status: 404 });
         const body = await req.json().catch(() => null);
         const r = parseHook(url.searchParams.get("s"), body, url.searchParams.get("t"));

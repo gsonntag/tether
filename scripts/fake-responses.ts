@@ -7,7 +7,8 @@
 // cached, cache-write and output tokens and that service tier (e2e-keys' Azure prices). A model with
 // "spoofed" in it answers as `claude-sonnet-4-5-20250929` (the Anthropic block's last layer).
 // `/chat/completions` answers too (Azure's Chat Completions deployments), streamed or not, and a model
-// with "-think" in it reasons first (`reasoning_content`). On either API, a user message containing
+// with "-think" in it reasons first (`reasoning_content`) and, as DeepSeek's thinking mode, refuses a
+// tool-calling assistant turn of the current tool loop sent back without it. On either API, a user message containing
 // FAKE_TOOL is answered with a call to the request's Bash tool (`echo fake-tool-ran`), and a tool's
 // result with "Tool said: <its output>".
 //   bun scripts/fake-responses.ts <log file> <port> <cert.pem> <key.pem>
@@ -79,6 +80,11 @@ function chat(body: string) {
   if (name.startsWith("missing-")) return Response.json({ error: { code: "DeploymentNotFound", message: "The API deployment for this resource does not exist." } }, { status: 404 });
   const model = answeredAs(name);
   const messages = Array.isArray(asked.messages) ? asked.messages : [];
+  // As DeepSeek's thinking mode: a tool-calling assistant turn must carry its reasoning back.
+  const turnStart = messages.findLastIndex((m: any) => m?.role === "user");
+  if (name.includes("-think") && messages.slice(turnStart + 1).some((m: any) => m?.role === "assistant" && m.tool_calls?.length && !m.reasoning_content)) {
+    return Response.json({ error: { code: "invalid_request_error", message: "Missing `reasoning_content` field in the assistant message." } }, { status: 400 });
+  }
   const last = messages.at(-1);
   const bash = (asked.tools ?? []).find((t: any) => t?.function?.name === "Bash");
   const call = bash && asksForTool(messages, (m) => ["user", "system", "developer"].includes(m?.role))
