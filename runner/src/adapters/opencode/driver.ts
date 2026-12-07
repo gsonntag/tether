@@ -17,7 +17,7 @@ import { classifyTool } from "../toolKind";
 import { ocId, type OcClient, type OcEvent } from "./client";
 import { daemon, dropDaemon, liveFolders } from "./daemon";
 import { contextWindow } from "./db";
-import { agentOf, CONFIG_MODE, isReadOnly, lastMark, modeOf, modeRules, MODES, readOnlyRules } from "./modes";
+import { agentOf, CONFIG_MODE, isReadOnly, lastMark, modeOf, modeRules, readOnlyRules } from "./modes";
 import { fetchModels } from "./models";
 import { modelKey, splitModel, usedTokens, type OcMessage, type OcPart } from "./parts";
 import { OcStream } from "./stream";
@@ -242,8 +242,8 @@ export class OcDriver implements Driver {
     const p = e.properties ?? {};
     const sid: string | undefined = p.sessionID ?? p.info?.sessionID ?? p.part?.sessionID;
     if (e.type === "session.created" && typeof p.info?.id === "string" && (p.info.parentID === this.nativeId || this.children.has(p.info.parentID)) && !this.children.has(p.info.id)) {
+      // Its mode is the session's already (plugin/tetherModes.js made it so); its requests ask here.
       this.children.add(p.info.id);
-      void this.childCreated(p.info.id);
     }
     if (sid && sid !== this.nativeId) {
       if (this.children.has(sid)) this.childEvent(sid, e);
@@ -305,18 +305,6 @@ export class OcDriver implements Driver {
     if (e.type === "permission.asked") void this.permission(p, this.sink);
     else if (e.type === "question.asked") void this.question(p, this.sink);
     else if (e.type === "permission.replied" || e.type === "question.replied" || e.type === "question.rejected") this.answeredElsewhere(p.requestID);
-  }
-
-  /**
-   * A subagent appeared: it gets the session's mode. OpenCode gives a child only its parent's deny
-   * rules, so without this its agent's own permissions decide (modes.ts). This is best effort (the
-   * child's first steps can run before it lands, as the acceptance run shows with an instant
-   * model); what holds is that `task` asks first in every mode but Bypass, and says so.
-   */
-  private async childCreated(id: string) {
-    const mode = this.settings.permissionMode;
-    if (this.readOnly || !mode || mode === CONFIG_MODE || mode === "bypassPermissions" || !(MODES as readonly string[]).includes(mode)) return;
-    await this.patchRules(modeRules(mode), mode, id).catch((e) => console.warn("opencode: a subagent's mode didn't apply:", e?.message ?? e));
   }
 
   /** The model or effort changed elsewhere (the TUI): shown. */
@@ -397,11 +385,7 @@ export class OcDriver implements Driver {
       ...(tags.path ? { path: tags.path } : {}),
       ...(part ? { toolId: part.id } : {}),
       ...(title ? { title } : {}),
-      ...(p.permission === "task"
-        ? { reason: "Starts a subagent. OpenCode runs it under its own agent's permissions: of this session's mode only what it denies carries over. Tether puts the mode on it once it appears, which can be after its first steps." }
-        : p.permission && p.permission !== name
-          ? { reason: `OpenCode asks for “${p.permission}”` }
-          : {}),
+      ...(p.permission && p.permission !== name ? { reason: `OpenCode asks for “${p.permission}”` } : {}),
     };
     const d = await this.decide(id, ask, sink);
     if (!d) return;

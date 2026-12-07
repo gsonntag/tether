@@ -25,6 +25,7 @@ import { recentDirectories } from "./db";
 import { isServer, processStart, type ServerId } from "./proc";
 
 const START_MS = 60_000;
+export const MODES_PLUGIN = join(import.meta.dir, "plugin", "tetherModes.js");
 
 export const daemonFiles = (dir = DATA_DIR) => ({ info: join(dir, "opencode-daemon.json"), pass: join(dir, "opencode-daemon.pass"), log: join(dir, "opencode-daemon.log") });
 
@@ -52,7 +53,8 @@ export function configContent(env: Record<string, string | undefined> = process.
   try {
     own = env.OPENCODE_CONFIG_CONTENT ? JSON.parse(env.OPENCODE_CONFIG_CONTENT) : {};
   } catch {}
-  let c = merge(own, { autoupdate: false });
+  // Always: a subagent runs under its parent's mode (plugin/tetherModes.js).
+  let c = merge(own, { autoupdate: false, plugin: [`file://${MODES_PLUGIN}`] });
   for (const key of [...additions.keys()].sort()) c = merge(c, additions.get(key));
   return JSON.stringify(c);
 }
