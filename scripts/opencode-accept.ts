@@ -181,9 +181,10 @@ try {
   check("the watched turn's end is seen", true);
   await again.close();
 
-  // A subagent in each mode: OpenCode gives a child only its parent's denies, so `task` asks
-  // first (outside Bypass), saying so.
-  for (const mode of ["default", "acceptEdits", "plan", "bypassPermissions"]) {
+  // A subagent in each mode: OpenCode gives a child only its parent's denies, so Tether's plugin
+  // makes the child with the parent's mode before `task` runs. Its command asks as the parent's
+  // would; Plan's edits are denied; Bypass runs it.
+  const sub = async (mode: string, inner: string) => {
     const { sessionId: sid } = await live.newSession({ harness: "opencode", projectPath: cwd, model: "fake/fake-model", permissionMode: mode });
     await core.subscribe(sid);
     const ss = core.sessions.get(sid)!;
@@ -196,16 +197,20 @@ try {
         void live.answerRequest(sid, r.id, { allow: true });
       }
     }, 100);
-    const file = `sub-${mode}.txt`;
-    const inner = JSON.stringify({ command: `touch ${file}`, description: "Touch" });
-    await live.send(sid, `TOOL:task ${JSON.stringify({ description: "Sub", subagent_type: "general", prompt: `TOOL:bash ${inner}` })}`);
+    await live.send(sid, `TOOL:task ${JSON.stringify({ description: "Sub", subagent_type: "general", prompt: inner })}`);
     await until(() => ss.state.status === "idle" && text(ss.transcript!.messages.at(-1)).startsWith("Done"), 60_000);
     clearInterval(approving);
+    return tools;
+  };
+  for (const mode of ["default", "acceptEdits", "plan", "bypassPermissions"]) {
+    const file = `sub-${mode}.txt`;
+    const tools = await sub(mode, `TOOL:bash ${JSON.stringify({ command: `touch ${file}`, description: "Touch" })}`);
     const made = existsSync(join(cwd, file));
     if (mode === "bypassPermissions") check(`a subagent in Bypass runs its command unasked (${tools.join(", ") || "nothing asked"})`, made && tools.length === 0);
-    // Its own command may or may not ask: the mode reaches the child only once it exists (a race with its first step).
-    else check(`a subagent in ${mode} asks before it starts (asked: ${tools.join(", ")})`, made && tools[0] === "task");
+    else check(`a subagent in ${mode} asks before its command, as the session would (asked: ${tools.join(", ")})`, made && tools.length === 1 && tools[0] === "bash");
   }
+  const planWrite = await sub("plan", `TOOL!:write ${JSON.stringify({ filePath: join(cwd, "sub-plan-wrote.txt"), content: "x" })}`);
+  check(`a subagent in Plan can't edit (asked: ${planWrite.join(", ") || "nothing"})`, !existsSync(join(cwd, "sub-plan-wrote.txt")) && planWrite.length === 0);
 } finally {
   await live.closeAll().catch(() => {});
   term.stop();

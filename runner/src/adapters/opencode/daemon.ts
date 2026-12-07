@@ -31,6 +31,7 @@ import { recentDirectories } from "./db";
 import { isServer, processStart, type ServerId } from "./proc";
 
 const START_MS = 60_000;
+export const MODES_PLUGIN = join(import.meta.dir, "plugin", "tetherModes.js");
 
 /** "main": live sessions; "side": side chats and one-shot asks, apart from any approval (see the top). */
 export type DaemonKind = "main" | "side";
@@ -62,7 +63,8 @@ export function configContent(env: Record<string, string | undefined> = process.
   try {
     own = env.OPENCODE_CONFIG_CONTENT ? JSON.parse(env.OPENCODE_CONFIG_CONTENT) : {};
   } catch {}
-  let c = merge(own, { autoupdate: false });
+  // Always: a subagent runs under its parent's mode (plugin/tetherModes.js).
+  let c = merge(own, { autoupdate: false, plugin: [`file://${MODES_PLUGIN}`] });
   if (kind === "main") for (const key of [...additions.keys()].sort()) c = merge(c, additions.get(key));
   return JSON.stringify(c);
 }
