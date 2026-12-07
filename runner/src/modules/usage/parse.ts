@@ -193,4 +193,6 @@ export const lineParser = (h: HarnessId) => ({
   claude: { marks: claudeMarks, parse: claudeLine },
   codex: { marks: codexMarks, parse: codexLine },
   antigravity: { marks: (head: string) => head.includes('"agy_turn_usage"'), parse: agyLine },
+  // OpenCode keeps its usage in SQLite, not in logs: nothing here reads it.
+  opencode: { marks: () => false, parse: () => {} },
 })[h];

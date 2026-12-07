@@ -19,6 +19,7 @@ export const HARNESS_SPECS: HarnessSpec[] = [
   { id: "codex", name: "Codex", pkg: "@openai/codex", bin: process.env.CODEX_BIN || "codex", brew: "codex" },
   { id: "claude-agent-sdk", name: "Claude Agent SDK", pkg: "@anthropic-ai/claude-agent-sdk" },
   { id: "antigravity", name: "Antigravity", pkg: "", bin: process.env.AGY_BIN || "agy" },
+  { id: "opencode", name: "OpenCode", pkg: "opencode-ai", bin: process.env.OPENCODE_BIN || "opencode", brew: "opencode" },
 ];
 
 export interface AgyCompatState {

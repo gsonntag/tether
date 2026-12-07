@@ -16,7 +16,7 @@ const str = (v: unknown, what: string): string => {
 };
 const optStr = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 const optNum = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
-const harness = (v: unknown): HarnessId => (v === "codex" || v === "antigravity" ? v : v === "claude" || v === undefined ? "claude" : (str(undefined, "A known harness") as never));
+const harness = (v: unknown): HarnessId => (v === "codex" || v === "antigravity" || v === "opencode" ? v : v === "claude" || v === undefined ? "claude" : (str(undefined, "A known harness") as never));
 
 /** How long an archive with "remove" waits for the cleanup's word before answering `slow`. */
 export const CLEANUP_WAIT_MS = 30_000;

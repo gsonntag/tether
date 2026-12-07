@@ -57,6 +57,14 @@ export function HarnessGlyph({ harness }: { harness: HarnessId }) {
         <path d={ANTIGRAVITY_PATH} fill={`url(#${gradId})`} />
       </svg>
     );
+  } else if (harness === "opencode") {
+    // OpenCode's mark: a square frame, its lower half filled in a lighter tone.
+    icon = (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 2h16v20H4zM8 6v12h8V6z" fill="currentColor" fillRule="evenodd" />
+        <path d="M8 12h8v6H8z" fill="currentColor" opacity="0.45" />
+      </svg>
+    );
   } else {
     icon = "•";
   }

@@ -9,7 +9,7 @@ import type { BillingSource } from "./credentials";
 import type { ShellRun } from "./shellRun";
 import type { Watcher, WatchingSummary } from "./watchers";
 
-export type HarnessId = "claude" | "codex" | "antigravity";
+export type HarnessId = "claude" | "codex" | "antigravity" | "opencode";
 
 /**
  * What a Claude session runs with when its model or effort isn't known (each on its own): always
@@ -21,6 +21,7 @@ export const HARNESS_LABELS: Record<HarnessId, string> = {
   claude: "Claude Code",
   codex: "Codex",
   antigravity: "Antigravity",
+  opencode: "OpenCode",
 };
 
 /** The agent as a sentence names it: "Claude is working…", "Codex wants to run a command". */
@@ -28,6 +29,7 @@ export const AGENT_NAMES: Record<HarnessId, string> = {
   claude: "Claude",
   codex: "Codex",
   antigravity: "Antigravity",
+  opencode: "OpenCode",
 };
 
 /** The agent's name for a session id (`codex:…` -> "Codex"). */

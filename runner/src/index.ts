@@ -7,6 +7,7 @@ import pkg from "../package.json";
 import { claudeAdapter } from "./adapters/claude";
 import { codexAdapter } from "./adapters/codex";
 import { antigravityAdapter } from "./adapters/antigravity";
+import { opencodeAdapter } from "./adapters/opencode";
 import { detectHarnesses } from "./adapters/detect";
 import { CONFIG_DIR, displayName, loadConfig } from "./config";
 import { CredentialStore, DATA_DIR, registerSecret } from "./credentials";
@@ -46,7 +47,7 @@ const runner = createRunner({
   build,
   detectBuild: () => readBuildInfo(runnerFolder, undefined, true),
   detectHarnesses: () => detectHarnesses(),
-  adapters: [claudeAdapter, codexAdapter, antigravityAdapter],
+  adapters: [claudeAdapter, codexAdapter, antigravityAdapter, opencodeAdapter],
   noticesFile: join(CONFIG_DIR, "notices.json"),
   attachmentsDir: join(CONFIG_DIR, "attachments"),
   core: {

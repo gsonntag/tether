@@ -82,4 +82,8 @@ test("HarnessGlyph renders SVG logos for Claude, Codex, and Antigravity instead 
   expect(agy).toContain("<svg");
   expect(agy).toContain("<linearGradient");
   expect(agy).not.toContain("▲");
+  const oc = renderToStaticMarkup(<HarnessGlyph harness="opencode" />);
+  expect(oc).toContain('aria-label="OpenCode"');
+  expect(oc).toContain("<svg");
+  expect(oc).not.toContain("•");
 });
