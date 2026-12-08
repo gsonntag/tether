@@ -378,3 +378,13 @@ test("a mode switch reaches running subagents (with a child's denies); a child w
   expect(String(sink.lastWith("error")?.error)).toMatch(/plugin/);
   await d.close();
 });
+
+test("a subagent that appeared during a gap gets the same check; the check follows the session's own rules", async () => {
+  const { d, sink } = await open("ses_gap");
+  fake.sessions.set("ses_gapk", { id: "ses_gapk", parentID: "ses_gap", directory: dir, permission: [] });
+  fake.drop();
+  await until(() => fake.posted("/session/ses_gapk/abort").length === 1);
+  expect(modeOf(fake.sessions.get("ses_gapk").permission)).toBe("default");
+  expect(String(sink.lastWith("error")?.error)).toMatch(/plugin/);
+  await d.close();
+});
