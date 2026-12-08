@@ -936,3 +936,9 @@ describe("CleanupWaits", () => {
     expect(await b).toBe("slow");
   });
 });
+
+test("OpenCode MCP peer names resolve", () => {
+  expect(peerAction("tether_tether_start")).toBe("start");
+  expect(peerAction("tether_tether_models")).toBe("models");
+  expect(peerAction("other_tether_tether_start")).toBeUndefined();
+});

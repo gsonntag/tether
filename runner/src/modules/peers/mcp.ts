@@ -3,6 +3,7 @@
 // from its environment (TETHER_PEERS_*). The harness may outlive the runner (Codex's daemon), so a
 // runner that's away is an error for that call, never a crash.
 
+import { withSession } from "./callMeta";
 import { TOOL_DEFS } from "./tools";
 
 const SOCKET = process.env.TETHER_PEERS_SOCKET ?? "";
@@ -30,7 +31,7 @@ async function call(id: unknown, params: any) {
       // An ask waits for its answer: as long as the harness lets the call run.
       timeout: false,
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ id: ID, token: TOKEN, tool: params?.name, args: params?.arguments ?? {}, meta: params?._meta ?? {} }),
+      body: JSON.stringify({ id: ID, token: TOKEN, tool: params?.name, ...withSession(params) }),
     } as RequestInit);
     const r = (await res.json()) as { text?: string; isError?: boolean };
     reply(id, text(r.text ?? "", !!r.isError));

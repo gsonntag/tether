@@ -14,10 +14,10 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { lstat, open, readdir, stat } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 import type { HarnessId } from "../../../../shared/transcript";
-import { HEAD, keyOf, lineParser, type FileState } from "./parse";
+import { HEAD, keyOf, lineParser, type FileState, type UsageRecords } from "./parse";
 
 export interface UsageRoot {
-  harness: HarnessId;
+  harness: Exclude<HarnessId, "opencode">;
   dir: string;
   /** Codex: private CODEX_HOMEs (Tether's API-key threads) */
   private?: boolean;
@@ -47,7 +47,19 @@ const concat = (parts: Uint8Array[], len: number) => {
   return out;
 };
 
+export interface UsageSource {
+  id: string;
+  read(cutoff: number, stopped: () => boolean): Promise<Map<string, UsageRecords>>;
+}
+
 export class UsageScanner {
+  private readonly snapshots = new Map<string, Map<string, UsageRecords>>();
+
+  *records(): IterableIterator<[string, UsageRecords]> {
+    yield* this.files;
+    for (const snapshot of this.snapshots.values()) yield* snapshot;
+  }
+
   readonly files = new Map<string, FileState>();
   progress = { files: 0, done: 0 };
   last?: { at: number; ms: number };
@@ -61,9 +73,10 @@ export class UsageScanner {
   private stopped = false;
   private now: () => number;
 
-  constructor(private o: { roots: () => UsageRoot[]; cacheFile?: string; now?: () => number; log?: (line: string) => void; chunk?: number; lineMax?: number }) {
+  constructor(private o: { roots: () => UsageRoot[]; sources?: () => UsageSource[]; cacheFile?: string; now?: () => number; log?: (line: string) => void; chunk?: number; lineMax?: number }) {
     this.now = o.now ?? Date.now;
     this.load();
+    if (o.sources) this.last = undefined;
   }
 
   get scanning() { return !!this.running; }
@@ -86,7 +99,12 @@ export class UsageScanner {
     const list = await this.list(cutoff, () => errors++);
     const keep = new Set(list.map((f) => f.path));
     for (const path of this.files.keys()) if (!keep.has(path)) (this.files.delete(path), (this.dirty = true));
-    this.progress = { files: list.length, done: 0 };
+    const sources = this.o.sources?.() ?? [];
+    const ids = new Set(sources.map((source) => source.id));
+    for (const id of this.snapshots.keys()) {
+      if (!ids.has(id)) this.snapshots.delete(id);
+    }
+    this.progress = { files: list.length + sources.length, done: 0 };
     this.saved = performance.now();
     let read = 0;
     for (const f of list) {
@@ -106,6 +124,19 @@ export class UsageScanner {
       this.progress.done++;
     }
     if (this.stopped) return;
+    for (const source of sources) {
+      if (this.stopped) return;
+      try {
+        const snapshot = await source.read(cutoff, () => this.stopped);
+        if (this.stopped) return;
+        this.snapshots.set(source.id, snapshot);
+      } catch (e) {
+        errors++;
+        this.o.log?.(`couldn't read ${source.id}: ${e instanceof Error ? e.message : e}`);
+      }
+      this.progress.done++;
+    }
+    if (this.stopped) return;
     if (this.errors !== errors) this.dirty = true;
     this.errors = errors;
     // Only a change is written: `last` on disk may be older, which costs a restart one quick scan.
@@ -116,7 +147,7 @@ export class UsageScanner {
 
   /** The store files changed since `cutoff`, oldest first. */
   private async list(cutoff: number, error: () => void) {
-    const out: { path: string; harness: HarnessId; private?: boolean; size: number; mtime: number }[] = [];
+    const out: { path: string; harness: UsageRoot["harness"]; private?: boolean; size: number; mtime: number }[] = [];
     let n = 0;
     const walk = async (root: UsageRoot, dir: string, top: boolean) => {
       let entries;
@@ -148,7 +179,7 @@ export class UsageScanner {
     return out.sort((a, b) => a.mtime - b.mtime);
   }
 
-  private async read(f: { path: string; harness: HarnessId; private?: boolean; size: number; mtime: number }) {
+  private async read(f: { path: string; harness: UsageRoot["harness"]; private?: boolean; size: number; mtime: number }) {
     const fh = await open(f.path, "r");
     try {
       const headBuf = new Uint8Array(Math.min(256, f.size));

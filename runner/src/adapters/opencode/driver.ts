@@ -12,15 +12,19 @@ import type { HarnessCommand } from "../../../../shared/commands";
 import { tetherOrigin } from "../../../../shared/fromTether";
 import type { Billing, Part, RequestQuestion } from "../../../../shared/transcript";
 import { nativeImages } from "../../core/attachments";
+import { movedDir } from "../../core/moved";
 import { RESOLVED_ELSEWHERE, SendCancelled, type Decision, type Driver, type RequestAsk, type SendHooks, type Sink, type StartOpts } from "../../core/adapter";
 import { classifyTool } from "../toolKind";
 import { ocId, type OcClient, type OcEvent } from "./client";
 import { daemon, dropDaemon, liveFolders } from "./daemon";
 import { contextWindow } from "./db";
-import { agentOf, childRules, CONFIG_MODE, isReadOnly, lastMark, modeOf, modeRules, readOnlyRules } from "./modes";
+import { agentOf, childRules, CONFIG_MODE, isReadOnly, lastMark, modeOf, modeRules, reachesReadOnly, readOnlyRules } from "./modes";
 import { fetchModels } from "./models";
 import { modelKey, splitModel, usedTokens, type OcMessage, type OcPart } from "./parts";
 import { OcStream } from "./stream";
+import { OcChildren } from "./subagents";
+import { isTetherTool, toolServer } from "./tools";
+import { savedAllows } from "./db";
 
 /** What a session on the person's own OpenCode config draws from: whatever that config uses. */
 export const OWN_CONFIG: Billing = { kind: "unknown", label: "OpenCode config" };
@@ -58,6 +62,12 @@ export class OcDriver implements Driver {
   private settings: Settings = {};
   private readOnly = false;
   private asks = new Map<string, AbortController>();
+  /** the session each open ask is from */
+  private askFrom = new Map<string, string>();
+  /** this session's subagents (child sessions) */
+  private kids: OcChildren;
+  /** what each prompt tells the agent of Tether's tools (none in a side chat) */
+  private instructions?: string;
   /** the mode Tether's rules on the session say (their last mark), as written; undefined: none */
   private marked?: string;
   /** a session.status event came while a snapshot was being fetched: newer than the snapshot's status */
@@ -65,7 +75,7 @@ export class OcDriver implements Driver {
   /** a resync running (one at a time; another gap meanwhile runs it again) */
   private resyncing?: Promise<void>;
   private resyncAgain = false;
-  /** this session's subagents (child sessions), by id */
+  /** this session's subagents and theirs, by id: their requests ask here */
   readonly children = new Set<string>();
   onExit?: (error?: string) => void;
 
@@ -74,11 +84,14 @@ export class OcDriver implements Driver {
     private projectPath: string,
     private sink: Sink,
     private c: OcClient,
-  ) {}
+  ) {
+    this.kids = new OcChildren(nativeId, () => this.sink, () => this.sink.mainChanged?.());
+  }
 
   static async open(nativeId: string, projectPath: string, opts: StartOpts, sink: Sink): Promise<OcDriver> {
     if (!existsSync(projectPath)) throw new Error(`The session's folder ${projectPath} doesn't exist any more.`);
-    const c = await daemon();
+    // A side chat runs on the side server, where no approval given in a live session reaches it (daemon.ts).
+    const c = await daemon(opts.readOnly ? "side" : "main");
     const d = new OcDriver(nativeId, projectPath, sink, c);
     try {
       await d.start(opts);
@@ -100,6 +113,16 @@ export class OcDriver implements Driver {
 
   private async start(opts: StartOpts) {
     this.readOnly = !!opts.readOnly;
+    if (this.readOnly) {
+      // An approval saved as "always" in OpenCode's store outlives any rule Tether puts on the
+      // session. (1.19.6 keeps a new Always only in its server's memory, and writes none here: the
+      // real protection is that side chats run on a server of their own, daemon.ts "side". This
+      // check covers stores another version or client wrote to.) Only one that reaches what a side chat may call matters: a tool it denies outright
+      // isn't offered at all (modes.ts), but `read` is, and an approval can open MCP resources to it.
+      const saved = savedAllows(this.nativeId).filter(reachesReadOnly);
+      if (saved.length) throw new Error(`OpenCode has saved "always" approvals for this project that a read-only side chat can't rule out (${saved.slice(0, 3).join(", ")}${saved.length > 3 ? ", …" : ""}).`);
+    }
+    this.instructions = this.readOnly ? undefined : toolServer()?.instructions?.();
     // Listening first: nothing the session does from here on is missed.
     this.unsubscribe = this.c.subscribe({ event: (e) => this.event(e), resync: () => void this.resync(), lost: (why) => this.lost(why) });
     await this.c.ready();
@@ -107,7 +130,7 @@ export class OcDriver implements Driver {
       throw new Error(`OpenCode has no session ${this.nativeId}: ${(e as Error).message}`);
     });
     if (typeof info?.directory === "string" && info.directory) this.projectPath = info.directory;
-    liveFolders.add(this.projectPath);
+    liveFolders[this.readOnly ? "side" : "main"].add(this.projectPath);
     // Known before the subagents are loaded: each is checked against it.
     this.marked = lastMark(info?.permission);
     await this.loadChildren();
@@ -173,6 +196,7 @@ export class OcDriver implements Driver {
    */
   private async snapshot(emit: boolean) {
     this.stream.watch();
+    this.kids.watch();
     this.statusSeen = false;
     const [list, status] = await Promise.all([
       this.c.req<{ info: OcMessage; parts: OcPart[] }[]>("GET", `/session/${this.nativeId}/message`, { ...this.dir, query: { limit: "30" } }).catch(() => undefined),
@@ -188,6 +212,8 @@ export class OcDriver implements Driver {
         else this.running();
       } else if (emit) this.ended();
     }
+    // Subagents too: one whose idle came during the gap has ended (a background one would stay running).
+    if (status && typeof status === "object" && emit) this.kids.reconcile(new Set(Object.entries(status).filter(([, v]) => v?.type && v.type !== "idle").map(([id]) => id)));
   }
 
   /** This session's subagents (and theirs) as the server has them, for their requests. */
@@ -219,8 +245,10 @@ export class OcDriver implements Driver {
     ]);
     const mine = (r: any) => typeof r?.id === "string" && (r.sessionID === this.nativeId || this.children.has(r.sessionID));
     const pending = new Set<string>();
-    for (const p of Array.isArray(perms) ? perms.filter(mine) : []) pending.add(p.id), void this.permission(p, this.sink);
-    for (const q of Array.isArray(questions) ? questions.filter(mine) : []) pending.add(q.id), void this.question(q, this.sink);
+    // A direct subagent's asks in its own session once it has one, as its live requests do.
+    const sinkOf = (sid: string) => this.kids.sinkOf(sid) ?? this.sink;
+    for (const p of Array.isArray(perms) ? perms.filter(mine) : []) pending.add(p.id), void this.permission(p, sinkOf(p.sessionID), this.kids.get(p.sessionID)?.stream);
+    for (const q of Array.isArray(questions) ? questions.filter(mine) : []) pending.add(q.id), void this.question(q, sinkOf(q.sessionID), this.kids.get(q.sessionID)?.stream);
     // Closed only when both lists came: an unknown one says nothing.
     if (!Array.isArray(perms) || !Array.isArray(questions)) return;
     for (const id of [...this.asks.keys()]) if (!pending.has(id)) this.answeredElsewhere(id);
@@ -270,11 +298,18 @@ export class OcDriver implements Driver {
     const sid: string | undefined = p.sessionID ?? p.info?.sessionID ?? p.part?.sessionID;
     if (e.type === "session.created" && typeof p.info?.id === "string" && (p.info.parentID === this.nativeId || this.children.has(p.info.parentID)) && !this.children.has(p.info.id)) {
       // Its mode is the session's already (plugin/tetherModes.js made it so); its requests ask here.
+      if (p.info.parentID === this.nativeId) this.kids.created(p.info.id);
       this.children.add(p.info.id);
       void this.checkChild(p.info.id, p.info.permission);
     }
     if (sid && sid !== this.nativeId) {
-      if (this.children.has(sid)) this.childEvent(sid, e);
+      if (this.kids.has(sid)) this.childEvent(sid, e);
+      // A subagent's subagent: its requests ask here.
+      else if (this.children.has(sid)) {
+        if (e.type === "permission.asked") void this.permission(p, this.sink);
+        else if (e.type === "question.asked") void this.question(p, this.sink);
+        else if (e.type === "permission.replied" || e.type === "question.replied" || e.type === "question.rejected") this.answeredElsewhere(p.requestID);
+      }
       return;
     }
     switch (e.type) {
@@ -287,6 +322,8 @@ export class OcDriver implements Driver {
         break;
       case "message.part.updated":
         if (p.part) this.stream.part(p.part);
+        this.flush();
+        if (p.part?.tool === "task") this.kids.taskPart(p.part);
         break;
       case "message.part.delta":
         this.stream.delta(p.messageID, p.partID, p.field, p.delta);
@@ -327,12 +364,14 @@ export class OcDriver implements Driver {
     this.flush();
   }
 
-  /** A subagent's event: its requests ask in the main session (its own view comes with its store). */
-  protected childEvent(_sid: string, e: OcEvent) {
+  /** A subagent's event: its transcript and status go to its own sink, its requests ask in its session. */
+  private childEvent(sid: string, e: OcEvent) {
     const p = e.properties ?? {};
-    if (e.type === "permission.asked") void this.permission(p, this.sink);
-    else if (e.type === "question.asked") void this.question(p, this.sink);
+    const sink = this.kids.sinkOf(sid) ?? this.sink;
+    if (e.type === "permission.asked") void this.permission(p, sink, this.kids.get(sid)?.stream);
+    else if (e.type === "question.asked") void this.question(p, sink, this.kids.get(sid)?.stream);
     else if (e.type === "permission.replied" || e.type === "question.replied" || e.type === "question.rejected") this.answeredElsewhere(p.requestID);
+    else this.kids.event(sid, e);
   }
 
   /** The model or effort changed elsewhere (the TUI): shown. */
@@ -360,7 +399,8 @@ export class OcDriver implements Driver {
     this.busyNow = false;
     this.foreign = false;
     this.stopping = false;
-    this.abortAsks();
+    this.abortAsks(true);
+    this.kids.endAll();
     const err = this.lastError;
     this.lastError = undefined;
     if (err && err.status === 429) this.sink.rateLimited?.({});
@@ -369,9 +409,14 @@ export class OcDriver implements Driver {
 
   // ---------- requests (SPEC §7) ----------
 
-  private abortAsks() {
-    for (const a of this.asks.values()) a.abort();
-    this.asks.clear();
+  /** Closes open asks; `turnEnded`: only those not from a subagent still running in the background (it outlives the turn). */
+  private abortAsks(turnEnded = false) {
+    for (const [id, a] of [...this.asks]) {
+      const from = this.askFrom.get(id);
+      if (turnEnded && from && from !== this.nativeId && this.kids.get(from)?.background && this.kids.get(from)?.running) continue;
+      a.abort();
+      this.asks.delete(id);
+    }
   }
 
   private answeredElsewhere(requestID: string | undefined) {
@@ -381,25 +426,26 @@ export class OcDriver implements Driver {
     a.abort(RESOLVED_ELSEWHERE);
   }
 
-  private async decide(id: string, ask: RequestAsk, sink: Sink): Promise<Decision | undefined> {
+  private async decide(id: string, ask: RequestAsk, sink: Sink, from?: string): Promise<Decision | undefined> {
     const abort = new AbortController();
     this.asks.set(id, abort);
+    if (from) this.askFrom.set(id, from);
     try {
       const d = await sink.request(ask, abort.signal);
       return abort.signal.aborted ? undefined : d;
     } finally {
-      if (this.asks.get(id) === abort) this.asks.delete(id);
+      if (this.asks.get(id) === abort) this.asks.delete(id), this.askFrom.delete(id);
     }
   }
 
-  private async permission(p: any, sink: Sink) {
+  private async permission(p: any, sink: Sink, stream = this.stream) {
     const id: string = p?.id;
     if (!id || this.asks.has(id)) return;
     const reply = (body: { reply: "once" | "always" | "reject"; message?: string }) => this.c.req("POST", `/permission/${id}/reply`, { ...this.dir, body }).catch((e) => console.warn("opencode: permission reply failed:", e?.message ?? e));
     // A side chat changes nothing: refused without asking anyone (its rules deny it already).
     if (this.readOnly) return void reply({ reply: "reject", message: "This is a read-only side chat." });
     if (this.autoApprove(p)) return void reply({ reply: "once" });
-    const part = this.stream.toolOf(p.tool?.messageID, p.tool?.callID);
+    const part = stream.toolOf(p.tool?.messageID, p.tool?.callID);
     const name: string = part?.tool ?? p.permission ?? "tool";
     const input = part?.state?.input && Object.keys(part.state.input).length ? part.state.input : (p.metadata ?? {});
     const tags = classifyTool(name, input);
@@ -415,7 +461,7 @@ export class OcDriver implements Driver {
       ...(title ? { title } : {}),
       ...(p.permission && p.permission !== name ? { reason: `OpenCode asks for “${p.permission}”` } : {}),
     };
-    const d = await this.decide(id, ask, sink);
+    const d = await this.decide(id, ask, sink, typeof p?.sessionID === "string" ? p.sessionID : undefined);
     if (!d) return;
     if (d.allow) {
       if (d.mode) await this.setPermissionMode(d.mode).catch(() => {});
@@ -425,12 +471,20 @@ export class OcDriver implements Driver {
     void reply(d.interrupt || !d.reason ? { reply: "reject" } : { reply: "reject", message: d.reason });
   }
 
-  /** Requests Tether answers itself (overridden by modules: Tether's own tools). */
-  protected autoApprove(_p: any): boolean {
+  /**
+   * Tether's own tools run without asking, as on the other harnesses; so does reading the history a
+   * move brought (SPEC §15), which is outside the project (`external_directory`).
+   */
+  private autoApprove(p: any): boolean {
+    if (isTetherTool(p?.permission)) return true;
+    if (p?.permission === "external_directory" && Array.isArray(p.patterns) && p.patterns.length) {
+      const moved = movedDir(`opencode:${this.nativeId}`);
+      return p.patterns.every((x: unknown) => typeof x === "string" && !x.includes("..") && (x === moved || x.startsWith(`${moved}/`)));
+    }
     return false;
   }
 
-  private async question(p: any, sink: Sink) {
+  private async question(p: any, sink: Sink, stream = this.stream) {
     const id: string = p?.id;
     if (!id || this.asks.has(id)) return;
     const qs: any[] = Array.isArray(p.questions) ? p.questions : [];
@@ -441,7 +495,7 @@ export class OcDriver implements Driver {
       options: (Array.isArray(q?.options) ? q.options : []).map((o: any) => ({ label: String(o?.label ?? ""), ...(typeof o?.description === "string" ? { description: o.description } : {}) })),
       ...(q?.multiple ? { multiSelect: true } : {}),
     }));
-    const part = this.stream.toolOf(p.tool?.messageID, p.tool?.callID);
+    const part = stream.toolOf(p.tool?.messageID, p.tool?.callID);
     const ask: RequestAsk = {
       kind: "question",
       tool: "question",
@@ -450,7 +504,7 @@ export class OcDriver implements Driver {
       questions,
       ...(part ? { toolId: part.id } : {}),
     };
-    const d = await this.decide(id, ask, sink);
+    const d = await this.decide(id, ask, sink, typeof p?.sessionID === "string" ? p.sessionID : undefined);
     if (!d) return;
     if (!d.allow) return void this.c.req("POST", `/question/${id}/reject`, this.dir).catch(() => {});
     const answers = questions.map((q, i) => {
@@ -470,7 +524,7 @@ export class OcDriver implements Driver {
   private pins(shown: Settings) {
     const s = { ...this.settings, ...Object.fromEntries(Object.entries(shown).filter(([, v]) => v !== undefined)) } as Settings;
     const model = s.model && s.model !== "default" ? splitModel(s.model) : undefined;
-    return { agent: agentOf(s.permissionMode), ...(model ? { model } : {}), ...(s.effort ? { variant: s.effort } : {}), mode: s.permissionMode };
+    return { agent: agentOf(s.permissionMode), ...(model ? { model } : {}), ...(s.effort ? { variant: s.effort } : {}), ...(this.instructions ? { system: this.instructions } : {}), mode: s.permissionMode };
   }
 
   private parts(text: string, attachments: Attachment[]) {
@@ -486,7 +540,7 @@ export class OcDriver implements Driver {
     if (this.busyNow && this.foreign) throw new Error("OpenCode is working on a turn started elsewhere. Stop it first, or wait for it to finish.");
     const pin = this.pins({ model: shown.model, effort: shown.effort, permissionMode: this.readOnly ? undefined : shown.permissionMode });
     if (!this.readOnly && pin.mode && (pin.mode !== this.settings.permissionMode || (pin.mode !== CONFIG_MODE && this.marked !== pin.mode))) await this.setPermissionMode(pin.mode);
-    const command = parseCommand(text);
+    const command = this.readOnly ? undefined : parseCommand(text);
     const isCmd = command ? await this.isCommand(text) : false;
     if (hooks?.beforeEnqueue && !hooks.beforeEnqueue()) throw new SendCancelled();
     const messageID = ocId("msg");
@@ -585,8 +639,25 @@ export class OcDriver implements Driver {
     return (await this.commands().catch(() => [])).some((x) => x.name === c.name);
   }
 
+  /** Subagents still running after the main turn (they keep the session open). */
   busy() {
-    return false;
+    return this.kids.running().length > 0;
+  }
+
+  async stopSubagent(nativeId: string) {
+    if (!this.kids.has(nativeId)) throw new Error("That subagent isn't this session's.");
+    await this.c.req("POST", `/session/${nativeId}/abort`, this.dir);
+  }
+
+  /** A message into a running subagent's turn, as the person (it joins at its next step). */
+  async steerSubagent(nativeId: string, text: string, attachments: Attachment[] = []) {
+    const k = this.kids.get(nativeId);
+    if (!k?.running) throw new Error("This subagent has finished. Message the main session instead.");
+    const messageID = ocId("msg");
+    const { send, shown, origin } = this.parts(text, attachments);
+    k.stream.prompt(messageID, shown, origin);
+    for (const e of k.stream.drain()) k.sink?.event(e);
+    await this.c.req("POST", `/session/${nativeId}/prompt_async`, { ...this.dir, body: { messageID, parts: send } });
   }
 
   async close() {

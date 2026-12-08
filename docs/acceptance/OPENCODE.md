@@ -54,3 +54,22 @@ on a phone too, with your own OpenCode config.
   runner rejoins the same server and watches the turn to its end.
 - [ ] Restarting the runner with a different Tether tool server replaces the shared server only
   once nothing runs on it.
+
+## Modules
+
+`bun scripts/opencode-modules-accept.ts` (same throwaway setup) covers the *(script)* checks here;
+last run green on opencode 1.19.6.
+
+- [ ] *(script)* Tether's tools: a `tether_*` call reaches the runner naming its own session (the
+  plugin's, not the model's), unasked; each prompt carries the instructions.
+- [ ] *(script)* A subagent opens as its own session from its call's card, its transcript live;
+  a message to it while it runs joins its turn; Stop ends just it ("Task cancelled") and the main
+  turn goes on.
+- [ ] *(script)* Fork from a reply keeps the conversation up to it, titled; the original is
+  untouched. A whole fork too.
+- [ ] *(script)* A side chat offers the model only reading tools, and writes nothing.
+- [ ] *(script)* The one-shot ask (commit message) answers and leaves no session behind.
+- [ ] Move a Claude session into OpenCode: it reads the moved history without asking and replies
+  "Ready."; move an OpenCode session out: its compaction summaries come along.
+- [ ] Settings → Usage counts OpenCode's tokens by model.
+- [ ] `tether_start` with harness `opencode` starts one; `tether_models opencode` lists its models.

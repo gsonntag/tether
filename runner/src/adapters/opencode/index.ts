@@ -14,6 +14,10 @@ import { daemon, knownEndpoint } from "./daemon";
 import { listCommands, OcDriver, OWN_CONFIG } from "./driver";
 import { MODE_CHOICES, modeOf, modeRules, readOnlyRules } from "./modes";
 import { fetchModels } from "./models";
+import { opencodeAsk } from "./ask";
+import { opencodeFork } from "./fork";
+import { exportHistory } from "./move";
+import { callingNow, setToolServer } from "./tools";
 import { modelKey, splitModel } from "./parts";
 
 /** How often a watched session's store is checked for changes. */
@@ -132,8 +136,14 @@ export async function createSession(projectPath: string, opts: StartOpts): Promi
 
 export const opencodeAdapter: Adapter = {
   id: "opencode",
-  capabilities: { canSteer: true, terminal: "shared", subagents: { view: true, stop: false, steer: false }, persistent: true, settingsApply: "nextTurn", commands: true },
+  capabilities: { canSteer: true, terminal: "shared", subagents: { view: true, stop: true, steer: "direct" }, persistent: true, settingsApply: "nextTurn", commands: true, move: { import: "context" }, fork: true, readOnlyMode: "default" },
+  fork: opencodeFork,
+  toolServer: (server) => setToolServer(server),
+  verifyToolCall: (nativeId, tool) => callingNow(nativeId, tool),
+  ask: opencodeAsk,
   move: {
+    // The whole transcript with its compaction summaries (readHistory leaves those out).
+    exportHistory: (nativeId) => exportHistory(nativeId),
     modes: [
       { mode: "plan", level: LEVELS.readOnly },
       { mode: "default", level: LEVELS.ask },

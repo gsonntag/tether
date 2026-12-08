@@ -17,7 +17,7 @@ harness's real terminal UI for anything Tether doesn't show.
 |---|---|
 | Name | Tether (app slug `tether`, env `TETHER_*`, config `~/.config/tether`) |
 | Repo | `gsonntag/tether`. v1 lives on the `v1` branch and the `v1-final` tag. v2 is fresh history on `main`, the default branch. `master` is deleted. Local checkout `~/tether`. v1 code is referenced and copied over deliberately, never wholesale (§12) |
-| Harnesses in the core | Claude Code and Codex. Antigravity (Google's `agy`) came next through the same adapter interface (§6); others can follow |
+| Harnesses in the core | Claude Code and Codex. Antigravity (Google's `agy`) and OpenCode (`opencode`) came next through the same adapter interface (§6); others can follow |
 | Primary UI | Tether's own unified transcript, the same for every harness |
 | Consistency vs harness strengths | **A harness's own strengths win over identical behavior.** When one harness can do something better (e.g. Codex sharing a live thread with its TUI), use it, behind an adapter capability flag |
 | Harness-specific features | Through the **Terminal** button: the harness's real TUI, mirrored (§8). A plain shell per project is an option in the same panel |
@@ -495,6 +495,53 @@ Google's coding agent, through its CLI `agy` (1.5.23 or later). Everything goes 
 - **Subagents** (§6a), **plan review** (§7), **Tether's tools** (§9a), **move** (§15), **fork**
   (§16) and **side chats** (§16a): in those sections. Not yet: Gemini API keys.
 
+### OpenCode
+
+The open-source coding agent `opencode` (probed on 1.19.6; `docs/notes/opencode-probe.md`). Its
+own config and auth decide its providers and keys (Tether-managed sources come later): billing
+shows "OpenCode config", `kind: "unknown"`, as Tether can't tell a plan from a key behind it.
+
+- **Discovery and history: no process.** Its SQLite store (`$XDG_DATA_HOME/opencode/opencode.db`,
+  `OPENCODE_DB`), opened read-only: `session` rows (a subagent's has `parent_id`; archived ones
+  aren't listed), `message` and `part` JSON, the same shapes as its server's events
+  (`opencode/parts.ts`). Ids are OpenCode's (`msg_…`), live and stored alike. `watchHistory` checks
+  the `.db` and `-wal` stamps, then the session's own rows (every session shares the file).
+  Context: the last assistant message's tokens in the model's window (the server's model list, else
+  OpenCode's cached models.dev catalog).
+- **Drive:** one shared `opencode serve --hostname 127.0.0.1` for every live session
+  (`capabilities.persistent`), started on a free port with a random password that is never on a
+  command line: it's in the server's environment and in `<data>/opencode-daemon.pass` (600); its
+  address in `opencode-daemon.json`. It outlives the runner (under systemd, in a scope of its own),
+  and a runner that starts again joins it and watches a turn still running (`observe`). Tether adds
+  to the person's config only through `OPENCODE_CONFIG_CONTENT` (merged over theirs; never their
+  files): `autoupdate: false`, and Tether's tools (§9a). A server started with other additions is
+  replaced once nothing runs on it. One `/global/event` stream serves all sessions; after a gap each
+  driver reads its latest messages again.
+- **Ids:** OpenCode picks session ids: `newId` makes the session (`POST /session`, with the mode's
+  rules). Tether makes each prompt's message id itself, in OpenCode's format, so the message it
+  shows is the one OpenCode stores.
+- **Turns:** `prompt_async` with the model (`<provider>/<model>`), agent and variant shown in
+  Tether (`pinsSettings`; they stick to the session). A message sent during a turn joins it at its
+  next step: **steering** (`canSteer`). Stop is `abort` (no error shown). Commands and skills from
+  `GET /command`; a typed one runs as OpenCode's own (`POST /session/:id/command`).
+- **Permissions:** OpenCode decides each call by rules, the last match winning, a session's after its
+  agent's. Its own default asks almost nothing. Tether's modes (`opencode/modes.ts`) are whole
+  rulesets appended to the session (`PATCH` appends): `default` asks before everything but reading,
+  `acceptEdits` allows edits, `plan` is OpenCode's plan agent with edits denied, `bypassPermissions`
+  allows all. Each starts with a rule for a permission nothing asks for (`tether-mode`), so the stored
+  session says its mode; one Tether never set shows as **OpenCode config**, and can't go back to it.
+  `permission.asked` and `question.asked` go to the broker; a plain Deny rejects with no message,
+  which ends the turn, and a reason goes to the model. Answered in the TUI, a request closes as
+  resolved elsewhere.
+- **Models:** `GET /config/providers` (only what its config and auth make available), each model's
+  `variants` as its efforts; Default is the config's `model`.
+- **Terminal:** `terminal: "shared"`: `opencode attach <url> --session <id> --dir <folder>`, the
+  password read from its file inside the pane. Both type, both answer requests. Quitting is Ctrl-C;
+  the server and its turn go on.
+- **Subagents** (§6a), **Tether's tools** (§9a), **move** (§15), **fork** (§16) and **side chats**
+  (§16a): in those sections. One-shot `ask`: a throwaway session with every tool denied, one
+  synchronous prompt on the config's model, then deleted.
+
 ### Claude's model and effort
 
 There's no "Default" for a Claude session: Tether always tells Claude Code its model and effort, so
@@ -539,6 +586,14 @@ starter listing them (harness, status).
 | Past transcript | `~/.claude/projects/<dir>/<session>/subagents/agent-<id>.jsonl` (+ `.meta.json`), or SDK `getSubagentMessages`. Thinking isn't saved there, so past thinking is empty | its rollout file, or `thread/read` / `thread/items/list` on the child thread id |
 | Stop | `stopTask(taskId)` | `turn/interrupt` on the child thread |
 | Steer | via the main agent's `SendMessage` tool (see below) | via the main agent's `send_message` tool (see below): Codex refuses input on a subagent's thread |
+
+**OpenCode's subagents** (checked on 1.19.6): its `task` tool makes a child session (`parentID`)
+at once, run on the same server; its events come on the same stream, and the call's part names it
+(`state.metadata.sessionId`) once it runs. The child's sink opens then, with what it did before
+replayed into it (`opencode/subagents.ts`); its requests ask in its own session. **Stop** is `abort`
+on the child alone: the call ends "Task cancelled" and the main agent goes on. **Steer** is
+`direct`: a prompt to the child while it runs joins its turn. Stored subagents are the store's
+child sessions, linked to their calls.
 
 **Antigravity's subagents** (checked on agy 1.5.23): `invoke_subagent` makes a conversation of its
 own (its own store, never listed), run inside the main agent's `agy acp` process, which therefore
@@ -645,7 +700,7 @@ after the agent, **Claude Code**, **Codex** or **Antigravity**, opens the harnes
 visible as a **read-only live transcript** (tailed from the store) with a banner: "Driving in the
 terminal".
 
-### Shared (Codex)
+### Shared (Codex and OpenCode)
 
 The TUI joins the live thread next to Tether. Both can type, both see everything, and nothing changes
 mode. Closing the terminal just detaches.
@@ -1010,7 +1065,7 @@ event (with the message's text) and the queued message's id from `SessionActions
   it says Tether sets up each source's provider and key from its Settings, so an agent never edits
   its own config or sets key variables. `to` is an id or a title only one session has. The tools run without a prompt: Claude allows `mcp__tether__*`; Codex gets
   `default_tools_approval_mode = "approve"`; Antigravity asks for each MCP call, and its driver
-  approves those of `mcp_tether_*` itself.
+  approves those of `mcp_tether_*` itself; so does OpenCode's, for `tether_tether_*`.
 - **Transport.** The MCP server posts each call to the runner's Unix socket
   (`<config>/modules/peers/peers.sock`, private, shortened like the hooks socket when too long; an
   ask's request stays open until the answer). Identity: the server's environment carries its
@@ -1026,7 +1081,12 @@ event (with the message's text) and the queued message's id from `SessionActions
   has loaded keeps what it was loaded with. As a thread's id isn't known before `thread/start`,
   Codex's servers carry `codex:*` and the runner takes the thread from the call's `_meta.threadId`
   (the daemon sets it, not the model). (`dynamicTools` on `thread/start` was the alternative; it
-  can't be added to an existing thread.) **Antigravity** gets it in `session/load`'s `mcpServers`
+  can't be added to an existing thread.) **OpenCode** starts MCP servers per server, not per
+  session, so its shared server's config has Tether's (`opencode/tools.ts`) under `opencode:*`, and a
+  plugin of Tether's (`opencode/plugin/tetherSession.js`, OpenCode's `tool.execute.before` hook)
+  puts the calling session in each call's arguments after the model chose them; Tether's MCP server
+  moves it to the metadata (`peers/callMeta.ts`). The instructions go as each prompt's `system`
+  (checked on 1.19.6). **Antigravity** gets it in `session/load`'s `mcpServers`
   (with its env), and the instructions as `_meta.antigravity.systemPrompt.append`; both checked on
   agy 1.5.13.
 - **Delivery.** A message goes into the target's queue (§9) and never steers: it waits for a
@@ -1039,7 +1099,8 @@ event (with the message's text) and the queued message's id from `SessionActions
 - **Stricter to looser is refused.** Each session's permission mode has a level on the scale
   Move uses (`core/permissionLevel.ts`, shared/move.ts `LEVELS`): Claude plan < default <
   acceptEdits < auto < bypassPermissions; Codex read-only < untrusted < auto (workspace-write) <
-  full-access; Antigravity plan < default < accept-edits < bypassPermissions. A send or ask to a session whose level is above the sender's is refused: nothing is
+  full-access; Antigravity plan < default < accept-edits < bypassPermissions; OpenCode plan <
+  default < acceptEdits < bypassPermissions (its own config: unknown). A send or ask to a session whose level is above the sender's is refused: nothing is
   queued, the tool says the session doesn't have permission (both levels named), and the sender's
   transcript gets a notice. A broadcast leaves such sessions out and lists them. An unknown level
   counts as the loosest for the target and the strictest for the sender; equal or stricter goes
@@ -1163,6 +1224,8 @@ runner's Claude Code, Codex and Antigravity sign-in states, plus its keys: **Ant
 Claude and **OpenAI API key** for Codex. Owners can sign in, sign in again and sign out. Claude Code
 and Antigravity open the harness's authorization link in a browser tab and accept the returned code in
 Tether. Codex shows a device code for its authorization page. Each flow expires and can be cancelled.
+OpenCode isn't listed: it signs in to its providers itself (`opencode auth login`), and its sessions
+run on its own config only (`HARNESS_KEYS.opencode` is empty; no Azure, Bedrock or Tether keys yet).
 The relay sends the challenge only to the requesting browser. The harness keeps its credentials in the
 selected runner's existing CLI profile. An auth failure in a session offers its owner a link back to
 that runner's Credentials, in the transcript and Home inbox.
@@ -1885,7 +1948,9 @@ The `usage` module scans each adapter's
 and the private homes of Tether's key threads, `codex-keys/`; Antigravity's runner-local
 `antigravity-usage/`). Antigravity records one aggregate entry per live Tether prompt with usage in
 its ACP result. It uses the selected model at prompt submission, includes thought tokens in output,
-and leaves the entry unpriced. The page labels this scope. Older turns, standalone CLI or terminal
+and leaves the entry unpriced. The page labels this scope. OpenCode's come from its database,
+read-only (`opencode/usage.ts`): each assistant message's tokens (reasoning counted as output) and
+the cost OpenCode itself recorded, every session's, Tether's or not. Older turns, standalone CLI or terminal
 turns, and work without a prompt result are outside the recording scope. The ledger and the hidden folders come
 through `ModuleContext` (`apiCost`, `hiddenFolder`). A request is one record. Claude: one per message
 id and request id, at the largest counts its streamed entries carry; a compaction's own request isn't
@@ -2237,6 +2302,8 @@ stay until removed by hand: deleting a session doesn't remove them.
 | From Claude Code | The store's transcript plus each `isCompactSummary` entry's text |
 | Into Antigravity | The `context` route: ACP has no import. Its driver approves reads of the moved history's folder itself |
 | From Antigravity | The replayed transcript (§6 **Antigravity**) and its subagents' |
+| Into OpenCode | The `context` route. The history's folder is outside the project, so OpenCode asks (`external_directory`); its driver approves reads of that folder itself |
+| From OpenCode | The store's transcript, with its compaction summaries |
 | From Codex | The turns (via `thread/turns/list`), what was imported into it, and images a TUI attached by path. Codex's compaction summaries are encrypted, so they can't move; the turns before them stay readable, so nothing is lost |
 
 **Tool calls** don't exist on another harness. They travel as text in their turn, with name, input,
@@ -2344,6 +2411,7 @@ without `capabilities.fork`.
 | Claude Code | The Agent SDK's `forkSession` (a file operation: fresh entry ids, `forkedFrom` on each entry), `upToMessageId` the last entry of the reply's API message (a moved-in `<moved>` reply too; only `<synthetic>` ones aren't replies). Replies keep their message ids, so the fork must read back ending on that id (a whole fork: as many messages), else it's deleted. Across a compaction, as recorded, too |
 | Codex | `thread/fork` with `lastTurnId`, the reply's turn (inclusive), so nothing is rolled back: later turns are never copied. A reply followed by a message steered into its turn isn't a fork point here. Checked on daemon 0.169.1: no turn starts, turn ids are kept, and the fork's rollout holds only its own lines, its `session_meta` pointing at the original's (`forked_from_id`, `forked_from_ordinal_exclusive`). The fork is read back (its last turn) and named, else archived. So a fork reads its history from the original's rollout: archiving the original is safe, Codex refuses to delete an original a fork refers to, and removing its file by hand breaks the fork, whose opening (or history) then says "This fork's original history is gone (its Codex rollout was removed)." (the daemon's `missing source rollout`) |
 | Codex, copied | Copied instead (`Adapter.fork.copyInstead`) with §15's native import of the history through that reply, into a new thread on the same source: a thread on a key's private app-server, which serves one thread; and a thread with history brought in (a move's import, a source change), as its fork wouldn't show that history (Tether reads it from the thread's own rollout head: checked, a fork reads none back). So Fork right after a source change copies it whole. Tool calls travel as text and Tether's opening reads as a move's |
+| OpenCode | Its server's `POST /session/:id/fork`, which copies the messages **before** `messageID` into a new session with new ids and starts nothing (checked on 1.19.6): Fork from here passes the message after the reply. Titled, read back (message count), else deleted (`opencode/fork.ts`) |
 | Antigravity | ACP's `session/fork` (agy 1.5.23 or later), the whole conversation with no turn running: it has no way to say where to stop, so there's no Fork from here (`capabilities.forkAt: "end"`). Read back by replay, else deleted with `agy conversations clean` (`antigravity/fork.ts`) |
 
 A fork that can't be adopted once made (its settings, its notice) is removed from the store
@@ -2398,6 +2466,7 @@ undisturbed: a running turn is allowed and never forked. It is a module
 |---|---|---|
 | Claude Code | `default` (Ask first) | A PreToolUse hook (`adapters/claude/readOnly.ts`) denying every tool but a fixed list that only reads: Read, Grep, Glob, LS, NotebookRead, WebSearch, TodoWrite, ToolSearch, AskUserQuestion. No WebFetch (it would send what was read anywhere), no shell at all (a list of "reading" commands doesn't survive quoting and options), no MCP tool (Tether's included), no subagents. It fails closed: anything it can't read is denied. A hook's deny stands over modes, allow rules and the auto classifier. The person's own hooks (settings, plugins: a Stop or PostToolUse hook could write) are off (`disableAllHooks`); the SDK's gate still runs (checked on 2.1.327). A read outside the folder asks, and the core refuses it. Plan mode isn't used: on 2.1.327 it let `echo hello > f` run without asking (the person's default being auto), and ran its turns on Sonnet instead of the session's model. The system prompt says it's a read-only side chat |
 | Codex | `never+read-only` | Codex's read-only sandbox, with no approvals to escape it. MCP servers, apps, plugins and hooks run outside the sandbox, so the thread is made (a fork, or a copy's `thread/start`) and resumed (`adapters/codex/readOnly.ts`) with every server in the person's config turned off by name (`config/read`; a config it can't read fails the start), `features.apps`, `plugins`, `multi_agent` and `hooks` off, and without Tether's own server. After each resume the daemon must say, on every page of `mcpServerStatus/list` for the thread, that each server it knows is `disabled`, `failed` or `cancelled` with no tools (not started or unknown counts as on): a thread another client loaded keeps that client's config, so anything else fails the start. `config/read` takes no thread, so the features turned off at load can't be read back (apps would show as their own server). Checked with a stdio MCP server in a temporary CODEX_HOME: the session starts it, the side chat doesn't and can't call it |
+| OpenCode | `default` | The fork gets a ruleset denying everything but reading (`read`, `glob`, `grep`, `list`, `todowrite`, `skill`, …) before anything runs in it, and its driver keeps it (no mode change). OpenCode leaves a denied tool out of what it offers the model at all, so commands, edits, fetches, subagents and MCP tools (Tether's included) can't even be asked for (checked on 1.19.6). No Tether instructions; its requests are refused without asking |
 | Antigravity | `default` | Its default mode asks before every edit, command and MCP call, and the core refuses a side chat's approvals (the driver too, without asking). The fork's process gets no MCP servers and no Tether tools, and `_meta.antigravity.systemPrompt.append` says it's a read-only side chat. A saved Always-allow rule in Antigravity's `settings.json` refuses the side chat. Not gated by Antigravity, checked on 1.5.13: `invoke_subagent` (a subagent inherits the gate, and its approvals never come back, so it can't write either) and `schedule`. An "always allow in this conversation" grant made in its TUI before the fork lives in the copied steps; `--sandbox` stops neither writes nor network, so it isn't used |
 
   WebSearch stays (Claude): a query can carry some of what it read. Read-only holds only inside
