@@ -2,7 +2,7 @@
 // Tether's own session core and terminal control, with a throwaway runner.json and tmux socket.
 // Spends a few small turns of the signed-in account.
 //
-//   bun scripts/antigravity-accept.ts <folder>
+//   bun scripts/antigravity-accept.ts <folder> [orchestrator]
 //
 // <folder> must be one the Antigravity TUI already trusts (run `agy` there once and answer Yes).
 
@@ -47,7 +47,7 @@ try {
   const models = await live.listModels("antigravity");
   check(`models listed (${models.models.map((m) => m.id).join(", ")})`, models.models.length > 1 && models.efforts.length > 0);
 
-  const { sessionId } = await live.newSession({ harness: "antigravity", projectPath: cwd, model: "gemini-3.8-flash", effort: "low" });
+  const { sessionId } = await live.newSession({ harness: "antigravity", projectPath: cwd, ...(process.argv[3] === "orchestrator" ? { model: "gemini-pro-orchestrator" } : { model: "gemini-4-carbon", effort: "low" }) });
   await core.subscribe(sessionId);
   const s = core.sessions.get(sessionId)!;
   const asked: string[] = [];
@@ -63,7 +63,7 @@ try {
   await until(() => s.state.status === "idle" && s.transcript!.messages.length >= 2 && !s.state.requests.length);
   check("an approval was asked and answered", asked.length > 0);
   check("the file was written", (await Bun.file(join(cwd, file)).text().catch(() => "")).includes("beta"));
-  check(`settings, billing and context (${s.state.model}, ${s.state.effort}, ${s.state.billing?.label})`, s.state.model === "gemini-3.8-flash" && s.state.effort === "low" && !!s.state.billing && !!s.state.context);
+  check(`settings, billing and context (${s.state.model}, ${s.state.effort}, ${s.state.billing?.label})`, (process.argv[3] === "orchestrator" ? s.state.model === "gemini-pro-orchestrator" && !s.state.effort : s.state.model === "gemini-4-carbon" && s.state.effort === "low") && !!s.state.billing && !!s.state.context);
   await Bun.sleep(3000);
   check(`the title came from Antigravity ("${s.summary.title}")`, !!s.summary.title && s.summary.title !== "New session");
 
@@ -91,8 +91,16 @@ try {
   await tmux.type(name, "Reply with just: from-the-tui");
   await Bun.sleep(300);
   await tmux.keys(name, "Enter");
-  await until(() => s.transcript!.messages.length >= before + 2 && text(s.transcript!.messages.at(-1)).includes("from-the-tui"), 90_000);
+  // A prompt Stop left without a reply goes to the model again with the next one, in the same
+  // message: so the prompt may join the last one rather than add one.
+  const prompted = () => s.transcript!.messages.slice(Math.max(0, before - 1)).some((m) => m.role === "user" && text(m).includes("Reply with just: from-the-tui"));
+  await until(() => s.transcript!.messages.length > before && prompted() && text(s.transcript!.messages.at(-1)).includes("from-the-tui"), 90_000);
   check("a turn in the TUI shows in Tether's transcript", true);
+  check("…on the session's model", (await tmux.capture(name)).includes(process.argv[3] === "orchestrator" ? "Orchestrator" : "Gemini 4 Carbon · low"));
+  // Its turn may still be going (it can take up a command Stop cut short): Back to Tether would stop it.
+  const { agyScreen } = await import("../runner/src/adapters/antigravity/screen");
+  const end = Date.now() + 120_000;
+  while (Date.now() < end && agyScreen(await tmux.capture(name)).state !== "idle") await Bun.sleep(500);
   await term.end(sessionId);
   await until(() => s.state.mode !== "terminal", 30_000);
   check("Back to Tether quits the TUI", (await tmux.list()).length === 0);

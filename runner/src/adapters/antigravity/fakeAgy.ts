@@ -60,7 +60,10 @@ async function prompt(id: number, p: any) {
     return out({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
   }
   if (text.includes("tether tool")) {
-    const call = { toolCallId: "call_t", name: "mcp_tether_tether_sessions", kind: "other", title: "Run mcp_tether_tether_sessions", rawInput: {} };
+    // "lazily": as agy 1.5.26 calls a client's MCP tool it didn't load eagerly.
+    const call = text.includes("lazily")
+      ? { toolCallId: "call_l", name: "call_mcp_tool", kind: "other", title: "MCP Tool tether_sessions", rawInput: { ServerName: "tether", ToolName: "tether_sessions", Arguments: {} } }
+      : { toolCallId: "call_t", name: "mcp_tether_tether_sessions", kind: "other", title: "Run mcp_tether_tether_sessions", rawInput: {} };
     update(sid, { sessionUpdate: "tool_call", ...call, status: "pending" });
     const answer = await new Promise<any>((ok) => {
       waiting.set("p2", ok);

@@ -47,6 +47,13 @@ export const timing = {
 const ALLOW = new Set(["allow_once", "allow_always"]);
 const REJECT = new Set(["reject_once", "reject_always"]);
 
+/**
+ * Since agy 1.5.26 a client's MCP tools load lazily, called through `call_mcp_tool` under another
+ * name: Tether's tools would then ask before running and not show as Tether's. Asked for eagerly,
+ * they keep their `mcp_<server>_<tool>` names.
+ */
+const eager = (server?: string) => (server ? { eagerMcpServers: [server] } : {});
+
 /** Tether's MCP server for Antigravity sessions (peers, SPEC §9a). */
 export const agyTools = new ToolServerSlot();
 
@@ -178,7 +185,8 @@ export class AgyDriver implements Driver {
     try {
       await this.client.initialize();
       // Its history comes as updates, already in the transcript: they only number what follows.
-      const r: any = await this.client.call("session/load", { sessionId: this.nativeId, cwd: this.projectPath, mcpServers, ...(append ? { _meta: { antigravity: { systemPrompt: { append } } } } : {}) }, START_TIMEOUT_MS);
+      const meta = { ...(append ? { systemPrompt: { append } } : {}), ...eager(this.toolServer) };
+      const r: any = await this.client.call("session/load", { sessionId: this.nativeId, cwd: this.projectPath, mcpServers, ...(Object.keys(meta).length ? { _meta: { antigravity: meta } } : {}) }, START_TIMEOUT_MS);
       noteOpened(r);
       this.t.drain();
       this.recordOfferedEfforts(r?.configOptions);
@@ -308,7 +316,7 @@ export class AgyDriver implements Driver {
       // Bypass permissions: approved without asking anyone, the subagents' requests too.
       if (this.bypass) return answer(pick(ALLOW));
       // Tether's own tools run without asking, as on the other harnesses.
-      if (this.toolServer && tool.name.startsWith(`mcp_${this.toolServer}_`)) return answer(pick(ALLOW));
+      if (this.toolServer && (tool.name.startsWith(`mcp_${this.toolServer}_`) || call?.rawInput?.ServerName === this.toolServer)) return answer(pick(ALLOW));
       // A moved session reads the history it was moved with (SPEC §15) without asking.
       if (tool.kind === "read" && tool.path && inside(tool.path, movedDir(`antigravity:${this.nativeId}`))) return answer(pick(ALLOW));
     }
@@ -494,7 +502,7 @@ export class AgyDriver implements Driver {
     const c: RunningChild = { parent: call.from, sink, t: new AcpTranscript("m", { stamp: stampOf(child, () => Date.now()) }), loaded: false, changedAt: Date.now(), reported: false, asks: new Set(), rev: "", shown: new Map() };
     this.children.set(child, c);
     void this.client
-      .call("session/load", { sessionId: child, cwd: this.projectPath, mcpServers: this.mcpServers }, START_TIMEOUT_MS)
+      .call("session/load", { sessionId: child, cwd: this.projectPath, mcpServers: this.mcpServers, ...(this.toolServer ? { _meta: { antigravity: eager(this.toolServer) } } : {}) }, START_TIMEOUT_MS)
       .then(() => {
         if (this.children.get(child) !== c) return;
         // What it did before the load came as a replay: all of it into its transcript, then live.
