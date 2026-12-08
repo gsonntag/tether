@@ -517,11 +517,14 @@ export class TerminalControl {
       if (s.state.queue.length) return;
       // A terminal's API costs it holds (claimed after /clear) go back where the TUI came from; with
       // nowhere to go, it stays rather than take them with it.
-      if (!this.handBackCosts(s, name)) { this.o.core.tail(s); this.o.core.scheduleEvict(s); return; }
-      // Nothing was ever typed: nothing of it is in any store, or only local commands (/exit).
+      this.handBackCosts(s, name);
+      this.clearedFrom.delete(s.id);
+      // Nothing was ever typed: nothing of it is in any store, or only local commands (/exit). One
+      // still holding a terminal's costs (nowhere to hand them back) keeps its row (dropFresh).
       this.o.core.dropFresh(s);
       return;
     }
+    this.clearedFrom.delete(s.id);
     this.o.core.tail(s);
     this.o.core.scheduleEvict(s);
   }
