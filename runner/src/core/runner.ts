@@ -188,8 +188,14 @@ export function createRunner(o: RunnerOptions) {
     ops.register("setCredential", (a) => { const result = o.credentials!.set(a.source, a.key, a.endpoint, a.deployment, a.rates); live.credentialsChanged(); return result; });
     ops.register("unsetCredential", (a) => { const result = o.credentials!.unset(a.source); live.credentialsChanged(); return result; });
     ops.register("setBedrock", (a) => { const result = o.credentials!.setBedrock(a); live.credentialsChanged(); return result; });
-    ops.register("setAzure", (a) => { const result = o.credentials!.setAzure({ endpoint: a.endpoint, deployments: a.deployments }); live.credentialsChanged(); return result; });
-    ops.register("testAzure", (a) => testAzure(o.credentials!.snapshot("azure", typeof a.deployment === "string" ? a.deployment : "")));
+    ops.register("setAzure", (a) => { const result = o.credentials!.setAzure({ endpoint: a.endpoint, deployments: a.deployments, blockAnthropic: a.blockAnthropic }); live.credentialsChanged(); return result; });
+    ops.register("setAzureKey", (a) => { const result = o.credentials!.setAzureKey(a); live.credentialsChanged(); return result; });
+    ops.register("unsetAzureKey", (a) => { const result = o.credentials!.unsetAzureKey(a); live.credentialsChanged(); return result; });
+    ops.register("testAzure", (a) => {
+      const deployment = typeof a.deployment === "string" ? a.deployment : "";
+      const problem = o.credentials!.azureProblem(deployment);
+      return problem ? { ok: false, text: problem } : testAzure(o.credentials!.snapshot("azure", deployment));
+    });
     ops.register("billingSources", (a) => live.sources(a.harness));
     ops.register("refreshPlan", async (a) => { await core.refreshPlan(a.harness); return null; });
     ops.register("setSessionSource", async (a) => { await live.setSource(String(a.sessionId ?? ""), a.source); return null; });

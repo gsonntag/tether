@@ -7,6 +7,8 @@
 // The server outlives the runner: a runner that starts again joins a running turn and watches it.
 
 import { existsSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { MODES_PLUGIN, PLUGIN } from "./paths";
 import type { Attachment } from "../../../../shared/attachments";
 import type { HarnessCommand } from "../../../../shared/commands";
 import { tetherOrigin } from "../../../../shared/fromTether";
@@ -17,6 +19,8 @@ import { RESOLVED_ELSEWHERE, SendCancelled, type Decision, type Driver, type Req
 import { classifyTool } from "../toolKind";
 import { ocId, type OcClient, type OcEvent } from "./client";
 import { daemon, dropDaemon, liveFolders } from "./daemon";
+import { ensureHost, existingHost, hostCost, hostOf, hostRevision, providerOf, retireHost, type HostRef } from "./sources";
+import { hostProvider, sourceBilling } from "./hostConfig";
 import { contextWindow } from "./db";
 import { agentOf, childRules, CONFIG_MODE, isReadOnly, lastMark, modeOf, modeRules, reachesReadOnly, readOnlyRules } from "./modes";
 import { fetchModels } from "./models";
@@ -28,6 +32,53 @@ import { savedAllows } from "./db";
 
 /** What a session on the person's own OpenCode config draws from: whatever that config uses. */
 export const OWN_CONFIG: Billing = { kind: "unknown", label: "OpenCode config" };
+
+const sourceLabel = (s: string | undefined) => (s === "openai" || s === "azure" || s === "anthropic" || s === "bedrock" ? sourceBilling(s).label : "OpenCode config");
+
+/**
+ * The server a session runs on: its private host (a Tether-managed source), started on the
+ * session's credential, or joined as it is to watch a turn; else the person's own OpenCode server.
+ * A session never changes server: another source is a carry (a new session), refused here.
+ */
+async function clientFor(nativeId: string, host: HostRef | undefined, opts: StartOpts): Promise<OcClient> {
+  const asked = opts.credential?.source;
+  if (!host) {
+    if (asked && asked !== "subscription") throw new Error(`This OpenCode session is on OpenCode config, not ${sourceLabel(asked)}. Nothing was sent.`);
+    // A side chat runs on the side server, where no approval given in a live session reaches it (daemon.ts).
+    return daemon(opts.readOnly ? "side" : "main");
+  }
+  if (opts.observe) {
+    const c = await existingHost(host.id);
+    if (!c) throw new Error("This session's private OpenCode host isn't running.");
+    return c;
+  }
+  if (!opts.credential || asked !== host.source) throw new Error(`This OpenCode session is on ${sourceLabel(host.source)}, not ${sourceLabel(asked)}. Nothing was sent.`);
+  return ensureHost(host, opts.credential, opts.model);
+}
+
+/**
+ * Billing confirmation for a key's host (SPEC, Credentials and billing safety): its OpenCode must
+ * offer exactly Tether's provider for the source, at the loopback gateway; anything else and
+ * nothing goes out (never a quiet fallback to some other provider or key).
+ */
+export async function confirmHost(c: OcClient, host: HostRef, directory: string): Promise<Billing> {
+  const r = await c.req<{ providers?: { id?: string; options?: { baseURL?: string } }[] }>("GET", "/config/providers", { directory }).catch(() => undefined);
+  const ids = (r?.providers ?? []).map((p) => p.id);
+  const want = hostProvider(host.source).id;
+  const at = (r?.providers ?? []).every((p) => p.options?.baseURL === undefined || /^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(p.options.baseURL));
+  if (ids.length !== 1 || ids[0] !== want || !at) throw new Error(`OpenCode didn't confirm ${sourceLabel(host.source)} as its only provider. Nothing was sent.`);
+  // Nothing else of anyone's loaded: only Tether's plugin, and no MCP server but Tether's.
+  const config = await c.req<{ plugin?: unknown; mcp?: Record<string, unknown> }>("GET", "/config", { directory }).catch(() => undefined);
+  if (!config) throw new Error(`OpenCode didn't show its config for ${sourceLabel(host.source)}. Nothing was sent.`);
+  const plugins = Array.isArray(config.plugin) ? config.plugin : [];
+  const servers = Object.keys(config.mcp ?? {});
+  const tools = toolServer()?.name;
+  const ours = [pathToFileURL(PLUGIN).href, pathToFileURL(MODES_PLUGIN).href];
+  if (plugins.some((p) => typeof p !== "string" || !ours.includes(p)) || servers.some((s) => s !== tools)) {
+    throw new Error(`OpenCode for ${sourceLabel(host.source)} loaded plugins or MCP servers that aren't Tether's (${[...plugins, ...servers].join(", ")}). Nothing was sent.`);
+  }
+  return sourceBilling(host.source);
+}
 
 /** "/name args" → the command and its arguments. */
 export function parseCommand(text: string): { name: string; args: string } | undefined {
@@ -58,6 +109,8 @@ export class OcDriver implements Driver {
   /** when Tether last sent a prompt: an idle right after it is the previous turn's */
   private sentAt = 0;
   private stopping = false;
+  /** when OpenCode last said this session was busy */
+  private sawBusy = 0;
   private lastError?: { message: string; status?: number };
   private settings: Settings = {};
   private readOnly = false;
@@ -78,21 +131,26 @@ export class OcDriver implements Driver {
   /** this session's subagents and theirs, by id: their requests ask here */
   readonly children = new Set<string>();
   onExit?: (error?: string) => void;
+  /** The credential revision its private host runs with (a source session's): the core restarts it when it changes. */
+  readonly credentialRevision?: string;
 
   private constructor(
     readonly nativeId: string,
     private projectPath: string,
     private sink: Sink,
     private c: OcClient,
+    /** a Tether-managed source's private host (sources.ts); none: the person's own OpenCode config */
+    private host?: HostRef,
   ) {
     this.kids = new OcChildren(nativeId, () => this.sink, () => this.sink.mainChanged?.());
+    if (host) this.credentialRevision = hostRevision(host.id);
   }
 
   static async open(nativeId: string, projectPath: string, opts: StartOpts, sink: Sink): Promise<OcDriver> {
     if (!existsSync(projectPath)) throw new Error(`The session's folder ${projectPath} doesn't exist any more.`);
-    // A side chat runs on the side server, where no approval given in a live session reaches it (daemon.ts).
-    const c = await daemon(opts.readOnly ? "side" : "main");
-    const d = new OcDriver(nativeId, projectPath, sink, c);
+    const host = hostOf(nativeId);
+    const c = await clientFor(nativeId, host, opts);
+    const d = new OcDriver(nativeId, projectPath, sink, c, host);
     try {
       await d.start(opts);
     } catch (e) {
@@ -136,7 +194,7 @@ export class OcDriver implements Driver {
     await this.loadChildren();
     await this.snapshot(false);
     const stored = modeOf(info?.permission, info?.agent);
-    const own = info?.model ? { model: modelKey(info.model.providerID, info.model.id), effort: info.model.variant && info.model.variant !== "default" ? info.model.variant : undefined } : {};
+    const own = info?.model ? { model: this.shownModel(info.model.providerID, info.model.id), effort: info.model.variant && info.model.variant !== "default" ? info.model.variant : undefined } : {};
     // A rejoined turn is only watched; otherwise the session takes what Tether shows. Never
     // "OpenCode config" over a ruleset of Tether's: its rules are what the session runs.
     let mode = this.readOnly ? "default" : opts.observe ? stored : (opts.permissionMode ?? stored);
@@ -152,12 +210,15 @@ export class OcDriver implements Driver {
       effort: opts.observe ? own.effort : (opts.effort ?? own.effort),
       permissionMode: mode,
     };
+    // A key's host is confirmed before anything goes out: only Tether's provider, at its gateway.
+    const billing = this.host ? await confirmHost(this.c, this.host, this.projectPath) : OWN_CONFIG;
     const last = this.stream.lastAssistant();
     const context = this.contextOf(last);
-    this.sink.state({ ...this.settings, billing: OWN_CONFIG, ...(context ? { context } : {}), ...(this.busyNow ? { status: "running" } : {}) });
+    this.sink.state({ ...this.settings, billing, ...(context ? { context } : {}), ...(this.busyNow ? { status: "running" } : {}) });
+    if (this.host) this.sink.cost?.(hostCost(this.host.id));
     await this.reconcileRequests();
     // Context windows of config-defined models come with the model list.
-    void fetchModels(this.c, this.projectPath).catch(() => {});
+    void fetchModels(this.c, this.projectPath, false, this.host ? providerOf(this.host.source) : undefined).catch(() => {});
   }
 
   /**
@@ -276,7 +337,7 @@ export class OcDriver implements Driver {
     this.closed = true;
     this.abortAsks();
     this.unsubscribe?.();
-    dropDaemon(this.c);
+    if (!this.host) dropDaemon(this.c);
     this.onExit?.(why);
   }
 
@@ -376,7 +437,7 @@ export class OcDriver implements Driver {
 
   /** The model or effort changed elsewhere (the TUI): shown. */
   private noteInfo(info: any) {
-    const model = info?.model ? modelKey(info.model.providerID, info.model.id) : undefined;
+    const model = info?.model ? this.shownModel(info.model.providerID, info.model.id) : undefined;
     const variant = info?.model?.variant;
     const patch: Settings = {};
     if (model && model !== this.settings.model && !(this.settings.model === "default" && Date.now() - this.sentAt < 10_000)) patch.model = model;
@@ -387,6 +448,7 @@ export class OcDriver implements Driver {
   }
 
   private running() {
+    this.sawBusy = Date.now();
     if (this.busyNow) return;
     this.busyNow = true;
     // Not sent by Tether: the TUI's turn.
@@ -405,6 +467,21 @@ export class OcDriver implements Driver {
     this.lastError = undefined;
     if (err && err.status === 429) this.sink.rateLimited?.({});
     this.sink.state({ status: "idle", ...(err ? { error: `OpenCode: ${err.message}` } : { error: undefined }) });
+    if (this.host) this.sink.cost?.(hostCost(this.host.id));
+  }
+
+  /** A model as Tether shows it: `<provider>/<model>`, but on a key's host its own provider's models bare (a deployment's name). */
+  private shownModel(providerID: string | undefined, modelID: string | undefined) {
+    if (this.host && providerID === providerOf(this.host.source)) return modelID;
+    return modelKey(providerID, modelID);
+  }
+
+  /** A model as OpenCode takes it: a bare one is the host's provider's. */
+  private modelRef(model: string | undefined): { providerID: string; modelID: string } | undefined {
+    if (!model || model === "default") return undefined;
+    const split = splitModel(model);
+    if (this.host) return split?.providerID === providerOf(this.host.source) ? split : { providerID: providerOf(this.host.source), modelID: model };
+    return split;
   }
 
   // ---------- requests (SPEC §7) ----------
@@ -523,7 +600,7 @@ export class OcDriver implements Driver {
   /** What a prompt carries: the agent for the mode, and the model and variant shown. */
   private pins(shown: Settings) {
     const s = { ...this.settings, ...Object.fromEntries(Object.entries(shown).filter(([, v]) => v !== undefined)) } as Settings;
-    const model = s.model && s.model !== "default" ? splitModel(s.model) : undefined;
+    const model = this.modelRef(s.model);
     return { agent: agentOf(s.permissionMode), ...(model ? { model } : {}), ...(s.effort ? { variant: s.effort } : {}), ...(this.instructions ? { system: this.instructions } : {}), mode: s.permissionMode };
   }
 
@@ -540,6 +617,7 @@ export class OcDriver implements Driver {
     if (this.busyNow && this.foreign) throw new Error("OpenCode is working on a turn started elsewhere. Stop it first, or wait for it to finish.");
     const pin = this.pins({ model: shown.model, effort: shown.effort, permissionMode: this.readOnly ? undefined : shown.permissionMode });
     if (!this.readOnly && pin.mode && (pin.mode !== this.settings.permissionMode || (pin.mode !== CONFIG_MODE && this.marked !== pin.mode))) await this.setPermissionMode(pin.mode);
+    if (this.host && pin.model) await this.assertHostModel(pin.model.modelID);
     const command = this.readOnly ? undefined : parseCommand(text);
     const isCmd = command ? await this.isCommand(text) : false;
     if (hooks?.beforeEnqueue && !hooks.beforeEnqueue()) throw new SendCancelled();
@@ -567,6 +645,29 @@ export class OcDriver implements Driver {
       throw new Error(`OpenCode didn't take the message: ${e?.message ?? e}`);
     }
     hooks?.onEnqueued?.();
+    this.watchStart(messageID);
+  }
+
+  /** A key's host offers only its provider's models: another is refused before anything goes out. */
+  private async assertHostModel(model: string) {
+    const list = (await fetchModels(this.c, this.projectPath, true, providerOf(this.host!.source)).catch(() => undefined))?.list.models.map((m) => m.id);
+    if (list && !list.includes(model)) throw new Error(`${model} isn't one of ${sourceBilling(this.host!.source).label}'s models in OpenCode. Pick another model. Nothing was sent.`);
+  }
+
+  /**
+   * OpenCode takes a prompt (204) before it checks it: one it can't run (a model it doesn't have)
+   * is only logged, and the session never gets busy. Checked a while after: no busy and no message
+   * of ours in the store means it never started.
+   */
+  private watchStart(messageID: string) {
+    const sent = this.sentAt;
+    setTimeout(async () => {
+      if (this.closed || !this.busyNow || this.sawBusy >= sent || this.sentAt !== sent) return;
+      const list = await this.c.req<{ info: { id: string } }[]>("GET", `/session/${this.nativeId}/message`, { ...this.dir, query: { limit: "5" } }).catch(() => undefined);
+      if (!list || list.some((m) => m.info?.id === messageID) || this.sawBusy >= sent) return;
+      this.lastError = { message: "it didn't start the turn (check the model and its provider)" };
+      this.ended();
+    }, 8000).unref?.();
   }
 
   private failed(e: any) {
@@ -599,7 +700,7 @@ export class OcDriver implements Driver {
   }
 
   async setModel(model: string) {
-    if (model !== "default" && !splitModel(model)) throw new Error("An OpenCode model is <provider>/<model>.");
+    if (model !== "default" && !this.host && !splitModel(model)) throw new Error("An OpenCode model is <provider>/<model>.");
     this.settings.model = model;
     this.sink.state({ model });
   }
@@ -642,6 +743,19 @@ export class OcDriver implements Driver {
   /** Subagents still running after the main turn (they keep the session open). */
   busy() {
     return this.kids.running().length > 0;
+  }
+
+  /** A key's host's server (its model list); undefined on the person's own config. */
+  get hostClient() {
+    return this.host ? this.c : undefined;
+  }
+  get hostProviderId() {
+    return this.host ? providerOf(this.host.source) : undefined;
+  }
+
+  /** A key's host, idle: stopped (its sessions start it again with their next message). */
+  async retire() {
+    if (this.host && !this.busyNow && !this.busy()) await retireHost(this.host.id).catch(() => {});
   }
 
   async stopSubagent(nativeId: string) {

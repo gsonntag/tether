@@ -23,17 +23,18 @@ const byEffort = (a: string, b: string) => (EFFORT_ORDER.indexOf(a) + 1 || 99) -
 const label = (e: string) => ({ none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" })[e] ?? e.charAt(0).toUpperCase() + e.slice(1);
 
 /** The model list from what the server reports. */
-export function modelList(providers: OcProvider[], defaultModel?: string): ModelList {
+/** `bare`: a private host's provider, whose models Tether names without it (a deployment's name). */
+export function modelList(providers: OcProvider[], defaultModel?: string, bare?: string): ModelList {
   const models: ModelOption[] = [];
   const efforts = new Set<string>();
   for (const p of providers) {
     for (const [key, m] of Object.entries(p.models ?? {})) {
       if (m?.status === "deprecated") continue;
-      const id = `${p.id}/${key}`;
+      const id = p.id === bare ? key : `${p.id}/${key}`;
       const variants = Object.keys(m?.variants ?? {}).sort(byEffort);
       variants.forEach((v) => efforts.add(v));
       const context = Number(m?.limit?.context);
-      if (context > 0) knownWindows.set(id, context);
+      if (context > 0) knownWindows.set(`${p.id}/${key}`, context);
       models.push({ id, label: m?.name ? `${m.name}` : key, description: p.name ?? p.id, ...(variants.length ? { efforts: variants } : {}) });
     }
   }
@@ -44,10 +45,10 @@ export function modelList(providers: OcProvider[], defaultModel?: string): Model
 }
 
 /** The server's model list (cached a few minutes). */
-export async function fetchModels(c: OcClient, directory?: string, fresh = false): Promise<{ list: ModelList; defaultModel?: string }> {
+export async function fetchModels(c: OcClient, directory?: string, fresh = false, bare?: string): Promise<{ list: ModelList; defaultModel?: string }> {
   const key = directory ?? "";
   const had = cached.get(key);
-  if (!fresh && had && Date.now() - had.at < MODELS_MS) return had;
+  if (!bare && !fresh && had && Date.now() - had.at < MODELS_MS) return had;
   const [r, config] = await Promise.all([
     c.req<{ providers?: OcProvider[]; default?: Record<string, string> }>("GET", "/config/providers", { ...(directory ? { directory } : {}) }),
     c.req<{ model?: string }>("GET", "/config", { ...(directory ? { directory } : {}) }).catch(() => undefined),
@@ -55,9 +56,11 @@ export async function fetchModels(c: OcClient, directory?: string, fresh = false
   const providers = r?.providers ?? [];
   // The configured model, else OpenCode's pick for the first provider it lists.
   const firstDefault = providers.map((p) => (r?.default?.[p.id] ? `${p.id}/${r.default[p.id]}` : undefined)).find(Boolean);
-  const defaultModel = typeof config?.model === "string" ? config.model : firstDefault;
-  const out = { at: Date.now(), list: modelList(providers, defaultModel), ...(defaultModel ? { defaultModel } : {}) };
-  cached.set(key, out);
+  let defaultModel = typeof config?.model === "string" ? config.model : firstDefault;
+  if (bare && defaultModel?.startsWith(`${bare}/`)) defaultModel = defaultModel.slice(bare.length + 1);
+  const out = { at: Date.now(), list: modelList(providers, defaultModel, bare), ...(defaultModel ? { defaultModel } : {}) };
+  // A private host's list is its own: never the main server's cache.
+  if (!bare) cached.set(key, out);
   return out;
 }
 

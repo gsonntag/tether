@@ -5,9 +5,13 @@
 // (`<data>/opencode-daemon.pass`, read by `opencode attach` in the terminal). Where it listens is in
 // `<data>/opencode-daemon.json`; a runner that starts again finds it there and joins it if it answers.
 //
-// Tether adds to the person's config only through OPENCODE_CONFIG_CONTENT (merged over theirs, never
-// written to their files): no self-update, and what modules add (Tether's MCP server, SPEC §9a). A
-// server started with other additions is replaced, but only while nothing is known to run on it.
+// Tether adds to the person's config without touching their files: a config file of its own
+// (`<data>/opencode-daemon.config.json`, mode 600, named by OPENCODE_CONFIG, which OpenCode merges
+// over their global config and under a project's own), or, when they set OPENCODE_CONFIG themselves,
+// merged into OPENCODE_CONFIG_CONTENT. What it adds: no self-update, Tether's plugin
+// (plugin/tether.js), and what modules add (Tether's MCP server, SPEC §9a), whose token so stays out
+// of the server's environment. A server started with other additions is replaced, but only while
+// nothing is known to run on it.
 //
 // The written-down server is trusted only when it's still the process Tether started: the same
 // PID, started at the same time, `opencode serve` on that port, and the one listening there
@@ -29,16 +33,17 @@ import { DATA_DIR } from "../../credentials";
 import { HARNESS_BINS } from "../detect";
 import { OcClient, type OcEndpoint } from "./client";
 import { recentDirectories } from "./db";
+import { MODES_PLUGIN, PLUGIN } from "./paths";
 import { isServer, processStart, type ServerId } from "./proc";
 
 const START_MS = 60_000;
-export const MODES_PLUGIN = join(import.meta.dir, "plugin", "tetherModes.js");
+export { MODES_PLUGIN } from "./paths";
 
 /** "main": live sessions; "side": side chats and one-shot asks, apart from any approval (see the top). */
 export type DaemonKind = "main" | "side";
 const STEM: Record<DaemonKind, string> = { main: "opencode-daemon", side: "opencode-side" };
 
-export const daemonFiles = (dir = DATA_DIR, kind: DaemonKind = "main") => ({ info: join(dir, `${STEM[kind]}.json`), pass: join(dir, `${STEM[kind]}.pass`), log: join(dir, `${STEM[kind]}.log`) });
+export const daemonFiles = (dir = DATA_DIR, kind: DaemonKind = "main") => ({ info: join(dir, `${STEM[kind]}.json`), pass: join(dir, `${STEM[kind]}.pass`), log: join(dir, `${STEM[kind]}.log`), config: join(dir, `${STEM[kind]}.config.json`) });
 
 /** What modules add to OpenCode's config for the shared server (Tether's MCP server, its plugin). */
 const additions = new Map<string, Record<string, unknown>>();
@@ -58,16 +63,31 @@ function merge(a: any, b: any): any {
   return b;
 }
 
-/** The OPENCODE_CONFIG_CONTENT the server starts with: the person's own (if they set one), then Tether's. */
+/** What Tether adds to OpenCode's config: no self-update, its plugin, and (main server) what modules add. */
+export function tetherConfig(kind: DaemonKind = "main"): Record<string, unknown> {
+  // Always both plugins: Tether's (sessions of its tools, secrets out of shells) and its modes' (a
+  // subagent runs under its parent's mode, plugin/tetherModes.js).
+  let c: any = { autoupdate: false, plugin: [pathToFileURL(PLUGIN).href, pathToFileURL(MODES_PLUGIN).href] };
+  if (kind === "main") for (const key of [...additions.keys()].sort()) c = merge(c, additions.get(key));
+  return c;
+}
+
+/** Tether's additions merged into the person's own OPENCODE_CONFIG_CONTENT (when OPENCODE_CONFIG is theirs). */
 export function configContent(env: Record<string, string | undefined> = process.env, kind: DaemonKind = "main"): string {
   let own: any = {};
   try {
     own = env.OPENCODE_CONFIG_CONTENT ? JSON.parse(env.OPENCODE_CONFIG_CONTENT) : {};
   } catch {}
-  // Always: a subagent runs under its parent's mode (plugin/tetherModes.js).
-  let c = merge(own, { autoupdate: false, plugin: [pathToFileURL(MODES_PLUGIN).href] });
-  if (kind === "main") for (const key of [...additions.keys()].sort()) c = merge(c, additions.get(key));
-  return JSON.stringify(c);
+  return JSON.stringify(merge(own, tetherConfig(kind)));
+}
+
+/** How a server gets Tether's additions: a file of Tether's, unless the person names one in OPENCODE_CONFIG. */
+function configEnv(kind: DaemonKind): Record<string, string> {
+  if (process.env.OPENCODE_CONFIG) return { OPENCODE_CONFIG_CONTENT: configContent(process.env, kind) };
+  const file = daemonFiles(DATA_DIR, kind).config;
+  writeFileSync(file, JSON.stringify(tetherConfig(kind), null, 2), { mode: 0o600 });
+  chmodSync(file, 0o600);
+  return { OPENCODE_CONFIG: file };
 }
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
@@ -157,7 +177,8 @@ const HEALTH_TRIES = [3000, 10_000, 20_000];
 async function connect(kind: DaemonKind): Promise<OcClient> {
   const keep = (c: OcClient) => (current.set(kind, c), c);
   if (override) return keep(new OcClient(override));
-  const config = configContent(process.env, kind);
+  // What the hash covers: Tether's additions (configEnv writes them where the server reads them).
+  const config = JSON.stringify(tetherConfig(kind));
   const known = readInfo(kind);
   const id = known && serverOf(known);
   if (known && id && (await isServer(id))) {
@@ -235,7 +256,7 @@ async function start(config: string, kind: DaemonKind): Promise<OcClient> {
   const port = await freePort();
   const proc = Bun.spawn(serveArgv(port), {
     cwd: homedir(),
-    env: childEnv({ OPENCODE_SERVER_PASSWORD: password, OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_CONFIG_CONTENT: config, OPENCODE_CLIENT: "tether" }),
+    env: childEnv({ OPENCODE_SERVER_PASSWORD: password, OPENCODE_DISABLE_AUTOUPDATE: "1", ...configEnv(kind), OPENCODE_CLIENT: "tether" }),
     stdin: "ignore",
     stdout: Bun.file(f.log),
     stderr: Bun.file(f.log),

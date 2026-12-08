@@ -1,5 +1,5 @@
 // What Tether's MCP server (mcp.ts) passes on of a call: its arguments and its metadata. OpenCode
-// names its session in the arguments (its plugin, adapters/opencode/plugin/tetherSession.js): moved
+// names its session in the arguments (its plugin, adapters/opencode/plugin/tether.js): moved
 // to the metadata, where the runner reads a wildcard caller's session (server.ts callerOf).
 
 export function withSession(params: any): { args: Record<string, unknown>; meta: Record<string, unknown> } {

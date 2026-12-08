@@ -230,6 +230,7 @@ try {
   term.stop();
   core.stop();
   for (const t of await tmux.list().catch(() => [])) await tmux.kill(t.name).catch(() => {});
+  Bun.spawnSync(["tmux", "-L", `tether-oc-accept-${process.pid}`, "kill-server"]);
   try {
     const pid = JSON.parse(readFileSync(daemonFiles().info, "utf8")).pid;
     if (pid) process.kill(pid, "SIGTERM");

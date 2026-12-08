@@ -44,7 +44,7 @@ describe("private credentials", () => {
 
   test("Azure's settings: a resource name is made into the v1 endpoint, a URL is kept; its key is apart", () => {
     const store = new CredentialStore(join(dir(), "credentials.json"));
-    expect(store.setAzure({ endpoint: "My-Res", deployments: [] }).azure).toEqual({ set: false, endpoint: "https://my-res.openai.azure.com/openai/v1", deployments: [] });
+    expect(store.setAzure({ endpoint: "My-Res", deployments: [] }).azure).toEqual({ set: false, endpoint: "https://my-res.openai.azure.com/openai/v1", deployments: [], blockAnthropic: true, keys: [{ id: "default", name: "Default", set: false }] });
     expect(store.setAzure({ endpoint: "https://foundry-x.services.ai.azure.com", deployments: [] }).azure.endpoint).toBe("https://foundry-x.services.ai.azure.com/openai/v1");
     expect(store.setAzure({ endpoint: "https://x.cognitiveservices.azure.com/openai/v1/", deployments: [] }).azure.endpoint).toBe("https://x.cognitiveservices.azure.com/openai/v1");
     for (const bad of ["http://x.openai.azure.com", "https://u:p@x.openai.azure.com", "https://x.openai.azure.com/openai/v1?api-version=1", "has space"]) expect(() => store.setAzure({ endpoint: bad, deployments: [] })).toThrow("resource name or HTTPS endpoint");
@@ -216,7 +216,7 @@ describe("private credentials", () => {
     const rates = { input: 1.1, output: 4.4, cached: 0.275 };
     writeFileSync(file, JSON.stringify({ version: 2, openai: { key: openai, revision: "o2" }, azure: { key: azure, revision: "z2", endpoint: "https://east-res.openai.azure.com/openai/v1", deployment: "luna-prod", rates } }) + "\n", { mode: 0o600 });
     const store = new CredentialStore(file);
-    expect(store.status().azure).toEqual({ set: true, last4: azure.slice(-4), endpoint: "https://east-res.openai.azure.com/openai/v1", deployments: [{ name: "luna-prod", type: "global", rates }] });
+    expect(store.status().azure).toEqual({ set: true, last4: azure.slice(-4), endpoint: "https://east-res.openai.azure.com/openai/v1", deployments: [{ name: "luna-prod", type: "global", rates }], blockAnthropic: true, keys: [{ id: "default", name: "Default", set: true, last4: azure.slice(-4) }] });
     const snap = store.snapshot("azure", "luna-prod")!;
     expect(snap).toMatchObject({ key: azure, deployment: "luna-prod", rates, endpoint: "https://east-res.openai.azure.com/openai/v1" });
     expect(snap.revision.startsWith("z2:")).toBe(true);
@@ -234,7 +234,7 @@ describe("private credentials", () => {
     expect(new CredentialStore(file).status().azure.deployments).toEqual([]);
     // No Azure at all (the prod file's shape): nothing appears.
     writeFileSync(file, JSON.stringify({ version: 2, openai: { key: openai, revision: "o2" } }), { mode: 0o600 });
-    expect(new CredentialStore(file).status().azure).toEqual({ set: false, deployments: [] });
+    expect(new CredentialStore(file).status().azure).toEqual({ set: false, deployments: [], blockAnthropic: true, keys: [{ id: "default", name: "Default", set: false }] });
   });
   test("invalid input and file errors never echo key text; corrupt and public files fail closed", () => {
     const root = dir(), file = join(root, "credentials.json");

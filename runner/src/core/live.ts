@@ -15,6 +15,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { CredentialStore, redact, redactValue, type CredentialSnapshot } from "../credentials";
 import type { ClaudeAccounts } from "../adapters/claude/accounts";
+import { azureBlockReason, azureBlocksAnthropic } from "../../../shared/azurePolicy";
 import { hasSourceModels, isAccountSource, isCredentialSource, isSubscriptionSource, type AccountSource, isBillingSource, resolveSourceModel, type BillingSource, type CredentialSource, type SourceChoices, type SourceOption } from "../../../shared/credentials";
 import { addSideCost, type CostLedger } from "../costs";
 import type { SessionCost } from "../../../shared/costs";
@@ -500,7 +501,8 @@ export class LiveControl {
     if (next && s.state.status === "idle" && !s.sending) return this.carry(s, next, text, attachments, o);
     // Only background work runs: the main agent is free, and a steer starts its next turn.
     // (Not with a deployment waiting: that goes with the next process start.)
-    if (!s.sending && s.driver?.steer && s.driver.onlyBackground?.() && !this.core.o.prefs.get(id).nextDeployment) {
+    // (Nor on a process that isn't current, a stale Codex host say: the next send restarts it.)
+    if (!s.sending && s.driver?.steer && s.driver.onlyBackground?.() && !this.core.o.prefs.get(id).nextDeployment && this.revisionOf(s) === s.credentialRevision) {
       if (!o.queued && !o.tether && s.state.queueHeldBy !== "terminal") this.queue.release(s);
       s.limitHit = s.lastSend = undefined;
       return s.driver.steer(withAttachments(text, attachments), attachments);
@@ -1392,7 +1394,8 @@ export class LiveControl {
       if (s.state.terminal || s.state.mode === "terminal") throw new Error(source === "azure" ? "Close the terminal before changing the Azure deployment." : "Close the terminal before changing the Bedrock model.");
       // Its process is priced for the deployment it started on: a turn running there keeps it, and
       // the new one waits for the next send, which restarts the process priced for that one.
-      if (this.turnBusy(s) || (source === "bedrock" && s.driver)) return this.holdDeployment(s, patch.model!);
+      // A process whose gateway pins its deployment (Bedrock; Claude on Azure) can't switch in place either.
+      if (this.turnBusy(s) || (this.pinsDeployment(s.summary.harness, source) && s.driver)) return this.holdDeployment(s, patch.model!);
       this.holdDeployment(s, undefined);
     }
     const shown: StartOpts = Object.fromEntries(Object.keys(patch).map((k) => [k, (s.state as any)[k]]));
@@ -1618,7 +1621,7 @@ export class LiveControl {
   chosen(s: Session, observe = false): StartOpts {
     const credential = observe ? undefined : this.credentialFor(s.summary.harness, this.sourceOf(s), this.deploymentOf(s));
     const prefs = this.core.o.prefs.get(s.id);
-    return { ...chosenOf(this.core.adapter(s.summary.harness), prefs), ...(credential?.source === "bedrock" ? { model: credential.deployment } : {}), ...(prefs.sideOf ? { readOnly: true } : {}), ...(credential ? { credential } : {}) };
+    return { ...chosenOf(this.core.adapter(s.summary.harness), prefs), ...(this.pinsDeployment(s.summary.harness, credential?.source) ? { model: credential!.deployment } : {}), ...(prefs.sideOf ? { readOnly: true } : {}), ...(credential ? { credential } : {}) };
   }
 
   /**
@@ -1647,12 +1650,27 @@ export class LiveControl {
     const prefs = this.core.o.prefs.get(id);
     if (prefs.deployment) return prefs.deployment;
     const deployment = this.pickSourceModel(s.summary.harness, source, prefs.model ?? s.state.model);
-    if (deployment) this.core.o.prefs.set(id, { deployment, ...(source === "bedrock" ? { model: deployment } : {}) });
+    if (deployment) this.core.o.prefs.set(id, { deployment, ...(this.pinsDeployment(s.summary.harness, source) ? { model: deployment } : {}) });
     return deployment;
   }
 
+  /**
+   * Whether a session's process is started on its deployment as its model, by a gateway that sends
+   * every request there whatever model it names: Bedrock, and Claude on Azure (its Foundry gateway).
+   */
+  private pinsDeployment(harness: HarnessId, source?: BillingSource): boolean {
+    return source === "bedrock" || (source === "azure" && (harness === "claude" || harness === "opencode"));
+  }
+
   private sourceModels(harness: HarnessId, source: BillingSource): NonNullable<SourceOption["deployments"]> {
-    if (source === "azure") return this.opts.credentials?.azure().deployments.map((d) => ({ name: d.name, ...(d.model ? { model: d.model } : {}) })) ?? [];
+    if (source === "azure") {
+      const settings = this.opts.credentials?.azure();
+      if (!settings) return [];
+      const block = azureBlocksAnthropic(settings);
+      // While the block is on an Anthropic deployment isn't offered at all; Codex speaks only Responses.
+      return settings.deployments.filter((d) => !(block && azureBlockReason({ endpoint: d.endpoint ?? settings.endpoint, deployment: d.name, model: d.model })) && !(harness === "codex" && d.api === "chat"))
+        .map((d) => ({ name: d.name, ...(d.model ? { model: d.model } : {}), ...(d.api === "chat" ? { api: d.api } : {}) }));
+    }
     if (source === "bedrock") return this.opts.credentials?.bedrock()?.models.filter((m) => m.harness === harness).map((m) => ({ name: m.id, ...(m.alias ? { model: m.alias } : {}) })) ?? [];
     return [];
   }
@@ -1718,13 +1736,16 @@ export class LiveControl {
       throw new Error("This session needs a configured model for its harness in Settings, Bedrock.");
     }
     const credential = store.snapshot(source, hasSourceModels(source) ? deployment ?? "" : undefined);
+    if (credential?.source === "azure" && credential.api === "chat" && harness === "codex") {
+      throw new Error(`Azure deployment ${deployment} uses Chat Completions, which Codex can't use. Pick a Responses deployment, or change it in Settings, Azure. Nothing was sent.`);
+    }
     if (credential) return credential;
     const change = this.core.adapter(harness).capabilities.sourceSwitch ? "change the session's Source" : "use Move to continue on another source";
-    if (source === "azure" && store.snapshot("azure")) {
-      if (!deployment) throw new Error("Azure has no deployment. Add one in Settings, Azure. Nothing was sent.");
+    if (source === "azure" && deployment && !store.azure().deployments.some((d) => d.name === deployment)) {
       throw new Error(`This session's Azure deployment ${deployment} was removed. Add it again in Settings, Azure, or ${change}. Nothing was sent.`);
     }
-    if (source === "azure" && store.status().azure.set) throw new Error("Azure has no resource set. Set it in Settings, Azure. Nothing was sent.");
+    const problem = source === "azure" ? store.azureProblem(deployment) : undefined;
+    if (problem) throw new Error(`${problem} Nothing was sent.`);
     throw new Error(`This session uses ${this.labelOf(harness, source)}, which isn't set. Set it in ${source === "azure" ? "Settings, Azure" : source === "bedrock" ? "Settings, Bedrock" : "Credentials"}, or ${change}. Nothing was sent.`);
   }
 
@@ -1736,7 +1757,8 @@ export class LiveControl {
     const [login] = await Promise.all([billing.loggedIn().catch(() => false), harness === "claude" ? this.opts.claudeAccounts?.refresh() : undefined]);
     const ready = (source: CredentialSource) => {
       if (source === "bedrock") return !!this.opts.credentials?.snapshot(source) && this.sourceModels(harness, source).length > 0;
-      return status[source].set && (source !== "azure" || (!!status.azure.endpoint && !!status.azure.deployments?.length));
+      if (source === "azure") return this.sourceModels(harness, source).some((d) => !!this.opts.credentials?.snapshot("azure", d.name));
+      return status[source].set;
     };
     const listedExtras = harness === "claude" ? (this.opts.claudeAccounts?.list() ?? [])
       .filter(({ source }) => !this.opts.claudeAccounts?.signingIn.has(source)) : [];

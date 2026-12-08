@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { blankRow, deploymentsOf, manual, resourceOf, rowsOf, tableOf, unchanged } from "./azureForm";
+import { blankRow, deploymentsOf, manual, resourceOf, rowBlocked, rowsOf, tableOf, unchanged } from "./azureForm";
 
 const slot = { set: true, endpoint: "https://my-res.openai.azure.com/openai/v1", deployments: [{ name: "d-one", model: "gpt-6-luna", type: "global" as const, rates: { input: 1.25, output: 10, cached: 0.125, cacheWrite: 1.5 } }, { name: "d-two", type: "dataZone" as const }] };
 const row = (o: object) => ({ ...blankRow(), ...o });
@@ -51,4 +51,26 @@ test("what's wrong, in a few words", () => {
   expect(deploymentsOf([row({ name: "a", input: "-1", cached: "0", output: "0" })])).toEqual({ error: "a: rates are USD per 1M tokens." });
   expect(deploymentsOf([row({ name: "a", input: "1", cached: "0", output: "0", cacheWrite: "-2" })])).toEqual({ error: "a: rates are USD per 1M tokens." });
   expect(deploymentsOf([row({ name: " a ", model: " m ", input: "0", cached: "0", output: "0" })])).toEqual({ deployments: [{ name: "a", model: "m", type: "global", rates: { input: 0, cached: 0, output: 0 } }] });
+});
+
+test("a row's wire API, key and own endpoint round-trip; defaults aren't sent", () => {
+  const saved = { set: true, endpoint: "https://main.openai.azure.com/openai/v1", blockAnthropic: true, deployments: [
+    { name: "luna", model: "gpt-6-luna", type: "global" as const },
+    { name: "ds", model: "DeepSeek-V4", type: "global" as const, api: "chat" as const, keyId: "0d4b7e7e-6c0e-4a43-9b8e-0f5d2f3f6a11", endpoint: "https://east.openai.azure.com/openai/v1" },
+  ] };
+  const rows = rowsOf(saved);
+  expect(rows.map((r) => [r.api, r.keyId, r.endpoint])).toEqual([["responses", "default", ""], ["chat", "0d4b7e7e-6c0e-4a43-9b8e-0f5d2f3f6a11", "east"]]);
+  expect(deploymentsOf(rows)).toEqual({ deployments: [saved.deployments[0], { ...saved.deployments[1], endpoint: "east" }] });
+  expect(unchanged(saved, "main", rows)).toBe(true);
+  expect(unchanged(saved, "main", rows, false)).toBe(false);
+  expect(unchanged(saved, "main", [rows[0]!, { ...rows[1]!, api: "responses" }])).toBe(false);
+  expect(unchanged({ ...saved, blockAnthropic: undefined }, "main", rows, true)).toBe(true);
+});
+
+test("a row the block refuses: an Anthropic name, model or endpoint", () => {
+  expect(rowBlocked(row({ name: "claude-sonnet-4-5" }), "r")).toBe(true);
+  expect(rowBlocked(row({ name: "d", model: "claude-opus-4-5" }), "r")).toBe(true);
+  expect(rowBlocked(row({ name: "d", endpoint: "https://f.services.ai.azure.com/anthropic" }), "r")).toBe(true);
+  expect(rowBlocked(row({ name: "d" }), "https://f.services.ai.azure.com/anthropic")).toBe(true);
+  expect(rowBlocked(row({ name: "d", model: "DeepSeek-V4" }), "r")).toBe(false);
 });

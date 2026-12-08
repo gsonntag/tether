@@ -1,4 +1,4 @@
-// A one-shot side query (Adapter.ask: a commit message, a PR's text) on OpenCode's own config: a
+// A one-shot side query (Adapter.ask: a commit message, a PR's text) on the session's source: a
 // throwaway session with every tool denied (OpenCode then offers the model no tools at all; probed
 // on 1.19.6), one synchronous prompt (`POST /session/:id/message` answers with the reply), then the
 // session is deleted. Its model is the config's own (Default). It runs on the side server
@@ -7,11 +7,18 @@
 // What it cost is reported first (`onCost`): deleting the session deletes its messages, so the
 // usage scan won't see it. A prompt that runs out of time is aborted before the delete (deleting a
 // busy session doesn't stop its turn), and the delete is tried again before giving up.
+//
+// On a Tether-managed source it runs on a throwaway private host on that credential instead
+// (sources.ts), confirmed like any key session's before the prompt goes; its gateway's ledger is
+// the cost, and the host is removed after.
 
 import { reasonValue, type SessionCost } from "../../../../shared/costs";
 import type { Adapter } from "../../core/adapter";
 import type { OcClient } from "./client";
 import { daemon } from "./daemon";
+import { confirmHost } from "./driver";
+import { isOcSource } from "./gateway";
+import { discardHost, hostCost, newHost } from "./sources";
 import { usedTokens, type OcMessage, type OcPart } from "./parts";
 
 const NO_TOOLS = [{ permission: "*", pattern: "*", action: "deny" }];
@@ -55,8 +62,21 @@ async function discard(c: OcClient, id: string, dir: { directory: string }, runn
 }
 
 export const opencodeAsk: NonNullable<Adapter["ask"]> = async (projectPath, prompt, opts) => {
-  if (opts.credential && opts.credential.source !== "subscription") throw new Error("OpenCode answers only on its own config.");
-  const c = await daemon("side");
+  const keyed = opts.credential && opts.credential.source !== "subscription" ? opts.credential : undefined;
+  if (keyed && !isOcSource(keyed.source)) throw new Error("OpenCode can't use that source.");
+  if (!keyed) return askOn(await daemon("side"), projectPath, prompt, opts, true);
+  const made = await newHost(keyed, keyed.deployment);
+  try {
+    await confirmHost(made.client, made.host, projectPath);
+    return await askOn(made.client, projectPath, prompt, opts, false);
+  } finally {
+    const { id: _, ...cost } = hostCost(made.host.id);
+    opts.onCost?.(cost);
+    await discardHost(made.host.id);
+  }
+};
+
+async function askOn(c: OcClient, projectPath: string, prompt: string, opts: Parameters<NonNullable<Adapter["ask"]>>[2], ownCost: boolean): Promise<string> {
   const dir = { directory: projectPath };
   const s = await c.req<{ id?: string }>("POST", "/session", { ...dir, body: { title: "Tether one-shot", permission: NO_TOOLS } });
   if (!s?.id) throw new Error("OpenCode didn't make the session.");
@@ -68,7 +88,8 @@ export const opencodeAsk: NonNullable<Adapter["ask"]> = async (projectPath, prom
       timeoutMs: opts.timeoutMs,
     });
     running = false;
-    const cost = askCost(r?.info);
+    // On a key, the host's ledger says what it cost (reported by the caller).
+    const cost = ownCost ? askCost(r?.info) : undefined;
     if (cost) opts.onCost?.(cost);
     if (r?.info?.error) throw new Error(`OpenCode: ${r.info.error.data?.message ?? r.info.error.name ?? "failed"}`);
     const text = (r?.parts ?? [])
@@ -79,6 +100,7 @@ export const opencodeAsk: NonNullable<Adapter["ask"]> = async (projectPath, prom
     if (!text) throw new Error("OpenCode gave no answer.");
     return text;
   } finally {
-    await discard(c, s.id, dir, running, opts.onCost);
+    // On a key the host's ledger is the cost (reported once, by the caller): not OpenCode's own figure too.
+    await discard(c, s.id, dir, running, ownCost ? opts.onCost : undefined);
   }
-};
+}

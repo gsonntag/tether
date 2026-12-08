@@ -1,4 +1,4 @@
-import { resolveSourceModel, type BillingSource, type SourceChoices } from "./credentials";
+import { hasSourceModels, resolveSourceModel, type BillingSource, type SourceChoices } from "./credentials";
 import type { HarnessId, ModelList } from "./transcript";
 
 export interface FallbackStep {
@@ -49,14 +49,16 @@ export function fallbackStepProblem(step: FallbackStep, catalog?: FallbackHarnes
   if (source.probe === "signedOut") return "Signed out";
   if (!catalog.models) return "Could not load models and permissions.";
   const model = catalog.models.models.find((option) => option.id === step.model);
-  if (step.source === "azure") {
-    if (!source.deployments?.some((option) => option.name === step.model)) return "Azure deployment unavailable.";
-  } else if (step.source === "bedrock") {
-    if (!resolveSourceModel(source.deployments ?? [], step.model)) return "Not set up on Bedrock.";
+  if (hasSourceModels(step.source)) {
+    // A source with its own models (Azure's deployments, Bedrock's models) names one of them: Azure by
+    // its exact name, Bedrock by its id or an unambiguous alias.
+    const deployments = source.deployments ?? [];
+    const named = step.source === "azure" ? deployments.find((option) => option.name === step.model)?.name : resolveSourceModel(deployments, step.model);
+    if (!named) return step.source === "azure" ? "Azure deployment unavailable." : "Not set up on Bedrock.";
   } else if (!model) {
     return "Model unavailable.";
   }
-  const effortModel = model ?? (step.source === "bedrock"
+  const effortModel = model ?? (hasSourceModels(step.source)
     ? catalog.models.models.find((option) => option.id === source.deployments?.find((d) => d.name === step.model)?.model)
     : undefined);
   if (step.effort && (!catalog.models.efforts?.some((option) => option.id === step.effort) ||

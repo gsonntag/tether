@@ -9,7 +9,7 @@ import type { ToolServer } from "../../core/adapter";
 import { callerOf, peerToken } from "../../modules/peers/server";
 import { withSession } from "../../modules/peers/callMeta";
 import { TestSink } from "../codex/testSink";
-import { configContent, setDaemonForTests } from "./daemon";
+import { configContent, MODES_PLUGIN, setDaemonForTests, tetherConfig } from "./daemon";
 import { closeStore, rawHistory } from "./db";
 import { OcDriver } from "./driver";
 import { FakeServe } from "./fakeServe";
@@ -108,15 +108,15 @@ test("ask: a throwaway session with no tools, its answer, then deleted", async (
   expect(prompt.body).toMatchObject({ system: "Be brief", parts: [{ type: "text", text: "Write a commit message" }] });
   expect(fake.calls.some((c) => c.method === "DELETE")).toBe(true);
   expect(fake.sessions.size).toBe(0);
-  await expect(opencodeAdapter.ask!("/tmp/x", "x", { system: "", timeoutMs: 1000, credential: { source: "anthropic" } as any })).rejects.toThrow(/own config/);
+  await expect(opencodeAdapter.ask!("/tmp/x", "x", { system: "", timeoutMs: 1000, credential: { source: "gemini" } as any })).rejects.toThrow(/can.t use that source/);
 });
 
 test("Tether's tools: the MCP server and plugin go into the server's config; calls name their session", async () => {
   const server: ToolServer = { name: "tether", command: "bun", args: ["mcp.ts"], env: (id) => ({ TETHER_PEERS_ID: id }), timeoutMs: 60_000, instructions: () => "Use tether_send to talk to peers." };
   const cfg = toolConfig(server) as any;
   expect(cfg.mcp.tether).toMatchObject({ type: "local", command: ["bun", "mcp.ts"], environment: { TETHER_PEERS_ID: "opencode:*" } });
-  expect(cfg.plugin).toEqual([(await import("node:url")).pathToFileURL(PLUGIN).href]);
   const remove = opencodeAdapter.toolServer!(server);
+  expect(tetherConfig()).toMatchObject({ autoupdate: false, plugin: [(await import("node:url")).pathToFileURL(PLUGIN).href, (await import("node:url")).pathToFileURL(MODES_PLUGIN).href], mcp: { tether: { type: "local" } } });
   const content = JSON.parse(configContent({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: "a/b", mcp: { mine: { type: "local" } } }) }));
   expect(content).toMatchObject({ model: "a/b", autoupdate: false, mcp: { mine: { type: "local" }, tether: { type: "local" } } });
   // The plugin puts the session in the arguments; the MCP server moves it to the metadata.
@@ -128,6 +128,12 @@ test("Tether's tools: the MCP server and plugin go into the server's config; cal
   const other = { args: { a: 1 } as any };
   await hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_real" }, other);
   expect(other.args._tetherSession).toBeUndefined();
+  // Shells the agent runs don't get the server's password, Tether's config or TETHER_* in their environment.
+  process.env.TETHER_TEST_SECRET = "x";
+  const shell = { env: {} as Record<string, string> };
+  await hooks["shell.env"]({ cwd: "/" }, shell);
+  delete process.env.TETHER_TEST_SECRET;
+  expect(shell.env.TETHER_TEST_SECRET).toBe("");
   const { args, meta } = withSession({ arguments: output.args, _meta: { progressToken: 1 } });
   expect(args).toEqual({ to: "x" });
   expect(meta).toEqual({ progressToken: 1, tetherSession: "ses_real" });
@@ -191,9 +197,25 @@ test("Tether's tools by exact name; commands don't inherit the server's secrets;
     await hooks["tool.execute.before"]({ tool: name, sessionID: "s" }, out);
     expect(out.args._tetherSession).toBeUndefined();
   }
+  // What Tether gave the server is blanked; the person's own OpenCode config stays; a host's shells get the real HOME.
+  const set = { OPENCODE_SERVER_PASSWORD: "pw", OPENCODE_CONFIG_CONTENT: '{"plugin":["file:///x/plugin/tether.js"]}', OPENCODE_CONFIG: "/home/u/mine.json", TETHER_PEERS_TOKEN: "t", TETHER_OC_HOME: "/home/real" };
+  const saved = Object.fromEntries(Object.keys(set).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, set);
   const env = { env: { KEEP: "1" } as Record<string, string> };
-  await hooks["shell.env"]({ cwd: "/" }, env);
-  expect(env.env).toMatchObject({ KEEP: "1", OPENCODE_CONFIG_CONTENT: "", OPENCODE_SERVER_PASSWORD: "" });
+  try {
+    await hooks["shell.env"]({ cwd: "/" }, env);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
+  expect(env.env).toMatchObject({ KEEP: "1", OPENCODE_CONFIG_CONTENT: "", OPENCODE_SERVER_PASSWORD: "", TETHER_PEERS_TOKEN: "", HOME: "/home/real" });
+  expect(env.env.OPENCODE_CONFIG).toBeUndefined();
+  // The person's own inline config isn't Tether's.
+  process.env.OPENCODE_CONFIG_CONTENT = '{"model":"a/b"}';
+  const own = { env: {} as Record<string, string> };
+  await hooks["shell.env"]({ cwd: "/" }, own);
+  if (saved.OPENCODE_CONFIG_CONTENT === undefined) delete process.env.OPENCODE_CONFIG_CONTENT;
+  else process.env.OPENCODE_CONFIG_CONTENT = saved.OPENCODE_CONFIG_CONTENT;
+  expect(own.env.OPENCODE_CONFIG_CONTENT).toBeUndefined();
   const secret = "s".repeat(64);
   // A model's `_tetherSession` in Codex's call names nothing.
   expect(callerOf(secret, { id: "codex:*", token: peerToken(secret, "codex:*"), meta: { tetherSession: "ses_x" } })).toBeUndefined();

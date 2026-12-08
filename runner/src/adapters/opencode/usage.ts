@@ -61,8 +61,12 @@ export function record(row: UsageRow, steps?: Steps): Rec | undefined {
   return [keyOf(`opencode:${row.id}`), Math.floor(row.time_created / 1000), model, input, output, read, write, 0, OWN, usd];
 }
 
-/** One database's recent usage. Pass an explicit path for a Tether-managed store. */
-export function opencodeUsageSource(path = ocDbPath()): UsageSource {
+/**
+ * One database's recent usage. Pass an explicit path, and its source, for a Tether-managed store
+ * (a private host's, sources.ts): its requests are on that key, priced from the ledger, not by
+ * OpenCode (which has no rates for Tether's providers).
+ */
+export function opencodeUsageSource(path = ocDbPath(), source?: string): UsageSource {
   const id = resolve(path);
   return {
     id,
@@ -104,10 +108,12 @@ export function opencodeUsageSource(path = ocDbPath()): UsageSource {
           if (stopped()) break;
           const rec = record(row, steps.get(row.id));
           if (!rec) continue;
+          // A private host's OpenCode prices nothing of Tether's providers: its $0 isn't a price.
+          if (source) rec[9] = undefined;
           const key = `${id}:${row.session_id}`;
           let state = sessions.get(key);
           if (!state) {
-            state = { harness: "opencode", session: row.session_id, project: row.directory, recs: [] };
+            state = { harness: "opencode", session: row.session_id, project: row.directory, recs: [], ...(source ? { private: true, provider: source } : {}) };
             sessions.set(key, state);
           }
           state.recs.push(rec);

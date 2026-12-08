@@ -97,7 +97,9 @@ try {
   // A command the agent runs doesn't get the server's password or its config (with the peers token).
   await turn('TOOL:bash {"command":"env > env.txt","description":"Env"}');
   const env = readFileSync(join(cwd, "env.txt"), "utf8");
-  check("commands don't inherit the server's password or inline config", !/OPENCODE_SERVER_PASSWORD=\S/.test(env) && !/OPENCODE_CONFIG_CONTENT=\S/.test(env) && !env.includes("TETHER_PEERS_TOKEN"));
+  // The person's own OPENCODE_CONFIG_CONTENT (here: the fake provider) stays; Tether's additions (its
+  // config file, its plugin, the peers token) and the server's password don't reach the command.
+  check("commands don't inherit the server's password or Tether's config", !/OPENCODE_SERVER_PASSWORD=\S/.test(env) && !env.includes("TETHER_PEERS_TOKEN") && !/OPENCODE_CONFIG=\S/.test(env) && !env.includes("plugin/tether.js"));
   const log = readFileSync(join(root, "fake.log"), "utf8");
   check("each prompt carries Tether's instructions", log.includes("You can use Tether's tools."));
 

@@ -243,7 +243,8 @@ export class CodexDriver implements Driver {
    */
   /** What this start draws from: the thread's provider, and the account the daemon has now. */
   private credential?: CredentialSnapshot;
-  get credentialRevision() { return this.credential?.revision; }
+  // A host from before the Anthropic guard is never current: the next send starts a new one.
+  get credentialRevision() { return this.credential?.staleHost ? `stale-host:${this.credential.revision}` : this.credential?.revision; }
 
   private noteCost() {
     const source = remembered(this.nativeId)?.source;

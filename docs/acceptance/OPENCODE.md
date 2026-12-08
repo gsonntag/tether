@@ -73,3 +73,32 @@ last run green on opencode 1.19.6.
   "Ready."; move an OpenCode session out: its compaction summaries come along.
 - [ ] Settings → Usage counts OpenCode's tokens by model.
 - [ ] `tether_start` with harness `opencode` starts one; `tether_models opencode` lists its models.
+
+## Keys (Tether-managed sources)
+
+`bun scripts/opencode-keys-accept.ts` runs a real runner (throwaway config) over a fake relay, with
+OpenAI, Azure (Responses and Chat Completions) and Anthropic faked by `scripts/fake-upstreams.ts`
+over HTTPS and fake key strings; it covers the *(script)* checks. Last run green on opencode 1.19.6.
+
+- [ ] *(script)* New session → OpenCode offers OpenCode config, the OpenAI and Anthropic keys and
+  Azure once they're set.
+- [ ] *(script)* On each of OpenAI, Anthropic, Azure Responses and Azure Chat: a turn with a tool
+  call runs through Tether's gateway; the upstream gets the real key and only it; the header shows
+  the source (confirmed on the host's `/config/providers`); Azure's deployment is pinned; the
+  Anthropic turn's cost shows.
+- [ ] *(script)* The agent's shell sees no key, no server password and no TETHER_* variable.
+- [ ] *(script)* Azure answering with an Anthropic model (the block on): refused, nothing of the
+  answer reaches OpenCode, and it isn't retried.
+- [ ] *(script)* Changing the source of an OpenAI session to Anthropic: its next message goes to a
+  new session on Anthropic, with the history.
+- [ ] *(script)* The Terminal on a key's session attaches to its host; no key on screen or on the
+  command line.
+- [ ] *(script)* No key in any OpenCode process's environment or command line, nor in any config,
+  database, log or file of the hosts and of OpenCode's own folders.
+- [ ] Bedrock: a model row marked OpenCode in Settings → Bedrock; a session on it runs through
+  Bedrock's OpenAI-compatible endpoint, under the daily spend guard. (Not scripted: needs AWS.)
+- [ ] Rotating a key (or picking another Azure deployment) restarts the idle host on the next
+  message; a running turn finishes on the old one first.
+- [ ] A fallback chain with OpenCode steps (OpenCode config → Anthropic key) switches on a limit.
+- [ ] Settings → Credentials shows OpenCode's own providers and that the keys above serve it.
+- [ ] Settings → Usage counts a key session's tokens as key (or provider) usage.

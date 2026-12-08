@@ -79,7 +79,7 @@ export function BedrockSettingsPage({ runnerId }: { runnerId: string }) {
           const table = bedrockTableRates(form.region.trim(), row);
           return <div key={row.rowId} className="t-azure-row" role="group" aria-label={row.id || `Model ${i + 1}`}>
             <label className="t-field">Harness<select className="t-select" value={row.harness} disabled={disabled} onChange={(e) => editRow(row, { harness: e.target.value as Row["harness"] })}>
-              <option value="claude">Claude</option><option value="codex">Codex</option>
+              <option value="claude">Claude</option><option value="codex">Codex</option><option value="opencode">OpenCode</option>
             </select></label>
             <label className="t-field">Model ID or inference profile<input required className="t-search" value={row.id} autoCapitalize="off" spellCheck={false} disabled={disabled} onChange={(e) => editRow(row, { id: e.target.value })} /></label>
             <label className="t-field">First-party model alias for switching<input className="t-search" value={row.alias ?? ""} placeholder="Optional" autoCapitalize="off" spellCheck={false} disabled={disabled} onChange={(e) => editRow(row, { alias: e.target.value })} /></label>
