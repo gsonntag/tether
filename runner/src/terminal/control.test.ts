@@ -1502,6 +1502,41 @@ describe("terminal provider costs, per TUI", () => {
     expect(costs.get("claude:q1")).toMatchObject({ usd: 6 });
   });
 
+  test("/clear, a runner restart, then /exit: nowhere to hand the costs back, so the session keeps its row and its costs", async () => {
+    const costs = new CostLedger();
+    const t = await on("claude:r9", { costs });
+    const tui = tuiOf(t.tmux, "claude:r9");
+    t.term.terminalCost({ sessionId: "claude:r9", tui, lease: "l1", cost: usd(5) });
+    const y = "claude:00000091-0000-4000-8000-000000000000";
+    await clear(t, "claude:r9", y);
+    // The runner stops (its memory of where the TUI was cleared from goes with it) and a new one starts.
+    t.term.stop();
+    const second = setup({ tmux: t.tmux, adapter: t.adapter, costs });
+    await second.term.readopt();
+    await ended(second, y);
+    await Bun.sleep(80);
+    expect(second.core.book.all().sessions.some((r) => r.id === y)).toBe(true);
+    expect(costs.get(y)).toMatchObject({ usd: 5 });
+  });
+
+  test("an unused launch session dropped at /clear, then /exit of the session it went to: that one keeps its row and costs", async () => {
+    const costs = new CostLedger();
+    const t = setup({ costs });
+    const dir = mkdtempSync(join(tmpdir(), "tether-proj-"));
+    t.adapter.neverStarted = async () => true;
+    const { sessionId: launch } = await t.live.newSession({ harness: "claude", projectPath: dir, terminal: true });
+    const tui = tuiOf(t.tmux, launch);
+    t.term.terminalCost({ sessionId: launch, tui, lease: "l1", cost: usd(4) });
+    const y = "claude:00000092-0000-4000-8000-000000000000";
+    await clear(t, launch, y);
+    await Bun.sleep(20);
+    expect(t.core.book.all().sessions.some((r) => r.id === launch)).toBe(false);
+    await ended(t, y);
+    await Bun.sleep(80);
+    expect(t.core.book.all().sessions.some((r) => r.id === y)).toBe(true);
+    expect(costs.get(y)).toMatchObject({ usd: 4 });
+  });
+
   test("a move that couldn't be saved is redone before the next report: one copy", async () => {
     const costs = new CostLedger();
     const t = await on("claude:m1", { costs });

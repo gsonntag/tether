@@ -396,7 +396,10 @@ export class SessionCore {
 
   /** A new session that never got a message leaves memory and the lists; opening its id brings it back (make). */
   dropFresh(s: Session) {
-    this.book.remove([s.id]);
+    // One that holds a terminal's API costs (a TUI's lease totals, after /clear) is never dropped,
+    // whoever asks: its row stays, so the spend stays in the session's total and in Usage. It only
+    // leaves memory, as any idle session does.
+    if (!this.o.costs?.holds(s.id, (id) => id.startsWith("terminal:"))) this.book.remove([s.id]);
     this.sessions.delete(s.id);
     this.seqs.set(s.id, s.seq);
   }
