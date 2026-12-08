@@ -190,6 +190,14 @@ export class SessionCore {
         // Pinned sessions are listed however old: the ones too old for that pass (pinnedRows.ts).
         const seen = new Set(found.map((f) => f.id));
         found.push(...(await this.pinnedRows.rows(this.o.prefs.pinned().filter((id) => !seen.has(id)))));
+        // A new session no store has that holds a terminal's API costs (nowhere to hand them back):
+        // listed from its prefs, so the spend stays visible in its total.
+        for (const id of this.o.prefs.ids((p) => !!p.blank && !!p.projectPath)) {
+          if (seen.has(id) || !this.o.costs?.holds(id, (r) => r.startsWith("terminal:"))) continue;
+          const parsed = parseSessionId(id);
+          const p = this.o.prefs.get(id);
+          if (parsed) found.push({ id, harness: parsed.harness, nativeId: parsed.nativeId, projectPath: p.projectPath!, title: p.title ?? "New session", mode: "stored", status: "idle", updatedAt: p.at ?? this.now(), cost: this.o.costs.get(id) });
+        }
         // A pinned session's row as last seen, for when its harness can't find it.
         for (const f of found) {
           const p = this.o.prefs.get(f.id);
@@ -396,9 +404,9 @@ export class SessionCore {
 
   /** A new session that never got a message leaves memory and the lists; opening its id brings it back (make). */
   dropFresh(s: Session) {
-    // One that holds a terminal's API costs (a TUI's lease totals, after /clear) is never dropped,
-    // whoever asks: its row stays, so the spend stays in the session's total and in Usage. It only
-    // leaves memory, as any idle session does.
+    // One that holds a terminal's API costs it couldn't hand back (a TUI's lease totals, after /clear)
+    // is never dropped, whoever asks: its row stays (discovery lists it from its prefs), so the spend
+    // stays in its total. It only leaves memory, as any idle session does.
     if (!this.o.costs?.holds(s.id, (id) => id.startsWith("terminal:"))) this.book.remove([s.id]);
     this.sessions.delete(s.id);
     this.seqs.set(s.id, s.seq);
