@@ -15,7 +15,8 @@ import { childrenOf, contextWindow, fileStamp, getSession, listRoots, quiet, rea
 import { daemon, knownEndpoint } from "./daemon";
 import { listCommands, OcDriver, OWN_CONFIG } from "./driver";
 import { MODE_CHOICES, modeOf, modeRules, readOnlyRules } from "./modes";
-import { fetchModels } from "./models";
+import { fetchModels, modelList } from "./models";
+import { azureEfforts } from "./modelCapabilities";
 import { opencodeAsk } from "./ask";
 import { opencodeFork } from "./fork";
 import { exportHistory } from "./move";
@@ -148,7 +149,7 @@ export async function createSession(projectPath: string, opts: StartOpts): Promi
     if (made) rememberHost(s.id, made.host);
     return s.id;
   } catch (e) {
-    if (made) await discardHost(made.host.id);
+    if (made) await discardHost(made.host.id).catch(() => {});
     throw e;
   }
 }
@@ -252,7 +253,13 @@ export const opencodeAdapter: Adapter = {
 
   storedBilling: async (nativeId) => billingLabel(hostOf(nativeId)?.source ?? "subscription"),
 
-  async listModels(driver) {
+  async listModels(driver, credential) {
+    // Azure hosts run one pinned deployment. Its variants are known even while its server is off.
+    if (credential?.source === "azure" && credential.deployment) {
+      const id = "tether-azure", deployment = credential.deployment;
+      const variants = Object.fromEntries(azureEfforts(credential.pricing?.model ?? deployment, credential.api).map((e) => [e, {}]));
+      return modelList([{ id, name: "Azure", models: { [deployment]: { name: deployment, variants } } }], deployment, id);
+    }
     try {
       if (driver instanceof OcDriver && driver.hostClient) return (await fetchModels(driver.hostClient, driver.folder, true, driver.hostProviderId)).list;
       // A live session's list is its folder's (a project's config can add models); else the server's own.
@@ -284,7 +291,7 @@ export const opencodeAdapter: Adapter = {
       return OWN_CONFIG;
     }
     if (!opts.credential || opts.credential.source !== host.source) throw new Error(`This OpenCode session is on ${sourceBilling(host.source).label}. Nothing was started.`);
-    await ensureHost(host, opts.credential);
+    await ensureHost(host, opts.credential, opts.model, _projectPath);
     return sourceBilling(host.source);
   },
 

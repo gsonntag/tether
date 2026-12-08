@@ -1130,7 +1130,8 @@ export class LiveControl {
 
   async listModels(harness: HarnessId, sessionId?: string): Promise<ModelList> {
     const s = sessionId ? this.core.sessions.get(sessionId) : undefined;
-    return this.core.adapter(s?.summary.harness ?? harness).listModels(s?.driver);
+    const credential = s ? this.opts.credentials?.snapshot(this.sourceOf(s), this.deploymentOf(s)) : undefined;
+    return this.core.adapter(s?.summary.harness ?? harness).listModels(s?.driver, credential);
   }
 
   /**
@@ -1677,6 +1678,11 @@ export class LiveControl {
 
   private pickSourceModel(harness: HarnessId, source: BillingSource, model?: string): string | undefined {
     const list = this.sourceModels(harness, source);
+    if (harness === "opencode" && source === "azure" && model?.startsWith("azure/")) {
+      const deployment = resolveSourceModel(list, model.slice(6));
+      if (!deployment) throw new Error(`${model} doesn't name a configured Azure deployment.`);
+      return deployment;
+    }
     const selected = source === "bedrock" ? resolveSourceModel(list, model) : list.find((d) => d.name === model)?.name;
     return selected ?? list[0]?.name;
   }

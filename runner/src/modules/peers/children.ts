@@ -358,7 +358,7 @@ export class Children {
     let model = a.model?.trim() || undefined;
     if (hasSourceModels(source)) {
       const deployments = choice.deployments ?? [];
-      const deployment = resolveSourceModel(deployments, model);
+      const deployment = resolveSourceModel(deployments, harness === "opencode" && source === "azure" && model?.startsWith("azure/") ? model.slice(6) : model);
       if (!deployment) throw new Error(`Choose a configured ${source === "azure" ? "Azure deployment" : "Bedrock model"} for ${model}: ${deployments.map(({ name }) => name).join(", ")}.`);
       model = deployment;
     }

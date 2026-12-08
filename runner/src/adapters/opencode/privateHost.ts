@@ -22,14 +22,15 @@ import { CostLedger } from "../../costs";
 import { CredentialStore } from "../../credentials";
 import { PROXY_SERVE } from "../codex/privateHost";
 import { isOcSource, ocGateway, type OcSource } from "./gateway";
-import { hostEnv, hostHomeDir, hostProvider, xdgOf } from "./hostConfig";
+import { HOST_CONFIG_VERSION, hostConfigDir, hostEnv, hostHomeDir, hostProvider, xdgOf } from "./hostConfig";
+import { modelCapabilities } from "./modelCapabilities";
 import { MODES_PLUGIN, PLUGIN } from "./paths";
 
 /** OpenCode's config for a private host: one provider, at the gateway, and nothing else enabled. */
-export function hostConfig(o: { source: OcSource; base: string; bearer: string; model?: string; models: string[]; api?: "responses" | "chat"; extra?: Record<string, unknown> }) {
+export function hostConfig(o: { source: OcSource; base: string; bearer: string; model?: string; models: string[]; upstreamModel?: string; api?: "responses" | "chat"; extra?: Record<string, unknown> }) {
   const p = hostProvider(o.source);
   const npm = o.source === "anthropic" ? "@ai-sdk/anthropic" : o.source === "azure" && o.api === "chat" ? "@ai-sdk/openai-compatible" : "@ai-sdk/openai";
-  const models = Object.fromEntries(o.models.map((m) => [m, { name: m }]));
+  const models = Object.fromEntries(o.models.map((m) => [m, { name: m, ...modelCapabilities(o.source, o.upstreamModel ?? m, o.api) }]));
   const model = o.model ?? o.models[0];
   return {
     $schema: "https://opencode.ai/config.json",
@@ -85,11 +86,18 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
   const base = `http://127.0.0.1:${server.port}/v1`;
   const xdg = xdgOf(home);
   for (const d of [...Object.values(xdg), hostHomeDir(home)]) mkdirSync(d, { recursive: true, mode: 0o700 });
-  mkdirSync(join(xdg.config, "opencode"), { recursive: true, mode: 0o700 });
-  const configFile = join(xdg.config, "opencode", "opencode.json");
+  const configDir = hostConfigDir(home);
+  mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  chmodSync(configDir, 0o700);
+  const configFile = join(configDir, "opencode.json");
   const model = process.env.TETHER_OC_MODEL || deployment;
-  writeFileSync(configFile, JSON.stringify(hostConfig({ source, base, bearer: gateway.bearer, ...(model ? { model } : {}), models, api, ...(extra ? { extra } : {}) }), null, 2), { mode: 0o600 });
+  writeFileSync(configFile, JSON.stringify(hostConfig({ source, base, bearer: gateway.bearer, model, models, api, upstreamModel: pricing?.model, extra }), null, 2), { mode: 0o600 });
   chmodSync(configFile, 0o600);
+  // OpenCode 1.19 installs @opencode-ai/plugin in every writable config directory before loading
+  // plugins. Ours are local JS with no npm dependencies. Keep its generated config directory
+  // read-only during serve so cold starts don't wait on registry retries or a package-install lock.
+  writeFileSync(join(configDir, ".gitignore"), "node_modules\npackage.json\npackage-lock.json\nbun.lock\n.gitignore\n", { mode: 0o600 });
+  chmodSync(configDir, 0o500);
   const password = randomBytes(24).toString("base64url");
   writeFileSync(join(home, "password"), `${password}\n`, { mode: 0o600 });
   chmodSync(join(home, "password"), 0o600);
@@ -105,6 +113,7 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
     if (ending) return;
     ending = true;
     oc.kill("SIGTERM");
+    if (oc.exitCode === null && oc.signalCode === null) setTimeout(() => oc.kill("SIGKILL"), 2000).unref();
     server.stop(true);
   };
   process.on("SIGTERM", end);
@@ -118,15 +127,21 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
     process.exitCode = code ?? 1;
   });
   // Up once it answers: then the runner may connect.
-  for (let i = 0; i < 600 && !ending; i++) {
+  const deadline = Date.now() + 15_000;
+  while (!ending && Date.now() < deadline) {
     try {
       const r = await fetch(`http://127.0.0.1:${port}/global/health`, { headers: { authorization: `Basic ${btoa(`opencode:${password}`)}` }, signal: AbortSignal.timeout(2000) });
-      if (r.ok) break;
+      if (r.ok && !ending) {
+        writeFileSync(join(home, "server.json"), JSON.stringify({ url: `http://127.0.0.1:${port}`, revision: revision ?? process.env.TETHER_OC_REVISION ?? "", version: HOST_CONFIG_VERSION, source, ...(deployment ? { deployment } : {}) }), { mode: 0o600 });
+        return;
+      }
     } catch {}
     await Bun.sleep(100);
   }
-  if (ending) return;
-  writeFileSync(join(home, "server.json"), JSON.stringify({ url: `http://127.0.0.1:${port}`, revision: revision ?? process.env.TETHER_OC_REVISION ?? "", source, ...(deployment ? { deployment } : {}), opencodePid: oc.pid }), { mode: 0o600 });
+  if (!ending) {
+    end();
+    throw new Error("OpenCode's private server didn't become healthy within 15 seconds.");
+  }
 }
 
 if (import.meta.main) await servePrivateHost();

@@ -46,6 +46,9 @@ export const xdgOf = (home: string) => ({ config: join(home, "xdg", "config"), d
 
 /** The host's database (OpenCode's own, in its data folder). */
 export const hostDb = (home: string) => join(xdgOf(home).data, "opencode", "opencode.db");
+export const hostConfigDir = (home: string) => join(xdgOf(home).config, "opencode");
+/** Bump when a running private server needs to pick up new launch settings. */
+export const HOST_CONFIG_VERSION = 1;
 
 /**
  * The one provider a host's OpenCode knows. OpenAI and Anthropic keep OpenCode's own ids, so its
@@ -114,6 +117,8 @@ export function hostEnv(home: string, password: string, from: Record<string, str
     XDG_CACHE_HOME: x.cache,
     OPENCODE_SERVER_PASSWORD: password,
     OPENCODE_DISABLE_AUTOUPDATE: "1",
+    // The release ships a catalog; a private server doesn't need to refresh it into every XDG cache.
+    OPENCODE_DISABLE_MODELS_FETCH: "1",
     // A project's own opencode.json could add providers or point this one elsewhere.
     OPENCODE_DISABLE_PROJECT_CONFIG: "1",
     OPENCODE_CLIENT: "tether",

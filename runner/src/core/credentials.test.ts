@@ -606,6 +606,16 @@ describe("Azure model changes on the same session", () => {
     expect(t.s.state.model).toBe("one");
   });
 
+  test("OpenCode on Azure resolves a qualified model to its exact deployment and defaults to the first", () => {
+    const { live, credentials } = setup();
+    credentials.setAzure({ endpoint: "test-resource", deployments: [
+      { name: "grok-4.7", api: "chat" }, { name: "Kimi-K3.1-Pro", model: "kimi-k3.1-pro", api: "chat" },
+    ] });
+    expect(live.forSource("opencode", "azure", {}).model).toBe("grok-4.7");
+    expect(live.forSource("opencode", "azure", { model: "azure/kimi-k3.1-pro", effort: "high" })).toMatchObject({ model: "Kimi-K3.1-Pro", effort: "high" });
+    expect(() => live.forSource("opencode", "azure", { model: "azure/missing" })).toThrow("doesn't name a configured Azure deployment");
+  });
+
   test("Claude on Azure: its gateway pins the deployment, so a pick waits for the next send even when idle", async () => {
     const t = setup();
     t.adapter.billing = { ...t.adapter.billing, keys: ["azure"] };

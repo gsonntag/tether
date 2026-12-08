@@ -101,6 +101,11 @@ export class OcClient {
     if (!this.stream) void this.run();
     return () => {
       this.subs.delete(s);
+      if (!this.subs.size) {
+        this.connected = this.everConnected = false;
+        this.failures = 0;
+        this.stream?.abort();
+      }
     };
   }
 
@@ -111,7 +116,8 @@ export class OcClient {
 
   /** Resolves once the stream is connected (or after `timeoutMs`). */
   async ready(timeoutMs = 10_000) {
-    for (let t = 0; !this.connected && !this.closed && t < timeoutMs; t += 50) await Bun.sleep(50);
+    const deadline = Date.now() + timeoutMs;
+    while (!this.connected && !this.closed && Date.now() < deadline) await Bun.sleep(50);
     return this.connected;
   }
 
@@ -121,9 +127,12 @@ export class OcClient {
   }
 
   private async run() {
-    while (!this.closed) {
+    while (!this.closed && this.subs.size) {
       const ctl = new AbortController();
       this.stream = ctl;
+      // A half-open connection that never sends server.connected must not prevent retries forever.
+      const handshake = setTimeout(() => ctl.abort(), 5000);
+      handshake.unref();
       try {
         const r = await fetch(new URL("/global/event", this.endpoint.url), { headers: { authorization: this.auth, accept: "text/event-stream" }, signal: ctl.signal });
         if (!r.ok || !r.body) throw new OcHttpError(r.status, "", "event stream");
@@ -144,13 +153,16 @@ export class OcClient {
               .map((l) => l.slice(5).trimStart())
               .join("\n");
             if (data) this.frame(data);
+            if (this.connected) clearTimeout(handshake);
           }
         }
       } catch {
         // dropped or refused: tried again below
+      } finally {
+        clearTimeout(handshake);
       }
       this.connected = false;
-      if (this.closed) return;
+      if (this.closed || !this.subs.size) break;
       this.failures++;
       if (this.failures >= 5 && !(await this.healthy())) {
         for (const s of this.subs) s.lost?.("OpenCode's server stopped.");
@@ -158,6 +170,7 @@ export class OcClient {
       }
       await Bun.sleep(Math.min(5000, 200 * this.failures));
     }
+    this.stream = undefined;
   }
 
   private frame(data: string) {

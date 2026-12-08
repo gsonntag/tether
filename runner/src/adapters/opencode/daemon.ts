@@ -214,11 +214,14 @@ export async function busyAnywhere(c: OcClient, folders: Iterable<string> = live
     return true;
   }
   if (dirs.length > BUSY_MAX_FOLDERS) return true;
+  const deadline = Date.now() + 6000;
   try {
-    for (const directory of dirs) {
-      const s = await c.req<Record<string, { type?: string }>>("GET", "/session/status", { directory, timeoutMs: 10_000 });
-      if (!s || typeof s !== "object") return true;
-      if (Object.values(s).some((x) => x?.type && x.type !== "idle")) return true;
+    for (let i = 0; i < dirs.length; i += 4) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return true;
+      const statuses = await Promise.all(dirs.slice(i, i + 4).map((directory) =>
+        c.req<Record<string, { type?: string }>>("GET", "/session/status", { directory, timeoutMs: remaining })));
+      if (statuses.some((s) => !s || typeof s !== "object" || Object.values(s).some((x) => x?.type && x.type !== "idle"))) return true;
     }
   } catch {
     return true;

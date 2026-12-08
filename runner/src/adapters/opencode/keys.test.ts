@@ -149,6 +149,24 @@ test("a host's config: one provider at the gateway, nothing else enabled; its en
 let fake: FakeServe | undefined;
 afterEach(() => fake?.stop());
 
+test("Azure deployment aliases inherit the upstream model's image and effort capabilities", async () => {
+  const { opencodeAdapter } = await import(".");
+  for (const [upstreamModel, api, image, efforts] of [
+    ["grok-4.7", "chat", true, ["low", "medium", "high"]],
+    ["Kimi-K3.1-Pro", "chat", true, ["none", "high"]],
+    ["DeepSeek-V4-Pro", "chat", false, ["high", "max"]],
+    ["gpt-6.2-sol", "responses", true, ["low", "medium", "high", "xhigh"]],
+    ["gpt-6-luna", "responses", true, ["low", "medium", "high", "xhigh"]],
+  ] as const) {
+    const c = hostConfig({ source: "azure", base: "http://127.0.0.1:5/v1", bearer: "cap", models: ["deployment-alias"], upstreamModel, api });
+    const model = c.provider["tether-azure"]!.models?.["deployment-alias"];
+    expect(model?.modalities?.input.includes("image") ?? false).toBe(image);
+    for (const effort of efforts) expect(model?.variants?.[effort]).toEqual({ reasoningEffort: effort });
+    const stored = await opencodeAdapter.listModels(undefined, { source: "azure", revision: "test", deployment: "deployment-alias", api, pricing: { model: upstreamModel, type: "global" } });
+    expect(stored.efforts.map((e) => e.id)).toEqual([...efforts]);
+  }
+});
+
 test("billing confirmation: exactly Tether's provider, at the loopback gateway", async () => {
   fake = new FakeServe();
   const c = new OcClient(fake.endpoint);

@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolPart } from "../../../../shared/transcript";
+import { storeFile } from "../../core/attachments";
 import { TestSink } from "../codex/testSink";
 import { setDaemonForTests } from "./daemon";
 import { OcDriver, parseCommand } from "./driver";
@@ -164,6 +165,23 @@ test("settings: model and mode changes, a steer while busy, commands", async () 
   await d.send("/review HEAD", [], {});
   await until(() => fake.posted("/command").length === 1);
   expect(fake.posted("/command")[0]!.body).toMatchObject({ command: "review", arguments: "HEAD" });
+  await d.close();
+});
+
+test("an uploaded image reaches prompts and slash commands as an OpenCode file part", async () => {
+  const data = "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAIElEQVR4nGP8z0AdwEQlc0YNGjVo1KBRg0YNGjWIAgAAe6oBL3tV+KMAAAAASUVORK5CYII=";
+  const attachment = storeFile(dir, "opencode:ses_image", { name: "red.png", mimeType: "image/png", data: Buffer.from(data, "base64") });
+  const file = { type: "file", mime: "image/png", filename: "red.png", url: `data:image/png;base64,${data}` };
+  const { d, sink } = await open("ses_image");
+  await d.send("Describe this", [attachment]);
+  expect(fake.posted("/prompt_async")[0]!.body.parts).toEqual([{ type: "text", text: "Describe this" }, file]);
+  expect(sink.t.newest(5).messages[0]!.parts).toContainEqual({ type: "image", mimeType: "image/png", data });
+  fake.push({ type: "session.idle", properties: { sessionID: "ses_image" } });
+  await until(() => sink.status === "idle");
+  fake.commands = [{ name: "review" }];
+  await d.send("/review HEAD", [attachment]);
+  await until(() => fake.posted("/command").length === 1);
+  expect(fake.posted("/command")[0]!.body.parts).toEqual([file]);
   await d.close();
 });
 

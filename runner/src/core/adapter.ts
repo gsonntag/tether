@@ -358,7 +358,7 @@ export interface Adapter {
   // live driving
   start(projectPath: string, nativeId: string, opts: StartOpts, sink: Sink): Promise<Driver>;
   resume(nativeId: string, projectPath: string, opts: StartOpts, sink: Sink): Promise<Driver>;
-  listModels(driver?: Driver): Promise<ModelList>;
+  listModels(driver?: Driver, credential?: CredentialSnapshot): Promise<ModelList>;
   /** capabilities.commands: what the session has now, from its process when live, else for the folder */
   listCommands?(projectPath: string, driver?: Driver): Promise<HarnessCommand[]>;
   /** capabilities.commands: a typed command the core answers itself; undefined: it goes to the harness */

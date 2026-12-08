@@ -23,7 +23,7 @@ import { ensureHost, existingHost, hostCost, hostOf, hostRevision, providerOf, r
 import { hostProvider, sourceBilling } from "./hostConfig";
 import { contextWindow } from "./db";
 import { agentOf, childRules, CONFIG_MODE, isReadOnly, lastMark, modeOf, modeRules, reachesReadOnly, readOnlyRules } from "./modes";
-import { fetchModels } from "./models";
+import { fetchModels, type OcProvider } from "./models";
 import { modelKey, splitModel, usedTokens, type OcMessage, type OcPart } from "./parts";
 import { OcStream } from "./stream";
 import { OcChildren } from "./subagents";
@@ -40,7 +40,7 @@ const sourceLabel = (s: string | undefined) => (s === "openai" || s === "azure" 
  * session's credential, or joined as it is to watch a turn; else the person's own OpenCode server.
  * A session never changes server: another source is a carry (a new session), refused here.
  */
-async function clientFor(nativeId: string, host: HostRef | undefined, opts: StartOpts): Promise<OcClient> {
+async function clientFor(projectPath: string, host: HostRef | undefined, opts: StartOpts): Promise<OcClient> {
   const asked = opts.credential?.source;
   if (!host) {
     if (asked && asked !== "subscription") throw new Error(`This OpenCode session is on OpenCode config, not ${sourceLabel(asked)}. Nothing was sent.`);
@@ -53,7 +53,7 @@ async function clientFor(nativeId: string, host: HostRef | undefined, opts: Star
     return c;
   }
   if (!opts.credential || asked !== host.source) throw new Error(`This OpenCode session is on ${sourceLabel(host.source)}, not ${sourceLabel(asked)}. Nothing was sent.`);
-  return ensureHost(host, opts.credential, opts.model);
+  return ensureHost(host, opts.credential, opts.model, projectPath);
 }
 
 /**
@@ -62,13 +62,19 @@ async function clientFor(nativeId: string, host: HostRef | undefined, opts: Star
  * nothing goes out (never a quiet fallback to some other provider or key).
  */
 export async function confirmHost(c: OcClient, host: HostRef, directory: string): Promise<Billing> {
-  const r = await c.req<{ providers?: { id?: string; options?: { baseURL?: string } }[] }>("GET", "/config/providers", { directory }).catch(() => undefined);
+  return (await confirmedHost(c, host, directory)).billing;
+}
+
+async function confirmedHost(c: OcClient, host: HostRef, directory: string) {
+  const [r, config] = await Promise.all([
+    c.req<{ providers?: (OcProvider & { options?: { baseURL?: string } })[] }>("GET", "/config/providers", { directory }).catch(() => undefined),
+    c.req<{ plugin?: unknown; mcp?: Record<string, unknown> }>("GET", "/config", { directory }).catch(() => undefined),
+  ]);
   const ids = (r?.providers ?? []).map((p) => p.id);
   const want = hostProvider(host.source).id;
   const at = (r?.providers ?? []).every((p) => p.options?.baseURL === undefined || /^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(p.options.baseURL));
   if (ids.length !== 1 || ids[0] !== want || !at) throw new Error(`OpenCode didn't confirm ${sourceLabel(host.source)} as its only provider. Nothing was sent.`);
   // Nothing else of anyone's loaded: only Tether's plugin, and no MCP server but Tether's.
-  const config = await c.req<{ plugin?: unknown; mcp?: Record<string, unknown> }>("GET", "/config", { directory }).catch(() => undefined);
   if (!config) throw new Error(`OpenCode didn't show its config for ${sourceLabel(host.source)}. Nothing was sent.`);
   const plugins = Array.isArray(config.plugin) ? config.plugin : [];
   const servers = Object.keys(config.mcp ?? {});
@@ -77,7 +83,7 @@ export async function confirmHost(c: OcClient, host: HostRef, directory: string)
   if (plugins.some((p) => typeof p !== "string" || !ours.includes(p)) || servers.some((s) => s !== tools)) {
     throw new Error(`OpenCode for ${sourceLabel(host.source)} loaded plugins or MCP servers that aren't Tether's (${[...plugins, ...servers].join(", ")}). Nothing was sent.`);
   }
-  return sourceBilling(host.source);
+  return { billing: sourceBilling(host.source), models: r?.providers?.[0]?.models };
 }
 
 /** "/name args" → the command and its arguments. */
@@ -113,6 +119,7 @@ export class OcDriver implements Driver {
   private sawBusy = 0;
   private lastError?: { message: string; status?: number };
   private settings: Settings = {};
+  private confirmedModels?: OcProvider["models"];
   private readOnly = false;
   private asks = new Map<string, AbortController>();
   /** the session each open ask is from */
@@ -149,7 +156,7 @@ export class OcDriver implements Driver {
   static async open(nativeId: string, projectPath: string, opts: StartOpts, sink: Sink): Promise<OcDriver> {
     if (!existsSync(projectPath)) throw new Error(`The session's folder ${projectPath} doesn't exist any more.`);
     const host = hostOf(nativeId);
-    const c = await clientFor(nativeId, host, opts);
+    const c = await clientFor(projectPath, host, opts);
     const d = new OcDriver(nativeId, projectPath, sink, c, host);
     try {
       await d.start(opts);
@@ -183,7 +190,7 @@ export class OcDriver implements Driver {
     this.instructions = this.readOnly ? undefined : toolServer()?.instructions?.();
     // Listening first: nothing the session does from here on is missed.
     this.unsubscribe = this.c.subscribe({ event: (e) => this.event(e), resync: () => void this.resync(), lost: (why) => this.lost(why) });
-    await this.c.ready();
+    if (!await this.c.ready()) throw new Error("OpenCode's event stream didn't connect. Try again.");
     const info: any = await this.c.req("GET", `/session/${this.nativeId}`, this.dir).catch((e) => {
       throw new Error(`OpenCode has no session ${this.nativeId}: ${(e as Error).message}`);
     });
@@ -191,8 +198,12 @@ export class OcDriver implements Driver {
     liveFolders[this.readOnly ? "side" : "main"].add(this.projectPath);
     // Known before the subagents are loaded: each is checked against it.
     this.marked = lastMark(info?.permission);
-    await this.loadChildren();
-    await this.snapshot(false);
+    const [, , confirmed] = await Promise.all([
+      this.loadChildren(),
+      this.snapshot(false),
+      this.host ? confirmedHost(this.c, this.host, this.projectPath) : undefined,
+    ]);
+    this.confirmedModels = confirmed?.models;
     const stored = modeOf(info?.permission, info?.agent);
     const own = info?.model ? { model: this.shownModel(info.model.providerID, info.model.id), effort: info.model.variant && info.model.variant !== "default" ? info.model.variant : undefined } : {};
     // A rejoined turn is only watched; otherwise the session takes what Tether shows. Never
@@ -210,11 +221,9 @@ export class OcDriver implements Driver {
       effort: opts.observe ? own.effort : (opts.effort ?? own.effort),
       permissionMode: mode,
     };
-    // A key's host is confirmed before anything goes out: only Tether's provider, at its gateway.
-    const billing = this.host ? await confirmHost(this.c, this.host, this.projectPath) : OWN_CONFIG;
     const last = this.stream.lastAssistant();
     const context = this.contextOf(last);
-    this.sink.state({ ...this.settings, billing, ...(context ? { context } : {}), ...(this.busyNow ? { status: "running" } : {}) });
+    this.sink.state({ ...this.settings, billing: confirmed?.billing ?? OWN_CONFIG, ...(context ? { context } : {}), ...(this.busyNow ? { status: "running" } : {}) });
     if (this.host) this.sink.cost?.(hostCost(this.host.id));
     await this.reconcileRequests();
     // Context windows of config-defined models come with the model list.
@@ -617,7 +626,7 @@ export class OcDriver implements Driver {
     if (this.busyNow && this.foreign) throw new Error("OpenCode is working on a turn started elsewhere. Stop it first, or wait for it to finish.");
     const pin = this.pins({ model: shown.model, effort: shown.effort, permissionMode: this.readOnly ? undefined : shown.permissionMode });
     if (!this.readOnly && pin.mode && (pin.mode !== this.settings.permissionMode || (pin.mode !== CONFIG_MODE && this.marked !== pin.mode))) await this.setPermissionMode(pin.mode);
-    if (this.host && pin.model) await this.assertHostModel(pin.model.modelID);
+    if (this.host && pin.model) this.assertHostModel(pin.model.modelID, pin.variant);
     const command = this.readOnly ? undefined : parseCommand(text);
     const isCmd = command ? await this.isCommand(text) : false;
     if (hooks?.beforeEnqueue && !hooks.beforeEnqueue()) throw new SendCancelled();
@@ -634,7 +643,7 @@ export class OcDriver implements Driver {
       if (isCmd && command) {
         // A command runs as OpenCode's own (its template, its agent); its model as "<provider>/<model>".
         void this.c
-          .req("POST", `/session/${this.nativeId}/command`, { ...this.dir, body: { messageID, command: command.name, arguments: command.args, agent: pins.agent, ...(pins.model ? { model: `${pins.model.providerID}/${pins.model.modelID}` } : {}), ...(pins.variant ? { variant: pins.variant } : {}) }, timeoutMs: 0 })
+          .req("POST", `/session/${this.nativeId}/command`, { ...this.dir, body: { messageID, command: command.name, arguments: command.args, agent: pins.agent, ...(pins.model ? { model: `${pins.model.providerID}/${pins.model.modelID}` } : {}), ...(pins.variant ? { variant: pins.variant } : {}), ...(send.length > 1 ? { parts: send.slice(1) } : {}) }, timeoutMs: 0 })
           .catch((e) => this.failed(e));
       } else {
         await this.c.req("POST", `/session/${this.nativeId}/prompt_async`, { ...this.dir, body: { messageID, parts: send, ...pins } });
@@ -649,9 +658,13 @@ export class OcDriver implements Driver {
   }
 
   /** A key's host offers only its provider's models: another is refused before anything goes out. */
-  private async assertHostModel(model: string) {
-    const list = (await fetchModels(this.c, this.projectPath, true, providerOf(this.host!.source)).catch(() => undefined))?.list.models.map((m) => m.id);
-    if (list && !list.includes(model)) throw new Error(`${model} isn't one of ${sourceBilling(this.host!.source).label}'s models in OpenCode. Pick another model. Nothing was sent.`);
+  private assertHostModel(model: string, variant?: string) {
+    if (!this.confirmedModels) return;
+    const info = this.confirmedModels[model];
+    if (!info || info.status === "deprecated") throw new Error(`${model} isn't one of ${sourceBilling(this.host!.source).label}'s models in OpenCode. Pick another model. Nothing was sent.`);
+    if (variant && variant !== "default" && this.host?.source === "azure" && info.variants && !Object.hasOwn(info.variants, variant)) {
+      throw new Error(`${model} doesn't offer ${variant} effort in OpenCode. Pick an available effort or the default. Nothing was sent.`);
+    }
   }
 
   /**
@@ -663,9 +676,9 @@ export class OcDriver implements Driver {
     const sent = this.sentAt;
     setTimeout(async () => {
       if (this.closed || !this.busyNow || this.sawBusy >= sent || this.sentAt !== sent) return;
-      const list = await this.c.req<{ info: { id: string } }[]>("GET", `/session/${this.nativeId}/message`, { ...this.dir, query: { limit: "5" } }).catch(() => undefined);
-      if (!list || list.some((m) => m.info?.id === messageID) || this.sawBusy >= sent) return;
-      this.lastError = { message: "it didn't start the turn (check the model and its provider)" };
+      const list = await this.c.req<{ info: { id: string } }[]>("GET", `/session/${this.nativeId}/message`, { ...this.dir, query: { limit: "5" }, timeoutMs: 2000 }).catch(() => undefined);
+      if (!list || this.closed || !this.busyNow || this.sentAt !== sent || this.sawBusy >= sent || list.some((m) => m.info?.id === messageID)) return;
+      this.lastError = { message: "it didn't start the turn (check the model, its provider, and any attachments)" };
       this.ended();
     }, 8000).unref?.();
   }
@@ -755,7 +768,7 @@ export class OcDriver implements Driver {
 
   /** A key's host, idle: stopped (its sessions start it again with their next message). */
   async retire() {
-    if (this.host && !this.busyNow && !this.busy()) await retireHost(this.host.id).catch(() => {});
+    if (this.host && !this.busyNow && !this.busy()) await retireHost(this.host.id, this.projectPath).catch(() => {});
   }
 
   async stopSubagent(nativeId: string) {
