@@ -1,3 +1,4 @@
+import type { SessionCost } from "../../../shared/costs";
 import { isAccountSource, isSubscriptionSource } from "../../../shared/credentials";
 // Terminal mode (SPEC §8): the harness's own TUI in tmux, mirrored to browsers, and the project's
 // plain shells beside it.
@@ -23,7 +24,7 @@ import { isAccountSource, isSubscriptionSource } from "../../../shared/credentia
 // Every terminal is its own tmux session (tmux.ts), so it survives a runner restart: at start the
 // runner lists them and readopts the TUIs. Each attached browser gets its own PTY (attach.ts).
 
-import { existsSync } from "node:fs";
+import { existsSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { parseSessionId, sessionId as makeId } from "../../../shared/ids";
 import { decodeChunk } from "../../../shared/wire";
@@ -96,9 +97,18 @@ const TIGHTEST_FIRST = ["plan", "default", "dontAsk", "acceptEdits", "auto", "by
 const looseness = (m: string) => (TIGHTEST_FIRST.indexOf(m) < 0 ? TIGHTEST_FIRST.length : TIGHTEST_FIRST.indexOf(m));
 const tighter = (a: string, b: string) => (looseness(a) <= looseness(b) ? a : b);
 
+/** A terminal lease's cost report id: the TUI (its tmux name) and the lease. */
+export const terminalCostId = (tui: string, lease: string) => `terminal:${tui}#${lease}`;
+/** Where one TUI's provider costs go: the session it's on now, its leases, and sessions they may still sit on. */
+interface CostRoute { session: string; leases: Set<string>; drop?: ReturnType<typeof setTimeout> }
+/** How long a TUI's cost route outlives it: its launcher's last report comes as it exits. */
+const COST_ROUTE_MS = 120_000;
+
 export class TerminalControl {
   readonly attaches: Attaches;
   private hooks?: HookServer;
+  /** Each TUI's cost route (terminalCost), by its tmux name. */
+  private costRoutes = new Map<string, CostRoute>();
   /** sessions whose TUI runs in tmux, and its tmux session (a TUI moved on by /clear keeps its name) */
   private tuis = new Map<string, string>();
   /** Back to Tether under way, until the driver is live again */
@@ -168,7 +178,7 @@ export class TerminalControl {
   async start() {
     if (this.o.hookSocket) {
       try {
-        this.hooks = new HookServer(this.o.hookSocket, (r) => this.report(r), this.log);
+        this.hooks = new HookServer(this.o.hookSocket, (r) => this.report(r), this.log, (r) => this.terminalCost(r));
         this.hooks.start();
       } catch (e: any) {
         this.log(`terminal hooks are off: can't listen on ${this.o.hookSocket}: ${e?.message ?? e}`);
@@ -361,7 +371,8 @@ export class TerminalControl {
     if (mine) return this.adopt(s, mine.name);
     // Its usual name may belong to the TUI another session moved on to.
     let name = tuiName(s.id);
-    if (all.some((t) => t.name === name)) name = `${name}-${randomUUID().slice(0, 4)}`;
+    // Nor a name whose last TUI is still being seen out (its cost route, its late reports).
+    if (all.some((t) => t.name === name) || [...this.tuis.values()].includes(name) || this.costRoutes.has(name)) name = `${name}-${randomUUID().slice(0, 4)}`;
     // Checked before anything is handed over: tmux would start the TUI elsewhere.
     if (!existsSync(s.summary.projectPath)) throw new Error(`The session's folder ${s.summary.projectPath} doesn't exist any more.`);
     const handoff = s.capabilities.terminal === "handoff";
@@ -397,12 +408,16 @@ export class TerminalControl {
       await this.o.tmux.create({ name, cwd: s.summary.projectPath, argv: launch.argv, env: launch.env, cols: o.cols, rows: o.rows, tags: { kind: "tui", session: s.id, project: s.summary.projectPath } });
     } catch (e: any) {
       const error = `Couldn't open the terminal: ${e?.message ?? e}`;
+      // No launcher will read its cost token.
+      const tokenFile = launch.env?.TETHER_TERMINAL_COST_TOKEN_FILE;
+      if (tokenFile) try { unlinkSync(tokenFile); } catch {}
       // Handed off already: it stays stored rather than pretending to be live.
       if (handoff && !s.live && s.state.mode === "live") this.o.live.setMode(s, "stored", { status: "idle", error });
       this.o.core.o.prefs.set(s.id, { tui: undefined });
       throw new Error(error);
     }
     this.log(`${s.id}: started its TUI in tmux (${name})`);
+    this.routeCosts(name, s.id);
     if (launch.billing) { s.setState({ billing: launch.billing }); this.o.core.touch(s); }
     if (handoff && (launch.billing?.kind === "apiKey" || launch.billing?.kind === "provider") && this.o.core.o.costs) {
       // The handoff TUI has no dollar-report stream. Its unobserved spend must not masquerade as
@@ -467,6 +482,8 @@ export class TerminalControl {
     if (!s.fresh) return false;
     if (!(await this.stored(s))) return true;
     s.fresh = false;
+    // Stored now: no longer a new session's prefs (sessions.ts make, discover).
+    this.o.core.o.prefs.set(s.id, { blank: undefined });
     return this.neverStarted(s);
   }
 
@@ -474,6 +491,8 @@ export class TerminalControl {
   private async gone(id: string, back = false) {
     const name = this.tuis.get(id);
     if (!name) return;
+    const route = this.costRoutes.get(name);
+    if (route) this.dropRouteLater(name, route);
     this.tuis.delete(id);
     this.promptSince.delete(id);
     this.askingChecks.delete(id);
@@ -496,10 +515,15 @@ export class TerminalControl {
     if (unused) {
       // Messages wait in its queue: it stays, to go on when you send.
       if (s.state.queue.length) return;
-      // Nothing was ever typed: nothing of it is in any store, or only local commands (/exit).
+      // A terminal's API costs it holds (claimed after /clear) go back where the TUI came from.
+      await this.handBackCosts(s, name);
+      this.o.core.o.prefs.set(s.id, { clearedFrom: undefined });
+      // Nothing was ever typed: nothing of it is in any store, or only local commands (/exit). One
+      // still holding a terminal's costs (nowhere to hand them back) keeps its row (dropFresh).
       this.o.core.dropFresh(s);
       return;
     }
+    this.o.core.o.prefs.set(s.id, { clearedFrom: undefined });
     this.o.core.tail(s);
     this.o.core.scheduleEvict(s);
   }
@@ -632,6 +656,90 @@ export class TerminalControl {
 
   // ---------------- hooks: Needs you in terminal mode ----------------
 
+  /**
+   * What a terminal's private gateway (Azure, Bedrock) spent, as the launcher's lease totals it. Each
+   * lease's running total is one report, `terminal:<tui>#<lease>` (unique to that launch), and the
+   * ledger is what's true: before each report, whichever sessions hold that id give it up to the
+   * session the TUI is on now (claimReport), so a total is in one session whatever happened before (a
+   * move that failed, a report routed before a restart's readopt, a tag that wasn't written). The
+   * route per TUI (its tmux name) is only where it goes: set at launch, moved by /clear and /resume
+   * (which move that TUI's lease reports along), kept a while after it ends, restored from its tmux
+   * tags on readopt. The terminal's mark stays, since reports sent while the runner was away are lost.
+   */
+  terminalCost(r: { sessionId: string; tui: string; lease: string; cost: unknown }) {
+    const costs = this.o.core.o.costs;
+    if (!costs) return;
+    // No route (it ended long ago, or a restarted runner hasn't readopted it yet): the session the
+    // launch was for; readopt or the next report puts it right.
+    let route = this.costRoutes.get(r.tui);
+    if (!route) { route = this.routeCosts(r.tui, r.sessionId); this.dropRouteLater(r.tui, route); }
+    if (!route.leases.has(r.lease)) {
+      route.leases.add(r.lease);
+      void this.o.tmux.tag(r.tui, "costs", [...route.leases].join(",")).catch(() => {});
+    }
+    const key = terminalCostId(r.tui, r.lease);
+    const moved = costs.claimReport(route.session, key);
+    const total = costs.report(route.session, key, r.cost as SessionCost);
+    if (moved) for (const s of this.o.core.sessions.values()) if (s.id !== route.session && s.state.cost) s.setState({ cost: costs.get(s.id) });
+    const s = this.o.core.sessions.get(route.session);
+    if (s) { s.setState({ cost: total }); this.o.core.touch(s); }
+  }
+
+  /**
+   * A TUI's route: new at its launch; at readopt, merged with one a report made meanwhile (the
+   * leases joined), pointing where the TUI is now.
+   */
+  private routeCosts(tui: string, session: string, leases: string[] = [], merge = false): CostRoute {
+    const had = this.costRoutes.get(tui);
+    if (had?.drop) clearTimeout(had.drop);
+    const route: CostRoute = { session, leases: new Set([...(merge ? had?.leases ?? [] : []), ...leases]) };
+    this.costRoutes.set(tui, route);
+    return route;
+  }
+
+  private dropRouteLater(tui: string, route: CostRoute) {
+    if (route.drop) return;
+    route.drop = setTimeout(() => { if (this.costRoutes.get(tui) === route) this.costRoutes.delete(tui); }, COST_ROUTE_MS);
+    route.drop.unref?.();
+  }
+
+  /**
+   * Before an unused session the TUI was cleared into is dropped: the terminal cost reports it holds
+   * go to the session it was cleared from (saved in prefs, so a restart doesn't lose it), or the one
+   * before that if that one never had a message either. Whether it holds none now.
+   */
+  private async handBackCosts(s: Session, tui: string): Promise<boolean> {
+    const costs = this.o.core.o.costs;
+    const terminal = (id: string) => id.startsWith("terminal:");
+    if (!costs?.holds(s.id, terminal)) return true;
+    const prefs = this.o.core.o.prefs;
+    const listed = new Set(this.o.core.book.all().sessions.map((r) => r.id));
+    let home = prefs.get(s.id).clearedFrom;
+    for (let i = 0; i < 100 && home && home !== s.id; i++) {
+      if (listed.has(home)) break;
+      // Not listed: one with a store (or a message) takes them; a new one never used doesn't.
+      const opened = await this.o.core.open(home).catch(() => undefined);
+      if (opened && !opened.fresh) break;
+      home = prefs.get(home).clearedFrom;
+    }
+    if (!home || home === s.id) return false;
+    try { costs.moveReports(s.id, home, terminal); } catch { return false; }
+    const route = this.costRoutes.get(tui);
+    if (route?.session === s.id) route.session = home;
+    this.o.core.sessions.get(home)?.setState({ cost: costs.get(home) });
+    return true;
+  }
+
+  /** At /clear or /resume: the TUI's lease reports go where it went (a failure is put right at the next report). */
+  private moveCosts(tui: string, route: CostRoute) {
+    const costs = this.o.core.o.costs;
+    if (!costs) return;
+    for (const lease of route.leases) {
+      try { if (costs.claimReport(route.session, terminalCostId(tui, lease))) for (const s of this.o.core.sessions.values()) s.setState({ cost: costs.has(s.id) ? costs.get(s.id) : s.state.cost }); }
+      catch { this.log(`${route.session}: couldn't move a terminal's API costs here; its next cost report tries again`); }
+    }
+  }
+
   report(r: HookReport) {
     // Hooks keep the URL of the launch; the payload says which session the TUI is on now (it moves
     // with /clear and /resume).
@@ -757,6 +865,10 @@ export class TerminalControl {
       const launch = [...this.moved].find(([, v]) => v === old.id)?.[0] ?? old.id;
       this.moved.set(launch, newId);
       if (launch !== old.id) this.moved.delete(old.id);
+      // The launcher's lease totals follow the TUI, one copy each (terminalCost).
+      const route = this.costRoutes.get(name);
+      if (route) { route.session = newId; this.moveCosts(name, route); }
+      core.o.prefs.set(newId, { clearedFrom: old.id });
       await this.o.tmux.tag(name, "launch", launch).catch(() => {});
       await this.o.tmux.tag(name, "session", newId).catch(() => {});
       this.adopt(n, name);
@@ -800,6 +912,7 @@ export class TerminalControl {
         }
       }
       if (t.launchedFor && t.launchedFor !== s.id) this.moved.set(t.launchedFor, s.id);
+      this.moveCosts(t.name, this.routeCosts(t.name, s.id, t.costLeases, true));
       this.adopt(s, t.name);
       // The baseline from its start stands: what it wrote since is its own.
       const saved = this.o.core.o.prefs.get(s.id).tui?.entries;

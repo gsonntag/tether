@@ -13,7 +13,10 @@ test("the harness's sources, its own marked, and no way to add a key that's set"
   const m = sourceMenu("claude", state({ billing: plan }), both);
   expect(m.items.map((i) => i.label)).toEqual(["Claude plan", "Anthropic API key"]);
   expect(m.value).toBe("subscription");
-  expect(m.addKey).toBe(false);
+  // Azure isn't set up: as on Codex, Add API key stays offered.
+  expect(m.addKey).toBe(true);
+  const all: SourceChoices = { options: [...both.options, { source: "azure", billing: { kind: "provider", label: "Azure" } }] };
+  expect(sourceMenu("claude", state({ billing: plan }), all).addKey).toBe(false);
 });
 
 test("what's next is what's marked; the confirmed one is the way back", () => {

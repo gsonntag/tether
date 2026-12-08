@@ -1347,7 +1347,7 @@ passes no CLI permission overrides, which remote resume rejects.
 ### Azure
 
 The Azure page has Azure's **keys** (write-only, as any key), the **Resource** and the
-**Deployments**, saved together. Codex's Azure provider uses the v1 API: base URL
+**Deployments**, saved together, for Codex (Responses deployments) and Claude Code (any). Codex's Azure provider uses the v1 API: base URL
 `https://<resource>.openai.azure.com/openai/v1`, `api-key` header, `wire_api = "responses"`, no
 `api-version` (the owner's own `[model_providers.azure]` has that shape). A resource name is made into
 that URL and the page shows it under the field. A full HTTPS URL is taken instead (a Foundry resource's
@@ -1443,6 +1443,59 @@ unpriced. The pick is held instead (`SessionPrefs.nextDeployment`, kept across r
 makes it the session's deployment and model, which restarts the process priced for it. Picking the
 current deployment cancels it, as does a source change. A name that isn't a configured deployment is
 refused before anything is held or sent. Close a shared terminal before switching.
+
+**Claude Code on Azure.** Claude Code can run on any Azure deployment that isn't Anthropic's, on
+either API. Each Claude process on Azure gets its own lease (`runner/src/azure/gateway.ts`, like
+Bedrock's): a loopback gateway on `127.0.0.1` with a random capability, and Claude Code's Foundry provider
+pointed at it (`CLAUDE_CODE_USE_FOUNDRY=1`, `ANTHROPIC_FOUNDRY_BASE_URL`, the capability as
+`ANTHROPIC_FOUNDRY_API_KEY`, every model alias pinned to the deployment). The Azure key stays in the
+runner (or the terminal launcher); `~/.claude/settings.json` is never touched, and an ambient Foundry
+setting is never inherited. Claude Code 2.1.332 sends `POST /v1/messages?beta=true` with the capability
+in `x-api-key`, and its token counts to `/v1/messages/count_tokens?beta=true`; the gateway takes these
+with or without an `/anthropic` prefix, answers token counts itself (about four characters a token: Azure
+has none), and translates each request to the deployment's Responses or Chat Completions API
+(`toResponses.ts`, `toChat.ts`) and its answer, streamed or whole, back to Anthropic Messages, the
+upstream model pinned to the deployment whatever Claude Code named. Errors are Anthropic-shaped with a
+fixed sentence, never Azure's body; `retry-after` is kept. Every request is priced as the deployment
+(`priceResponse`, `priceChatCompletion`) into the session's cost. The start is confirmed by `auth status`
+/ `accountInfo` reporting `apiProvider: "foundry"` (label "Azure"), else nothing is sent. Sessions on
+different deployments, keys or sources run side by side, each with its own gateway. A deployment change
+on a live Claude process waits for the next send (its gateway is pinned), which restarts Claude priced
+for the new one. The terminal launcher starts its own lease from the credentials file and reports its
+costs to the runner's hooks socket (`/cost`, one at a time, the last before it exits, each with a
+token only that launch has: an HMAC of the session and the TUI's tmux name with a key kept in a private
+file beside the socket, so it survives a runner restart, handed to the launcher in a private file it
+reads and deletes). Costs are routed per TUI, not per session: each lease's running total is one report
+(`terminal:<tui>#<lease>`) on the session that TUI is on now. A launch starts its TUI's route afresh; /clear
+and /resume move it, and the reports of the leases that TUI reported (and only those) move with it; a
+route outlives its TUI two minutes for the last report; a readopted TUI's route comes back from its tmux
+tags (its session and reported leases). The ledger is what's true: a lease's report id is unique to its launch,
+and before each report any other session holding it gives it up to where the TUI is now, so a total is
+never counted twice (a move that couldn't be saved, a report that came before a restart's readopt, a
+tag that wasn't written), nor left on a dropped launch session; an unused session the TUI was cleared into hands
+its terminal costs back to the session it was cleared from (kept in prefs, so a restart doesn't
+lose it; the nearest one that had a message) before it's dropped. With nowhere to go, it's never
+dropped, whoever asks: discovery lists it from its prefs (after a restart too, and only while no store
+has it), however old, as a pinned row is, so the spend stays in its own total. A new session used in
+its TUI stops being blank in prefs once it's stored. Usage doesn't count sessions no store has. Of two copies of a report, the higher whole total stands. A new TUI never takes the tmux name of
+one still being seen out. The terminal's "unseen" mark
+stays, as reports sent while the runner was away are lost. A key file that isn't private turns cost
+reports off for that launch, never the launch itself; one that's ours but not whole is replaced (a
+temporary file renamed over it). Token files no launcher read are removed when the launch fails, and
+swept after a minute at the runner's start. Bedrock's terminal lease does the same. gitDraft's side query runs on the session's deployment with no tools. A provider's own reasoning
+(`reasoning_content`, Responses' reasoning summaries) shows as thinking signed `tether-azure-reasoning-v1`;
+on Chat Completions that reasoning goes back as `reasoning_content` on an assistant turn that called
+tools (DeepSeek's and Kimi's thinking modes require it), and thinking with any other signature
+(Anthropic's) never goes to Azure. Claude Code's mid-conversation `system` messages stay system messages
+in place. Claude Code always asks for thinking; when a Responses deployment refuses part of the reasoning setting
+(HTTP 400 naming `reasoning.effort` or `reasoning.summary`), the request goes again with only that part
+changed: an effort it doesn't take becomes the nearest it lists (the highest at or below, else the
+lowest above; with no list, one step down for that request only), the summary dropped, or reasoning
+dropped when it doesn't reason; what it said it takes is remembered for later requests. On Responses an
+assistant turn's text goes back as `output_text` (images in an assistant turn can't). A whole (not
+streamed) answer that names no model is refused while the block is on, as a stream is.
+Azure error codes are named only from a fixed list. Claude Code doesn't know a deployment's context
+window and assumes 1M tokens.
 
 **Other model or deployment…** is the last item of a Codex session's Model menu, on every source. It
 opens a small dialog with one field, "Name", for a model id the list doesn't have (a ChatGPT or OpenAI

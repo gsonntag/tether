@@ -18,11 +18,11 @@ import { SessionCore } from "./sessions";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((f) => f()));
-function setup(claudeAccountsOf?: (dir: string) => ClaudeAccounts) {
+function setup(claudeAccountsOf?: (dir: string) => ClaudeAccounts, harness: "claude" | "codex" = "claude") {
   const base = "/tmp/claude-1001/keys/unit"; mkdirSync(base, { recursive: true });
   const dir = mkdtempSync(join(base, "core-")), file = join(dir, "runner.json");
   saveConfig({ runnerId: "keys-test" }, file);
-  const adapter = new FakeAdapter(), credentials = new CredentialStore(join(dir, "credentials.json"));
+  const adapter = new FakeAdapter(harness), credentials = new CredentialStore(join(dir, "credentials.json"));
   adapter.addStored("one", []);
   const frames: RunnerToServer[] = [], prefs = new Prefs(file, 0);
   const core = new SessionCore({ adapters: [adapter], bus: new EventBus<CoreEvents>(), send: (m) => (frames.push(m), true), prefs, epoch: "keys", log: () => {} });
@@ -464,11 +464,11 @@ describe("credential process boundaries", () => {
 
 describe("Azure model changes on the same session", () => {
   async function azureSession() {
-    const t = setup();
+    const t = setup(undefined, "codex");
     t.adapter.billing = { ...t.adapter.billing, keys: ["azure"] };
     t.credentials.set("azure", `fake-${crypto.randomUUID()}`);
     t.credentials.setAzure({ endpoint: "test-resource", deployments: [{ name: "one", model: "gpt-6-luna" }, { name: "two", rates: { input: 2, output: 8, cached: 0.5 } }] });
-    const { sessionId } = await t.live.newSession({ harness: "claude", projectPath: t.dir, source: "azure", model: "one" });
+    const { sessionId } = await t.live.newSession({ harness: "codex", projectPath: t.dir, source: "azure", model: "one" });
     await t.live.send(sessionId, "first turn");
     return { ...t, sessionId, s: await t.core.open(sessionId) };
   }
@@ -604,6 +604,26 @@ describe("Azure model changes on the same session", () => {
     await expect(t.live.setModel(t.sessionId, "gpt-6-luna")).rejects.toThrow("isn't a deployment");
     expect(t.s.state.nextDeployment).toBeUndefined();
     expect(t.s.state.model).toBe("one");
+  });
+
+  test("Claude on Azure: its gateway pins the deployment, so a pick waits for the next send even when idle", async () => {
+    const t = setup();
+    t.adapter.billing = { ...t.adapter.billing, keys: ["azure"] };
+    t.credentials.set("azure", `fake-${crypto.randomUUID()}`);
+    t.credentials.setAzure({ endpoint: "test-resource", deployments: [{ name: "one", model: "DeepSeek-V4", api: "chat" }, { name: "two", model: "Kimi-K2", api: "chat" }] });
+    const { sessionId } = await t.live.newSession({ harness: "claude", projectPath: t.dir, source: "azure", model: "one" });
+    await t.live.send(sessionId, "first turn");
+    const first = t.adapter.drivers.at(-1)!;
+    expect(first.opts).toMatchObject({ model: "one", credential: { deployment: "one", api: "chat" } });
+    const s = await t.core.open(sessionId);
+    await t.live.setModel(sessionId, "two");
+    expect(s.state.nextDeployment).toBe("two");
+    expect(first.closed).toBe(false);
+    await t.live.send(sessionId, "second turn");
+    const second = t.adapter.drivers.at(-1)!;
+    expect(first.closed).toBe(true);
+    expect(second.opts).toMatchObject({ model: "two", credential: { deployment: "two" } });
+    expect(t.prefs.get(sessionId)).toMatchObject({ deployment: "two", model: "two" });
   });
 });
 

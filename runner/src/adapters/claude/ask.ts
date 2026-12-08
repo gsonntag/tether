@@ -42,7 +42,8 @@ export function claudeAsk(projectPath: string, prompt: string, opts: AskOpts): P
 export async function askWith(deps: AskDeps, projectPath: string, prompt: string, opts: AskOpts): Promise<string> {
   if (!deps.bin) throw new Error("Claude Code isn't installed.");
   const expected = await deps.expectedAccount?.(deps.bin, opts.credential);
-  const onBedrock = opts.credential?.source === "bedrock";
+  // Azure and Bedrock: the session's own deployment or model, priced by the lease's gateway.
+  const onProvider = opts.credential?.source === "bedrock" || opts.credential?.source === "azure";
   const onKey = opts.credential?.source === "anthropic";
   const lease = deps.lease(opts.credential);
   let go!: (ok: boolean) => void;
@@ -58,7 +59,7 @@ export async function askWith(deps: AskDeps, projectPath: string, prompt: string
     prompt: input(),
     options: {
       cwd: projectPath,
-      model: onBedrock ? opts.credential?.deployment : ASK_MODEL,
+      model: onProvider ? opts.credential?.deployment : ASK_MODEL,
       persistSession: false,
       tools: [],
       mcpServers: {},
@@ -117,7 +118,7 @@ export async function askWith(deps: AskDeps, projectPath: string, prompt: string
   } finally {
     clearTimeout(timer);
     close();
-    if (onBedrock && sent) opts.onCost?.(lease.cost?.() ?? { estimated: true, complete: false, reasons: ["no-usage"] });
+    if (onProvider && sent) opts.onCost?.(lease.cost?.() ?? { estimated: true, complete: false, reasons: ["no-usage"] });
     await lease.close();
     // The prompt went out but no result said what it cost: the session's total can't be whole.
     if (onKey && opts.onCost && sent && !reported) opts.onCost({ estimated: true, complete: false, reasons: ["no-usage"] });
