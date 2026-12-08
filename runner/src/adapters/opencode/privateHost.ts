@@ -15,6 +15,7 @@ import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { AzurePricing } from "../../../../shared/azureRates";
 import { bedrockGateway } from "../../bedrock";
 import { CostLedger } from "../../costs";
@@ -37,7 +38,7 @@ export function hostConfig(o: { source: OcSource; base: string; bearer: string; 
     enabled_providers: [p.id],
     ...(model ? { model: `${p.id}/${model}`, small_model: `${p.id}/${model}` } : {}),
     provider: { [p.id]: { npm, name: p.name, options: { baseURL: o.base, apiKey: o.bearer }, ...(Object.keys(models).length ? { models } : {}) } },
-    plugin: [`file://${PLUGIN}`, `file://${MODES_PLUGIN}`],
+    plugin: [pathToFileURL(PLUGIN).href, pathToFileURL(MODES_PLUGIN).href],
     ...(o.extra ?? {}),
   };
 }

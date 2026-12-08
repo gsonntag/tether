@@ -9,6 +9,7 @@
 // person's OpenCode config ("config").
 
 import type { Choice } from "../../../../shared/transcript";
+import { MARK } from "./plugin/childRules.js";
 
 export type OcRule = { permission: string; pattern: string; action: "allow" | "ask" | "deny" };
 
@@ -25,7 +26,7 @@ export const MODE_CHOICES: Choice[] = [
   { id: CONFIG_MODE, label: "OpenCode config", description: "Whatever your OpenCode config allows" },
 ];
 
-const MARK = "tether-mode";
+export { CHILD_DENIES, childRules } from "./plugin/childRules.js";
 /** Tools that only read (or only talk to the person): never asked about outside bypass. */
 const READS = ["read", "glob", "grep", "list", "lsp", "todowrite", "todoread", "question", "skill", "codesearch"];
 const rule = (permission: string, action: OcRule["action"], pattern = "*"): OcRule => ({ permission, pattern, action });

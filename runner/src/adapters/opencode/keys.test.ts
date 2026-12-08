@@ -186,3 +186,10 @@ test("upstream overrides only for loopback (or TETHER_DEV_UPSTREAMS); refusals r
   await (await r.call("/responses", {})).text();
   expect(r.costs.at(-1)![1]).toEqual({ usd: 0, estimated: false, complete: true });
 });
+
+test("a host's config loads Tether's plugins by file URL (a path with spaces or # still loads)", async () => {
+  const { pathToFileURL } = await import("node:url");
+  const { MODES_PLUGIN, PLUGIN } = await import("./paths");
+  const c = hostConfig({ source: "openai", base: "b", bearer: "c", models: [] }) as any;
+  expect(c.plugin).toEqual([pathToFileURL(PLUGIN).href, pathToFileURL(MODES_PLUGIN).href]);
+});

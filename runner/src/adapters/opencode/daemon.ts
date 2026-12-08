@@ -27,6 +27,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { childEnv } from "../../childEnv";
 import { DATA_DIR } from "../../credentials";
 import { HARNESS_BINS } from "../detect";
@@ -66,7 +67,7 @@ function merge(a: any, b: any): any {
 export function tetherConfig(kind: DaemonKind = "main"): Record<string, unknown> {
   // Always both plugins: Tether's (sessions of its tools, secrets out of shells) and its modes' (a
   // subagent runs under its parent's mode, plugin/tetherModes.js).
-  let c: any = { autoupdate: false, plugin: [`file://${PLUGIN}`, `file://${MODES_PLUGIN}`] };
+  let c: any = { autoupdate: false, plugin: [pathToFileURL(PLUGIN).href, pathToFileURL(MODES_PLUGIN).href] };
   if (kind === "main") for (const key of [...additions.keys()].sort()) c = merge(c, additions.get(key));
   return c;
 }

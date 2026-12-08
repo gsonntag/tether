@@ -209,6 +209,20 @@ try {
     if (mode === "bypassPermissions") check(`a subagent in Bypass runs its command unasked (${tools.join(", ") || "nothing asked"})`, made && tools.length === 0);
     else check(`a subagent in ${mode} asks before its command, as the session would (asked: ${tools.join(", ")})`, made && tools.length === 1 && tools[0] === "bash");
   }
+  // A mode switch reaches a subagent that's running.
+  {
+    const { sessionId: sid } = await live.newSession({ harness: "opencode", projectPath: cwd, model: "fake/fake-model", permissionMode: "bypassPermissions" });
+    await core.subscribe(sid);
+    const ss = core.sessions.get(sid)!;
+    await live.send(sid, `TOOL:task ${JSON.stringify({ description: "Slow", subagent_type: "general", prompt: "SLOW 8000" })}`);
+    const { getSession, childrenOf } = await import("../runner/src/adapters/opencode/db");
+    let kid: string | undefined;
+    await until(() => !!(kid = childrenOf(ss.summary.nativeId)[0]?.id), 30_000);
+    await live.setPermissionMode(sid, "default");
+    const { modeOf } = await import("../runner/src/adapters/opencode/modes");
+    check(`switching Bypass to Ask first switches the running subagent too (${modeOf(getSession(kid!)?.permission)})`, modeOf(getSession(kid!)?.permission) === "default");
+    await until(() => ss.state.status === "idle", 60_000);
+  }
   const planWrite = await sub("plan", `TOOL!:write ${JSON.stringify({ filePath: join(cwd, "sub-plan-wrote.txt"), content: "x" })}`);
   check(`a subagent in Plan can't edit (asked: ${planWrite.join(", ") || "nothing"})`, !existsSync(join(cwd, "sub-plan-wrote.txt")) && planWrite.length === 0);
 } finally {
