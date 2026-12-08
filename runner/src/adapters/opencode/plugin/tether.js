@@ -8,7 +8,8 @@
 // - Shells the agent runs (its bash tool, `!` commands, terminals): what Tether gave the server is
 //   blanked in their environment (`shell.env`): its password, Tether's config (the peers token) and
 //   anything TETHER_*; the person's own OPENCODE_CONFIG / OPENCODE_CONFIG_CONTENT stay. A private
-//   host runs OpenCode with a HOME of its own; its shells get the person's HOME back. (Any process of
+//   host runs OpenCode with a HOME, XDG folders and npm settings of its own; its shells get the
+//   person's back (TETHER_OC_HOME, TETHER_OC_RESTORE). (Any process of
 //   the same user can still read the server's environment from /proc: this keeps them out of the
 //   agent's ordinary reach.)
 
@@ -29,7 +30,13 @@ export const Tether = async () => ({
     if (!output || typeof output !== "object") return;
     output.env ??= {};
     const home = process.env.TETHER_OC_HOME;
+    let restore = {};
+    try {
+      restore = JSON.parse(process.env.TETHER_OC_RESTORE ?? "{}") ?? {};
+    } catch {}
     for (const [name, value] of Object.entries(process.env)) if (tethers(name, value)) output.env[name] = "";
+    // A private host's: the person's HOME, XDG folders and npm settings, not the host's.
     if (home) output.env.HOME = home;
+    for (const [name, value] of Object.entries(restore)) if (typeof value === "string" && /^(XDG_(CONFIG|DATA|STATE|CACHE)_HOME|npm_config_cache|npm_config_prefer_offline)$/.test(name)) output.env[name] = value;
   },
 });

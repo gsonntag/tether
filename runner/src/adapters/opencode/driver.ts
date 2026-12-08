@@ -7,6 +7,8 @@
 // The server outlives the runner: a runner that starts again joins a running turn and watches it.
 
 import { existsSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { MODES_PLUGIN, PLUGIN } from "./paths";
 import type { Attachment } from "../../../../shared/attachments";
 import type { HarnessCommand } from "../../../../shared/commands";
 import { tetherOrigin } from "../../../../shared/fromTether";
@@ -71,7 +73,8 @@ export async function confirmHost(c: OcClient, host: HostRef, directory: string)
   const plugins = Array.isArray(config.plugin) ? config.plugin : [];
   const servers = Object.keys(config.mcp ?? {});
   const tools = toolServer()?.name;
-  if (plugins.some((p) => typeof p !== "string" || !/\/plugin\/tether(Modes)?\.js$/.test(p)) || servers.some((s) => s !== tools)) {
+  const ours = [pathToFileURL(PLUGIN).href, pathToFileURL(MODES_PLUGIN).href];
+  if (plugins.some((p) => typeof p !== "string" || !ours.includes(p)) || servers.some((s) => s !== tools)) {
     throw new Error(`OpenCode for ${sourceLabel(host.source)} loaded plugins or MCP servers that aren't Tether's (${[...plugins, ...servers].join(", ")}). Nothing was sent.`);
   }
   return sourceBilling(host.source);

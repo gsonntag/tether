@@ -71,6 +71,16 @@ export const sourceBilling = (source: OcSource): Billing =>
 /** Variables a host's OpenCode (and the shells its agent runs) never gets: other providers' keys, Tether's, cloud credentials, OpenCode's own config. */
 const STRIPPED = /^(OPENAI_|AZURE_|ANTHROPIC_|AWS_|TETHER_|OPENCODE_|CLAUDE_|CODEX_|GOOGLE_|GEMINI_|VERTEX|OPENROUTER_|GROQ_|MISTRAL_|XAI_|DEEPSEEK_|TOGETHER_|FIREWORKS_|CEREBRAS_|HF_|HUGGINGFACE|COPILOT_|GITHUB_COPILOT)|_API_KEY$/;
 
+/** The person's own values of what a host overrides, for the agent's shells. */
+export function shellRestore(from: Record<string, string | undefined>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]) out[k] = from[k] ?? "";
+  // npm's own defaults when the person set none.
+  out.npm_config_cache = from.npm_config_cache ?? (from.HOME ? join(from.HOME, ".npm") : "");
+  out.npm_config_prefer_offline = from.npm_config_prefer_offline ?? "false";
+  return out;
+}
+
 /** The environment a host's `opencode serve` runs with. */
 /** The HOME a host's OpenCode runs with: OpenCode reads `~/.opencode` (providers, plugins, its own installs) there. */
 export const hostHomeDir = (home: string) => join(home, "home");
@@ -90,6 +100,9 @@ export function hostEnv(home: string, password: string, from: Record<string, str
     ...env,
     HOME: hostHomeDir(home),
     ...(realHome ? { TETHER_OC_HOME: realHome } : {}),
+    // What the agent's shells get back (plugin/tether.js): the person's own XDG folders and npm
+    // settings, as the runner had them (an empty XDG folder means its default, as one unset does).
+    TETHER_OC_RESTORE: JSON.stringify(shellRestore(from)),
     // OpenCode installs its own packages (its plugin API) into a new config folder with npm, and the
     // first session waits for it: npm's package cache stays the person's (a cache, not config), else
     // every new host downloads it again (about 120 MB, two minutes; measured on 1.19.6).

@@ -553,7 +553,7 @@ Or Tether's own sources: an OpenAI or Anthropic key, Azure, Bedrock (**Keys** be
   lifetime holding the key in a loopback gateway (`opencode/gateway.ts`), and an `opencode serve`
   on isolated XDG folders and a HOME of its own under the host (no auth, config, `~/.opencode`
   providers or plugins, or data of the person's own OpenCode; the plugin gives the agent's shells the
-  real HOME back), with project config off (`OPENCODE_DISABLE_PROJECT_CONFIG`) and no provider,
+  person's own HOME, XDG folders and npm settings back, so gh, git and npm work as usual), with project config off (`OPENCODE_DISABLE_PROJECT_CONFIG`) and no provider,
   cloud, `*_API_KEY`, Tether or OpenCode variable in its environment. Its config is a file in its own config folder (600):
   `enabled_providers` only Tether's one provider, at the gateway, with a random capability as its
   key; OpenAI and Anthropic keep OpenCode's ids (`openai`, `anthropic`: its catalog of their models

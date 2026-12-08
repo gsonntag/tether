@@ -175,14 +175,14 @@ try {
     const before = requests().length;
     const { sessionId } = await rpc<{ sessionId: string }>("newSession", { harness: "opencode", projectPath: folder, source: c.source, model: c.model, permissionMode: "bypassPermissions" });
     sessions[c.name] = sessionId;
-    const s = await turn(sessionId, 'TOOL:bash {"command":"env | grep -ciE \'secret|_API_KEY|TETHER_.*=.|OPENCODE_SERVER_PASSWORD=.\' ; echo HOME=$HOME; echo checked","description":"env"}');
+    const s = await turn(sessionId, 'TOOL:bash {"command":"env | grep -ciE \'secret|_API_KEY|TETHER_.*=.|OPENCODE_SERVER_PASSWORD=.\' ; echo HOME=$HOME; echo XDG=$XDG_CONFIG_HOME; echo NPMOFF=$npm_config_prefer_offline; echo checked","description":"env"}');
     const tool = s.messages.flatMap((m) => m.parts).find((p: any) => p.type === "tool") as any;
     const sent = requests().slice(before).filter((r) => /responses|completions|messages/.test(r.path));
     check(`${c.name}: a turn with a tool call runs through Tether's gateway`, !!sent.length && sent.every((r) => c.path.test(r.path)) && text(s.messages.at(-1)).startsWith("Done"), sent.map((r) => r.path).join(" "));
     check(`${c.name}: the upstream got the real key, and only it`, sent.every(c.auth));
     check(`${c.name}: billing confirmed as ${c.label}`, s.state.billing?.label === c.label && s.state.billing?.source === c.source, s.state.billing?.label);
     check(`${c.name}: the agent's shell sees no key, password or Tether variable`, tool?.output?.trim().startsWith("0"), tool?.output?.trim());
-    check(`${c.name}: the agent's shell has the person's HOME`, tool?.output?.includes(`HOME=${realHome}\n`));
+    check(`${c.name}: the agent's shell has the person's HOME, XDG folders and npm settings`, !!tool?.output?.includes(`HOME=${realHome}\n`) && !!tool?.output?.includes(`XDG=${env.XDG_CONFIG_HOME}\n`) && !!tool?.output?.includes("NPMOFF=false\n"), tool?.output?.split("\n").slice(1, 4).join(" "));
     if (c.source === "azure") check(`${c.name}: the deployment is pinned`, sent.every((r) => r.model === c.model));
     if (c.name === "anthropic") check(`${c.name}: the cost is metered (${JSON.stringify(s.state.cost)})`, !!s.state.cost && typeof s.state.cost.usd === "number" && s.state.cost.usd > 0);
   }

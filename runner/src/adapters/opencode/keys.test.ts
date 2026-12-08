@@ -159,10 +159,15 @@ test("billing confirmation: exactly Tether's provider, at the loopback gateway",
   fake.providers = { providers: [{ id: "openai" }, { id: "opencode" }] };
   await expect(confirmHost(c, { id: "a".repeat(32), source: "openai" }, "/p")).rejects.toThrow(/only provider/);
   fake.providers = { providers: [{ id: "tether-azure" }] };
-  fake.config = { plugin: ["file:///x/runner/src/adapters/opencode/plugin/tether.js"] };
+  const { pathToFileURL } = await import("node:url");
+  const { MODES_PLUGIN, PLUGIN } = await import("./paths");
+  fake.config = { plugin: [pathToFileURL(PLUGIN).href, pathToFileURL(MODES_PLUGIN).href] };
   expect(await confirmHost(c, { id: "a".repeat(32), source: "azure" }, "/p")).toMatchObject({ kind: "provider", label: "Azure" });
   // A plugin or MCP server that isn't Tether's (the person's ~/.opencode, say): nothing goes out.
-  fake.config = { plugin: ["file:///x/plugin/tether.js", "my-plugin@1"] };
+  fake.config = { plugin: [pathToFileURL(PLUGIN).href, "my-plugin@1"] };
+  await expect(confirmHost(c, { id: "a".repeat(32), source: "azure" }, "/p")).rejects.toThrow(/aren't Tether's/);
+  // A file elsewhere named like Tether's isn't Tether's.
+  fake.config = { plugin: ["file:///elsewhere/plugin/tether.js"] };
   await expect(confirmHost(c, { id: "a".repeat(32), source: "azure" }, "/p")).rejects.toThrow(/aren't Tether's/);
   fake.config = { mcp: { mine: { type: "local" } } };
   await expect(confirmHost(c, { id: "a".repeat(32), source: "azure" }, "/p")).rejects.toThrow(/aren't Tether's/);
@@ -192,4 +197,22 @@ test("a host's config loads Tether's plugins by file URL (a path with spaces or 
   const { MODES_PLUGIN, PLUGIN } = await import("./paths");
   const c = hostConfig({ source: "openai", base: "b", bearer: "c", models: [] }) as any;
   expect(c.plugin).toEqual([pathToFileURL(PLUGIN).href, pathToFileURL(MODES_PLUGIN).href]);
+});
+
+test("the agent's shells on a host get the person's HOME, XDG folders and npm settings back", async () => {
+  const env = hostEnv("/h", "pw", { HOME: "/home/u", XDG_CONFIG_HOME: "/home/u/.cfg", npm_config_prefer_offline: "false" });
+  expect(env.XDG_CONFIG_HOME).toBe("/h/xdg/config");
+  const restore = JSON.parse(env.TETHER_OC_RESTORE!);
+  expect(restore).toEqual({ XDG_CONFIG_HOME: "/home/u/.cfg", XDG_DATA_HOME: "", XDG_STATE_HOME: "", XDG_CACHE_HOME: "", npm_config_cache: "/home/u/.npm", npm_config_prefer_offline: "false" });
+  const { PLUGIN } = await import("./paths");
+  const hooks = await (Object.values(await import(PLUGIN))[0] as () => Promise<any>)();
+  const saved = { ...process.env };
+  Object.assign(process.env, { TETHER_OC_HOME: env.TETHER_OC_HOME, TETHER_OC_RESTORE: env.TETHER_OC_RESTORE, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME, npm_config_prefer_offline: "true" });
+  const out = { env: {} as Record<string, string> };
+  try {
+    await hooks["shell.env"]({ cwd: "/" }, out);
+  } finally {
+    for (const k of ["TETHER_OC_HOME", "TETHER_OC_RESTORE", "XDG_CONFIG_HOME", "npm_config_prefer_offline"]) saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k]);
+  }
+  expect(out.env).toMatchObject({ HOME: "/home/u", XDG_CONFIG_HOME: "/home/u/.cfg", XDG_DATA_HOME: "", npm_config_cache: "/home/u/.npm", npm_config_prefer_offline: "false", TETHER_OC_RESTORE: "" });
 });

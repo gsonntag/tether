@@ -100,6 +100,7 @@ async function askOn(c: OcClient, projectPath: string, prompt: string, opts: Par
     if (!text) throw new Error("OpenCode gave no answer.");
     return text;
   } finally {
-    await discard(c, s.id, dir, running, opts.onCost);
+    // On a key the host's ledger is the cost (reported once, by the caller): not OpenCode's own figure too.
+    await discard(c, s.id, dir, running, ownCost ? opts.onCost : undefined);
   }
 }
