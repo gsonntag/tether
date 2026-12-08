@@ -23,6 +23,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { childEnv } from "../../childEnv";
 import { DATA_DIR } from "../../credentials";
 import { HARNESS_BINS } from "../detect";
@@ -64,7 +65,7 @@ export function configContent(env: Record<string, string | undefined> = process.
     own = env.OPENCODE_CONFIG_CONTENT ? JSON.parse(env.OPENCODE_CONFIG_CONTENT) : {};
   } catch {}
   // Always: a subagent runs under its parent's mode (plugin/tetherModes.js).
-  let c = merge(own, { autoupdate: false, plugin: [`file://${MODES_PLUGIN}`] });
+  let c = merge(own, { autoupdate: false, plugin: [pathToFileURL(MODES_PLUGIN).href] });
   if (kind === "main") for (const key of [...additions.keys()].sort()) c = merge(c, additions.get(key));
   return JSON.stringify(c);
 }

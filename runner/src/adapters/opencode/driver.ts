@@ -18,7 +18,7 @@ import { classifyTool } from "../toolKind";
 import { ocId, type OcClient, type OcEvent } from "./client";
 import { daemon, dropDaemon, liveFolders } from "./daemon";
 import { contextWindow } from "./db";
-import { agentOf, CONFIG_MODE, isReadOnly, lastMark, modeOf, modeRules, reachesReadOnly, readOnlyRules } from "./modes";
+import { agentOf, childRules, CONFIG_MODE, isReadOnly, lastMark, modeOf, modeRules, reachesReadOnly, readOnlyRules } from "./modes";
 import { fetchModels } from "./models";
 import { modelKey, splitModel, usedTokens, type OcMessage, type OcPart } from "./parts";
 import { OcStream } from "./stream";
@@ -159,6 +159,29 @@ export class OcDriver implements Driver {
     void fetchModels(this.c, this.projectPath).catch(() => {});
   }
 
+  /**
+   * A new subagent must carry the session's mode (the plugin gives it; OpenCode alone gives a
+   * child only its parent's denies). One in an older mode (switched meanwhile) is brought up to
+   * date. One with no mode of Tether's means the plugin isn't working: it's given the mode and
+   * stopped, and the session says so (fail closed).
+   */
+  private async checkChild(id: string, permission: unknown) {
+    const mode = this.settings.permissionMode ?? this.marked;
+    if (this.readOnly || !this.marked || !mode || mode === CONFIG_MODE) return;
+    const rules = Array.isArray(permission) ? permission : [];
+    const mark = lastMark(rules);
+    if (mark === mode) return;
+    try {
+      await this.patchRules(childRules(modeRules(mode)), mode, id);
+    } catch (e) {
+      console.warn("opencode: a subagent's mode didn't apply:", (e as Error)?.message ?? e);
+      if (mark) return void (await this.c.req("POST", `/session/${id}/abort`, this.dir).catch(() => {}));
+    }
+    if (mark) return;
+    await this.c.req("POST", `/session/${id}/abort`, this.dir).catch(() => {});
+    this.sink.state({ error: "OpenCode started a subagent without this session's permissions (Tether's plugin isn't loaded), so Tether stopped it." });
+  }
+
   private async patchRules(rules: unknown[], mark: string, session = this.nativeId) {
     await this.c.req("PATCH", `/session/${session}`, { ...this.dir, body: { permission: rules } });
     if (session === this.nativeId) this.marked = mark;
@@ -273,6 +296,7 @@ export class OcDriver implements Driver {
       // Its mode is the session's already (plugin/tetherModes.js made it so); its requests ask here.
       if (p.info.parentID === this.nativeId) this.kids.created(p.info.id);
       this.children.add(p.info.id);
+      void this.checkChild(p.info.id, p.info.permission);
     }
     if (sid && sid !== this.nativeId) {
       if (this.kids.has(sid)) this.childEvent(sid, e);
@@ -588,6 +612,13 @@ export class OcDriver implements Driver {
     } else if (this.marked !== mode) {
       // Appended only when the session's rules don't already end in this mode.
       await this.patchRules(modeRules(mode), mode);
+      // Its subagents too (a running one would keep the old mode), with what a child is denied.
+      // One that can't take it is stopped rather than left in the old mode.
+      for (const id of this.children)
+        await this.patchRules(childRules(modeRules(mode)), mode, id).catch(async (e) => {
+          console.warn("opencode: a subagent's mode didn't change:", e?.message ?? e);
+          await this.c.req("POST", `/session/${id}/abort`, this.dir).catch(() => {});
+        });
     }
     if (mode === this.settings.permissionMode) return;
     this.settings.permissionMode = mode;

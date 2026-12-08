@@ -115,7 +115,7 @@ test("Tether's tools: the MCP server and plugin go into the server's config; cal
   const server: ToolServer = { name: "tether", command: "bun", args: ["mcp.ts"], env: (id) => ({ TETHER_PEERS_ID: id }), timeoutMs: 60_000, instructions: () => "Use tether_send to talk to peers." };
   const cfg = toolConfig(server) as any;
   expect(cfg.mcp.tether).toMatchObject({ type: "local", command: ["bun", "mcp.ts"], environment: { TETHER_PEERS_ID: "opencode:*" } });
-  expect(cfg.plugin).toEqual([`file://${PLUGIN}`]);
+  expect(cfg.plugin).toEqual([(await import("node:url")).pathToFileURL(PLUGIN).href]);
   const remove = opencodeAdapter.toolServer!(server);
   const content = JSON.parse(configContent({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: "a/b", mcp: { mine: { type: "local" } } }) }));
   expect(content).toMatchObject({ model: "a/b", autoupdate: false, mcp: { mine: { type: "local" }, tether: { type: "local" } } });

@@ -6,6 +6,7 @@
 // prompt carries the instructions (`system`).
 
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { ToolServer } from "../../core/adapter";
 import { PEER_SERVER, PEER_TOOLS, TEXT_PERSON } from "../../../../shared/peers";
 import { addConfig, daemon } from "./daemon";
@@ -20,7 +21,7 @@ let current: ToolServer | undefined;
 export function toolConfig(server: ToolServer): Record<string, unknown> {
   return {
     mcp: { [server.name]: { type: "local", command: [server.command, ...server.args], environment: server.env("opencode:*"), enabled: true, timeout: server.timeoutMs } },
-    plugin: [`file://${PLUGIN}`],
+    plugin: [pathToFileURL(PLUGIN).href],
   };
 }
 

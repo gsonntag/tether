@@ -1,41 +1,43 @@
 // An OpenCode plugin Tether's servers always load (daemon.ts): a subagent runs under its parent's
 // Tether mode. OpenCode gives a `task` child only its parent's deny rules (probed on 1.19.6), so a
 // child of an Ask first session would run commands unasked. Here, before the `task` tool runs
-// (`tool.execute.before`), the child session is made with the parent's whole ruleset (its Tether
-// mode, which then decides the child's calls: its asks come as the child's permission requests)
-// plus what OpenCode itself denies a child (`todowrite`, nested `task`), and the call is pointed at
-// it (`task_id`, which the tool resumes instead of making its own). A child the model names by
-// `task_id` gets the ruleset added. Anything that fails throws, so the call fails rather than
-// running a child without its mode. A session Tether never set a mode on is left to OpenCode.
-// Plain JavaScript with no imports: OpenCode loads it as it is. Only the plugin is exported
-// (OpenCode calls every export as one).
+// (`tool.execute.before`), the child session is made with the parent's mode in force plus what
+// OpenCode itself denies a child (childRules.js), and the call is pointed at it (`task_id`, which
+// the tool resumes instead of making its own). A child the model names by `task_id` gets the mode
+// added when it doesn't already end in it. Anything that fails throws, so the call fails rather
+// than running a child without its mode. A session Tether never set a mode on is left to OpenCode.
+// Only the plugin is exported (OpenCode calls every export as one). The driver checks each new
+// child carries the mode, so a server without this plugin fails closed too (driver.ts).
 
-const MARK = "tether-mode";
-
-/** The child's rules: the parent's (its Tether mode last), then OpenCode's own for a subagent. */
-function childRules(parent) {
-  return [...parent, { permission: "todowrite", pattern: "*", action: "deny" }, { permission: "task", pattern: "*", action: "deny" }];
-}
+import { childRules, lastMode, MARK } from "./childRules.js";
 
 const data = (r, what) => {
   if (!r || r.error || !r.data) throw new Error(`Tether couldn't ${what}: ${JSON.stringify(r?.error ?? "no answer").slice(0, 200)}`);
   return r.data;
 };
 
+const markOf = (rules) => lastMode(rules)[0]?.permission === MARK ? lastMode(rules)[0].pattern : undefined;
+
 export const TetherModes = async ({ client, directory }) => ({
   "tool.execute.before": async (input, output) => {
     if (input?.tool !== "task" || !output?.args || typeof output.args !== "object") return;
     const parent = data(await client.session.get({ path: { id: input.sessionID }, query: { directory } }), "read the session starting a subagent");
     const rules = Array.isArray(parent.permission) ? parent.permission : [];
-    if (!rules.some((r) => r?.permission === MARK)) return;
+    const mark = markOf(rules);
+    if (!mark) return;
     const args = output.args;
     if (typeof args.task_id === "string" && args.task_id) {
       const child = data(await client.session.get({ path: { id: args.task_id }, query: { directory } }), "read the subagent");
       if (child.parentID !== input.sessionID) throw new Error("That subagent isn't this session's.");
+      // Already in this mode: nothing to add (rules only ever append).
+      if (markOf(child.permission) === mark) return;
       data(await client.session.update({ path: { id: args.task_id }, query: { directory }, body: { permission: childRules(rules) } }), "give the subagent this session's permissions");
       return;
     }
     const agent = typeof args.subagent_type === "string" ? args.subagent_type : "general";
+    // An agent that isn't there: refused here, before a session is made for it.
+    const agents = data(await client.app.agents({ query: { directory } }), "list OpenCode's agents");
+    if (!Array.isArray(agents) || !agents.some((a) => a?.name === agent && a?.mode !== "primary")) throw new Error(`Unknown agent type: ${agent} is not a valid agent type`);
     const made = data(
       await client.session.create({
         query: { directory },
