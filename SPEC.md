@@ -1588,8 +1588,9 @@ never counted twice (a move that couldn't be saved, a report that came before a 
 tag that wasn't written), nor left on a dropped launch session; an unused session the TUI was cleared into hands
 its terminal costs back to the session it was cleared from (kept in prefs, so a restart doesn't
 lose it; the nearest one that had a message) before it's dropped. With nowhere to go, it's never
-dropped, whoever asks: discovery lists it from its prefs (after a restart too), so the spend stays in its
-own total. Usage doesn't count sessions no store has. Of two copies of a report, the higher whole total stands. A new TUI never takes the tmux name of
+dropped, whoever asks: discovery lists it from its prefs (after a restart too, and only while no store
+has it), however old, as a pinned row is, so the spend stays in its own total. A new session used in
+its TUI stops being blank in prefs once it's stored. Usage doesn't count sessions no store has. Of two copies of a report, the higher whole total stands. A new TUI never takes the tmux name of
 one still being seen out. The terminal's "unseen" mark
 stays, as reports sent while the runner was away are lost. A key file that isn't private turns cost
 reports off for that launch, never the launch itself; one that's ours but not whole is replaced (a
