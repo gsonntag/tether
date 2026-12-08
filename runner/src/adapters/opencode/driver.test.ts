@@ -10,7 +10,7 @@ import { TestSink } from "../codex/testSink";
 import { setDaemonForTests } from "./daemon";
 import { OcDriver, parseCommand } from "./driver";
 import { FakeServe } from "./fakeServe";
-import { modeOf, modeRules } from "./modes";
+import { CHILD_DENIES, childRules, modeOf, modeRules } from "./modes";
 import { opencodeAdapter } from ".";
 
 let fake: FakeServe;
@@ -307,6 +307,7 @@ test("a subagent's session is made with its parent's mode before `task` runs (th
       create: async ({ body }: any) => (made.push(body), { data: { id: "ses_kid", ...body } }),
       update: async ({ path, body }: any) => ((sessions[path.id].permission = [...(sessions[path.id].permission ?? []), ...body.permission]), { data: sessions[path.id] }),
     },
+    app: { agents: async () => ({ data: [{ name: "build", mode: "primary" }, { name: "general", mode: "subagent" }, { name: "explore", mode: "subagent" }] }) },
   };
   const hooks = await (Object.values(mod)[0] as any)({ client, directory: "/p" });
   const out = { args: { description: "Look", subagent_type: "explore", prompt: "x" } as any };
@@ -325,6 +326,15 @@ test("a subagent's session is made with its parent's mode before `task` runs (th
   sessions.ses_old = { id: "ses_old", parentID: "ses_p" };
   await hooks["tool.execute.before"]({ tool: "task", sessionID: "ses_p" }, { args: { task_id: "ses_old" } });
   expect(modeOf(sessions.ses_old.permission)).toBe("default");
+  // Resumed again in the same mode: nothing appended.
+  const n = sessions.ses_old.permission.length;
+  await hooks["tool.execute.before"]({ tool: "task", sessionID: "ses_p" }, { args: { task_id: "ses_old" } });
+  expect(sessions.ses_old.permission.length).toBe(n);
+  // An agent that isn't a subagent: refused before any session is made.
+  const count = made.length;
+  await expect(hooks["tool.execute.before"]({ tool: "task", sessionID: "ses_p" }, { args: { subagent_type: "build" } })).rejects.toThrow(/Unknown agent/);
+  await expect(hooks["tool.execute.before"]({ tool: "task", sessionID: "ses_p" }, { args: { subagent_type: "nope" } })).rejects.toThrow(/Unknown agent/);
+  expect(made.length).toBe(count);
   sessions.ses_alien = { id: "ses_alien", parentID: "ses_other" };
   await expect(hooks["tool.execute.before"]({ tool: "task", sessionID: "ses_p" }, { args: { task_id: "ses_alien" } })).rejects.toThrow();
   // Can't read the parent: the call fails rather than run a child without its mode.
@@ -333,7 +343,10 @@ test("a subagent's session is made with its parent's mode before `task` runs (th
   for (const m of ["default", "acceptEdits", "plan", "bypassPermissions"]) expect(last(modeRules(m), "task")).toBe("allow");
   for (const m of ["default", "acceptEdits", "plan"]) expect(modeRules(m).filter((r) => r.permission === "read").at(-1)).toEqual({ permission: "read", pattern: "mcp:*", action: "ask" });
   const { configContent } = await import("./daemon");
-  expect(JSON.parse(configContent({})).plugin).toContain(`file://${MODES_PLUGIN}`);
+  // As a file URL (a path with `#` or spaces still loads).
+  const { pathToFileURL } = await import("node:url");
+  expect(JSON.parse(configContent({})).plugin).toContain(pathToFileURL(MODES_PLUGIN).href);
+  expect(pathToFileURL("/a#b/c d.js").href).toBe("file:///a%23b/c%20d.js");
 });
 
 test("a steer counts as Tether's: the turn it starts isn't another client's", async () => {
@@ -342,5 +355,26 @@ test("a steer counts as Tether's: the turn it starts isn't another client's", as
   fake.push({ type: "session.status", properties: { sessionID: "ses_st", status: { type: "busy" } } });
   await Bun.sleep(100);
   expect(d.turnRunning()).toBe(false);
+  await d.close();
+});
+
+test("a mode switch reaches running subagents (with a child's denies); a child without the mode is stopped", async () => {
+  const { d, sink } = await open("ses_ms");
+  // A child the plugin made: it carries the mode.
+  fake.sessions.set("ses_msk", { id: "ses_msk", parentID: "ses_ms", directory: dir, permission: childRules(modeRules("default")) });
+  fake.push({ type: "session.created", properties: { info: fake.sessions.get("ses_msk") } });
+  await Bun.sleep(150);
+  expect(fake.posted("/session/ses_msk/abort")).toHaveLength(0);
+  await d.setPermissionMode("bypassPermissions");
+  const kid = fake.sessions.get("ses_msk").permission;
+  expect(modeOf(kid)).toBe("bypassPermissions");
+  // The child's own denies stay last.
+  expect(kid.slice(-2)).toEqual(CHILD_DENIES);
+  // A child with no mode of Tether's (no plugin): given the mode, stopped, and the session says why.
+  fake.sessions.set("ses_bad", { id: "ses_bad", parentID: "ses_ms", directory: dir, permission: [{ permission: "todowrite", pattern: "*", action: "deny" }] });
+  fake.push({ type: "session.created", properties: { info: fake.sessions.get("ses_bad") } });
+  await until(() => fake.posted("/session/ses_bad/abort").length === 1);
+  expect(modeOf(fake.sessions.get("ses_bad").permission)).toBe("bypassPermissions");
+  expect(String(sink.lastWith("error")?.error)).toMatch(/plugin/);
   await d.close();
 });
