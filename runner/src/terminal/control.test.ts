@@ -1502,24 +1502,29 @@ describe("terminal provider costs, per TUI", () => {
     expect(costs.get("claude:q1")).toMatchObject({ usd: 6 });
   });
 
-  test("/clear, a runner restart, then /exit: nowhere to hand the costs back, so the session keeps its row and its costs", async () => {
+  test("/clear, a runner restart, then /exit: the costs go back to the session they were spent on, through discovery and another restart", async () => {
     const costs = new CostLedger();
     const t = await on("claude:r9", { costs });
     const tui = tuiOf(t.tmux, "claude:r9");
     t.term.terminalCost({ sessionId: "claude:r9", tui, lease: "l1", cost: usd(5) });
     const y = "claude:00000091-0000-4000-8000-000000000000";
     await clear(t, "claude:r9", y);
-    // The runner stops (its memory of where the TUI was cleared from goes with it) and a new one starts.
+    // The runner stops and a new one starts: where the TUI was cleared from is in prefs.
     t.term.stop();
-    const second = setup({ tmux: t.tmux, adapter: t.adapter, costs });
+    t.core.o.prefs.flush();
+    const second = setup({ tmux: t.tmux, adapter: t.adapter, costs, prefsFile: t.prefsFile });
     await second.term.readopt();
     await ended(second, y);
     await Bun.sleep(80);
-    expect(second.core.book.all().sessions.some((r) => r.id === y)).toBe(true);
-    expect(costs.get(y)).toMatchObject({ usd: 5 });
+    await second.core.discover();
+    expect(costs.get("claude:r9")).toMatchObject({ usd: 5 });
+    expect(costs.holds(y, () => true)).toBe(false);
+    const third = setup({ adapter: t.adapter, costs, prefsFile: t.prefsFile });
+    await third.core.discover();
+    expect(third.core.book.all().sessions.find((r) => r.id === "claude:r9")?.cost).toMatchObject({ usd: 5 });
   });
 
-  test("an unused launch session dropped at /clear, then /exit of the session it went to: that one keeps its row and costs", async () => {
+  test("an unused launch session dropped at /clear, then /exit of the session it went to: nowhere to go back to, so it stays listed with its costs, after discovery and a restart", async () => {
     const costs = new CostLedger();
     const t = setup({ costs });
     const dir = mkdtempSync(join(tmpdir(), "tether-proj-"));
@@ -1533,8 +1538,13 @@ describe("terminal provider costs, per TUI", () => {
     expect(t.core.book.all().sessions.some((r) => r.id === launch)).toBe(false);
     await ended(t, y);
     await Bun.sleep(80);
+    await t.core.discover();
     expect(t.core.book.all().sessions.some((r) => r.id === y)).toBe(true);
     expect(costs.get(y)).toMatchObject({ usd: 4 });
+    t.core.o.prefs.flush();
+    const again = setup({ adapter: t.adapter, costs, prefsFile: t.prefsFile });
+    await again.core.discover();
+    expect(again.core.book.all().sessions.find((r) => r.id === y)?.cost).toMatchObject({ usd: 4 });
   });
 
   test("a move that couldn't be saved is redone before the next report: one copy", async () => {
