@@ -1346,7 +1346,7 @@ passes no CLI permission overrides, which remote resume rejects.
 
 ### Azure
 
-The Azure page has Azure's **API key** (write-only, as any key), the **Resource** and the
+The Azure page has Azure's **keys** (write-only, as any key), the **Resource** and the
 **Deployments**, saved together. Codex's Azure provider uses the v1 API: base URL
 `https://<resource>.openai.azure.com/openai/v1`, `api-key` header, `wire_api = "responses"`, no
 `api-version` (the owner's own `[model_providers.azure]` has that shape). A resource name is made into
@@ -1355,6 +1355,49 @@ that URL and the page shows it under the field. A full HTTPS URL is taken instea
 row has its name (what requests send as `model`), the model it runs (free text, suggested from Codex's
 model list), its **Type** (Global, the default, as the owner's deployments are all Global Standard; Data
 Zone; Regional) and its rates. Names are unique, at most 50 rows.
+
+**Keys.** Azure can hold several named keys: the primary key (id `default`, the one slot older runners
+and files have, named "Default" until renamed) and up to 19 more for deployments on other resources or
+regions. Each deployment row picks its **Key** (shown once there are two, or when a row names one; absent,
+the primary key), its **API** (Responses, the default and all Codex speaks, or Chat Completions, for
+Foundry's DeepSeek, Kimi, Llama and the like: `<endpoint>/chat/completions`) and, optionally, its own
+**Endpoint** (a resource name or HTTPS URL, made as the resource's is; blank, the resource's). Keys are
+named, renamed (`setAzureKey`, which keeps the key's revision: no session restarts for a name), replaced
+and removed (`unsetAzureKey`; the primary key's secret is cleared and its name kept) on their own; the
+browser only ever sees names, set/unset and last four. Every key is a registered secret, and no key may
+appear in a key name, endpoint, deployment name or model. A deployment whose key was removed or isn't set
+can't start: its session stops naming the key, nothing sent. A runner offers Azure for a harness when one
+of its deployments has an endpoint and a set key; Codex is offered only Responses deployments, and a Codex
+session on a Chat deployment stops before anything is sent. A copy to another runner carries every key,
+its name and the block below. A deployment's revision gains its key, API and the block only when they
+aren't the defaults, so a deployment saved before keeps its revision.
+
+**Block Anthropic models through Azure** (a checkbox, on by default; `blockAnthropic`, absent is on) keeps
+Anthropic's models off Azure for every harness. A deployment is Anthropic's when its name or model has
+`claude` or `anthropic` anywhere in it (`claude-sonnet-4-5`, `us.anthropic.claude…`, `myclaude`) or is
+a family alias (`opus`, `sonnet-4.5`, `haiku`, `fable`), and an endpoint is when its path is Foundry's
+`/anthropic` (`shared/azurePolicy.ts`). While it's on: Save refuses a new or changed such row or endpoint
+(the page marks the row first); a row saved before (while it was off, or written to the file) is kept, so
+turning the block on never needs rows deleted, and stays listed with its mark but isn't offered and
+doesn't start ("Anthropic models through Azure are blocked (Settings → Azure)."); Test fails "Blocked:
+Anthropic model on Azure" when Azure's answer names an Anthropic model, and "Blocked: Azure didn't say
+which model answered" when it names none (or garbles it); and every gateway refuses a request for one
+(HTTP 403) and passes on an answer record by record only once a record has named a model that isn't
+Anthropic's, ending it at any record naming an Anthropic model or a malformed one, and refusing an answer
+that names none by its end (or within 4 MiB). Turning it on or off restarts idle Azure processes at their
+next send; turned on, a running Codex host applies it from its next request (it reads the credentials
+file). Codex's private host on Azure forwards only `POST /v1/responses` and `GET /v1/models` (the list
+without Anthropic's models), and `POST /v1/responses/compact` (remote compaction, which older Codex builds
+use and 0.171.0 doesn't) only while the block is off, since its answer names no model (priced from
+its usage like inference), sends every request to the deployment it was started for whatever model it names, and
+checks its final URL; a host started by a runner from before this guard is replaced at its next idle
+send (a thread observed on one joins with its billing checked as usual, marked stale, so its next real
+send restarts it, and it never takes a steer). Azure's Chat streams open with
+an empty model and no choices: that's no model yet, not a malformed one. Once an answer's model is
+verified, a big record (an image, encrypted reasoning) passes whole. Settings' Test on a Chat row retries with `max_completion_tokens` when the deployment asks for it
+(gpt-5, o-series). New or changed public metadata shaped like a key (32+ hex digits, or 40+ letters and digits;
+a fine-tuned model's `.ft-<32 hex>` aside) is refused even when no saved key matches. A browser from before saving its one deployment keeps that row's key, API,
+model, endpoint and the block.
 
 **Rates come from a dated table** (`shared/azureRates.ts`): Azure OpenAI's Standard (on-demand) rates,
 West US, USD per 1M tokens, as on the pricing page the owner pasted on 2026-11-01, for Global and Data

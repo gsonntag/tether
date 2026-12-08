@@ -11,9 +11,26 @@ export const HARNESS_KEYS: Record<HarnessId, CredentialSource[]> = { claude: ["a
  * One Azure deployment: the name requests use as their model, the model it runs and its type, which
  * find its rates in Tether's Azure table, and `rates`: the owner's own, used instead (Override).
  */
-export interface AzureDeployment { name: string; model?: string; type?: AzureType; rates?: TokenRates }
-/** Azure's settings are public metadata, kept apart from its key: either can be set first. */
-export interface CredentialSlot { set: boolean; last4?: string; endpoint?: string; deployments?: AzureDeployment[] }
+export interface AzureDeployment {
+  name: string; model?: string; type?: AzureType; rates?: TokenRates;
+  /** the wire API its requests use: Responses (the default, and all Codex speaks) or Chat Completions (Foundry's DeepSeek, Kimi, Llama…) */
+  api?: AzureWireApi;
+  /** the named key its requests use; absent, the primary key (`"default"`) */
+  keyId?: string;
+  /** its own endpoint (another resource or region, or a Foundry serverless URL); absent, the resource's */
+  endpoint?: string;
+}
+export type AzureWireApi = "responses" | "chat";
+export const isAzureWireApi = (v: unknown): v is AzureWireApi => v === "responses" || v === "chat";
+/** The primary Azure key's id: the one slot older runners and files have. */
+export const AZURE_DEFAULT_KEY = "default";
+/** One named Azure key: its name and whether its secret is set. The secret itself never leaves the runner. */
+export interface AzureKeySlot { id: string; name: string; set: boolean; last4?: string }
+/**
+ * Azure's settings are public metadata, kept apart from its key: either can be set first. `set` and
+ * `last4` are the primary key's; `keys` lists it first, then any others. `blockAnthropic`: absent is on.
+ */
+export interface CredentialSlot { set: boolean; last4?: string; endpoint?: string; deployments?: AzureDeployment[]; blockAnthropic?: boolean; keys?: AzureKeySlot[] }
 export const BEDROCK_LABEL = "Amazon Bedrock";
 export interface BedrockModel { id: string; harness: "claude" | "codex"; alias?: string; rates?: TokenRates; cacheWriteLong?: number }
 export interface BedrockSettings {
@@ -64,7 +81,7 @@ export interface SourceOption {
   /** what it's called and whether it's billed by the token; the harness confirms it at each start */
   billing: Billing;
   /** Models configured for the source, using their request names */
-  deployments?: { name: string; model?: string }[];
+  deployments?: { name: string; model?: string; api?: AzureWireApi }[];
   /** a runner from before deployment lists: its one deployment */
   deployment?: string;
   /** Set when this extra account matches another listed source (e.g. the primary subscription). */
