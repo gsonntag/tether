@@ -67,17 +67,18 @@ export class SummaryBook {
    * discovery says (live sessions and running subagents: the core keeps them current itself);
    * `keep` rows (sessions someone has open, pinned ones) stay listed even when discovery leaves
    * them out. Sessions pinned to the Sidebar (`SessionSummary.pinned`) are listed however old,
-   * outside the RECENT_MAX count.
+   * outside the RECENT_MAX count, as are `lasting` rows (a never-stored session holding a terminal's
+   * API costs: sessions.ts discover).
    */
-  refresh(discovered: SessionSummary[], owned: (id: string) => boolean, keep: (id: string) => boolean = () => false) {
+  refresh(discovered: SessionSummary[], owned: (id: string) => boolean, keep: (id: string) => boolean = () => false, lasting: (id: string) => boolean = () => false) {
     const cutoff = this.now() - RECENT_MS;
     const byId = new Map(discovered.map((s) => [s.id, s]));
     const main = discovered.filter((s) => !s.parentSessionId && !s.archived);
     const recent = main
-      .filter((s) => s.updatedAt >= cutoff && !s.pinned)
+      .filter((s) => s.updatedAt >= cutoff && !s.pinned && !lasting(s.id))
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, RECENT_MAX);
-    const want = new Map([...recent, ...main.filter((s) => s.pinned)].map((s) => [s.id, s]));
+    const want = new Map([...recent, ...main.filter((s) => s.pinned || lasting(s.id))].map((s) => [s.id, s]));
     for (const id of this.rows.keys()) if (keep(id) && !want.has(id) && byId.has(id)) want.set(id, byId.get(id)!);
     this.remove([...this.rows.keys()].filter((id) => !want.has(id) && !owned(id) && !keep(id)));
     this.upsert([...want.values()].filter((s) => !owned(s.id)));

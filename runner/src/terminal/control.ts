@@ -482,6 +482,8 @@ export class TerminalControl {
     if (!s.fresh) return false;
     if (!(await this.stored(s))) return true;
     s.fresh = false;
+    // Stored now: no longer a new session's prefs (sessions.ts make, discover).
+    this.o.core.o.prefs.set(s.id, { blank: undefined });
     return this.neverStarted(s);
   }
 

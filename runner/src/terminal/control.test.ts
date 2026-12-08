@@ -122,7 +122,7 @@ class TermAdapter extends FakeAdapter {
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((f) => f()));
 
-function setup(o: { adapter?: TermAdapter; adapters?: Adapter[]; tmux?: FakeTmux; prefsFile?: string; hookSocket?: string; pollMs?: number; screenRetryMs?: number; clearAfterMs?: number; costs?: CostLedger } = {}) {
+function setup(o: { adapter?: TermAdapter; adapters?: Adapter[]; tmux?: FakeTmux; prefsFile?: string; hookSocket?: string; pollMs?: number; screenRetryMs?: number; clearAfterMs?: number; costs?: CostLedger; now?: () => number } = {}) {
   const adapters = o.adapters ?? [o.adapter ?? new TermAdapter()];
   const tmux = o.tmux ?? new FakeTmux();
   const bus = new EventBus<CoreEvents>();
@@ -131,7 +131,7 @@ function setup(o: { adapter?: TermAdapter; adapters?: Adapter[]; tmux?: FakeTmux
   if (!o.prefsFile) saveConfig({ runnerId: "test" }, prefsFile);
   const prefs = new Prefs(prefsFile);
   const send = (m: RunnerToServer) => (frames.push(m), true);
-  const core = new SessionCore({ adapters, bus, send, epoch: crypto.randomUUID(), prefs, evictMs: 20, log: () => {}, ...(o.costs ? { costs: o.costs } : {}) });
+  const core = new SessionCore({ adapters, bus, send, epoch: crypto.randomUUID(), prefs, evictMs: 20, log: () => {}, ...(o.costs ? { costs: o.costs } : {}), ...(o.now ? { now: o.now } : {}) });
   const broker = new RequestBroker([], { saved: prefs.requests(), persist: (l) => prefs.setRequests(l) });
   const live = new LiveControl(core, broker, { idleMs: 60_000 });
   const term = new TerminalControl({ core, live, tmux, send, buffered: () => 0, hookSocket: o.hookSocket ?? null, spawn: (argv, opts) => new FakePty(argv, opts), pollMs: o.pollMs ?? 10, quitTimeoutMs: 200, shell: "sh", screenRetryMs: o.screenRetryMs ?? 1, clearAfterMs: o.clearAfterMs ?? 30, log: () => {} });
@@ -1545,6 +1545,35 @@ describe("terminal provider costs, per TUI", () => {
     const again = setup({ adapter: t.adapter, costs, prefsFile: t.prefsFile });
     await again.core.discover();
     expect(again.core.book.all().sessions.find((r) => r.id === y)?.cost).toMatchObject({ usd: 4 });
+    // Four days on, past Recent's cutoff: still listed, as a pinned row would be.
+    const later = setup({ adapter: t.adapter, costs, prefsFile: t.prefsFile, now: () => Date.now() + 4 * 24 * 60 * 60 * 1000 });
+    await later.core.discover();
+    expect(later.core.book.all().sessions.find((r) => r.id === y)?.cost).toMatchObject({ usd: 4 });
+  });
+
+  test("a pinned session used in a terminal, older than Recent, keeps its own row: never the orphan one", async () => {
+    const costs = new CostLedger();
+    const t = await on("claude:p7", { costs });
+    const tui = tuiOf(t.tmux, "claude:p7");
+    t.term.terminalCost({ sessionId: "claude:p7", tui, lease: "l1", cost: usd(2) });
+    // As a new session used in its TUI was: blank in prefs, pinned, and now old.
+    t.core.o.prefs.set("claude:p7", { blank: true, pinned: 1, pinnedRow: { title: "My pinned work", projectPath: PROJ, updatedAt: 1 } });
+    t.core.o.prefs.flush();
+    const later = setup({ adapter: t.adapter, costs, prefsFile: t.prefsFile, now: () => Date.now() + 4 * 24 * 60 * 60 * 1000 });
+    await later.core.discover();
+    const row = later.core.book.all().sessions.find((r) => r.id === "claude:p7");
+    expect(row?.title).not.toBe("New session");
+  });
+
+  test("a new session used in its TUI is no longer blank in prefs once it's stored", async () => {
+    const t = setup();
+    const dir = mkdtempSync(join(tmpdir(), "tether-proj-"));
+    const { sessionId } = await t.live.newSession({ harness: "claude", projectPath: dir, terminal: true });
+    expect(t.core.o.prefs.get(sessionId).blank).toBe(true);
+    t.adapter.addStored(sessionId.slice(7), [{ id: "m1", role: "user", ts: 1, parts: [{ type: "text", text: "real work" }] }], { projectPath: dir });
+    t.adapter.neverStarted = async () => false;
+    await ended(t, sessionId);
+    expect(t.core.o.prefs.get(sessionId).blank).toBeUndefined();
   });
 
   test("a move that couldn't be saved is redone before the next report: one copy", async () => {

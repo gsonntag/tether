@@ -191,12 +191,19 @@ export class SessionCore {
         const seen = new Set(found.map((f) => f.id));
         found.push(...(await this.pinnedRows.rows(this.o.prefs.pinned().filter((id) => !seen.has(id)))));
         // A new session no store has that holds a terminal's API costs (nowhere to hand them back):
-        // listed from its prefs, so the spend stays visible in its total.
+        // listed from its prefs however old, as a pinned one is, so the spend stays visible in its total.
+        for (const f of found) seen.add(f.id);
+        const lasting = new Set<string>();
         for (const id of this.o.prefs.ids((p) => !!p.blank && !!p.projectPath)) {
           if (seen.has(id) || !this.o.costs?.holds(id, (r) => r.startsWith("terminal:"))) continue;
           const parsed = parseSessionId(id);
+          if (!parsed || !this.o.adapters.some((a) => a.id === parsed.harness)) continue;
+          const a = this.adapter(parsed.harness);
+          const noStore = a.noStore ? await a.noStore(parsed.nativeId).catch(() => true) : !(await a.sessionInfo(parsed.nativeId).catch(() => undefined));
+          if (!noStore) continue;
           const p = this.o.prefs.get(id);
-          if (parsed) found.push({ id, harness: parsed.harness, nativeId: parsed.nativeId, projectPath: p.projectPath!, title: p.title ?? "New session", mode: "stored", status: "idle", updatedAt: p.at ?? this.now(), cost: this.o.costs.get(id) });
+          found.push({ id, harness: parsed.harness, nativeId: parsed.nativeId, projectPath: p.projectPath!, title: p.title ?? "New session", mode: "stored", status: "idle", updatedAt: p.at ?? this.now(), cost: this.o.costs.get(id) });
+          lasting.add(id);
         }
         // A pinned session's row as last seen, for when its harness can't find it.
         for (const f of found) {
@@ -222,6 +229,7 @@ export class SessionCore {
           (id) => this.owned(id),
           // Keep a login failure in Home even if the harness has not created the session record.
           (id) => this.watched.has(id) || !!this.o.prefs.get(id).pinned || this.pendingHarnessLogin(id),
+          (id) => lasting.has(id),
         );
       } catch (e: any) {
         this.log(`discovery failed: ${e?.message ?? e}`);
