@@ -9,7 +9,7 @@ import type { ToolServer } from "../../core/adapter";
 import { callerOf, peerToken } from "../../modules/peers/server";
 import { withSession } from "../../modules/peers/callMeta";
 import { TestSink } from "../codex/testSink";
-import { configContent, setDaemonForTests, tetherConfig } from "./daemon";
+import { configContent, MODES_PLUGIN, setDaemonForTests, tetherConfig } from "./daemon";
 import { closeStore, rawHistory } from "./db";
 import { OcDriver } from "./driver";
 import { FakeServe } from "./fakeServe";
@@ -116,7 +116,7 @@ test("Tether's tools: the MCP server and plugin go into the server's config; cal
   const cfg = toolConfig(server) as any;
   expect(cfg.mcp.tether).toMatchObject({ type: "local", command: ["bun", "mcp.ts"], environment: { TETHER_PEERS_ID: "opencode:*" } });
   const remove = opencodeAdapter.toolServer!(server);
-  expect(tetherConfig()).toMatchObject({ autoupdate: false, plugin: [`file://${PLUGIN}`], mcp: { tether: { type: "local" } } });
+  expect(tetherConfig()).toMatchObject({ autoupdate: false, plugin: [`file://${PLUGIN}`, `file://${MODES_PLUGIN}`], mcp: { tether: { type: "local" } } });
   const content = JSON.parse(configContent({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: "a/b", mcp: { mine: { type: "local" } } }) }));
   expect(content).toMatchObject({ model: "a/b", autoupdate: false, mcp: { mine: { type: "local" }, tether: { type: "local" } } });
   // The plugin puts the session in the arguments; the MCP server moves it to the metadata.
