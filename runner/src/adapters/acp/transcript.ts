@@ -223,7 +223,10 @@ export class AcpTranscript {
         else {
           const t = contentText(c);
           const last = m.parts.at(-1);
-          if (last?.type === "text") last.text += t;
+          // Each chunk is a whole block (agy 1.5.26: a long prompt comes as one): a second one is
+          // the prompt's next block, or a prompt Stop left without a reply that agy sent with the
+          // next one. Either way not one run of text.
+          if (last?.type === "text") last.text += last.text && t ? `\n\n${t}` : t;
           else if (t) m.parts.push({ type: "text", text: t });
         }
         this.emit(m);

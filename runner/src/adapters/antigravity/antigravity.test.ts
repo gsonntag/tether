@@ -223,3 +223,30 @@ test("a call that failed with nothing to show says so", () => {
   expect(acpTool({ sessionUpdate: "tool_call_update", toolCallId: "f", name: "run_command", kind: "execute", status: "failed", rawOutput: { output: "" } }).output).toBe("No output: Antigravity didn't say why it failed.");
   expect(acpTool({ sessionUpdate: "tool_call_update", toolCallId: "g", name: "run_command", kind: "execute", status: "failed", rawOutput: { output: "boom" } }).output).toBe("boom");
 });
+
+test("the Terminal opens on the session's model, with its thinking level only when that model offers it", async () => {
+  const { antigravityAdapter } = await import("./index");
+  const { noteOpened } = await import("./store");
+  noteOpened({ models: { availableModels: ["gemini-4-carbon-low", "gemini-4-carbon-high", "gemini-pro-orchestrator"].map((modelId) => ({ modelId })) } });
+  const argv = (o: any) => antigravityAdapter.terminalCommand("c1", "/p", o).argv;
+  const after = (a: string[], flag: string) => (a.includes(flag) ? a[a.indexOf(flag) + 1] : undefined);
+  const carbon = argv({ model: "gemini-4-carbon", effort: "low" });
+  expect([after(carbon, "--model"), after(carbon, "--effort")]).toEqual(["gemini-4-carbon", "low"]);
+  // Carbon has no xhigh, and the Orchestrator takes none: the TUI would drop --model too.
+  expect(after(argv({ model: "gemini-4-carbon", effort: "xhigh" }), "--effort")).toBeUndefined();
+  const orch = argv({ model: "gemini-pro-orchestrator", effort: "high" });
+  expect([after(orch, "--model"), after(orch, "--effort")]).toEqual(["gemini-pro-orchestrator", undefined]);
+  // Default: the TUI's own choice.
+  expect(argv({ model: "default", effort: "low" })).not.toContain("--model");
+});
+
+test("a prompt Stop left without a reply, replayed with the next one, keeps the two apart", () => {
+  const t = new AcpTranscript("m", hooks());
+  t.update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "Run: sleep 60" } });
+  t.update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "Reply with just: second" } });
+  t.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "second" } });
+  t.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: " done" } });
+  const [user, reply] = t.settled();
+  expect((user!.parts[0] as any).text).toBe("Run: sleep 60\n\nReply with just: second");
+  expect((reply!.parts.find((p) => p.type === "text") as any).text).toBe("second done");
+});

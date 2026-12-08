@@ -15,7 +15,7 @@ import { hookArgs } from "./hooks";
 import { billingOf, BYPASS, modelList } from "./models";
 import { refreshAntigravityQuota } from "./quota";
 import { AGY_EXIT, AGY_QUIT, agyScreen } from "./screen";
-import { hasStore, lastCommands, reader, seenContext, seenSettings, seenTitles, stampOf, storeStamp, type AgySession } from "./store";
+import { hasStore, lastAvailableModels, lastCommands, reader, seenContext, seenSettings, seenTitles, stampOf, storeStamp, type AgySession } from "./store";
 import { childInfo, childrenOf, matchCalls } from "./subagents";
 import { agyUsageDir } from "./usage";
 
@@ -100,6 +100,11 @@ async function history(nativeId: string, projectPath: string): Promise<Msg[]> {
   if (!child) return linked(nativeId, msgs);
   const text = childMeta.get(nativeId)?.prompt || child.prompt;
   return [{ id: `${nativeId}:prompt`, role: "user", ts: stampOf(nativeId, () => child.at)(-1), parts: [{ type: "text", text }] }, ...msgs];
+}
+
+/** Antigravity lists `<model>-<effort>` among its variants (`models.availableModels`). */
+function offersEffort(model: string, effort: string): boolean {
+  return !!lastAvailableModels?.some((m) => m?.modelId === `${model}-${effort}`);
 }
 
 export const antigravityAdapter: Adapter = {
@@ -226,10 +231,15 @@ export const antigravityAdapter: Adapter = {
   terminalSettingsHint: "/model, and Shift+Tab for the mode",
 
   // Terminal (SPEC §8, handoff): Antigravity's own TUI on the same conversation, in the session's
-  // mode. Its model and thinking level are the TUI's own: on a resumed conversation it ignores
-  // --model and --effort (checked on 1.5.13).
+  // mode, model and thinking level. Without --model the TUI takes its own saved model (since 1.5.26
+  // it honors --model and --effort on a resumed conversation). A thinking level the model doesn't
+  // offer makes it drop --model too, so one goes only when Antigravity lists that variant.
   terminalCommand(nativeId, _projectPath, opts) {
     const argv = [HARNESS_BINS.antigravity, "--conversation", nativeId, ...hookArgs()];
+    if (opts.model && opts.model !== "default") {
+      argv.push("--model", opts.model);
+      if (opts.effort && offersEffort(opts.model, opts.effort)) argv.push("--effort", opts.effort);
+    }
     if (opts.permissionMode === "accept-edits" || opts.permissionMode === "plan") argv.push("--mode", opts.permissionMode);
     // Bypass permissions in the TUI: its own switch for it.
     if (opts.permissionMode === BYPASS) argv.push("--dangerously-skip-permissions");
