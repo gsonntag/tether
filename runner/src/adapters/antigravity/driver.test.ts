@@ -118,11 +118,15 @@ test("Tether's tools go to Antigravity with the session's env and instructions, 
     await until(() => sink.status === "idle");
     const said = JSON.parse((sink.t.messages[1]!.parts[0] as any).text);
     expect(said.mcpServers).toEqual([{ name: "tether", command: "/bin/tether-mcp", args: ["--x"], env: [{ name: "TETHER_SESSION", value: "antigravity:t1" }] }]);
-    expect(said._meta).toEqual({ antigravity: { systemPrompt: { append: "Be brief." } } });
+    expect(said._meta).toEqual({ antigravity: { systemPrompt: { append: "Be brief." }, eagerMcpServers: ["tether"] } });
     await d.send("use a tether tool");
     await until(() => sink.status === "idle" && sink.t.messages.length >= 4);
     expect(sink.asks.length).toBe(0);
     expect((sink.t.messages[3]!.parts[0] as ToolPart)).toMatchObject({ kind: "peer", status: "done" });
+    // Called through call_mcp_tool (an agy that loaded them lazily anyway): still no asking.
+    await d.send("use a tether tool lazily");
+    await until(() => sink.status === "idle" && sink.t.messages.length >= 6);
+    expect(sink.asks.length).toBe(0);
   } finally {
     await d.close();
     undo();

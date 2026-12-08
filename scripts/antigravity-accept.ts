@@ -47,7 +47,7 @@ try {
   const models = await live.listModels("antigravity");
   check(`models listed (${models.models.map((m) => m.id).join(", ")})`, models.models.length > 1 && models.efforts.length > 0);
 
-  const { sessionId } = await live.newSession({ harness: "antigravity", projectPath: cwd, model: "gemini-3.8-flash", effort: "low" });
+  const { sessionId } = await live.newSession({ harness: "antigravity", projectPath: cwd, model: "gemini-4-carbon", effort: "low" });
   await core.subscribe(sessionId);
   const s = core.sessions.get(sessionId)!;
   const asked: string[] = [];
@@ -63,7 +63,7 @@ try {
   await until(() => s.state.status === "idle" && s.transcript!.messages.length >= 2 && !s.state.requests.length);
   check("an approval was asked and answered", asked.length > 0);
   check("the file was written", (await Bun.file(join(cwd, file)).text().catch(() => "")).includes("beta"));
-  check(`settings, billing and context (${s.state.model}, ${s.state.effort}, ${s.state.billing?.label})`, s.state.model === "gemini-3.8-flash" && s.state.effort === "low" && !!s.state.billing && !!s.state.context);
+  check(`settings, billing and context (${s.state.model}, ${s.state.effort}, ${s.state.billing?.label})`, s.state.model === "gemini-4-carbon" && s.state.effort === "low" && !!s.state.billing && !!s.state.context);
   await Bun.sleep(3000);
   check(`the title came from Antigravity ("${s.summary.title}")`, !!s.summary.title && s.summary.title !== "New session");
 
