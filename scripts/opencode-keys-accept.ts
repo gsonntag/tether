@@ -291,6 +291,12 @@ try {
   upstream.kill();
   relay.stop(true);
   Bun.spawnSync(["tmux", "-L", `tether-oc-keys-${process.pid}`, "kill-server"]);
+  // Anything else the runner started under the throwaway HOME (other harnesses' daemons).
+  for (const pid of readdirSync("/proc").filter((p) => /^\d+$/.test(p))) {
+    try {
+      if (readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(root)) process.kill(Number(pid), "SIGTERM");
+    } catch {}
+  }
 }
 console.log(failed ? `${failed} failed` : "all passed");
 process.exit(failed ? 1 : 0);
