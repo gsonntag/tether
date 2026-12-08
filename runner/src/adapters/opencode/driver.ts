@@ -108,9 +108,10 @@ export class OcDriver implements Driver {
     });
     if (typeof info?.directory === "string" && info.directory) this.projectPath = info.directory;
     liveFolders.add(this.projectPath);
+    // Known before the subagents are loaded: each is checked against it.
+    this.marked = lastMark(info?.permission);
     await this.loadChildren();
     await this.snapshot(false);
-    this.marked = lastMark(info?.permission);
     const stored = modeOf(info?.permission, info?.agent);
     const own = info?.model ? { model: modelKey(info.model.providerID, info.model.id), effort: info.model.variant && info.model.variant !== "default" ? info.model.variant : undefined } : {};
     // A rejoined turn is only watched; otherwise the session takes what Tether shows. Never
@@ -143,8 +144,9 @@ export class OcDriver implements Driver {
    * stopped, and the session says so (fail closed).
    */
   private async checkChild(id: string, permission: unknown) {
-    const mode = this.settings.permissionMode ?? this.marked;
-    if (this.readOnly || !this.marked || !mode || mode === CONFIG_MODE) return;
+    // What the session's own rules say (mid-switch, the shown setting can run ahead of them).
+    const mode = this.marked;
+    if (this.readOnly || !mode || mode === CONFIG_MODE || mode === "readOnly") return;
     const rules = Array.isArray(permission) ? permission : [];
     const mark = lastMark(rules);
     if (mark === mode) return;
@@ -193,11 +195,13 @@ export class OcDriver implements Driver {
     const queue = [this.nativeId];
     for (let n = 0; queue.length && n < 200; n++) {
       const id = queue.shift()!;
-      const kids = await this.c.req<{ id?: string }[]>("GET", `/session/${id}/children`, this.dir).catch(() => []);
+      const kids = await this.c.req<{ id?: string; permission?: unknown }[]>("GET", `/session/${id}/children`, this.dir).catch(() => []);
       for (const k of Array.isArray(kids) ? kids : [])
         if (typeof k?.id === "string" && !this.children.has(k.id)) {
           this.children.add(k.id);
           queue.push(k.id);
+          // One that appeared while Tether wasn't listening gets the same check as one seen live.
+          void this.checkChild(k.id, k.permission);
         }
     }
   }
