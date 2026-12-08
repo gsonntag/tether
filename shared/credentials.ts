@@ -6,7 +6,7 @@ export type CredentialSource = "anthropic" | "openai" | "azure" | "bedrock";
 /** The base64url SPKI for a runner's X25519 credential-copy public key. */
 export const AZURE_COPY_PUBLIC_KEY = /^[A-Za-z0-9_-]{59}$/;
 /** The keys each harness can use. */
-export const HARNESS_KEYS: Record<HarnessId, CredentialSource[]> = { claude: ["anthropic", "bedrock"], codex: ["openai", "azure", "bedrock"], antigravity: [], opencode: [] };
+export const HARNESS_KEYS: Record<HarnessId, CredentialSource[]> = { claude: ["anthropic", "azure", "bedrock"], codex: ["openai", "azure", "bedrock"], antigravity: [], opencode: ["openai", "azure", "anthropic", "bedrock"] };
 /**
  * One Azure deployment: the name requests use as their model, the model it runs and its type, which
  * find its rates in Tether's Azure table, and `rates`: the owner's own, used instead (Override).
@@ -32,7 +32,7 @@ export interface AzureKeySlot { id: string; name: string; set: boolean; last4?: 
  */
 export interface CredentialSlot { set: boolean; last4?: string; endpoint?: string; deployments?: AzureDeployment[]; blockAnthropic?: boolean; keys?: AzureKeySlot[] }
 export const BEDROCK_LABEL = "Amazon Bedrock";
-export interface BedrockModel { id: string; harness: "claude" | "codex"; alias?: string; rates?: TokenRates; cacheWriteLong?: number }
+export interface BedrockModel { id: string; harness: "claude" | "codex" | "opencode"; alias?: string; rates?: TokenRates; cacheWriteLong?: number }
 export interface BedrockSettings {
   region: string;
   auth: "key" | "profile";

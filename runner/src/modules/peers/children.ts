@@ -53,7 +53,7 @@ export const REPORT_MAX = 20_000;
 /** How long a request stays open before the starter hears of it (a policy may decide it at once). */
 export const WAIT_DELAY_MS = 800;
 
-const HARNESSES: HarnessId[] = ["claude", "codex", "antigravity"];
+const HARNESSES: HarnessId[] = ["claude", "codex", "antigravity", "opencode"];
 
 /** Whether a session is at work for the fan-out cap: a turn, work outside it, background work, an open request, a message due in its queue. */
 const working = (look: SessionLook) => look.status !== "idle" || look.busy || look.background || look.requests.length > 0 || waitingNow(look.state.queue ?? [], Date.now());

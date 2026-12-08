@@ -10,6 +10,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import type { ContextUse, Msg } from "../../../../shared/transcript";
 import { msgOf, usedTokens, type OcMessage, type OcPart } from "./parts";
 import { ocDbPath, ocModelsCache } from "./paths";
+import { hostDbs } from "./hostConfig";
 
 export interface OcSession {
   id: string;
@@ -26,40 +27,48 @@ export interface OcSession {
   permission?: { permission: string; pattern: string; action: string }[];
 }
 
-let open: { path: string; ino: number; db: Database } | undefined;
+const open = new Map<string, { ino: number; db: Database }>();
 
-/** The database, opened read-only once (again when it was replaced); undefined when there's none. */
-function db(): Database | undefined {
-  const path = ocDbPath();
+/**
+ * Every store: the person's own OpenCode database, and each private host's (Tether-managed
+ * sources, sources.ts). Discovery and history read them all alike.
+ */
+export const stores = () => [ocDbPath(), ...hostDbs()];
+
+/** A database, opened read-only once (again when it was replaced); undefined when there's none. */
+function db(path = ocDbPath()): Database | undefined {
   let ino: number;
   try {
     ino = statSync(path).ino;
   } catch {
     return undefined;
   }
-  if (open && open.path === path && open.ino === ino) return open.db;
+  const had = open.get(path);
+  if (had && had.ino === ino) return had.db;
   try {
-    open?.db.close();
+    had?.db.close();
   } catch {}
-  open = undefined;
+  open.delete(path);
   try {
     const d = new Database(path, { readonly: true });
     // A reader in WAL mode waits only on a checkpoint or recovery: wait that out rather than fail.
     d.run("PRAGMA busy_timeout = 250");
-    open = { path, ino, db: d };
-    return open.db;
+    open.set(path, { ino, db: d });
+    return d;
   } catch {
     return undefined;
   }
 }
 
-/** Closes the cached handle (tests that swap databases). */
+/** Closes the cached handles (tests that swap databases). */
 export function closeStore() {
-  try {
-    open?.db.close();
-  } catch {}
-  open = undefined;
+  for (const o of open.values())
+    try {
+      o.db.close();
+    } catch {}
+  open.clear();
   stamps.clear();
+  where.clear();
 }
 
 /** SQLite's "locked" answers: OpenCode is writing, or checkpointing its WAL. */
@@ -74,9 +83,9 @@ const BUSY_TRIES = 4;
  * failure, or a lock that outlasts them, throws, so a caller never takes a failed read for an
  * empty one.
  */
-function withDb<T>(read: (d: Database) => T, none: T): T {
+function withDb<T>(read: (d: Database) => T, none: T, path?: string): T {
   for (let attempt = 1; ; attempt++) {
-    const d = db();
+    const d = db(path);
     if (!d) return none;
     try {
       return read(d);
@@ -88,14 +97,33 @@ function withDb<T>(read: (d: Database) => T, none: T): T {
   }
 }
 
-/** A query's rows (see withDb). */
-function rows<T>(sql: string, ...params: (string | number)[]): T[] {
-  return withDb((d) => d.query(sql).all(...params) as T[], []);
+/** A query's rows in a store, the person's own by default (see withDb). */
+function rowsAt<T>(path: string | undefined, sql: string, ...params: (string | number)[]): T[] {
+  return withDb((d) => d.query(sql).all(...params) as T[], [], path);
 }
+const rows = <T>(sql: string, ...params: (string | number)[]): T[] => rowsAt<T>(undefined, sql, ...params);
 
-/** Several queries in one read transaction: one snapshot of the store, never half of a write. */
-function snapshot<T>(read: (q: <R>(sql: string, ...params: (string | number)[]) => R[]) => T, none: T): T {
-  return withDb((d) => d.transaction(() => read(<R>(sql: string, ...params: (string | number)[]) => d.query(sql).all(...params) as R[]))(), none);
+/** Which store has a session (remembered once found); the person's own when none does. */
+const where = new Map<string, string>();
+export function storeOf(id: string): string {
+  const has = (path: string) => !!quiet(() => rowsAt(path, "SELECT 1 AS x FROM session WHERE id = ?", id).length);
+  const known = where.get(id);
+  if (known && has(known)) return known;
+  where.delete(id);
+  const hosts = hostDbs();
+  for (const path of hosts)
+    if (has(path)) {
+      where.set(id, path);
+      return path;
+    }
+  return ocDbPath();
+}
+/** A query about one session, in its store. */
+const rowsOf = <T>(id: string, sql: string, ...params: (string | number)[]): T[] => rowsAt<T>(storeOf(id), sql, ...params);
+
+/** Several queries in one read transaction: one snapshot of a store, never half of a write. */
+function snapshot<T>(read: (q: <R>(sql: string, ...params: (string | number)[]) => R[]) => T, none: T, path?: string): T {
+  return withDb((d) => d.transaction(() => read(<R>(sql: string, ...params: (string | number)[]) => d.query(sql).all(...params) as R[]))(), none, path);
 }
 
 /** `f()`, or undefined when the store can't be read now (for callers that only want a hint). */
@@ -134,23 +162,29 @@ function sessionOf(r: any): OcSession | undefined {
 
 /** Main sessions (not subagents, not archived in OpenCode), newest first; `directory`/`since` narrow it. */
 export function listRoots(opts?: { directory?: string; since?: number }): OcSession[] {
-  const where = ["parent_id IS NULL", "time_archived IS NULL"];
+  const clauses = ["parent_id IS NULL", "time_archived IS NULL"];
   const params: (string | number)[] = [];
-  if (opts?.directory) where.push("directory = ?"), params.push(opts.directory);
-  if (opts?.since) where.push("time_updated >= ?"), params.push(opts.since);
-  return rows(`SELECT * FROM session WHERE ${where.join(" AND ")} ORDER BY time_updated DESC`, ...params)
+  if (opts?.directory) clauses.push("directory = ?"), params.push(opts.directory);
+  if (opts?.since) clauses.push("time_updated >= ?"), params.push(opts.since);
+  return stores()
+    // A host's store that can't be read now leaves its sessions out; the person's own failing still throws.
+    .flatMap((path) => {
+      const read = () => rowsAt(path, `SELECT * FROM session WHERE ${clauses.join(" AND ")} ORDER BY time_updated DESC`, ...params);
+      return path === ocDbPath() ? read() : (quiet(read) ?? []);
+    })
     .map(sessionOf)
-    .filter((s): s is OcSession => !!s);
+    .filter((s): s is OcSession => !!s)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 /** One session (a subagent's too), archived or not. */
 export function getSession(id: string): OcSession | undefined {
-  return sessionOf(rows("SELECT * FROM session WHERE id = ?", id)[0]);
+  return sessionOf(rowsOf(id, "SELECT * FROM session WHERE id = ?", id)[0]);
 }
 
 /** A session's subagents: the sessions it started, oldest first. */
 export function childrenOf(parentId: string): OcSession[] {
-  return rows("SELECT * FROM session WHERE parent_id = ? ORDER BY time_created", parentId)
+  return rowsOf(parentId, "SELECT * FROM session WHERE parent_id = ? ORDER BY time_created", parentId)
     .map(sessionOf)
     .filter((s): s is OcSession => !!s);
 }
@@ -167,6 +201,7 @@ export function rawHistory(id: string): { info: OcMessage; parts: OcPart[] }[] {
       q<{ id: string; message_id: string; data: string }>("SELECT id, message_id, data FROM part WHERE session_id = ? ORDER BY message_id, id", id),
     ] as const,
     [[], []] as const,
+    storeOf(id),
   );
   const parts = new Map<string, OcPart[]>();
   for (const r of partRows) {
@@ -205,10 +240,11 @@ const stamps = new Map<string, { file: string; rev: string; at: number }>();
 const STAMPS_KEPT = 200;
 
 export function sessionStamp(id: string, fresh = false): { rev: string; at: number } | undefined {
-  const file = fileStamp();
+  const file = fileStamp(id);
   const had = stamps.get(id);
   if (had?.file === file && !fresh) return had;
-  const r = rows<{ s: number; mn: number; mu: number | null; ms: number; pn: number; pu: number | null; ps: number }>(
+  const r = rowsOf<{ s: number; mn: number; mu: number | null; ms: number; pn: number; pu: number | null; ps: number }>(
+    id,
     `SELECT s.time_updated AS s,
        (SELECT count(*) FROM message WHERE session_id = ?1) AS mn, (SELECT max(time_updated) FROM message WHERE session_id = ?1) AS mu, (SELECT total(time_updated) FROM message WHERE session_id = ?1) AS ms,
        (SELECT count(*) FROM part WHERE session_id = ?1) AS pn, (SELECT max(time_updated) FROM part WHERE session_id = ?1) AS pu, (SELECT total(time_updated) FROM part WHERE session_id = ?1) AS ps
@@ -233,8 +269,8 @@ export const sessionRevision = (id: string): string | undefined => sessionStamp(
 export const sessionChangedAt = (id: string): number | undefined => sessionStamp(id)?.at;
 
 /** The database file and its write-ahead log, as one stamp: cheap to check before any query. */
-export function fileStamp(): string {
-  const path = ocDbPath();
+export function fileStamp(id?: string): string {
+  const path = id ? storeOf(id) : ocDbPath();
   return [path, `${path}-wal`]
     .map((f) => {
       try {
@@ -284,7 +320,7 @@ export function contextWindow(providerID: string | undefined, modelID: string | 
 
 /** The session's context as its last assistant message left it, when its model's window is known. */
 export function storedContext(id: string): ContextUse | undefined {
-  for (const r of rows<{ data: string }>("SELECT data FROM message WHERE session_id = ? ORDER BY time_created DESC, id DESC LIMIT 50", id)) {
+  for (const r of rowsOf<{ data: string }>(id, "SELECT data FROM message WHERE session_id = ? ORDER BY time_created DESC, id DESC LIMIT 50", id)) {
     const m = json<OcMessage>(r.data);
     if (m?.role !== "assistant") continue;
     const used = usedTokens(m.tokens);
@@ -293,4 +329,16 @@ export function storedContext(id: string): ContextUse | undefined {
     return total ? { used, total } : undefined;
   }
   return undefined;
+}
+
+/** Approvals saved as "always" for a session's project (OpenCode's `permission` table): `<permission> <pattern>` each. */
+export function savedAllows(sessionId: string): string[] {
+  return rowsOf<{ action: string; resource: string }>(sessionId, "SELECT p.action AS action, p.resource AS resource FROM permission p JOIN session s ON s.project_id = p.project_id WHERE s.id = ?", sessionId).map((r) => `${r.action} ${r.resource}`.trim());
+}
+
+/** The folders of sessions with messages written since `since` (ms), subagents' too. Throws when the store can't be read. */
+export function recentDirectories(since: number): string[] {
+  return rows<{ d: string }>("SELECT DISTINCT s.directory AS d FROM session s WHERE s.id IN (SELECT session_id FROM message WHERE time_updated >= ?) OR s.time_updated >= ?", since, since)
+    .map((r) => r.d)
+    .filter((d): d is string => typeof d === "string" && !!d);
 }

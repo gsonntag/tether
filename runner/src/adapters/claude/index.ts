@@ -12,7 +12,7 @@ import { CLAUDE_BIN } from "./bin";
 import { chainContext, keepBilling, keptBilling, keptPlan, keptPlanEntries, keptStart } from "./context";
 import { BEDROCK_LABEL, isAccountSource, HARNESS_KEYS } from "../../../../shared/credentials";
 import { claudeAsk } from "./ask";
-import { claudeAccountLabel, claudeAuthSettings, claudeLoggedIn, claudePrimaryIdentity, claudeTerminalScripts, prepareClaudeTerminal } from "./credentials";
+import { AZURE_LABEL, claudeAccountLabel, claudeAuthSettings, claudeLoggedIn, claudePrimaryIdentity, claudeTerminalScripts, prepareClaudeTerminal } from "./credentials";
 import { claudeNeverStarted, claudeProjects, claudeSessionInfo, claudeSessions, claudeStoredMode, claudeSubagents } from "./discovery";
 import { ClaudeDriver } from "./driver";
 import { CLAUDE_UNSET } from "../../../../shared/transcript";
@@ -23,7 +23,7 @@ import { pinStore, readStore } from "./jsonl";
 import { claudeModels } from "./models";
 import { claudeCommandRoute, claudeCommands } from "./commands";
 import { projectsDir, sessionFile, splitNative, storedSubagents } from "./paths";
-import { hookSettings } from "../../terminal/hooks";
+import { hookSettings, terminalCostTokenFile } from "../../terminal/hooks";
 import { claudeTools } from "./setup";
 
 /**
@@ -152,6 +152,15 @@ function watchFile(path: () => string | undefined, onChange: () => void): () => 
   };
 }
 
+/**
+ * Where the launch's cost token is. A broken key file never stops a terminal (a subscription one
+ * least of all): that terminal's provider costs just aren't reported.
+ */
+function costTokenEnv(socketPath: string, sessionId: string, tui: string): Record<string, string> {
+  try { return { TETHER_TERMINAL_COST_TUI: tui, TETHER_TERMINAL_COST_TOKEN_FILE: terminalCostTokenFile(socketPath, sessionId, tui) }; }
+  catch (e) { console.error(`terminal cost reports are off for ${sessionId}: ${(e as Error)?.message ?? e}`); return {}; }
+}
+
 export const claudeAdapter: Adapter = {
   id: "claude",
   capabilities: { canSteer: true, terminal: "handoff", terminalHooks: true, subagents: { view: true, stop: true, steer: "via-parent", background: true }, sourceSwitch: true, commands: true, move: { import: "native" }, fork: true, readOnlyMode: "default" },
@@ -159,13 +168,13 @@ export const claudeAdapter: Adapter = {
   fork: claudeFork,
   billing: {
     keys: HARNESS_KEYS.claude,
-    label: (source) => (isAccountSource(source) ? { kind: "plan", label: claudeAccountLabel(source), source } : source === "bedrock" ? { kind: "provider", label: BEDROCK_LABEL } : source === "anthropic" ? { kind: "apiKey", label: "Anthropic API key" } : { kind: "plan", label: "Claude plan" }),
+    label: (source) => (isAccountSource(source) ? { kind: "plan", label: claudeAccountLabel(source), source } : source === "bedrock" ? { kind: "provider", label: BEDROCK_LABEL } : source === "azure" ? { kind: "provider", label: AZURE_LABEL } : source === "anthropic" ? { kind: "apiKey", label: "Anthropic API key" } : { kind: "plan", label: "Claude plan" }),
     loggedIn: () => claudeLoggedIn(CLAUDE_BIN ?? "claude"),
     primaryIdentity: () => claudePrimaryIdentity(CLAUDE_BIN ?? "claude"),
     // What it last ran on, as Claude Code confirmed. Nothing recorded: not a key by surprise.
     recorded: (nativeId) => {
       const billing = keptBilling(splitNative(nativeId).session);
-      return billing.source ?? (billing.label === BEDROCK_LABEL ? "bedrock" : billing.label === "Anthropic API key" ? "anthropic" : "subscription");
+      return billing.source ?? (billing.label === BEDROCK_LABEL ? "bedrock" : billing.label === AZURE_LABEL ? "azure" : billing.label === "Anthropic API key" ? "anthropic" : "subscription");
     },
   },
 
@@ -272,7 +281,8 @@ export const claudeAdapter: Adapter = {
   resume: (nativeId, projectPath, opts, sink) => ClaudeDriver.open(nativeId, projectPath, opts, sink, true),
 
   listModels(driver?: Driver) {
-    return claudeModels(driver instanceof ClaudeDriver ? () => driver.models() : undefined);
+    // A process on Azure or Bedrock lists what its provider offers, not the first-party list every other session shares.
+    return claudeModels(driver instanceof ClaudeDriver && !driver.onProvider() ? () => driver.models() : undefined);
   },
 
   listCommands: (projectPath, driver) => (driver instanceof ClaudeDriver ? driver.commands() : claudeCommands(projectPath)),
@@ -312,6 +322,6 @@ export const claudeAdapter: Adapter = {
         if (path) profileEnv[name] = path;
       }
     }
-    return { argv: [process.execPath, scripts.launcher, credential.file, credential.revision, credential.source, ...(credential.claudeAccount ? [credential.claudeAccount.configDir, credential.claudeAccount.identityFile ?? join(credential.claudeAccount.configDir, ".tether-account.json")] : []), ...argv], env: { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR ?? "", ...profileEnv }, quit: CLAUDE_QUIT, quitAtPrompt: CLAUDE_EXIT, screen: claudeScreen };
+    return { argv: [process.execPath, scripts.launcher, credential.file, credential.revision, credential.source, ...(credential.claudeAccount ? [credential.claudeAccount.configDir, credential.claudeAccount.identityFile ?? join(credential.claudeAccount.configDir, ".tether-account.json")] : []), ...argv], env: { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR ?? "", ...profileEnv, ...(opts.report ? { TETHER_TERMINAL_COST_SOCKET: opts.report.socketPath, TETHER_TERMINAL_COST_SESSION: opts.report.sessionId, ...(opts.report.tui ? costTokenEnv(opts.report.socketPath, opts.report.sessionId, opts.report.tui) : {}) } : {}) }, quit: CLAUDE_QUIT, quitAtPrompt: CLAUDE_EXIT, screen: claudeScreen };
   },
 };

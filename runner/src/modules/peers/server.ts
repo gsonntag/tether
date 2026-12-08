@@ -53,9 +53,14 @@ export function callerOf(secret: string, body: any): string | undefined {
   if (!/^[a-z]+:\S+$/.test(id) || !/^[0-9a-f]{64}$/.test(token)) return undefined;
   const want = Buffer.from(peerToken(secret, id), "hex");
   if (!timingSafeEqual(want, Buffer.from(token, "hex"))) return undefined;
-  if (!id.endsWith(":*")) return id;
-  // The harness names its thread itself.
-  const thread = body?.meta?.threadId ?? body?.meta?.["x-codex-turn-metadata"]?.thread_id;
+  // OpenCode's MCP server is shared by all its sessions: only the wildcard (with the plugin's word, checked by verifyToolCall) names one.
+  if (!id.endsWith(":*")) return id.startsWith("opencode:") ? undefined : id;
+  // The harness names its thread itself, each its own way: Codex's daemon in the call's metadata,
+  // OpenCode's session from Tether's plugin (callMeta.ts). Only the harness's own way counts: a
+  // `_tetherSession` a model put in another harness's call names nothing.
+  const meta = body?.meta ?? {};
+  const harness = id.slice(0, -2);
+  const thread = harness === "codex" ? (meta.threadId ?? meta["x-codex-turn-metadata"]?.thread_id) : harness === "opencode" ? meta.tetherSession : undefined;
   return typeof thread === "string" && /^[\w.-]{1,200}$/.test(thread) ? `${id.slice(0, -1)}${thread}` : undefined;
 }
 
@@ -68,6 +73,8 @@ export class PeerSocket {
     private secret: string,
     private run: (c: PeerCall) => Promise<PeerAnswer>,
     log?: (l: string) => void,
+    /** A wildcard caller's session (one the harness named): is it really making this call now? */
+    private verify?: (from: string, tool: string) => Promise<boolean>,
   ) {
     this.socketPath = hookSocketPath(wanted, log);
   }
@@ -89,9 +96,12 @@ export class PeerSocket {
         const from = callerOf(this.secret, body);
         const answer = (a: PeerAnswer) => Response.json(a);
         if (!from) return answer({ text: "Tether doesn't know which session this is, so nothing was sent.", isError: true });
+        const tool = String(body?.tool ?? "");
+        if (String(body?.id).endsWith(":*") && this.verify && !(await this.verify(from, tool).catch(() => false)))
+          return answer({ text: "Tether couldn't confirm which session this call is from, so nothing was sent.", isError: true });
         const args = body?.args && typeof body.args === "object" ? body.args : {};
         try {
-          return answer(await this.run({ from, tool: String(body?.tool ?? ""), args, signal: req.signal }));
+          return answer(await this.run({ from, tool, args, signal: req.signal }));
         } catch (e) {
           return answer({ text: (e as Error)?.message ?? String(e), isError: true });
         }

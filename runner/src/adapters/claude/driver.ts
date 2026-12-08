@@ -86,7 +86,7 @@ export class ClaudeDriver implements Driver {
     this.stream = new ClaudeStream(sink, {
       nativeId,
       contextNow: () => this.contextNow(),
-      keyed: () => this.credential?.source === "anthropic" || this.credential?.source === "bedrock",
+      keyed: () => this.credential?.source === "anthropic" || this.credential?.source === "bedrock" || this.credential?.source === "azure",
       extraAccount: () => isAccountSource(this.credential?.source),
       planSource: () => this.credential?.source ?? "subscription",
       planIdentity: () => this.accountIdentity,
@@ -452,6 +452,9 @@ export class ClaudeDriver implements Driver {
   }
 
   /** The live list of models, from this process. */
+  /** Whether this process runs on a provider with models of its own (Azure's deployments, Bedrock's models). */
+  onProvider(): boolean { return this.credential?.source === "azure" || this.credential?.source === "bedrock"; }
+
   models() {
     return this.q.supportedModels();
   }

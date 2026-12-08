@@ -29,6 +29,8 @@ export interface TmuxSession {
   n?: number;
   /** tui: the session it was launched for, when /clear or /resume moved it on (its hooks still say that one) */
   launchedFor?: string;
+  /** tui: the provider leases (Azure, Bedrock) its launcher has reported costs for */
+  costLeases?: string[];
   /** what runs in it now (`bash`, `python3`, `claude`) */
   command?: string;
   createdAt?: number;
@@ -117,7 +119,7 @@ export const SERVER_OPTIONS: string[][] = [
   swipeBinding("User2", "\x1b[<65;1;1M", []),
 ];
 
-const FORMAT = ["#{session_name}", "#{@tether_kind}", "#{@tether_session}", "#{@tether_project}", "#{@tether_n}", "#{pane_current_command}", "#{session_created}", "#{@tether_launch}"].join("\t");
+const FORMAT = ["#{session_name}", "#{@tether_kind}", "#{@tether_session}", "#{@tether_project}", "#{@tether_n}", "#{pane_current_command}", "#{session_created}", "#{@tether_launch}", "#{@tether_costs}"].join("\t");
 
 /**
  * tmux reads an argument ending in ";" as a command separator and drops the ";". Written as "\;" it
@@ -244,7 +246,7 @@ export class Tmux {
     const out: TmuxSession[] = [];
     for (const line of r.stdout.split("\n")) {
       if (!line.trim()) continue;
-      const [name, kind, sessionId, projectPath, n, command, created, launch] = line.split("\t");
+      const [name, kind, sessionId, projectPath, n, command, created, launch, costs] = line.split("\t");
       if (kind !== "tui" && kind !== "shell") continue;
       out.push({
         name: name!,
@@ -255,6 +257,7 @@ export class Tmux {
         ...(command ? { command } : {}),
         ...(created ? { createdAt: Number(created) * 1000 } : {}),
         ...(launch ? { launchedFor: launch } : {}),
+        ...(costs ? { costLeases: costs.split(",").filter(Boolean) } : {}),
       });
     }
     return out;

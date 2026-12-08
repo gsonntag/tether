@@ -474,7 +474,13 @@ export const peersModule: Module = {
     const cleaned = new CleanupWaits();
     const peers = new Peers({ ...ctx, worktreeCleaned: (id) => cleaned.wait(id) });
     const secret = peerSecret(ctx.dataDir);
-    const socket = new PeerSocket(join(ctx.dataDir, "peers.sock"), secret, (c) => peers.call(c), ctx.log);
+    // A harness that can say which session makes a call (OpenCode: its running tool calls) is asked.
+    const verify = async (from: string, tool: string) => {
+      const i = from.indexOf(":");
+      const a = ctx.sessions.adapters().find((x) => x.id === from.slice(0, i));
+      return a?.verifyToolCall ? a.verifyToolCall(from.slice(i + 1), tool) : true;
+    };
+    const socket = new PeerSocket(join(ctx.dataDir, "peers.sock"), secret, (c) => peers.call(c), ctx.log, verify);
     socket.start();
     const unset = ctx.sessions.adapters().map((a) =>
       a.toolServer?.({

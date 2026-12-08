@@ -90,6 +90,8 @@ export interface SessionPrefs {
   sideOf?: string;
   /** a blank session that went on under another id (Adapter.renew) */
   movedTo?: string;
+  /** the session a TUI was on before /clear or /resume moved it here: where an unused one hands its terminal costs back */
+  clearedFrom?: string;
   model?: string;
   effort?: string;
   permissionMode?: string;

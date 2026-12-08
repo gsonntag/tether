@@ -11,6 +11,7 @@ import { closeStore, contextWindow, knownWindows, listRoots, rawHistory, readMsg
 import { opencodeAdapter, storedSettings, watchSession } from ".";
 import { getSession } from "./db";
 import { modeOf, modeRules } from "./modes";
+import { exportHistory } from "./move";
 import { msgOf, partOf, splitModel } from "./parts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "opencode.db");
@@ -207,6 +208,26 @@ test("no database: nothing listed, nothing thrown", async () => {
   } finally {
     restore("OPENCODE_DB", was);
   }
+});
+
+test("Move exports compaction summaries on their portable notices", async () => {
+  const db = new Database(process.env.OPENCODE_DB!);
+  const ts = Date.now() + 10;
+  try {
+    db.transaction(() => {
+      const message = db.query("INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)");
+      const part = db.query("INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)");
+      message.run("msg_compact", MAIN, ts, ts, JSON.stringify({ role: "user" }));
+      part.run("prt_compact", "msg_compact", MAIN, ts, ts, JSON.stringify({ type: "compaction" }));
+      message.run("msg_summary", MAIN, ts + 1, ts + 1, JSON.stringify({ role: "assistant", parentID: "msg_compact", summary: true }));
+      part.run("prt_summary", "msg_summary", MAIN, ts + 1, ts + 1, JSON.stringify({ type: "text", text: "Keep the chosen database." }));
+    })();
+  } finally {
+    db.close();
+  }
+  expect(readMsgs(MAIN).find((m) => m.id === "msg_summary")).toBeUndefined();
+  const history = await exportHistory(MAIN);
+  expect(history.find((m) => m.id === "msg_compact")).toMatchObject({ role: "notice", compactSummary: "Keep the chosen database." });
 });
 
 test("a relative OPENCODE_DB is in OpenCode's data folder", async () => {

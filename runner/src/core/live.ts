@@ -1394,7 +1394,8 @@ export class LiveControl {
       if (s.state.terminal || s.state.mode === "terminal") throw new Error(source === "azure" ? "Close the terminal before changing the Azure deployment." : "Close the terminal before changing the Bedrock model.");
       // Its process is priced for the deployment it started on: a turn running there keeps it, and
       // the new one waits for the next send, which restarts the process priced for that one.
-      if (this.turnBusy(s) || (source === "bedrock" && s.driver)) return this.holdDeployment(s, patch.model!);
+      // A process whose gateway pins its deployment (Bedrock; Claude on Azure) can't switch in place either.
+      if (this.turnBusy(s) || (this.pinsDeployment(s.summary.harness, source) && s.driver)) return this.holdDeployment(s, patch.model!);
       this.holdDeployment(s, undefined);
     }
     const shown: StartOpts = Object.fromEntries(Object.keys(patch).map((k) => [k, (s.state as any)[k]]));
@@ -1620,7 +1621,7 @@ export class LiveControl {
   chosen(s: Session, observe = false): StartOpts {
     const credential = observe ? undefined : this.credentialFor(s.summary.harness, this.sourceOf(s), this.deploymentOf(s));
     const prefs = this.core.o.prefs.get(s.id);
-    return { ...chosenOf(this.core.adapter(s.summary.harness), prefs), ...(credential?.source === "bedrock" ? { model: credential.deployment } : {}), ...(prefs.sideOf ? { readOnly: true } : {}), ...(credential ? { credential } : {}) };
+    return { ...chosenOf(this.core.adapter(s.summary.harness), prefs), ...(this.pinsDeployment(s.summary.harness, credential?.source) ? { model: credential!.deployment } : {}), ...(prefs.sideOf ? { readOnly: true } : {}), ...(credential ? { credential } : {}) };
   }
 
   /**
@@ -1649,8 +1650,16 @@ export class LiveControl {
     const prefs = this.core.o.prefs.get(id);
     if (prefs.deployment) return prefs.deployment;
     const deployment = this.pickSourceModel(s.summary.harness, source, prefs.model ?? s.state.model);
-    if (deployment) this.core.o.prefs.set(id, { deployment, ...(source === "bedrock" ? { model: deployment } : {}) });
+    if (deployment) this.core.o.prefs.set(id, { deployment, ...(this.pinsDeployment(s.summary.harness, source) ? { model: deployment } : {}) });
     return deployment;
+  }
+
+  /**
+   * Whether a session's process is started on its deployment as its model, by a gateway that sends
+   * every request there whatever model it names: Bedrock, and Claude on Azure (its Foundry gateway).
+   */
+  private pinsDeployment(harness: HarnessId, source?: BillingSource): boolean {
+    return source === "bedrock" || (source === "azure" && (harness === "claude" || harness === "opencode"));
   }
 
   private sourceModels(harness: HarnessId, source: BillingSource): NonNullable<SourceOption["deployments"]> {

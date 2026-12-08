@@ -190,6 +190,21 @@ export class SessionCore {
         // Pinned sessions are listed however old: the ones too old for that pass (pinnedRows.ts).
         const seen = new Set(found.map((f) => f.id));
         found.push(...(await this.pinnedRows.rows(this.o.prefs.pinned().filter((id) => !seen.has(id)))));
+        // A new session no store has that holds a terminal's API costs (nowhere to hand them back):
+        // listed from its prefs however old, as a pinned one is, so the spend stays visible in its total.
+        for (const f of found) seen.add(f.id);
+        const lasting = new Set<string>();
+        for (const id of this.o.prefs.ids((p) => !!p.blank && !!p.projectPath)) {
+          if (seen.has(id) || !this.o.costs?.holds(id, (r) => r.startsWith("terminal:"))) continue;
+          const parsed = parseSessionId(id);
+          if (!parsed || !this.o.adapters.some((a) => a.id === parsed.harness)) continue;
+          const a = this.adapter(parsed.harness);
+          const noStore = a.noStore ? await a.noStore(parsed.nativeId).catch(() => true) : !(await a.sessionInfo(parsed.nativeId).catch(() => undefined));
+          if (!noStore) continue;
+          const p = this.o.prefs.get(id);
+          found.push({ id, harness: parsed.harness, nativeId: parsed.nativeId, projectPath: p.projectPath!, title: p.title ?? "New session", mode: "stored", status: "idle", updatedAt: p.at ?? this.now(), cost: this.o.costs.get(id) });
+          lasting.add(id);
+        }
         // A pinned session's row as last seen, for when its harness can't find it.
         for (const f of found) {
           const p = this.o.prefs.get(f.id);
@@ -214,6 +229,7 @@ export class SessionCore {
           (id) => this.owned(id),
           // Keep a login failure in Home even if the harness has not created the session record.
           (id) => this.watched.has(id) || !!this.o.prefs.get(id).pinned || this.pendingHarnessLogin(id),
+          (id) => lasting.has(id),
         );
       } catch (e: any) {
         this.log(`discovery failed: ${e?.message ?? e}`);
@@ -396,7 +412,10 @@ export class SessionCore {
 
   /** A new session that never got a message leaves memory and the lists; opening its id brings it back (make). */
   dropFresh(s: Session) {
-    this.book.remove([s.id]);
+    // One that holds a terminal's API costs it couldn't hand back (a TUI's lease totals, after /clear)
+    // is never dropped, whoever asks: its row stays (discovery lists it from its prefs), so the spend
+    // stays in its total. It only leaves memory, as any idle session does.
+    if (!this.o.costs?.holds(s.id, (id) => id.startsWith("terminal:"))) this.book.remove([s.id]);
     this.sessions.delete(s.id);
     this.seqs.set(s.id, s.seq);
   }

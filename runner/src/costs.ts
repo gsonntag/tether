@@ -41,6 +41,10 @@ export class CostLedger {
     } catch (e: any) { if (e?.code !== "ENOENT") this.unreadable = true; }
   }
   has(sessionId: string): boolean { return Object.hasOwn(this.data.sessions, sessionId); }
+  /** Whether the session holds a report `which` picks. */
+  holds(sessionId: string, which: (reportId: string) => boolean): boolean {
+    return this.has(sessionId) && Object.keys(this.data.sessions[sessionId]!.reports).some(which);
+  }
   /** One report as saved (a side query's running total, to add to). */
   reportOf(sessionId: string, reportId: string): SessionCost | undefined {
     const entry = Object.hasOwn(this.data.sessions, sessionId) ? this.data.sessions[sessionId]! : undefined;
@@ -107,6 +111,54 @@ export class CostLedger {
       throw error;
     }
     return this.get(to);
+  }
+  /**
+   * Moves the reports `which` picks to another session, each still one report: a terminal lease's
+   * running total follows its TUI. Whether any moved.
+   */
+  moveReports(from: string, to: string, which: (reportId: string) => boolean): boolean {
+    if (from === to) return false;
+    const source = Object.hasOwn(this.data.sessions, from) ? this.data.sessions[from]! : undefined;
+    const ids = source ? Object.keys(source.reports).filter(which) : [];
+    if (!ids.length) return false;
+    const hadTarget = Object.hasOwn(this.data.sessions, to);
+    // Where it goes has spent nothing Tether missed as far as these reports go: its coverage is its own.
+    if (!hadTarget) this.data.sessions[to] = { complete: false, reports: Object.create(null), reasons: ["terminal"] };
+    const target = this.data.sessions[to]!;
+    const was = { from: { ...source!.reports }, to: { ...target.reports } };
+    for (const id of ids) { target.reports[id] = source!.reports[id]!; delete source!.reports[id]; }
+    try { this.save(); } catch (error) {
+      source!.reports = Object.assign(Object.create(null), was.from);
+      target.reports = Object.assign(Object.create(null), was.to);
+      if (!hadTarget) delete this.data.sessions[to];
+      throw error;
+    }
+    return true;
+  }
+  /**
+   * Makes `to` the one session holding `reportId`: a copy elsewhere (a move that failed, a report
+   * routed before a restart's readopt) is moved there, or dropped if `to` has it already. Saved at
+   * once, or not at all. Whether anything changed.
+   */
+  claimReport(to: string, reportId: string): boolean {
+    const holders = Object.keys(this.data.sessions).filter((id) => id !== to && Object.hasOwn(this.data.sessions[id]!.reports, reportId));
+    if (!holders.length) return false;
+    const was = holders.map((id) => [id, this.data.sessions[id]!.reports[reportId]!] as const);
+    const hadTarget = Object.hasOwn(this.data.sessions, to);
+    if (!hadTarget) this.data.sessions[to] = { complete: false, reports: Object.create(null), reasons: ["terminal"] };
+    const target = this.data.sessions[to]!;
+    const before = target.reports[reportId];
+    // The copy with the higher whole total stands (cumulative reports only grow).
+    const best = [...(before ? [before] : []), ...was.map(([, r]) => r)].sort((a, b) => (b.complete && validUsd(b.usd) ? b.usd! : -1) - (a.complete && validUsd(a.usd) ? a.usd! : -1))[0]!;
+    target.reports[reportId] = best;
+    for (const id of holders) delete this.data.sessions[id]!.reports[reportId];
+    try { this.save(); } catch (error) {
+      for (const [id, report] of was) this.data.sessions[id]!.reports[reportId] = report;
+      if (before) target.reports[reportId] = before; else delete target.reports[reportId];
+      if (!hadTarget) delete this.data.sessions[to];
+      throw error;
+    }
+    return true;
   }
   /** Usage Tether can't see from here on (a terminal's), or before (`earlier-usage`): coverage stops being whole. */
   markUnknown(sessionId: string, reason = "terminal"): SessionCost {
@@ -226,6 +278,17 @@ export function estimateAzureCost(pricing: AzurePricing | undefined, usage: {
     usd, estimated: true, complete: !missingLifetime,
     ...(missingLifetime ? { reasons: ["no-cache-ttl"] } : {}), ...(notes.length ? { notes } : {}),
   } : unknown("no-usage");
+}
+
+/**
+ * A Chat Completions answer's usage (Azure's Chat deployments: DeepSeek, Kimi…), priced as Azure
+ * prices the deployment. Chat reports no cache writes; cached prompt tokens are read at the cached rate.
+ */
+export function priceChatCompletion(usage: any, pricing: AzurePricing | undefined): SessionCost {
+  const input = usage?.prompt_tokens, output = usage?.completion_tokens;
+  const cached = usage?.prompt_tokens_details?.cached_tokens ?? 0;
+  if (typeof input !== "number" || typeof output !== "number" || typeof cached !== "number") return unknown("no-usage");
+  return estimateAzureCost(pricing, { input, output, cached, writes: 0 });
 }
 
 const FEE_TOOLS = ["web_search_call", "image_generation_call", "file_search_call", "code_interpreter_call"];
