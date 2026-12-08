@@ -3,6 +3,7 @@
 // user message:
 //   "TOOL:<name> <json args>"  → one call of that tool (e.g. TOOL:bash {"command":"echo hi","description":"x"}),
 //                                then, once the tool's result comes back, "Done: <first 80 chars of it>."
+//   "TOOL!:<name> <json args>" → the same call even when the request doesn't offer that tool (a model going astray)
 //   "SLOW <ms>"                → the text streams slowly over that many ms (for cancel/steer probes)
 //   "THINK"                    → a reasoning delta comes before the text
 //   anything else              → "Fake reply <n>."
@@ -22,7 +23,7 @@ const server = Bun.serve({
   async fetch(req) {
     const url = new URL(req.url);
     const body = await req.text();
-    if (log) appendFileSync(log, `${JSON.stringify({ path: url.pathname, auth: req.headers.get("authorization") ? "set" : "none", body: body.slice(0, 20000) })}\n`);
+    if (log) appendFileSync(log, `${JSON.stringify({ path: url.pathname, auth: req.headers.get("authorization") ? "set" : "none", ...(body.length > 200_000 ? { body: body.slice(0, 200_000), truncated: true } : { body }) })}\n`);
     if (url.pathname.endsWith("/models")) return Response.json({ object: "list", data: [{ id: "fake-model", object: "model" }] });
     if (!url.pathname.endsWith("/chat/completions")) return new Response("not found", { status: 404 });
     let asked: any = {};
@@ -46,11 +47,11 @@ const server = Bun.serve({
     } else if (last?.role === "tool") {
       parts.push(chunk({ role: "assistant", content: `Done: ${textOf(last.content).slice(0, 80)}.` }), chunk({}, "stop"), chunk({}, null, usage));
     } else {
-      const tool = said.match(/TOOL:(\w+)\s+(\{[\s\S]*\})/);
+      const tool = said.match(/TOOL(!?):(\w+)\s+(\{[\s\S]*\})/);
       const slow = said.match(/SLOW (\d+)/);
-      if (tool && asked.tools?.some((t: any) => t.function?.name === tool[1])) {
-        parts.push(chunk({ role: "assistant", tool_calls: [{ index: 0, id: `call_${n}`, type: "function", function: { name: tool[1], arguments: "" } }] }));
-        parts.push(chunk({ tool_calls: [{ index: 0, function: { arguments: tool[2] } }] }));
+      if (tool && (tool[1] === "!" || asked.tools?.some((t: any) => t.function?.name === tool[2]))) {
+        parts.push(chunk({ role: "assistant", tool_calls: [{ index: 0, id: `call_${n}`, type: "function", function: { name: tool[2], arguments: "" } }] }));
+        parts.push(chunk({ tool_calls: [{ index: 0, function: { arguments: tool[3] } }] }));
         parts.push(chunk({}, "tool_calls"), chunk({}, null, usage));
       } else {
         if (slow) delayMs = Number(slow[1]) / 10;

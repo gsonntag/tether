@@ -1,14 +1,19 @@
 // The OpenCode adapter (SPEC §6): the open-source coding agent, `opencode`. Discovery and history
-// read its SQLite store directly, read-only (db.ts), so listing sessions starts nothing. Subagents
-// are child sessions in the same store (`parent_id`).
+// read its SQLite store directly, read-only (db.ts), so listing sessions starts nothing. Live
+// sessions run on one shared `opencode serve` on the person's own OpenCode config (daemon.ts,
+// driver.ts), which outlives the runner; the Terminal button joins it with `opencode attach`
+// beside Tether (shared). Subagents are child sessions in the same store (`parent_id`).
 
 import { basename } from "node:path";
 import { LEVELS } from "../../../../shared/move";
 import type { Msg, ProjectInfo, SessionSummary } from "../../../../shared/transcript";
-import type { Adapter, StartOpts } from "../../core/adapter";
+import type { Adapter, QuitStep, StartOpts } from "../../core/adapter";
 import { HARNESS_BINS } from "../detect";
 import { childrenOf, contextWindow, fileStamp, getSession, listRoots, quiet, readMsgs, sessionChangedAt, sessionRevision, sessionStamp, storedContext, type OcSession } from "./db";
-import { MODE_CHOICES, modeOf } from "./modes";
+import { daemon, knownEndpoint } from "./daemon";
+import { listCommands, OcDriver, OWN_CONFIG } from "./driver";
+import { MODE_CHOICES, modeOf, modeRules, readOnlyRules } from "./modes";
+import { fetchModels } from "./models";
 import { modelKey, splitModel } from "./parts";
 
 /** How often a watched session's store is checked for changes. */
@@ -110,12 +115,24 @@ export function watchSession(nativeId: string, read: () => Msg[] | Promise<Msg[]
   };
 }
 
-const READ_ONLY = "Tether shows OpenCode sessions read-only for now: continue this one in OpenCode itself.";
-const notYet = () => Promise.reject(new Error(READ_ONLY));
+/**
+ * Quitting `opencode attach`: Ctrl+C clears what's typed, and at an empty prompt quits (probed on
+ * 1.19.6). The server, and any turn on it, goes on.
+ */
+export const OPENCODE_QUIT: QuitStep[] = [{ keys: ["C-c"] }, { waitMs: 300 }, { keys: ["C-c"] }];
+
+/** A new session in the shared server, made now with the mode it starts in; its driver joins it. */
+export async function createSession(projectPath: string, opts: StartOpts): Promise<string> {
+  const c = await daemon();
+  const permission = opts.readOnly ? readOnlyRules() : opts.permissionMode && opts.permissionMode !== "config" ? modeRules(opts.permissionMode) : undefined;
+  const s = await c.req<{ id?: string }>("POST", "/session", { directory: projectPath, body: { ...(permission ? { permission } : {}) } });
+  if (!s?.id) throw new Error("OpenCode didn't make the session.");
+  return s.id;
+}
 
 export const opencodeAdapter: Adapter = {
   id: "opencode",
-  capabilities: { canSteer: false, terminal: "shared", subagents: { view: true, stop: false, steer: false }, commands: false, transcriptOnly: READ_ONLY },
+  capabilities: { canSteer: true, terminal: "shared", subagents: { view: true, stop: false, steer: false }, persistent: true, settingsApply: "nextTurn", commands: true },
   move: {
     modes: [
       { mode: "plan", level: LEVELS.readOnly },
@@ -174,14 +191,44 @@ export const opencodeAdapter: Adapter = {
     return nativeId ? storedSettings(getSession(nativeId)) : {};
   },
 
-  async listModels() {
-    return { models: [], efforts: [], permissionModes: MODE_CHOICES };
+  storedBilling: async () => OWN_CONFIG,
+
+  async listModels(driver) {
+    try {
+      // A live session's list is its folder's (a project's config can add models); else the server's own.
+      return (await fetchModels(await daemon(), driver instanceof OcDriver ? driver.folder : undefined)).list;
+    } catch {
+      return { models: [{ id: "default", label: "Default" }], efforts: [], permissionModes: MODE_CHOICES };
+    }
   },
 
-  start: notYet,
-  resume: notYet,
-  newId: () => notYet() as never,
-  terminalCommand() {
-    throw new Error("OpenCode's terminal comes with live sessions.");
+  async listCommands(projectPath, driver) {
+    if (driver instanceof OcDriver) return driver.commands();
+    return listCommands(await daemon(), projectPath);
+  },
+
+  start: (projectPath, nativeId, opts, sink) => OcDriver.open(nativeId, projectPath, opts, sink),
+  resume: (nativeId, projectPath, opts, sink) => OcDriver.open(nativeId, projectPath, opts, sink),
+
+  /** OpenCode picks session ids: the session is made now, in the shared server, and its driver joins it. */
+  newId: (projectPath, opts) => createSession(projectPath, opts),
+
+  terminalSettingsHint: "/models, and Tab for the agent",
+
+  /** The shared server must be up before its TUI can join it. */
+  async prepareTerminal() {
+    await daemon();
+    return OWN_CONFIG;
+  },
+
+  // Terminal (SPEC §8, shared): OpenCode's TUI joins the session on the shared server, beside
+  // Tether's connection; both see each other's turns and requests. The server's password is read
+  // from its private file inside the pane, never put on a command line or in tmux's -e.
+  terminalCommand(nativeId, projectPath) {
+    const at = knownEndpoint();
+    if (!at) throw new Error("OpenCode's server isn't running. Open the session in Tether first.");
+    const argv = [HARNESS_BINS.opencode, "attach", at.url, "--session", nativeId, "--dir", projectPath];
+    const withPassword = at.passFile ? ["sh", "-c", 'OPENCODE_SERVER_PASSWORD="$(cat "$0")"; export OPENCODE_SERVER_PASSWORD; exec "$@"', at.passFile, ...argv] : argv;
+    return { argv: withPassword, env: { OPENCODE_DISABLE_AUTOUPDATE: "1" }, quit: OPENCODE_QUIT, billing: OWN_CONFIG };
   },
 };
