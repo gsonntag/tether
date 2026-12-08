@@ -2160,7 +2160,8 @@ export class LiveControl {
 
   async fallbackCatalog(s: Session, harness: HarnessId): Promise<FallbackHarness> {
     const target = this.core.o.adapters.find((a) => a.id === harness);
-    if (!target || !await target.available().catch(() => false)) return { harness, sources: [], unavailable: true };
+    // A harness Tether only shows (capabilities.transcriptOnly) can't take a session over either.
+    if (!target || target.capabilities.transcriptOnly || !await target.available().catch(() => false)) return { harness, sources: [], unavailable: true };
     const [choices, models] = await Promise.all([
       this.sources(harness),
       target.listModels(harness === s.summary.harness ? s.driver : undefined).catch(() => undefined),

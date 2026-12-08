@@ -243,3 +243,13 @@ test("Antigravity compatibility check runs when a new agy version is seen and re
   expect(agy3.status).toBe("current");
   expect(agy3.update).toMatchObject({ state: "done", output: "All checks passed" });
 });
+
+test("OpenCode: npm, native install script (opencode upgrade) and brew", () => {
+  const OC: HarnessSpec = { id: "opencode", name: "OpenCode", pkg: "opencode-ai", bin: "opencode", brew: "opencode" };
+  // npm's opencode-ai links its platform binary into the package (probed on 1.19.6).
+  expect(detectInstall("/home/u/.local/lib/node_modules/opencode-ai/bin/opencode.exe", OC.pkg)).toEqual({ method: "npm", prefix: "/home/u/.local" });
+  expect(detectInstall("/home/u/.opencode/bin/opencode", OC.pkg)).toEqual({ method: "native" });
+  expect(updatePlan(OC, { method: "native" }, "1.19.7", "/home/u/.opencode/bin/opencode")).toEqual({ argv: ["/home/u/.opencode/bin/opencode", "upgrade", "1.19.7"] });
+  expect(updatePlan(OC, { method: "npm", prefix: "/p" }, "1.19.7", "/p/bin/opencode", "/usr/bin")).toEqual({ argv: ["/p/bin/npm", "install", "-g", "opencode-ai@1.19.7"], env: { PATH: "/p/bin:/usr/bin" } });
+  expect(updatePlan(OC, { method: "brew" }, "1", "x")).toEqual({ argv: ["brew", "upgrade", "opencode"] });
+});

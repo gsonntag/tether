@@ -16,11 +16,14 @@ import type { OpRegistry } from "./ops";
 import type { Prefs } from "./prefs";
 
 const FLOW_MS = 15 * 60_000;
+const OPENCODE_OWN_LOGIN = "OpenCode signs in to its providers itself: run `opencode auth login` in a terminal.";
 const READ_MS = 10_000;
 const SIGN_IN_PAGES: Record<HarnessId, string[]> = {
   claude: ["https://claude.ai/oauth/authorize", "https://claude.com/oauth/authorize"],
   codex: ["https://auth.openai.com/codex/device"],
   antigravity: ["https://accounts.google.com/o/oauth2/auth", "https://accounts.google.com/o/oauth2/v2/auth"],
+  // OpenCode signs in to its providers in its own terminal (`opencode auth login`), never through Tether.
+  opencode: [],
 };
 
 function signInUrl(harness: HarnessId, value: unknown): string | undefined {
@@ -69,6 +72,9 @@ async function loginStatus(harness: HarnessId, configDir?: string): Promise<Harn
         const info = result?._meta?.antigravity;
         return account(info?.email, info?.tier?.name);
       }
+      case "opencode":
+        // Its own config and auth, per provider: there is no one account to report.
+        return { state: "unknown" };
     }
   } catch (e) {
     return { state: harness === "antigravity" && e instanceof Error && e.message === "Authentication required" ? "signedOut" : "unknown" };
@@ -168,6 +174,8 @@ async function logout(harness: HarnessId) {
     case "antigravity":
       await agyCall("logout");
       break;
+    case "opencode":
+      throw new Error(OPENCODE_OWN_LOGIN);
     case "claude": {
       const proc = Bun.spawn([HARNESS_BINS.claude, "auth", "logout"], {
         cwd: homedir(), env: childEnv(claudeEnv()), stdin: "ignore", stdout: "ignore", stderr: "ignore",
@@ -286,6 +294,7 @@ export function registerHarnessLogin(ops: OpRegistry, changed: (harness: Harness
     if (!owner) throw new Error("Harness sign-in requires an owner connection.");
     assertHarness(harness);
     if (!Bun.which(HARNESS_BINS[harness])) throw new Error("This harness isn't installed.");
+    if (harness === "opencode") throw new Error(OPENCODE_OWN_LOGIN);
     // A reloaded or evicted page loses its flowId; give the same owner their running flow back.
     const current = active.get(harness);
     const resumable = current ? flows.get(current) : undefined;

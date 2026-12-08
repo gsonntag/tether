@@ -73,7 +73,7 @@ export function dayLabel(day: string, opts: Intl.DateTimeFormatOptions = { month
   return Number.isFinite(t) ? new Date(t).toLocaleDateString(undefined, { ...opts, timeZone: "UTC" }) : day;
 }
 
-const MODEL_HARNESS: Record<HarnessId, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+const MODEL_HARNESS: Record<HarnessId, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
 
 /** "Claude · Opus 5.5"; a dated id keeps its date, so it doesn't read as the same row twice. */
 export function modelName(harness: HarnessId, model: string): string {

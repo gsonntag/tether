@@ -51,6 +51,8 @@ const MODES: Record<string, string> = {
   untrusted: "Ask first",
   "full-access": "Full access",
   unknown: "Unknown",
+  // OpenCode's: its own config's permissions (runner/src/adapters/opencode/modes.ts)
+  config: "OpenCode config",
   custom: "Custom",
 };
 export const permissionModeLabel = (m: string | undefined): string => {

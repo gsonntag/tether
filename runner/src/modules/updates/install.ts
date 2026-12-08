@@ -33,6 +33,8 @@ export function detectInstall(realPath: string, pkg: string): Install {
   const p = realPath.split(sep).join("/");
   if (/\/claude\/versions\/[^/]+$/.test(p) || /\/\.claude\/local\//.test(p)) return { method: "native" };
   if (/\/agy$/.test(p) || /\/antigravity/.test(p)) return { method: "native" };
+  // OpenCode's install script: ~/.opencode/bin/opencode
+  if (/\/\.opencode\/bin\/[^/]+$/.test(p)) return { method: "native" };
   if (/\/(Cellar|Caskroom)\//.test(p) || p.startsWith("/opt/homebrew/") || p.startsWith("/home/linuxbrew/")) return { method: "brew" };
   if (p.includes("/.bun/install/global/node_modules/")) return { method: "bun" };
   const marker = `/lib/node_modules/${pkg}/`;
@@ -61,6 +63,7 @@ export function updatePlan(spec: HarnessSpec, install: Install, version: string 
   const target = `${spec.pkg}@${version ?? "latest"}`;
   switch (install.method) {
     case "native":
+      if (spec.id === "opencode") return binPath ? { argv: [binPath, "upgrade", ...(version ? [version] : [])] } : undefined;
       return binPath ? { argv: [binPath, "update"] } : undefined;
     case "npm": {
       if (!install.prefix) return undefined;

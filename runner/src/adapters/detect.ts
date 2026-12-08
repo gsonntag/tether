@@ -12,6 +12,7 @@ export const HARNESS_BINS: Record<HarnessId, string> = {
   claude: process.env.CLAUDE_BIN || "claude",
   codex: process.env.CODEX_BIN || "codex",
   antigravity: process.env.AGY_BIN || "agy",
+  opencode: process.env.OPENCODE_BIN || "opencode",
 };
 
 const TIMED_OUT = Symbol("timed out");
