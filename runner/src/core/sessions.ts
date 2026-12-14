@@ -364,9 +364,17 @@ export class SessionCore {
     const row: SessionSummary | undefined = known ?? (blank ? { id, harness: parsed.harness, nativeId: parsed.nativeId, projectPath: prefs.projectPath!, title: "New session", mode: "stored", status: "idle", updatedAt: prefs.at ?? this.now() } : undefined);
     if (!row) throw new Error("That session isn't on this runner any more.");
     const defaults = await a.defaults(row.projectPath, parsed.nativeId).catch(() => ({}) as StartOpts);
+    const chosen = chosenOf(a, prefs);
+    // A mode the session's own store recorded after Tether last touched it (changed in the harness's
+    // own UI, the terminal) is what it really runs with: it wins over the one Tether kept.
+    if (defaults.permissionMode && chosen.permissionMode && (defaults.permissionModeAt ?? 0) > (prefs.at ?? 0)) {
+      delete chosen.permissionMode;
+      // Forgotten, so the next turn Tether runs uses it too (live.ts reads the kept one first).
+      this.o.prefs.set(id, { permissionMode: undefined });
+    }
     const source = prefs.source ?? a.billing?.recorded?.(parsed.nativeId, row.projectPath);
     const keySession = source && !isSubscriptionSource(source) && !row.parentSessionId && !prefs.sideOf;
-    const state: LiveState = { ...emptyState(), ...(row.billing ? { billing: row.billing } : {}), ...a.unset, ...pick(defaults), ...chosenOf(a, prefs), ...MessageQueue.saved(prefs), ...(prefs.fallbackChain ? { fallbackChain: prefs.fallbackChain } : {}), ...(prefs.movedTo ? { continuedIn: prefs.movedTo } : {}), ...(prefs.carried ? { carried: true } : {}), ...(prefs.nextBilling ? { nextBilling: prefs.nextBilling } : {}), ...(prefs.nextDeployment ? { nextDeployment: prefs.nextDeployment } : {}), ...(prefs.nextSource && prefs.nextModel ? { nextModel: prefs.nextModel } : {}), ...(prefs.sourceSwitchFailed ? { sourceSwitchFailed: true } : {}), ...(prefs.canText ? { canText: true } : {}), ...(keySession ? { retryThrottled: prefs.retryThrottled === true } : {}), ...(prefs.lastKey ? { lastKey: prefs.lastKey } : {}), ...(prefs.setup ? { setup: "failed" as const } : {}), requests: this.requestsFor(id) };
+    const state: LiveState = { ...emptyState(), ...(row.billing ? { billing: row.billing } : {}), ...a.unset, ...pick(defaults), ...chosen, ...MessageQueue.saved(prefs), ...(prefs.fallbackChain ? { fallbackChain: prefs.fallbackChain } : {}), ...(prefs.movedTo ? { continuedIn: prefs.movedTo } : {}), ...(prefs.carried ? { carried: true } : {}), ...(prefs.nextBilling ? { nextBilling: prefs.nextBilling } : {}), ...(prefs.nextDeployment ? { nextDeployment: prefs.nextDeployment } : {}), ...(prefs.nextSource && prefs.nextModel ? { nextModel: prefs.nextModel } : {}), ...(prefs.sourceSwitchFailed ? { sourceSwitchFailed: true } : {}), ...(prefs.canText ? { canText: true } : {}), ...(keySession ? { retryThrottled: prefs.retryThrottled === true } : {}), ...(prefs.lastKey ? { lastKey: prefs.lastKey } : {}), ...(prefs.setup ? { setup: "failed" as const } : {}), requests: this.requestsFor(id) };
     // Another open() may have made it meanwhile (a live child appearing).
     const raced = this.sessions.get(id);
     if (raced) return raced;

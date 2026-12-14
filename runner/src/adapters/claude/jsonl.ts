@@ -104,7 +104,10 @@ export class StoreFile {
    * the model and effort of the newest real answer on this thread (not an error Claude Code wrote
    * itself), and the permission mode it last switched to (Claude Code's `permission-mode` lines)
    */
-  settings: { model?: string; effort?: string; permissionMode?: string } = {};
+  settings: { model?: string; effort?: string; permissionMode?: string; permissionModeAt?: number } = {};
+  /** the newest entry time read so far, and whether the last mode line still waits for the next one's */
+  private lastAt = 0;
+  private modeUntimed = false;
 
   /** a subagent's own file (subagents/agent-*.jsonl, or a workflow's subagents/workflows/<run>/agent-*.jsonl): every entry is its thread, all marked sidechain */
   private readonly subagent: boolean;
@@ -153,6 +156,8 @@ export class StoreFile {
     this.children.clear();
     this.lines = 0;
     this.settings = {};
+    this.lastAt = 0;
+    this.modeUntimed = false;
   }
 
   private add(line: string): boolean {
@@ -160,12 +165,19 @@ export class StoreFile {
     if (line.includes('"permission-mode"')) {
       const mode = permissionModeOf(line);
       if (mode) {
-        this.settings = { ...this.settings, permissionMode: mode };
+        // The line has no time of its own: the next entry's (it comes right before the message it applies to), else the last one's.
+        this.settings = { ...this.settings, permissionMode: mode, permissionModeAt: this.lastAt + 1 };
+        this.modeUntimed = true;
         return true;
       }
     }
     const e = entryOf(line);
     if (!e) return false;
+    const at = e.timestamp ? Date.parse(e.timestamp) : NaN;
+    if (Number.isFinite(at)) {
+      this.lastAt = Math.max(this.lastAt, at);
+      if (this.modeUntimed) (this.settings = { ...this.settings, permissionModeAt: at }), (this.modeUntimed = false);
+    }
     e.order = ++this.lines;
     this.entries.set(e.uuid, e);
     if (e.parentUuid) {
@@ -175,7 +187,7 @@ export class StoreFile {
     }
     // Conversation entries (a slash command's output too: it can be the last thing written).
     if (((e.type === "user" || e.type === "assistant") && (!e.isSidechain || this.subagent)) || (e.type === "system" && e.subtype === "local_command")) this.messages.push(e);
-    if (e.type === "assistant" && (!e.isSidechain || this.subagent) && typeof e.message?.model === "string" && !e.message.model.startsWith("<")) this.settings = { ...(this.settings.permissionMode ? { permissionMode: this.settings.permissionMode } : {}), model: e.message.model, ...(e.effort ? { effort: e.effort } : {}) };
+    if (e.type === "assistant" && (!e.isSidechain || this.subagent) && typeof e.message?.model === "string" && !e.message.model.startsWith("<")) this.settings = { ...(this.settings.permissionMode ? { permissionMode: this.settings.permissionMode, permissionModeAt: this.settings.permissionModeAt } : {}), model: e.message.model, ...(e.effort ? { effort: e.effort } : {}) };
     return true;
   }
 

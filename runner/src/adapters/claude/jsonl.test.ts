@@ -337,9 +337,20 @@ test("the store's mode is the last permission-mode line Claude Code wrote, kept 
   const mode = (m: string) => JSON.stringify({ type: "permission-mode", permissionMode: m, sessionId: "s" }) + "\n";
   const line = (uuid: string) => JSON.stringify({ type: "assistant", uuid, parentUuid: null, message: { id: uuid, role: "assistant", model: "claude-opus-5-5", content: [] } }) + "\n";
   writeFileSync(file, mode("default") + line("a") + mode("auto"));
-  expect((await readStore(file)).settings).toEqual({ model: "claude-opus-5-5", permissionMode: "auto" });
+  expect((await readStore(file)).settings).toMatchObject({ model: "claude-opus-5-5", permissionMode: "auto" });
   appendFileSync(file, line("b"));
-  expect((await readStore(file)).settings).toEqual({ model: "claude-opus-5-5", permissionMode: "auto" });
+  expect((await readStore(file)).settings).toMatchObject({ model: "claude-opus-5-5", permissionMode: "auto" });
   appendFileSync(file, mode("plan") + JSON.stringify({ type: "permission-mode", permissionMode: "not a mode!" }) + "\n");
   expect((await readStore(file)).settings.permissionMode).toBe("plan");
+});
+
+test("the store's mode carries when it was set: the next entry's time, else just after the last one", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tether-modeat-"));
+  const file = join(dir, "s.jsonl");
+  const mode = (m: string) => JSON.stringify({ type: "permission-mode", permissionMode: m }) + "\n";
+  const user = (uuid: string, at: string) => JSON.stringify({ type: "user", uuid, parentUuid: null, timestamp: at, message: { role: "user", content: "hi" } }) + "\n";
+  writeFileSync(file, user("u1", "2026-12-14T10:00:00Z") + mode("auto"));
+  expect((await readStore(file)).settings.permissionModeAt).toBe(Date.parse("2026-12-14T10:00:00Z") + 1);
+  appendFileSync(file, user("u2", "2026-12-14T11:00:00Z"));
+  expect((await readStore(file)).settings).toMatchObject({ permissionMode: "auto", permissionModeAt: Date.parse("2026-12-14T11:00:00Z") });
 });

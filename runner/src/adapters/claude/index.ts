@@ -275,7 +275,7 @@ export const claudeAdapter: Adapter = {
     const r: any = await resolveSettings({ cwd: projectPath, settingSources: ["user", "project", "local"] }).catch(() => undefined);
     const mode = r?.effective?.permissions?.defaultMode;
     const stored: StartOpts = nativeId ? await storedSettings(nativeId, projectPath).catch(() => ({})) : {};
-    if (stored.permissionMode === "bypassPermissions") delete stored.permissionMode;
+    if (stored.permissionMode === "bypassPermissions") delete stored.permissionMode, delete stored.permissionModeAt;
     return { ...(typeof mode === "string" ? { permissionMode: mode } : {}), ...stored };
   },
 

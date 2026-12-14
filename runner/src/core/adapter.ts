@@ -24,6 +24,11 @@ export interface StartOpts {
   effort?: string;
   permissionMode?: string;
   /**
+   * defaults() only: when the session's own store recorded `permissionMode` (ms). A mode changed in
+   * the harness's own UI after Tether last touched the session wins over the one Tether kept.
+   */
+  permissionModeAt?: number;
+  /**
    * A side chat (SPEC §16a): the harness refuses anything but reading, whatever its mode and the
    * person's own settings allow. A harness whose read-only mode is enforced by itself needs nothing more.
    */
