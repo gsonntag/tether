@@ -1,6 +1,7 @@
 // Parsing what comes off a socket. Browsers and runners are authenticated, but a malformed
 // frame must still never throw inside the relay or reach a handler half-formed.
 
+import { parsePeerFrame } from "./peerLink";
 import { cleanGrants } from "./access";
 import { AZURE_COPY_PUBLIC_KEY } from "./credentials";
 import type { BrowserToServer, HarnessInfo, OpName, RunnerBuild, RunnerInfo, RunnerToServer, SummaryUpdate } from "./protocol";
@@ -98,6 +99,10 @@ export function parseRunnerMessage(raw: string | ArrayBuffer | Uint8Array): Runn
     case "texting": {
       const hub = parseHubFrame(m.m);
       return isId(m.to) && hub ? { t: "texting", to: m.to, m: hub } : null;
+    }
+    case "peer": {
+      const f = parsePeerFrame(m.m);
+      return isId(m.to) && f ? { t: "peer", to: m.to, m: f } : null;
     }
   }
   return null;

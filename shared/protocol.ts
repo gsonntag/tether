@@ -1,3 +1,4 @@
+import type { PeerLinkFrame, PeerRunner } from "./peerLink";
 import type { HarnessAccount, HarnessLoginFlow, HarnessLoginStatus } from "./harnessLogin";
 // The wire format between browsers, the relay (server) and runners (SPEC §5).
 //
@@ -707,7 +708,11 @@ export type ServerToRunner =
   /** the runner that texts for this one (shared/textingHub.ts), sent on connect and whenever it changes; null: none */
   | { t: "textHub"; hub: TextingHubInfo | null }
   /** a texting hub frame from runner `from` (this one's hub, or one of its spokes) */
-  | { t: "texting"; from: string; m: HubFrame };
+  | { t: "texting"; from: string; m: HubFrame }
+  /** the person's other runners this one can reach sessions on (shared/peerLink.ts), on connect and whenever it changes */
+  | { t: "peerRunners"; runners: PeerRunner[] }
+  /** a peer link frame from runner `from` */
+  | { t: "peer"; from: string; m: PeerLinkFrame };
 
 export type RunnerToServer =
   | { t: "hello"; runner: Omit<RunnerInfo, "connectedAt"> }
@@ -719,7 +724,9 @@ export type RunnerToServer =
   /** keepalive; the server answers pong, so a dead connection shows up as silence */
   | { t: "ping" }
   /** a texting hub frame for runner `to`: this runner's hub, or one of the runners it's the hub for */
-  | { t: "texting"; to: string; m: HubFrame };
+  | { t: "texting"; to: string; m: HubFrame }
+  /** a peer link frame for runner `to`, another of the person's (shared/peerLink.ts) */
+  | { t: "peer"; to: string; m: PeerLinkFrame };
 
 /** One of a connector's settings forms: some inputs saved together. */
 export interface ConnectorForm {

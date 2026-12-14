@@ -15,6 +15,7 @@ import { filesModule } from "./files";
 import { gitModule } from "./git";
 import type { PhoneLine } from "./phoneLine";
 import type { HubPort } from "../core/hubPort";
+import type { PeerPort } from "../core/peerPort";
 import type { WorktreeRecord } from "../config";
 import type { SetupRun } from "../core/shellRuns";
 import { linksModule } from "./links";
@@ -181,6 +182,8 @@ export interface ModuleContext {
   links?: ShortLinks;
   /** the texting hub's wire (core/hubPort.ts): who texts for this runner, and frames to and from it */
   hub?: HubPort;
+  /** the wire to the person's other runners (core/peerPort.ts): their sessions, for the peers module */
+  peerLink?: PeerPort;
 }
 
 export interface Module {

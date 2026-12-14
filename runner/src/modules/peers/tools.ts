@@ -7,14 +7,14 @@ import { PEER_TOOLS, TEXT_PERSON } from "../../../../shared/peers";
 export const ASK_MAX_MIN = 60;
 export const ASK_DEFAULT_MIN = 15;
 
-const to = { type: "string", description: 'The session: its id (like "claude:…", "codex:…" or "antigravity:…", from tether_sessions) or its exact title.' };
+const to = { type: "string", description: 'The session: its id (like "claude:…", "codex:…" or "antigravity:…", from tether_sessions) or its exact title. A session on another of the person\'s computers: its id with "@computer", as tether_sessions lists it (like "claude:…@runner-dev").' };
 const text = { type: "string", description: "The message. It reaches the other agent as written, marked as coming from you." };
 
 export const TOOL_DEFS = [
   {
     name: PEER_TOOLS.sessions,
     description:
-      "Lists the other coding sessions on this machine that you can message: id, title, project folder, agent (Claude Code, Codex or Antigravity), whether it's idle, working or waiting on the person, and when it was last active.",
+      "Lists the other coding sessions on this machine that you can message: id, title, project folder, agent (Claude Code, Codex or Antigravity), whether it's idle, working or waiting on the person, and when it was last active. While Tether on the person's Mac is open, it also lists the sessions on their other computers (the Mac and its SSH hosts), each id ending in @computer: tether_send and tether_ask reach those too.",
     inputSchema: {
       type: "object",
       properties: {

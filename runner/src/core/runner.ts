@@ -28,6 +28,7 @@ import { EventBus } from "./bus";
 import { Connection, type ConnectionOptions } from "./connection";
 import type { Endpoint } from "./endpoint";
 import { HubPort } from "./hubPort";
+import { PeerPort } from "./peerPort";
 import type { CoreEvents } from "./events";
 import { LiveControl } from "./live";
 import { OpRegistry } from "./ops";
@@ -145,10 +146,15 @@ export function createRunner(o: RunnerOptions) {
     onViewers: (sessions) => bus.emit("viewers", { sessions }),
     onTextHub: (hub) => hubPort.gotHub(hub),
     onTexting: (from, m) => hubPort.gotFrame(from, m),
+    onPeerRunners: (list) => peerPort.gotRunners(list),
+    onPeer: (from, m) => peerPort.gotFrame(from, m),
     ...o.connection,
   });
   // The server forgets this runner's hub with the connection; it says again after the next hello.
   bus.on("disconnected", () => hubPort.gotHub(null));
+  // Likewise the runners it can reach: none until the server says again.
+  bus.on("disconnected", () => peerPort.gotRunners([]));
+  const peerPort = new PeerPort((m) => conn.send(m));
 
   const hubPort: HubPort = new HubPort(
     (m) => conn.send(m),
@@ -317,6 +323,7 @@ export function createRunner(o: RunnerOptions) {
       apiCost: (id: string) => (costs.has(id) || prefs.get(id).metered ? costs.get(id) : undefined),
       hiddenFolder: (path: string) => core.hidden(path),
       hub: hubPort,
+      peerLink: peerPort,
       sessions: {
         adapters: () => o.adapters ?? [],
         open: async (id: string) => lookAt(await core.open(id)),

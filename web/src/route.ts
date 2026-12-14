@@ -6,6 +6,7 @@
 //   #/host/<hostId>                    an SSH host's page (the desktop app only: desktop.ts)
 //   #/settings/credentials, #/settings/azure, #/settings/texting, #/settings/notifications, #/settings/agents, #/settings/updates, #/settings/usage   Settings' subpages
 
+import { splitRemote } from "../../shared/peerLink";
 import { harnessLoginHref } from "../../shared/harnessLogin";
 import { HARNESS_LABELS, type HarnessId } from "../../shared/transcript";
 import { useSyncExternalStore } from "react";
@@ -73,6 +74,15 @@ export function sessionRoute(runnerId: string, sessionId: string, cache: Pick<Li
   const code = cache.code(runnerId, sessionId);
   return { page: "session", runnerId, sessionId, ...(code ? { code } : {}) };
 }
+
+/**
+ * Opens a session another session named: its own id (on `runnerId`), or one on another of the
+ * person's computers, `<id>@<runner>` (shared/peerLink.ts).
+ */
+export const openPeer = (runnerId: string, name: string) => {
+  const at = splitRemote(name);
+  openSession(at.runner ?? runnerId, at.sessionId);
+};
 
 export const openSession = (runnerId: string, sessionId: string) => {
   navigate(sessionRoute(runnerId, sessionId));

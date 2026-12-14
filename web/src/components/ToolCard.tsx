@@ -10,7 +10,8 @@ import type { ToolPart } from "../../../shared/transcript";
 import { stoppable } from "../toolStop";
 import { lineDiff, withContext } from "../diff";
 import { rpc } from "../connection";
-import { openSession } from "../route";
+import { openPeer, openSession } from "../route";
+import { splitRemote } from "../../../shared/peerLink";
 import { useStore, viewKey } from "../store";
 import { useRowState, useSessionCtx } from "./sessionContext";
 
@@ -197,8 +198,10 @@ function usePeerTarget(runnerId: string, p: ToolPart | undefined): { id?: string
   const said = p ? peerTarget(p.output) : undefined;
   const to = p ? str((p.input as any)?.to) : undefined;
   const id = said?.id ?? to;
-  const listed = useStore((s) => (id ? s.summaries[runnerId]?.sessions?.[id] : undefined));
-  if (listed) return listed;
+  // One on another computer is <id>@<runner> (shared/peerLink.ts): looked up on that runner.
+  const at = id ? splitRemote(id) : undefined;
+  const listed = useStore((s) => (at ? s.summaries[at.runner ?? runnerId]?.sessions?.[at.sessionId] : undefined));
+  if (listed) return { ...listed, id: id! };
   return said ?? EMPTY_TARGET;
 }
 const EMPTY_TARGET = {};
@@ -210,7 +213,7 @@ function PeerDetails({ p, target }: { p: ToolPart; target: { id?: string; title?
   return (
     <>
       {target.id && (
-        <button type="button" className="t-link" onClick={() => openSession(runnerId, target.id!)}>
+        <button type="button" className="t-link" onClick={() => openPeer(runnerId, target.id!)}>
           Open {target.title ? `“${target.title}”` : "it"} <Icon icon={ArrowTopRightOnSquareIcon} size="xsm" />
         </button>
       )}

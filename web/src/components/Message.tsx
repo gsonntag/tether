@@ -23,7 +23,7 @@ import { fromTexted, TEXTED_VIA, undefang, type TextedKind } from "../../../shar
 import { useFullParts, useRowState, useSessionCtx } from "./sessionContext";
 import { ShellCard, ShellSent } from "./ShellCard";
 import { ToolCard } from "./ToolCard";
-import { openSession } from "../route";
+import { openPeer, openSession } from "../route";
 import { useForking } from "../fork";
 import { resetTime } from "../../../shared/labels";
 import { localizeUsageLimitRetry } from "../usageLimitTime";
@@ -207,7 +207,7 @@ export const Message = memo(function Message({ msg, failed, forkable, turn, turn
             {from.sessionId && (
               <>
                 {" · "}
-                <button type="button" className="t-link" onClick={() => openSession(runnerId, from.sessionId!)}>
+                <button type="button" className="t-link" onClick={() => openPeer(runnerId, from.sessionId!)}>
                   Open it
                 </button>
               </>

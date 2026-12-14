@@ -38,6 +38,11 @@ export interface RelayOptions {
   tickets?: Tickets;
   /** several tenants on one app (tenancy.ts): who may use which runner token's runners; absent: everyone */
   owners?: RunnerOwners | null;
+  /**
+   * Sessions on one runner may reach sessions on the person's other runners (shared/peerLink.ts):
+   * peer frames are forwarded between runners of one person. On in the desktop app's local mode.
+   */
+  peerLinks?: boolean;
 }
 
 /** A browser socket's sign-in lasts this long from connecting, then as long as its latest ticket. */
@@ -143,6 +148,23 @@ export class Relay {
     this.reauthMs = opts.reauthMs ?? REAUTH_MS;
     this.tickets = opts.tickets ?? new Tickets({ now: this.now });
     this.owners = opts.owners ?? null;
+    this.peerLinks = !!opts.peerLinks;
+  }
+
+  private readonly peerLinks: boolean;
+  /** the peerRunners frame last sent to each runner, so only changes go out */
+  private peersSent = new Map<string, string>();
+
+  /** Tells each runner which of the person's other runners it can reach sessions on, when that changed. */
+  private sendPeerRunners() {
+    if (!this.peerLinks) return;
+    for (const [id, r] of this.runners) {
+      const others = [...this.runners.values()].filter((o) => o.info.id !== id && this.sameTenant(r, o)).map((o) => ({ id: o.info.id, name: o.info.name }));
+      const frame = JSON.stringify({ t: "peerRunners", runners: others } satisfies ServerToRunner);
+      if (this.peersSent.get(id) === frame) continue;
+      this.peersSent.set(id, frame);
+      this.raw(r.sock, frame);
+    }
   }
 
   /** Every runner, or with a browser, the ones it may see, as that person sees them. */
@@ -459,6 +481,14 @@ export class Relay {
         if (m.m.k === "req") this.out(sock, { t: "texting", from: m.to, m: { k: "res", rid: m.m.rid, ok: false, error: "That computer is offline." } });
         return;
       }
+      case "peer": {
+        // Only between runners of one person, and only where peer links are on; anything else answers like an offline runner.
+        const from = this.runners.get(runnerId)!;
+        const to = this.runners.get(m.to);
+        if (this.peerLinks && to && to !== from && this.sameTenant(from, to)) return this.out(to.sock, { t: "peer", from: runnerId, m: m.m });
+        if (m.m.k === "req") this.out(sock, { t: "peer", from: m.to, m: { k: "res", rid: m.m.rid, ok: false, error: this.peerLinks ? "That computer isn't connected." : "Sessions on other computers can be reached only through Tether on your Mac." } });
+        return;
+      }
     }
   }
 
@@ -517,10 +547,12 @@ export class Relay {
     this.runners.delete(id);
     this.viewersSent.delete(id);
     this.hubSent.delete(id);
+    this.peersSent.delete(id);
     this.forgetRunner(id, "The runner disconnected.");
     this.log(`runner ${logValue(id)} disconnected`);
     this.broadcastRunners();
     this.sendHubs();
+    this.sendPeerRunners();
   }
 
   private hello(sock: Socket, info: Omit<RunnerInfo, "connectedAt">) {
@@ -562,6 +594,7 @@ export class Relay {
     if (was && was !== id && this.runners.get(was)?.sock === sock) {
       this.runners.delete(was);
       this.hubSent.delete(was);
+      this.peersSent.delete(was);
       this.forgetRunner(was, "The runner changed its id.");
     }
     this.runnerOf.set(sock, id);
@@ -574,9 +607,10 @@ export class Relay {
     for (const [s, b] of [...this.browsers]) this.reconcile(s, b, now);
     this.out(sock, { t: "welcome", ...(this.push ? { push: this.push } : {}) });
     // A new connection starts with no viewers and no hub: tell it all of them.
-    if (prev?.sock !== sock) (this.viewersSent.delete(id), this.hubSent.delete(id));
+    if (prev?.sock !== sock) (this.viewersSent.delete(id), this.hubSent.delete(id), this.peersSent.delete(id));
     this.sendViewers(id);
     this.sendHubs();
+    this.sendPeerRunners();
     if (prev?.sock !== sock)
       this.log(`runner ${logValue(id)} (${logValue(info.name)}) connected from ${logValue(info.hostname)}; ${info.harnesses.map((h) => `${h.id} ${logValue(h.version, 40)}`).join(", ") || "no harnesses"}`);
     this.broadcastRunners();

@@ -9,6 +9,7 @@
 import { capEvent, guardFrame } from "../../../shared/limits";
 import { redactValue } from "../credentials";
 import { parseHubFrame, type HubFrame, type TextingHubInfo } from "../../../shared/textingHub";
+import { parsePeerFrame, parsePeerRunners, type PeerLinkFrame, type PeerRunner } from "../../../shared/peerLink";
 import { describeEndpoint, dialTarget, type Endpoint } from "./endpoint";
 import { CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_RUNNER_ID, type AzureCopyRequest, type PushKeys, type ResultMsg, type RunnerInfo, type RunnerToServer, type ServerToRunner } from "../../../shared/protocol";
 
@@ -36,6 +37,10 @@ export interface ConnectionOptions {
   onTextHub?: (hub: TextingHubInfo | null) => void;
   /** a texting hub frame from runner `from` */
   onTexting?: (from: string, m: HubFrame) => void;
+  /** the person's other runners this one can reach sessions on (shared/peerLink.ts) */
+  onPeerRunners?: (runners: PeerRunner[]) => void;
+  /** a peer link frame from runner `from` */
+  onPeer?: (from: string, m: PeerLinkFrame) => void;
   log?: (line: string) => void;
   heartbeatMs?: number;
   /** no frame from the server for this long means the connection is dead */
@@ -216,6 +221,12 @@ export class Connection {
       else if (m.t === "texting") {
         const f = parseHubFrame(m.m);
         if (f && typeof m.from === "string") this.opts.onTexting?.(m.from, f);
+      } else if (m.t === "peerRunners") {
+        const list = parsePeerRunners(m.runners);
+        if (list) this.opts.onPeerRunners?.(list);
+      } else if (m.t === "peer") {
+        const f = parsePeerFrame(m.m);
+        if (f && typeof m.from === "string") this.opts.onPeer?.(m.from, f);
       }
     };
 
