@@ -27,6 +27,9 @@ export function matching(sessions: SessionSummary[], f: BroadcastFilter = {}): S
 export const PEER_SERVER = "tether";
 export const PEER_TOOLS = { sessions: "tether_sessions", send: "tether_send", ask: "tether_ask", broadcast: "tether_broadcast", start: "tether_start", models: "tether_models", archive: "tether_archive" } as const;
 
+/** The tool on the same server that shows the person a desktop notification (the desktop app). */
+export const NOTIFY_PERSON = "notify_person";
+
 /** A peer tool's action from its full name (mcp__tether__tether_ask, or Codex's), else undefined. */
 export function peerAction(name: string): keyof typeof PEER_TOOLS | undefined {
   const m = /(?:^|__|\.|^mcp_[\w-]+?_|^tether_)tether_(sessions|send|ask|broadcast|start|models|archive)$/.exec(name);

@@ -156,3 +156,16 @@ describe("sessions on two computers", () => {
     expect(dev.queued).toHaveLength(0);
   });
 });
+
+describe("notify_person", () => {
+  test("an agent's note goes to the desktop app's notifications; empty or long ones don't", async () => {
+    const mac = runner("runner-local", [row("claude:m1", "Mac work")]);
+    const sent: [string, string][] = [];
+    (mac.peers as any).ctx.notifyPerson = (id: string, m: string) => sent.push([id, m]);
+    expect((await call(mac.peers, "claude:m1", "notify_person", { message: "The deploy is done." })).isError).toBeFalsy();
+    expect(sent).toEqual([["claude:m1", "The deploy is done."]]);
+    expect((await call(mac.peers, "claude:m1", "notify_person", { message: "  " })).isError).toBe(true);
+    expect((await call(mac.peers, "claude:m1", "notify_person", { message: "x".repeat(600) })).isError).toBe(true);
+    expect(sent).toHaveLength(1);
+  });
+});

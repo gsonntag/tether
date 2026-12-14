@@ -1,7 +1,7 @@
 // The tools every agent gets for talking to other sessions, and to the person by text (SPEC §9a), as MCP describes them. The
 // stdio server (mcp.ts) lists these; the runner (index.ts) runs them.
 
-import { PEER_TOOLS } from "../../../../shared/peers";
+import { PEER_TOOLS, NOTIFY_PERSON } from "../../../../shared/peers";
 
 /** Longest an ask waits for its answer, and its default (minutes). */
 export const ASK_MAX_MIN = 60;
@@ -72,6 +72,12 @@ export const TOOL_DEFS = [
     description:
       "Archives a session you started with tether_start, once you're done with it, so it leaves the person's sidebar (only sessions they started stay there). It also archives the idle sessions that one started. Only your own started sessions, and not while it's still working (wait for its report, or tether_send it to stop), nor one the person took over or pinned. It stops reporting to you, and the answer says whether its worktree was removed or kept (and why). The person can still find it in Tether's archive.",
     inputSchema: { type: "object", properties: { to: { type: "string", description: "The session you started: its id (from tether_start's answer or its reports) or its title." } }, required: ["to"] },
+  },
+  {
+    name: NOTIFY_PERSON,
+    description:
+      "Shows the person a desktop notification from you (in Tether on their Mac, when it's open), for something they should know now while they aren't watching: a long task done, a decision only they can make. One short sentence. Use it rarely; not for questions you can ask in your reply, and never for secrets.",
+    inputSchema: { type: "object", properties: { message: { type: "string", description: "The notification's text: one short sentence." } }, required: ["message"] },
   },
   {
     name: PEER_TOOLS.broadcast,

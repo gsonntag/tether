@@ -10,7 +10,7 @@
 import { join } from "node:path";
 import { markTitle, parseSessionMessage, peerHops, sessionMessage } from "../../../../shared/fromTether";
 import { MESSAGE_TEXT_MAX } from "../../../../shared/limits";
-import { matching, PEER_SERVER, PEER_TOOLS, reachable, statusWord } from "../../../../shared/peers";
+import { matching, NOTIFY_PERSON, PEER_SERVER, PEER_TOOLS, reachable, statusWord } from "../../../../shared/peers";
 import { remoteId, splitRemote, type PeerLinkOp, type PeerRunner } from "../../../../shared/peerLink";
 import { runnerSettings } from "../../core/runnerSettings";
 import { sessionInstructions } from "./instructions";
@@ -83,7 +83,7 @@ export class Peers {
   private asks: Ask[] = [];
 
   constructor(
-    private ctx: Pick<ModuleContext, "sessions" | "session" | "log" | "hiddenFolder"> & Partial<Pick<ModuleContext, "peerLink" | "runnerId">> & { ops?: Pick<ModuleContext["ops"], "call">; dataDir?: string } & Pick<ConstructorParameters<typeof Children>[0], "worktreeCleaned" | "worktreeKeeps">,
+    private ctx: Pick<ModuleContext, "sessions" | "session" | "log" | "hiddenFolder"> & Partial<Pick<ModuleContext, "peerLink" | "runnerId">> & { notifyPerson?: (sessionId: string, message: string) => void } & { ops?: Pick<ModuleContext["ops"], "call">; dataDir?: string } & Pick<ConstructorParameters<typeof Children>[0], "worktreeCleaned" | "worktreeKeeps">,
     now: () => number = Date.now,
   ) {
     this.caps = new PeerCaps(now);
@@ -157,6 +157,14 @@ export class Peers {
         return this.children.archive(from, str(a.to));
       case PEER_TOOLS.broadcast:
         return this.broadcastFrom(from, str(a.text), { project: str(a.project), status: str(a.status), scope: str(a.scope) });
+      case NOTIFY_PERSON: {
+        const message = str(a.message).trim();
+        if (!message) return { text: "The message is empty.", isError: true };
+        if (message.length > 500) return { text: "That's too long for a notification: one short sentence.", isError: true };
+        if (!this.ctx.notifyPerson) return { text: "Notifications are off on this computer. Say it in your reply instead.", isError: true };
+        this.ctx.notifyPerson(from, message);
+        return { text: "Sent. Tether on the person's Mac shows it as a notification if it's open; it isn't saved anywhere else, so say anything they need later in your reply too." };
+      }
       default:
         return { text: `There's no tool ${c.tool}.`, isError: true };
     }
@@ -606,7 +614,7 @@ export const peersModule: Module = {
     if (process.env.TETHER_PEERS === "0") return;
     // tether_archive waits a little for what the worktree cleanup decided, to tell the starter.
     const cleaned = new CleanupWaits();
-    const peers = new Peers({ ...ctx, worktreeCleaned: (id) => cleaned.wait(id) });
+    const peers = new Peers({ ...ctx, worktreeCleaned: (id) => cleaned.wait(id), notifyPerson: (sessionId, message) => ctx.bus.emit("personNotice", { sessionId, message }) });
     // Sessions on the person's other computers reach these through the server (shared/peerLink.ts).
     const offLink = ctx.peerLink?.onRequest((runner, op, args) => peers.fromRemote(runner, op, args));
     const secret = peerSecret(ctx.dataDir);
