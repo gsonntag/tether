@@ -1226,11 +1226,12 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-link:focus-visible { outline: 2px solid var(--t-accent); border-radius: 2px; }
 
 /* thinking */
+/* Thinking: a quiet label over text at the message's own size (a model sometimes answers there). */
 .t-think {
-  font-size: 12px;
   color: var(--t-quiet);
 }
 .t-think summary {
+  font-size: 12px;
   cursor: pointer;
   list-style: none;
   display: inline-flex;
