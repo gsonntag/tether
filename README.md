@@ -188,6 +188,7 @@ Runner (`runner.env` in production, or the shell in dev):
 | `TETHER_TOKEN` | required | the runner's service token |
 | `TETHER_DEV` | | `1`: fall back to `http://localhost:8790` and token `dev` when the two above are unset |
 | `TETHER_URL_FILE` | | instead of the two above (the desktop app): a JSON file read before every dial, `{"url": "http://127.0.0.1:<port>", "token": "…"}` or `{"socket": "/abs/path/app.sock", "token": "…"}`. Missing or broken: the runner keeps retrying, never exits |
+| `TETHER_DESKTOP_RUNNER` | | `1` (implied by `TETHER_URL_FILE`): a runner the desktop app starts. It refuses to start unless it has its own `TETHER_CONFIG_DIR` and `TETHER_DATA_DIR` (not `~/.config/tether`), its own `TETHER_TMUX_SOCKET` (not `tether`) and a private `TMUX_TMPDIR` (owned by you, mode 0700, made when missing; not `/tmp`) |
 | `TETHER_RUNNER_ID` | | fixes the runner's id (written to `runner.json`), e.g. to match a `runner-<name>` token |
 | `TETHER_CONFIG_DIR` | `~/.config/tether` | where `runner.json` (mode 600), prefs, notices and module data live |
 | `TETHER_DATA_DIR` | `TETHER_CONFIG_DIR` | stored keys and private Codex hosts (keep the path short: it holds a Unix socket) |
@@ -195,7 +196,7 @@ Runner (`runner.env` in production, or the shell in dev):
 | `AGY_HOME` | `~/.gemini/antigravity-cli` | Antigravity's store, if elsewhere |
 | `TETHER_TMUX_SOCKET` | `tether` | the tmux socket terminals use (`tmux -L <socket>`). Give a dev runner its own |
 | `TMUX_TMPDIR` | `/tmp` | tmux's own: where the socket's folder is. A second runner on one machine gets a private one too, so it never adopts the other's terminals |
-| `TETHER_FAKE_HARNESS` | | `1`: a scripted harness under Claude Code's id instead of real ones (tests, the desktop app's smoke test); its sessions are kept under `TETHER_DATA_DIR`. A message saying "slow" works for `TETHER_FAKE_SLOW_MS` (60 s) |
+| `TETHER_FAKE_HARNESS` | | `1`, with `TETHER_DEV=1` or as a desktop runner only (refused otherwise): a scripted harness under Claude Code's id instead of real ones (tests, the desktop app's smoke test); its sessions are kept under `TETHER_DATA_DIR`. A message saying "slow" works for `TETHER_FAKE_SLOW_MS` (60 s) |
 | `TETHER_HIDE_PROJECTS` | | folders to leave out of the session lists |
 | `TETHER_PEERS` | | `0` turns off session-to-session messaging |
 | `TETHER_MAX_LIVE_SESSIONS` | no limit | the most sessions kept live at once; one more is refused with a clear error. Subagents and restart rejoins don't count. For shared hosts |

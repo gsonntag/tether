@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { saveConfig } from "../config";
 import type { FakeDriver } from "./fakeAdapter";
 import { PersistentFakeAdapter } from "./fakeHarness";
-import { PAUSED_TEXT } from "./live";
 import { createRunner } from "./runner";
 
 const stops: (() => unknown)[] = [];
@@ -107,15 +106,15 @@ describe("stopAll", () => {
     await op(r, "send", { sessionId: id, text: "second" });
     await r.look.sessions.send(id, "from an agent");
     await op(r, "queue", { sessionId: id, text: "at its time", at: Date.now() + 400 });
-    const steer = await r.ops.handle("steer", { sessionId: id, text: "steer" });
-    expect(steer).toEqual({ ok: false, error: PAUSED_TEXT });
+    // A steer to the main session waits in its queue too.
+    expect(await r.ops.handle("steer", { sessionId: id, text: "steered" })).toEqual({ ok: true, data: null });
     await Bun.sleep(1200);
     expect(allSent(fake)).toEqual(["first"]);
     const s = r.core.sessions.get(id)!;
-    expect(s.state.queue.map((m) => m.text)).toEqual(["second", "from an agent", "at its time"]);
+    expect(s.state.queue.map((m) => m.text)).toEqual(["second", "from an agent", "at its time", "steered"]);
     expect(await op(r, "resumeAll")).toEqual({ paused: false });
-    await until(() => allSent(fake).length === 3);
-    expect(allSent(fake)).toEqual(["first", "second", "from an agent"]);
+    await until(() => allSent(fake).length === 4);
+    expect(allSent(fake)).toEqual(["first", "second", "from an agent", "steered"]);
     // Came due while paused: it waits for you, as after a Stop.
     await until(() => s.state.queue.length === 1);
     expect(s.state.queue[0]).toMatchObject({ text: "at its time", held: "stopped" });
@@ -142,6 +141,61 @@ describe("stopAll", () => {
     await Bun.sleep(300);
     expect(allSent(fake)).toEqual([]);
     expect(r.core.sessions.get(id)!.state.queue.map((m) => m.text)).toEqual(["racing"]);
+  });
+
+  test("a steer whose awaits a stopAll lands in never reaches the harness: it waits in the queue", async () => {
+    const { dir, project } = place();
+    const { r, fake } = runner(dir);
+    fake.capabilities = { ...fake.capabilities, canSteer: true, commands: true };
+    const id = await newSession(r, project);
+    void r.ops.handle("send", { sessionId: id, text: "slow turn" });
+    await until(() => fake.drivers.length === 1 && r.core.sessions.get(id)?.state.status === "running");
+    const d = fake.drivers[0]! as FakeDriver & { isCommand?: (t: string) => Promise<boolean> };
+    // The steer waits on an await (is it a command?) while stopAll pauses the runner; this harness ignores the interrupt.
+    let release!: () => void;
+    const gate = new Promise<void>((res) => (release = res));
+    let asked!: () => void;
+    const askedP = new Promise<void>((res) => (asked = res));
+    d.isCommand = async () => (asked(), await gate, false);
+    d.interrupt = async () => {};
+    const steering = r.ops.handle("steer", { sessionId: id, text: "late steer" });
+    await askedP;
+    const { stopAll } = await import("./stopAll");
+    await stopAll({ core: r.core, live: r.live, waitMs: 300, againMs: 1000 });
+    release();
+    expect(await steering).toEqual({ ok: true, data: null });
+    expect(d.steered).toEqual([]);
+    expect(r.core.sessions.get(id)!.state.queue.map((m) => m.text)).toEqual(["late steer"]);
+    expect(r.live.steersInFlight()).toBe(0);
+    d.closed = true;
+  });
+
+  test("a steer already handed to the harness settles before stopAll interrupts", async () => {
+    const { dir, project } = place();
+    const { r, fake } = runner(dir);
+    fake.capabilities = { ...fake.capabilities, canSteer: true };
+    const id = await newSession(r, project);
+    void r.ops.handle("send", { sessionId: id, text: "slow turn" });
+    await until(() => fake.drivers.length === 1 && r.core.sessions.get(id)?.state.status === "running");
+    const d = fake.drivers[0]!;
+    const order: string[] = [];
+    let land!: () => void;
+    d.steer = async (t: string) => {
+      order.push(`steer ${t}`);
+      await new Promise<void>((res) => (land = res));
+      order.push("landed");
+    };
+    const interrupt = d.interrupt.bind(d);
+    d.interrupt = async () => (order.push("interrupt"), interrupt());
+    const steering = r.ops.handle("steer", { sessionId: id, text: "x" });
+    await until(() => order.length === 1);
+    expect(r.live.steersInFlight()).toBe(1);
+    const stopping = op(r, "stopAll");
+    await Bun.sleep(200);
+    land();
+    await stopping;
+    await steering;
+    expect(order).toEqual(["steer x", "landed", "interrupt"]);
   });
 
   test("a queue drain that reached the harness first is interrupted", async () => {

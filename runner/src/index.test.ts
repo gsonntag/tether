@@ -88,3 +88,12 @@ test("TETHER_URL_FILE: starts with no TETHER_URL or TOKEN, waits for the file wi
     s.stop(true);
   }
 }, 40_000);
+
+test("the fake harness can't run in a production-like runner; a desktop runner without its own folders and tmux refuses to start", async () => {
+  const p = start({ TETHER_URL: "http://127.0.0.1:1", TETHER_TOKEN: "t" });
+  expect(await p.exited).toBe(1);
+  expect(await new Response(p.stderr).text()).toContain("TETHER_FAKE_HARNESS=1 is for tests");
+  const q = start({ TETHER_URL_FILE: "/nonexistent/url.json", TETHER_TMUX_SOCKET: "tether" });
+  expect(await q.exited).toBe(1);
+  expect(await new Response(q.stderr).text()).toContain('TETHER_TMUX_SOCKET is the default "tether"');
+}, 20_000);

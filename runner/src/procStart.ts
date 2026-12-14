@@ -11,12 +11,20 @@ import { readFileSync } from "node:fs";
 
 export type ProcPlatform = "linux" | "other";
 
-/** Runs `ps` (tests: a fixture). Its stdout, or undefined when it failed (no such process: exit 1). */
-export type RunPs = (args: string[]) => string | undefined;
+/** Runs `ps` with this environment (tests: a fixture). Its stdout, or undefined when it failed (no such process: exit 1). */
+export type RunPs = (args: string[], env: Record<string, string>) => string | undefined;
 
-const realPs: RunPs = (args) => {
+/**
+ * `ps`'s environment: lstart is local time in the locale's words, so it is pinned to UTC and the C
+ * locale. Otherwise a runner whose time zone changed (a laptop that travelled, a launchd agent and a
+ * shell that disagree) would read a different start time for the same process and kill or keep the
+ * wrong one.
+ */
+export const psEnv = (): Record<string, string> => ({ PATH: process.env.PATH ?? "/usr/bin:/bin", LC_ALL: "C", LANG: "C", TZ: "UTC" });
+
+const realPs: RunPs = (args, env) => {
   try {
-    const r = Bun.spawnSync(["ps", ...args], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LC_ALL: "C" }, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    const r = Bun.spawnSync(["ps", ...args], { env, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
     return r.exitCode === 0 ? r.stdout.toString() : undefined;
   } catch {
     return undefined;
@@ -56,7 +64,7 @@ export function processStart(pid: number, opts: StartOpts = {}): string | undefi
     }
   }
   // macOS and the BSDs: `ps -o stat= -o lstart= -p <pid>`, e.g. "Ss   Mon Dec 14 09:31:02 2026".
-  const out = (forced?.ps ?? realPs)(["-o", "stat=", "-o", "lstart=", "-p", String(pid)])?.trim();
+  const out = (forced?.ps ?? realPs)(["-o", "stat=", "-o", "lstart=", "-p", String(pid)], psEnv())?.trim();
   if (!out) return undefined;
   const m = /^(\S+)\s+(.+)$/.exec(out.split("\n")[0]!.trim());
   if (!m) return undefined;

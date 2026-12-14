@@ -209,7 +209,6 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
       unix: path,
       async fetch(req, srv) {
         const url = new URL(req.url, "http://localhost");
-        if (url.pathname === "/api/health") return Response.json({ ok: true });
         if (url.pathname !== "/api/runner") return new Response("only runners connect here", { status: 404 });
         if (req.headers.get("origin") !== null) return new Response("cross-origin socket refused", { status: 403 });
         const viewer = await identify(req);

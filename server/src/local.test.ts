@@ -248,6 +248,8 @@ describe("the Unix socket", () => {
     await expect(open(`ws+unix://${socket}:/api/runner`, { headers: { Authorization: "Bearer dev" } })).rejects.toThrow();
     await expect(open(`ws+unix://${socket}:/api/runner`, { headers: { Authorization: `Bearer ${APP}` } })).rejects.toThrow();
     await expect(open(`ws+unix://${socket}:/api/ws`, { headers: cookie() })).rejects.toThrow();
+    // Nothing but /api/runner there, not even the health check.
+    for (const path of ["/api/health", "/api/me", "/", "/build.json"]) expect((await fetch(`http://localhost${path}`, { unix: socket!, headers: cookie() } as RequestInit)).status).toBe(404);
     const { statSync } = await import("node:fs");
     expect(statSync(socket!).mode & 0o777).toBe(0o600);
   });

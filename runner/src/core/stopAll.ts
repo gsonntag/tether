@@ -7,7 +7,8 @@
 //    steer and relays, fallback hops, the queue, retries, continuing after a restart). What is
 //    sent meanwhile waits in its queue.
 // 2. Sends already past the first check settle: each either reaches the harness (and is
-//    interrupted next) or meets the second check and doesn't go.
+//    interrupted next) or meets the second check and doesn't go. Steers and relays are checked in
+//    the same step as they are handed to the harness (live.ts steerOut); ones handed over settle.
 // 3. Every working session is interrupted (live.interrupt: it holds the session's queue and
 //    clears `running`, so a restart continues nothing), its background work stopped (Stop leaves
 //    background subagents and shells running on purpose), and its `!` commands stopped. A handoff
@@ -80,7 +81,8 @@ async function run(d: StopAllDeps): Promise<StopAllResult> {
   log("stopAll: the runner is paused; stopping every session");
   // 2. Sends on their way settle (each reaches the harness or meets the second check).
   const settleUntil = Math.min(deadline, t0 + (d.settleMs ?? 5_000));
-  while (mains(d.core).some(onItsWay) && Date.now() < settleUntil) await Bun.sleep(poll);
+  // Steers and relays already handed over settle too: interrupted after they land, not racing them.
+  while ((mains(d.core).some(onItsWay) || d.live.steersInFlight() > 0) && Date.now() < settleUntil) await Bun.sleep(poll);
   // 3. Interrupt what runs.
   const touched = new Map<string, Session>();
   const problems = new Map<string, string>();

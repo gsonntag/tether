@@ -10,9 +10,10 @@ import { killLeftover } from "./core/shellRuns";
 
 afterEach(() => forceProcPlatform(undefined));
 
-/** ps -o stat= -o lstart= -p <pid>, as macOS prints it (LC_ALL=C). */
-const macPs = (table: Record<number, string>) => (args: string[]) => {
+/** ps -o stat= -o lstart= -p <pid>, as macOS prints it, asked in UTC and the C locale. */
+const macPs = (table: Record<number, string>) => (args: string[], env: Record<string, string>) => {
   expect(args.slice(0, 4)).toEqual(["-o", "stat=", "-o", "lstart="]);
+  expect(env).toMatchObject({ TZ: "UTC", LC_ALL: "C" });
   const pid = Number(args[args.indexOf("-p") + 1]);
   return table[pid];
 };
@@ -28,12 +29,23 @@ describe("macOS (ps)", () => {
     expect(processStart(0)).toBeUndefined();
   });
 
-  test("the real ps answers for this process the same way twice (where ps exists)", () => {
+  test("the real ps answers for this process the same way whatever the runner's time zone (where ps exists)", () => {
     if (!Bun.which("ps")) return;
     forceProcPlatform({ platform: "other" });
-    const a = processStart(process.pid);
-    expect(a).toBeTruthy();
-    expect(processStart(process.pid)).toBe(a!);
+    const tz = process.env.TZ;
+    try {
+      process.env.TZ = "America/Los_Angeles";
+      const a = processStart(process.pid);
+      expect(a).toBeTruthy();
+      process.env.TZ = "Asia/Tokyo";
+      expect(processStart(process.pid)).toBe(a!);
+      // And it is UTC: what ps prints with TZ=UTC asked directly.
+      const direct = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(process.pid)], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LC_ALL: "C", TZ: "UTC" } }).stdout.toString().trim().replace(/\s+/g, " ");
+      expect(a).toBe(direct);
+    } finally {
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    }
   });
 
   test("killLeftover never kills a group whose leader's start time can't be told", async () => {

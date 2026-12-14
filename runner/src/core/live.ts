@@ -422,6 +422,28 @@ export class LiveControl {
     return this.core.o.prefs.paused() === "stopped";
   }
 
+  /** Steers and relays handed to a harness and not answered yet: stopAll lets them settle before it interrupts. */
+  private steersOut = new Set<Promise<unknown>>();
+
+  /** How many steers (or relays) are on their way into a harness now. */
+  steersInFlight(): number {
+    return this.steersOut.size;
+  }
+
+  /**
+   * Hands a steer to the harness, unless the runner is paused (stopAll): the check and the call are
+   * in one step, with nothing awaited between, so a pause set during the steer's earlier awaits
+   * still stops it. Tracked until the harness answers. Undefined: paused, nothing was handed over.
+   */
+  private steerOut(go: () => Promise<void>): Promise<void> | undefined {
+    if (this.pausedAll()) return undefined;
+    const p = go();
+    this.steersOut.add(p);
+    const done = () => void this.steersOut.delete(p);
+    p.then(done, done);
+    return p;
+  }
+
   /**
    * A send while the runner is paused (stopAll). The queue's own message stays in the queue where
    * it was (QueueDeferred); a fallback hop's, a retry's or a restart's continuation is cancelled
@@ -525,9 +547,12 @@ export class LiveControl {
     // (Not with a deployment waiting: that goes with the next process start.)
     // (Nor on a process that isn't current, a stale Codex host say: the next send restarts it.)
     if (!s.sending && s.driver?.steer && s.driver.onlyBackground?.() && !this.core.o.prefs.get(id).nextDeployment && this.revisionOf(s) === s.credentialRevision) {
+      const d = s.driver;
+      // Paused (stopAll) during the awaits above: it waits like any send made while paused.
+      if (this.pausedAll()) return this.whilePaused(id, text, attachments, o);
       if (!o.queued && !o.tether && s.state.queueHeldBy !== "terminal") this.queue.release(s);
       s.limitHit = s.lastSend = undefined;
-      return s.driver.steer(withAttachments(text, attachments), attachments);
+      return this.steerOut(() => d.steer!(withAttachments(text, attachments), attachments))!;
     }
     // Checked and claimed with no await in between, so two sends can't both start a turn.
     if (s.state.status !== "idle" || s.sending) throw new Error(`${AGENT_NAMES[s.summary.harness]} is still working. Stop it first, or wait for it to finish.`);
@@ -885,11 +910,16 @@ export class LiveControl {
   async steer(id: string, text: string, attachments: Attachment[] = []) {
     if (!text?.trim() && !attachments.length) throw new Error("Type a message first.");
     if (text.length > MESSAGE_TEXT_MAX) throw new Error("That message is too long.");
-    // Paused (stopAll): nothing reaches a harness, a subagent or a relay. A steer has no queue of its own.
-    if (this.pausedAll()) throw new Error(PAUSED_TEXT);
     this.sideCommand(id, text);
     const s = await this.core.open(id);
     const parentId = s.summary.parentSessionId;
+    // Paused (stopAll): a message to a subagent is refused (it has no queue); one to the main
+    // session waits in its queue, as any send made while paused. Checked again right before the
+    // harness gets it (steerOut), since a pause may land during the awaits in between.
+    if (this.pausedAll()) {
+      if (parentId) throw new Error(PAUSED_TEXT);
+      return void (await this.queue.add(id, text, attachments));
+    }
     if (parentId) {
       const how = s.capabilities.subagents.steer;
       if (!how) throw new Error("Subagents can't take messages here. Message the main session instead.");
@@ -898,7 +928,10 @@ export class LiveControl {
       if (!s.childRunning || !parent?.driver) throw new Error("This subagent has finished. Message the main session instead.");
       if (how === "via-parent") return this.relay(parent, s, withAttachments(text, attachments));
       if (!parent.driver.steerSubagent) throw new Error("Subagents can't take messages here. Message the main session instead.");
-      return parent.driver.steerSubagent(s.summary.nativeId, withAttachments(text, attachments), attachments);
+      const d = parent.driver;
+      const out = this.steerOut(() => d.steerSubagent!(s.summary.nativeId, withAttachments(text, attachments), attachments));
+      if (!out) throw new Error(PAUSED_TEXT);
+      return out;
     }
     if (!s.capabilities.canSteer) throw new Error(`${AGENT_NAMES[s.summary.harness]} can't take a message while it works. Wait for it to finish.`);
     // A send still on its way (Claude Code starting): this follows that message, into its turn.
@@ -907,8 +940,12 @@ export class LiveControl {
     if (s.state.status === "idle" || !s.driver?.steer) throw new Error("Nothing is running to steer. Send it as a new message instead.");
     // A command waits for the turn, as in the queue (SPEC §9 Commands).
     if (await this.commands.isCommand(s, text)) return void (await this.queue.add(id, text, attachments));
+    const d = s.driver;
+    const out = this.steerOut(() => d.steer!(withAttachments(text, attachments), attachments));
+    // Paused during the awaits above: it waits in the queue instead.
+    if (!out) return void (await this.queue.add(id, text, attachments));
     s.turnActed = true;
-    await s.driver.steer(withAttachments(text, attachments), attachments);
+    await out;
   }
 
   // ---------------- subagents steered through the main agent (SPEC §6a) ----------------
@@ -929,8 +966,12 @@ export class LiveControl {
     this.relays.set(parent.id, list);
     child.apply({ type: "msg", msg: { id: msgId, role: "user", ts: this.core.now(), relay: "sending", parts: [{ type: "text", text }] } });
     try {
-      if (parent.state.status !== "idle" && d.steer) await d.steer(ask);
-      else await this.send(parent.id, ask, [], { tether: true });
+      if (parent.state.status !== "idle" && d.steer) {
+        const out = this.steerOut(() => d.steer!(ask));
+        // Paused (stopAll): a relay has nowhere to wait; it fails, as one the main agent didn't pass on.
+        if (!out) throw new Error(PAUSED_TEXT);
+        await out;
+      } else await this.send(parent.id, ask, [], { tether: true });
     } catch (e) {
       this.relayDone(parent.id, entry, "failed");
       throw e;

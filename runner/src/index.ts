@@ -18,6 +18,7 @@ import { PhoneLine } from "./modules/phoneLine";
 import { ShortLinks } from "./modules/links/store";
 import { readBuildInfo } from "./build";
 import { TMUX_SOCKET } from "./terminal/tmux";
+import { runnerMode } from "./runnerMode";
 import { appUrlOf, fileEndpoint } from "./core/endpoint";
 import { fakeHarness } from "./core/fakeHarness";
 import { HARNESS_BINS } from "./adapters/detect";
@@ -31,6 +32,13 @@ const url = process.env.TETHER_URL || (DEV ? "http://localhost:8790" : "");
 const token = process.env.TETHER_TOKEN || (DEV ? "dev" : "");
 if (!URL_FILE && (!url || !token)) {
   console.error(`Set ${[!url && "TETHER_URL", !token && "TETHER_TOKEN"].filter(Boolean).join(" and ")} (the app's URL and a runner service token), TETHER_URL_FILE, or TETHER_DEV=1 for a local dev server.`);
+  process.exit(1);
+}
+// Before anything else touches a file, a binary or tmux: a desktop runner must be kept apart from
+// other runners here, and the fake harness is for tests only (runnerMode.ts).
+const mode = runnerMode(process.env);
+if ("error" in mode) {
+  console.error(mode.error);
   process.exit(1);
 }
 // The runner's own token never leaves in an answer (a file view of /proc/self/environ, a shell's output).
@@ -53,11 +61,11 @@ if (endpoint) {
 
 // TETHER_FAKE_HARNESS=1: a scripted harness under Claude Code's id (core/fakeHarness.ts), and no
 // real one: their binaries are made unfindable, so nothing real is started, asked or updated.
-const FAKE = process.env.TETHER_FAKE_HARNESS === "1";
+const FAKE = mode.fake;
 const fake = FAKE ? fakeHarness(process.env, DATA_DIR) : undefined;
 if (FAKE) for (const k of Object.keys(HARNESS_BINS) as HarnessId[]) HARNESS_BINS[k] = `/nonexistent/tether-fake-harness/${k}`;
-// A private tmux socket directory (TMUX_TMPDIR, the desktop app's runners): tmux wants it to exist.
-if (process.env.TMUX_TMPDIR) mkdirSync(process.env.TMUX_TMPDIR, { recursive: true, mode: 0o700 });
+// A private tmux socket directory (TMUX_TMPDIR; a desktop runner's was checked above): tmux wants it to exist.
+if (process.env.TMUX_TMPDIR && !mode.desktop) mkdirSync(process.env.TMUX_TMPDIR, { recursive: true, mode: 0o700 });
 
 const config = loadConfig();
 const credentials = new CredentialStore();
@@ -119,7 +127,7 @@ const stopModules = await startModules(FAKE ? MODULES.filter((m) => m.name !== "
 });
 
 const buildStamp = build ? ` (${build.commit}${build.dirty ? ", local changes" : ""})` : "";
-console.log(`Tether runner ${pkg.version}${buildStamp}: ${displayName(config)} (${config.runnerId}), config in ${CONFIG_DIR}, data in ${DATA_DIR}, tmux socket ${TMUX_SOCKET}${process.env.TMUX_TMPDIR ? ` in ${process.env.TMUX_TMPDIR}` : ""}${FAKE ? ", fake harness" : ""}`);
+console.log(`Tether runner ${pkg.version}${buildStamp}: ${displayName(config)} (${config.runnerId}), config in ${CONFIG_DIR}, data in ${DATA_DIR}, tmux socket ${TMUX_SOCKET}${process.env.TMUX_TMPDIR ? ` in ${process.env.TMUX_TMPDIR}` : ""}${mode.desktop ? ", desktop runner" : ""}${FAKE ? ", fake harness" : ""}`);
 console.log(`harnesses: ${(await runner.harnesses()).map((h) => `${h.id} ${h.version}`).join(", ") || "none found"}`);
 await runner.start();
 if (runner.live.pausedAll()) console.log("paused (stopAll from the desktop app): nothing is sent until resumeAll");
