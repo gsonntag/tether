@@ -75,6 +75,10 @@ function launchdPlist({ label, runtime, env, log }) {
 <dict>
 \t<key>Label</key>
 \t<string>${xml(label)}</string>
+\t<key>AssociatedBundleIdentifiers</key>
+\t<array>
+\t\t<string>${xml(BUNDLE_ID)}</string>
+\t</array>
 \t<key>ProgramArguments</key>
 \t<array>
 \t\t<string>${xml(runtime.bun)}</string>
