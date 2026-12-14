@@ -334,23 +334,31 @@ try {
   await page.screenshot({ path: join(output, 'stopped-relaunch.png') });
   step('relaunch after Stop: a new runner, resumed; nothing continued, the queued and scheduled messages wait (screenshot stopped-relaunch.png)');
 
-  // The terminal under the CSP (xterm's <style> elements), best effort: reported, not required.
-  try {
-    await page.getByRole('button', { name: /Terminal/ }).first().click();
-    const term = page.locator('.xterm').first();
-    await term.waitFor({ timeout: 15_000 });
-    await term.click();
-    await sleep(1000);
-    await page.keyboard.type('echo xterm-$((6*7))');
-    await page.keyboard.press('Enter');
-    await until('the shell\'s answer in xterm', async () => (await page.locator('.xterm-rows').first().innerText()).includes('xterm-42'), 15_000);
-    await page.screenshot({ path: join(output, 'terminal.png') });
-    step('terminal: xterm drew a shell and ran a command under the CSP (screenshot terminal.png)');
-  } catch (e) {
-    await page.screenshot({ path: join(output, 'terminal-failed.png') }).catch(() => {});
-    results.push(`terminal: NOT verified (${e.message.split('\n')[0]})`);
-    console.log(`-- terminal: not verified (${e.message.split('\n')[0]})`);
-  }
+  // The composer's image preview under the packaged CSP: a real attachment, shown from a blob: URL.
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGM4UaFBEmIY1TCqYfhqAAADaGgQ43GRdgAAAABJRU5ErkJggg==', 'base64');
+  await page.locator('input[type=file][aria-label="Attach files"]').setInputFiles({ name: 'smoke.png', mimeType: 'image/png', buffer: png });
+  const thumb = page.locator('img.t-file-thumb').first();
+  await thumb.waitFor({ timeout: 15_000 });
+  const preview = await until('the preview image to load', async () => {
+    const v = await thumb.evaluate((img) => ({ src: img.getAttribute('src'), complete: img.complete, width: img.naturalWidth }));
+    return v.complete && v.width > 0 ? v : undefined;
+  }, 15_000);
+  assert.match(preview.src, /^blob:http:\/\/127\.0\.0\.1:/, 'a blob: URL');
+  await page.screenshot({ path: join(output, 'composer-preview.png') });
+  step(`composer: an attached image previews from ${preview.src.slice(0, 5)} (${preview.width}px wide) under the CSP (screenshot composer-preview.png)`);
+
+  // The terminal under the CSP (xterm's <style> elements and style attributes): a shell through the
+  // runner's private tmux socket, a command typed and its answer drawn.
+  await page.getByRole('button', { name: /Terminal/ }).first().click();
+  const term = page.locator('.xterm').first();
+  await term.waitFor({ timeout: 15_000 });
+  await term.click();
+  await sleep(1000);
+  await page.keyboard.type('echo xterm-$((6*7))');
+  await page.keyboard.press('Enter');
+  await until("the shell's answer in xterm", async () => (await page.locator('.xterm-rows').first().innerText()).includes('xterm-42'), 15_000);
+  await page.screenshot({ path: join(output, 'terminal.png') });
+  step('terminal: xterm drew a shell and ran a command under the CSP (screenshot terminal.png)');
 
   // Done: stop everything this test started.
   await quit(0);

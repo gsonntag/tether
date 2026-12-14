@@ -113,7 +113,7 @@ test('launchd: bootstrap at start, print for status, bootout and the plist remov
   const { paths, home } = setup();
   let loaded = false;
   const { calls, exec } = fakeExec({
-    'launchctl print': () => (loaded ? '\tstate = running\n\tpid = 4242\n' : new Error('Could not find service')),
+    'launchctl print': () => (loaded ? '\tstate = running\n\tpid = 4194002\n' : new Error('Could not find service')),
     'launchctl bootstrap': () => ((loaded = true), ''),
     'launchctl bootout': () => ((loaded = false), ''),
   });
@@ -124,7 +124,7 @@ test('launchd: bootstrap at start, print for status, bootout and the plist remov
   const plist = join(home, 'Library', 'LaunchAgents', 'dev.tether.desktop.runner.plist');
   assert.ok(existsSync(plist));
   assert.ok(calls.includes(`launchctl bootstrap gui/501 ${plist}`));
-  assert.deepEqual(await svc.status(), { running: true, pid: 4242, runtimeId: '0.1.0-abc', loaded: true });
+  assert.deepEqual(await svc.status(), { running: true, pid: 4194002, runtimeId: '0.1.0-abc', loaded: true });
   calls.length = 0;
   assert.equal(await svc.ensure(runtime, { PATH: '/usr/bin' }), 'running');
   assert.deepEqual(calls, ['launchctl print gui/501/dev.tether.desktop.runner']);
@@ -141,7 +141,7 @@ test('systemd: a unique unit, restart at start, show for status, stop and remove
   const { paths, home } = setup();
   let active = false;
   const { calls, exec } = fakeExec({
-    'systemctl --user show': () => (active ? 'ActiveState=active\nMainPID=99\n' : 'ActiveState=inactive\nMainPID=0\n'),
+    'systemctl --user show': () => (active ? 'ActiveState=active\nMainPID=4194001\n' : 'ActiveState=inactive\nMainPID=0\n'),
     'systemctl --user restart': () => ((active = true), ''),
     'systemctl --user stop': () => ((active = false), ''),
   });
@@ -151,7 +151,7 @@ test('systemd: a unique unit, restart at start, show for status, stop and remove
   const file = join(home, '.config', 'systemd', 'user', unit);
   assert.ok(existsSync(file));
   assert.deepEqual(calls.slice(-2), ['systemctl --user daemon-reload', `systemctl --user restart ${unit}`]);
-  assert.deepEqual(await svc.status(), { running: true, pid: 99, runtimeId: 'r1' });
+  assert.deepEqual(await svc.status(), { running: true, pid: 4194001, runtimeId: 'r1', state: 'active' });
   await svc.stop();
   assert.ok(calls.includes(`systemctl --user stop ${unit}`));
   assert.ok(!existsSync(file));
@@ -206,4 +206,78 @@ test('detached: a recorded pid that is now some other process is neither counted
   assert.deepEqual(await svc.status(), { running: false });
   await svc.stopProcess();
   assert.ok(process.kill(process.pid, 0));
+});
+
+const notFound = () => Object.assign(new Error('Could not find service "dev.tether.desktop.runner" in domain for user gui: 501'), { code: 113 });
+
+test('launchd: a bootout that leaves the agent loaded is a failure; the plist and record stay', async () => {
+  const { paths, home } = setup();
+  const { calls, exec } = fakeExec({
+    'launchctl print': '\tstate = running\n\tpid = 4194003\n',
+    'launchctl bootout': () => Object.assign(new Error('Boot-out failed: 5: Input/output error'), { code: 5 }),
+  });
+  const svc = new RunnerService({ paths, home, uid: 501, platform: 'darwin', env: {}, exec });
+  await svc.startProcess(runtime, { PATH: '/usr/bin' });
+  await assert.rejects(svc.stop({ timeoutMs: 300 }), /dev\.tether\.desktop\.runner is still loaded/);
+  assert.ok(existsSync(svc.plistPath), 'the plist stays');
+  assert.equal(svc.saved().mode, 'launchd', 'the record stays');
+  assert.ok(calls.includes('launchctl bootout gui/501/dev.tether.desktop.runner'));
+});
+
+test('launchd: unloaded but its process still alive is a failure', async () => {
+  const { paths, home } = setup();
+  let loaded = true;
+  const { exec } = fakeExec({
+    // The "runner" is this test's own process: alive whatever launchd says.
+    'launchctl print': () => (loaded ? `\tstate = running\n\tpid = ${process.pid}\n` : notFound()),
+    'launchctl bootout': () => ((loaded = false), ''),
+    'launchctl bootstrap': () => ((loaded = true), ''),
+  });
+  const svc = new RunnerService({ paths, home, uid: 501, platform: 'darwin', env: {}, exec });
+  await svc.startProcess(runtime, { PATH: '/usr/bin' });
+  await assert.rejects(svc.stop({ timeoutMs: 300 }), new RegExp(`pid ${process.pid}\\) is still running`));
+  assert.ok(existsSync(svc.plistPath));
+});
+
+test('launchd: when launchd can\'t be asked, the state is unknown and a stop fails', async () => {
+  const { paths, home } = setup();
+  const { exec } = fakeExec({ 'launchctl print': () => Object.assign(new Error('launchctl: Operation not permitted'), { code: 1 }) });
+  const svc = new RunnerService({ paths, home, uid: 501, platform: 'darwin', env: {}, exec });
+  const st = await svc.status();
+  assert.equal(st.running, false);
+  assert.match(st.unknown, /Operation not permitted/);
+  await assert.rejects(svc.stop({ timeoutMs: 200 }), /Operation not permitted/);
+  // Not loaded at all (exit 113) is known: nothing to stop, and stop succeeds.
+  const ok = new RunnerService({ paths, home, uid: 501, platform: 'darwin', env: {}, exec: fakeExec({ 'launchctl print': notFound }).exec });
+  assert.deepEqual(await ok.status(), { running: false });
+  await ok.stop({ timeoutMs: 200 });
+});
+
+test('systemd: a stop that fails, or leaves the unit active, is a failure; the unit file stays', async () => {
+  for (const variant of ['refused', 'stuck']) {
+    const { paths, home } = setup();
+    const { exec } = fakeExec({
+      'systemctl --user show': variant === 'stuck' ? 'ActiveState=deactivating\nMainPID=4194004\n' : 'ActiveState=active\nMainPID=4194004\n',
+      'systemctl --user stop': () => (variant === 'refused' ? Object.assign(new Error('Failed to stop unit: Access denied'), { code: 1 }) : ''),
+    });
+    const svc = new RunnerService({ paths, home, platform: 'linux', env: { TETHER_DESKTOP_RUNNER_MODE: 'systemd' }, exec });
+    await svc.startProcess({ id: 'r1', bun: '/r/bun/bun', runner: '/r/runner' }, { PATH: '/usr/bin' });
+    await assert.rejects(svc.stop({ timeoutMs: 300 }), /is still active/, variant);
+    assert.ok(existsSync(svc.unitPath), `${variant}: the unit stays`);
+    assert.equal(svc.saved().mode, 'systemd');
+  }
+  const { paths, home } = setup();
+  const svc = new RunnerService({ paths, home, platform: 'linux', env: { TETHER_DESKTOP_RUNNER_MODE: 'systemd' }, exec: fakeExec({ 'systemctl --user show': () => new Error('Failed to connect to bus') }).exec });
+  assert.match((await svc.status()).unknown, /Failed to connect to bus/);
+  await assert.rejects(svc.stop({ timeoutMs: 200 }), /Failed to connect to bus/);
+});
+
+test('detached: a runner that survives SIGTERM and SIGKILL is a failure (here: one that is not ours to kill)', async () => {
+  const { paths, home } = setup();
+  mkdirSync(paths.runnerHome, { recursive: true });
+  // pid 1 is alive and runs our "entry" as far as the record says, but can't be signalled by us.
+  const svc = new RunnerService({ paths, home, platform: 'linux', env: {} });
+  const cmd = require('../electron/local-server.cjs').commandOf(1) ?? '';
+  writeFileSync(paths.serviceFile, JSON.stringify({ mode: 'detached', runtimeId: 'x', pid: 1, entry: cmd.split(' ')[0] || '/sbin/init' }));
+  await assert.rejects(svc.stopProcess({ timeoutMs: 200 }), /pid 1\) is still running/);
 });

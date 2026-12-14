@@ -20,7 +20,7 @@ const { findRuntime, installRunnerRuntime } = require('./runtime.cjs');
 const { resolveShellEnv, runnerPath, userShell } = require('./shell-env.cjs');
 const { RunnerService, prepareRunnerHome, runnerEnv } = require('./runner-service.cjs');
 const { AppClient } = require('./app-client.cjs');
-const { busySessions, describeBusy, quitFlow, BUTTONS, CHOICES } = require('./quit.cjs');
+const { busySessions, describeBusy, quitFlow, BUTTONS, CHOICES, UNKNOWN_BUTTONS } = require('./quit.cjs');
 const { appOrigin, guardContents, secureSession, webPreferences } = require('./security.cjs');
 const { assertAppFrame } = require('./bridge-guard.cjs');
 
@@ -205,15 +205,44 @@ app.on('before-quit', (event) => {
   quitting ??= decideQuit().finally(() => (quitting = undefined));
 });
 
+/**
+ * What runs on This Mac, for the quit dialog: the runner's own list, fetched now. Without it (the
+ * runner isn't connected, or the list didn't come) it is unknown, and the dialog asks, unless the
+ * runner's service is positively known not to be running (then there is nothing to stop).
+ */
+async function busyNow() {
+  if (client?.runner()) {
+    try {
+      return { known: true, busy: busySessions(await client.refreshSessions(5000)) };
+    } catch (e) {
+      return { known: false, why: `its session list didn't come (${e.message})` };
+    }
+  }
+  const st = await runnerService.status().catch((e) => ({ running: false, unknown: e.message }));
+  if (st.unknown) return { known: false, why: `its runner isn't connected, and its service couldn't be checked (${st.unknown})` };
+  if (!st.running && !st.loaded) return { known: true, busy: [] };
+  return { known: false, why: "its runner is running but isn't connected to Tether" };
+}
+
+const parentWindow = () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined);
+
 async function decideQuit() {
   const answer = await quitFlow({
-    listBusy: async () => {
-      if (!client?.runner()) return [];
-      const list = await client.refreshSessions(5000).catch(() => [...client.sessions.values()]);
-      return busySessions(list);
+    listBusy: busyNow,
+    askUnknown: async (why) => {
+      const res = await electron.dialog.showMessageBox(parentWindow(), {
+        type: 'question',
+        message: `Tether can't tell whether sessions on ${THIS_COMPUTER} are running.`,
+        detail: `${why[0].toUpperCase()}${why.slice(1)}.\n\nStop its runner (sessions are stopped first if it answers), or keep it running in the background. Sessions on other computers keep running either way.`,
+        buttons: UNKNOWN_BUTTONS,
+        defaultId: 1,
+        cancelId: 2,
+        noLink: true,
+      });
+      return CHOICES[res.response] ?? 'cancel';
     },
     ask: async (busy) => {
-      const res = await electron.dialog.showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
+      const res = await electron.dialog.showMessageBox(parentWindow(), {
         type: 'question',
         message: `Sessions are still running on ${THIS_COMPUTER}.`,
         detail: `${describeBusy(busy)}\n\nStop them, or keep them running in the background: reopen Tether to see how they went. Sessions on other computers keep running either way.`,
@@ -228,16 +257,36 @@ async function decideQuit() {
     progress: (on) => (on ? showProgress() : hideProgress()),
     reportNotStopped: async (list) => {
       log(`not stopped: ${list.map((s) => s.title).join(', ')}`);
-      await electron.dialog.showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
+      await electron.dialog.showMessageBox(parentWindow(), {
         type: 'warning',
         message: list.length === 1 ? "A session didn't stop." : `${list.length} sessions didn't stop.`,
-        detail: list.map((s) => `• ${s.title || s.id}: ${s.why}`).join('\n'),
-        buttons: ['Quit'],
+        detail: `${list.map((s) => `• ${s.title || s.id}: ${s.why}`).join('\n')}\n\nTether stops ${THIS_COMPUTER}'s runner next.`,
+        buttons: ['Continue'],
+      });
+    },
+    reportCancelled: async (list) => {
+      await electron.dialog.showMessageBox(parentWindow(), {
+        type: 'warning',
+        message: `Stopping was cancelled: ${THIS_COMPUTER}'s runner was resumed while it stopped sessions.`,
+        detail: `${list.length ? `Not stopped:\n${list.map((s) => `• ${s.title || s.id}`).join('\n')}\n\n` : ''}Tether didn't quit. Quit again to choose.`,
+        buttons: ['OK'],
       });
     },
     stopRunner: async () => {
       await runnerService.stop();
       log('runner stopped');
+    },
+    askStopFailed: async (err) => {
+      const res = await electron.dialog.showMessageBox(parentWindow(), {
+        type: 'warning',
+        message: `Tether couldn't stop ${THIS_COMPUTER}'s runner.`,
+        detail: `${err.message}.\n\nIt may still be running. Quit anyway, or cancel and try again.`,
+        buttons: ['Quit Anyway', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      });
+      return res.response === 0 ? 'quit' : 'cancel';
     },
     log,
   });

@@ -182,7 +182,10 @@ class RunnerService {
     return readJson(this.paths.serviceFile) ?? {};
   }
 
-  /** { running, pid?, runtimeId? } */
+  /**
+   * { running, pid?, runtimeId?, loaded? }, plus `unknown` (why) when the service manager couldn't
+   * be asked: then `running: false` is not to be trusted (the quit dialog asks instead).
+   */
   async status() {
     const saved = this.saved();
     const runtimeId = saved.mode === this.mode ? saved.runtimeId : undefined;
@@ -192,23 +195,29 @@ class RunnerService {
       return ok ? { running: true, pid, runtimeId } : { running: false };
     }
     if (this.mode === 'launchd') {
+      let stdout;
       try {
-        const { stdout } = await this.exec('launchctl', ['print', `gui/${this.uid}/${this.label}`]);
-        const pid = Number(/^\s*pid = (\d+)/m.exec(stdout)?.[1]);
-        const running = /^\s*state = running/m.test(stdout) || pid > 0;
-        return { running, ...(pid > 0 ? { pid } : {}), runtimeId, loaded: true };
-      } catch {
-        return { running: false };
+        ({ stdout } = await this.exec('launchctl', ['print', `gui/${this.uid}/${this.label}`]));
+      } catch (e) {
+        // "Could not find service" (exit 113): not loaded. Anything else: launchd couldn't be asked.
+        if (notLoaded(e)) return { running: false };
+        return { running: false, unknown: `launchctl print failed: ${errText(e)}` };
       }
+      const pid = Number(/^\s*pid = (\d+)/m.exec(stdout)?.[1]);
+      const running = /^\s*state = running/m.test(stdout) || pid > 0;
+      return { running, ...(pid > 0 ? { pid } : {}), runtimeId, loaded: true };
     }
+    let stdout;
     try {
-      const { stdout } = await this.exec('systemctl', ['--user', 'show', '-p', 'ActiveState', '-p', 'MainPID', this.unit]);
-      const active = /^ActiveState=(active|activating|reloading)$/m.test(stdout);
-      const pid = Number(/^MainPID=(\d+)$/m.exec(stdout)?.[1]);
-      return active ? { running: true, ...(pid > 0 ? { pid } : {}), runtimeId } : { running: false };
-    } catch {
-      return { running: false };
+      ({ stdout } = await this.exec('systemctl', ['--user', 'show', '-p', 'ActiveState', '-p', 'MainPID', this.unit]));
+    } catch (e) {
+      return { running: false, unknown: `systemctl show failed: ${errText(e)}` };
     }
+    const state = /^ActiveState=(\S+)$/m.exec(stdout)?.[1];
+    if (!state) return { running: false, unknown: 'systemctl show said nothing about the unit' };
+    const pid = Number(/^MainPID=(\d+)$/m.exec(stdout)?.[1]);
+    if (state === 'active' || state === 'activating' || state === 'reloading' || state === 'deactivating') return { running: true, ...(pid > 0 ? { pid } : {}), runtimeId, state };
+    return { running: false, state };
   }
 
   /**
@@ -250,8 +259,11 @@ class RunnerService {
     writePrivateJson(this.paths.serviceFile, { mode: 'systemd', runtimeId: runtime.id, unit: this.unit });
   }
 
-  /** Ends the runner process (its tmux server and the work it holds there survive). */
-  async stopProcess() {
+  /**
+   * Ends the runner process (its tmux server and the work it holds there survive), and checks it
+   * ended: throws, saying why, when the service manager refused or the runner is still there.
+   */
+  async stopProcess({ timeoutMs = 25_000 } = {}) {
     if (this.mode === 'detached') {
       const saved = this.saved();
       const pid = saved.pid;
@@ -259,34 +271,65 @@ class RunnerService {
       try {
         process.kill(pid, 'SIGTERM');
       } catch {}
-      if (!(await waitGone(pid, 20_000))) {
+      if (!(await waitGone(pid, Math.min(timeoutMs, 20_000)))) {
         try {
           process.kill(pid, 'SIGKILL');
         } catch {}
-        await waitGone(pid, 2000);
+        if (!(await waitGone(pid, 2000))) throw new Error(`the runner (pid ${pid}) is still running`);
       }
       return;
     }
+    const before = await this.status();
+    if (before.unknown) throw new Error(before.unknown);
     if (this.mode === 'launchd') {
-      await this.exec('launchctl', ['bootout', `gui/${this.uid}/${this.label}`]).catch(() => {});
-      return;
+      if (!before.loaded) return;
+      try {
+        await this.exec('launchctl', ['bootout', `gui/${this.uid}/${this.label}`]);
+      } catch (e) {
+        // Already gone between the two calls is fine; any other refusal is checked below.
+        if (!notLoaded(e)) this.log(`launchctl bootout: ${errText(e)}`);
+      }
+    } else {
+      if (!before.running) return;
+      try {
+        await this.exec('systemctl', ['--user', 'stop', this.unit]);
+      } catch (e) {
+        this.log(`systemctl stop: ${errText(e)}`);
+      }
     }
-    await this.exec('systemctl', ['--user', 'stop', this.unit]).catch(() => {});
+    // Stopped means: the service manager has it inactive (launchd: not loaded) and its process is gone.
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const st = await this.status();
+      const inactive = !st.unknown && !st.running && !st.loaded;
+      const gone = !before.pid || !alive(before.pid);
+      if (inactive && gone) return;
+      if (Date.now() >= deadline) {
+        const what = this.mode === 'launchd' ? `the launchd agent ${this.label}` : `the systemd unit ${this.unit}`;
+        throw new Error(st.unknown ? `${what} couldn't be checked (${st.unknown})` : !inactive ? `${what} is still ${this.mode === 'launchd' ? 'loaded' : 'active'}` : `its process (pid ${before.pid}) is still running`);
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
   }
 
   /**
    * "Stop sessions and quit": the runner ends and isn't started again, not even at the next login
-   * (the plist or unit is removed; the app writes it again when it next opens).
+   * (the plist or unit is removed; the app writes it again when it next opens). Throws, keeping the
+   * plist or unit and the record, when it couldn't be stopped.
    */
-  async stop() {
-    await this.stopProcess();
+  async stop(o) {
+    await this.stopProcess(o);
     if (this.mode === 'launchd') rmSync(this.plistPath, { force: true });
     if (this.mode === 'systemd') {
       rmSync(this.unitPath, { force: true });
-      await this.exec('systemctl', ['--user', 'daemon-reload']).catch(() => {});
+      await this.exec('systemctl', ['--user', 'daemon-reload']).catch((e) => this.log(`systemctl daemon-reload: ${errText(e)}`));
     }
     rmSync(this.paths.serviceFile, { force: true });
   }
 }
+
+/** launchctl's "not loaded": exit 113 / "Could not find service" (print), 3 / "No such process" (bootout). */
+const notLoaded = (e) => e?.code === 113 || /Could not find service|No such process|not find/i.test(`${e?.stderr ?? ''} ${e?.message ?? ''}`);
+const errText = (e) => String(e?.stderr || e?.message || e).trim().split('\n')[0];
 
 module.exports = { RunnerService, runnerEnv, prepareRunnerHome, launchdPlist, systemdUnit, unitNameFor, checkName, sdQuote, BUNDLE_ID, DEFAULT_LABEL };
