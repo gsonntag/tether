@@ -7,8 +7,8 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border-left: 1px solid var(--t-border);
-  background: var(--color-background-body, var(--color-background-surface, var(--t-card)));
+  border-left: 1px solid var(--t-line);
+  background: var(--t-sunk);
   color: var(--color-text-primary);
 }
 .t-term-handle + .t-changes {
@@ -26,52 +26,6 @@
   padding-top: env(safe-area-inset-top);
 }
 
-.t-chip-changes {
-  margin-right: 6px;
-}
-.t-chip-changes > span:first-child {
-  font-weight: 700;
-}
-
-/* ---------- head ---------- */
-
-.t-changes-head {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px 6px 12px;
-  border-bottom: 1px solid var(--t-border);
-  background: var(--t-card);
-}
-.t-changes-title {
-  font-weight: var(--font-weight-semibold, 600);
-  font-size: 14px;
-}
-/* Changes | Files: the title, as tabs */
-.t-changes-tabs {
-  display: flex;
-  gap: 4px;
-}
-.t-changes-tab {
-  all: unset;
-  box-sizing: border-box;
-  font-size: 14px;
-  padding: 3px 6px;
-  cursor: pointer;
-  color: var(--t-muted);
-  border-bottom: 2px solid transparent;
-  touch-action: manipulation;
-}
-.t-changes-tab[aria-selected="true"] {
-  color: var(--color-text-primary);
-  font-weight: var(--font-weight-semibold, 600);
-  border-bottom-color: var(--color-accent);
-}
-.t-changes-tab:focus-visible {
-  outline: 2px solid var(--color-accent);
-}
 .t-files-slot {
   flex: 1;
   min-height: 0;

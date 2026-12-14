@@ -4,6 +4,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Icon } from "@astryxdesign/core/Icon";
 import { LockClosedIcon } from "@heroicons/react/24/outline";
+import { MobileNav } from "@astryxdesign/core/MobileNav";
 import { Settings } from "./components/Credentials";
 import { Home } from "./components/Home";
 import { ArchiveWorktreeDialog } from "./components/ArchiveWorktreeDialog";
@@ -39,7 +40,7 @@ export function App() {
       variant="section"
       banner={banner}
       sideNav={<Sidebar />}
-      mobileNav={{ isOpen: sidebarOpen, onOpenChange: (open) => useStore.setState({ sidebarOpen: open }), hasToggle: false, content: <Sidebar drawer /> }}
+      mobileNav={{ isOpen: sidebarOpen, onOpenChange: (open) => useStore.setState({ sidebarOpen: open }), hasToggle: false, content: <MobileNav side="start" width={300} label="Sessions"><Sidebar drawer /></MobileNav> }}
     >
       {auth !== "ok" ? (
         <Blocked auth={auth} />

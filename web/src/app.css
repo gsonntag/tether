@@ -165,6 +165,14 @@
 .astryx-app-shell-header:has([aria-label="Mobile navigation"]) {
   display: none;
 }
+/* The phone's drawer (App.tsx MobileNav): the rail edge to edge; its own close is in the brand row. */
+.astryx-mobile-nav { background: var(--t-rail); padding: 0; }
+.astryx-mobile-nav > div { background: var(--t-rail); padding: 0; border-radius: 0; }
+.astryx-mobile-nav > div > div:first-child:has(> button[aria-label="Close navigation"]) { display: none; }
+.astryx-mobile-nav > div > div:last-child { padding: 0; height: 100%; }
+.astryx-mobile-nav .t-side-frame { display: flex; height: 100%; }
+.astryx-mobile-nav .t-side-brand { padding-top: env(safe-area-inset-top); }
+.t-side-close { width: 36px; height: 36px; }
 .t-side {
   display: flex;
   flex-direction: column;
@@ -263,21 +271,32 @@
   color: var(--t-quiet);
   pointer-events: none;
 }
+/* A text field (also the settings' fields, which share the class). */
 .t-search {
   width: 100%;
   box-sizing: border-box;
-  height: 28px;
-  padding: 0 8px 0 27px;
-  border: 1px solid transparent;
+  min-height: 30px;
+  padding: 5px 9px;
+  border: 1px solid #3b3e46;
   border-radius: 6px;
-  background: #1d1f23;
+  background: #191b1f;
   color: var(--t-text);
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   outline: none;
 }
-.t-search:hover { border-color: var(--t-line); }
-.t-search:focus { border-color: #4a4d55; background: #1b1c20; }
+.t-search:hover { border-color: #4a4d55; }
+.t-search:focus { border-color: #6a6d75; background: #1b1c20; }
+.t-side-search .t-search {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px 0 27px;
+  border-color: transparent;
+  background: #1d1f23;
+  font-size: 12px;
+}
+.t-side-search .t-search:hover { border-color: var(--t-line); }
+.t-side-search .t-search:focus { border-color: #4a4d55; background: #1b1c20; }
 .t-side-icon {
   display: inline-grid;
   place-items: center;
@@ -585,13 +604,15 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 /* Touch: only a pinned row shows its pin (tap to unpin); ⋯ in the session header pins. */
 @media (hover: none), (pointer: coarse) {
   .t-row-pin:not(.on) { display: none; }
+  .t-row-archive:not(.on) { color: var(--t-faint); }
   .t-row-content { min-height: 36px; }
   .t-row { min-height: 36px; }
   .t-tree-row { min-height: 36px; }
   .t-row-title { font-size: 13px; }
-  .t-row-archive { top: 6px; background: transparent; }
-  .t-row-meta { margin-right: 26px; }
-  .t-row.t-pinned .t-row-meta { margin-right: 50px; }
+  .t-row-archive { top: 50%; transform: translateY(-50%); width: 30px; height: 30px; background: transparent; }
+  .t-row-pin { right: 33px; }
+  .t-row-meta { margin-right: 30px; }
+  .t-row.t-pinned .t-row-meta { margin-right: 60px; }
 }
 @media (hover: hover) and (pointer: fine) {
   .t-row-archive { opacity: 0; pointer-events: none; }
@@ -893,6 +914,8 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 }
 @container (max-width: 480px) {
   .t-header-context { display: none; }
+  /* A phone: Terminal, Changes and the menu; the PR and Files are in the panel (its strip and Git bar). */
+  .t-header-pin > .t-chip-files, .t-header-pin > .t-chip-pr { display: none; }
 }
 /* The line under the title: where it came from, subagents, side chats, texting, context. */
 .t-header-meta {
@@ -916,8 +939,8 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 }
 .t-header > .t-inline-status.error { padding: 0 19px 9px; }
 @media (pointer: coarse) {
-  .t-header-pin > .t-chip, .t-header-pin .t-chip-pr { height: 40px; min-width: 40px; }
-  .t-chip-more { width: 40px; }
+  .t-header-pin > .t-chip, .t-header-pin .t-chip-pr { height: 38px; min-width: 36px; }
+  .t-chip-more { width: 36px; }
 }
 @media (max-width: 767px) {
   .t-header-top { padding: 0 8px 0 12px; gap: 6px; min-height: 52px; }
@@ -1358,6 +1381,7 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 
 .t-composer {
   flex: none;
+  container: t-composer / inline-size;
   width: min(var(--t-column), calc(100cqw - var(--t-gutter) * 2));
   margin: 0 auto;
   padding: 4px 0 calc(0px + env(safe-area-inset-bottom));
@@ -1431,7 +1455,11 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 }
 .t-composer-controls > .t-chips { flex-wrap: wrap; row-gap: 4px; min-width: 0; }
 @media (pointer: coarse), (max-width: 767px) {
-  .t-composer-controls > .t-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .t-composer-controls > .t-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); padding-right: 14px; }
+}
+@container t-composer (max-width: 520px) {
+  .t-composer-controls > .t-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); padding-right: 14px; }
+  .t-composer-controls > .t-chips::-webkit-scrollbar { display: none; }
 }
 .t-composer-controls > .t-chips::-webkit-scrollbar { display: none; }
 .t-composer-controls .t-chip {
@@ -1636,14 +1664,17 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-select {
   width: 100%;
   box-sizing: border-box;
-  background: var(--t-soft);
-  border: 1px solid var(--t-border);
-  border-radius: var(--radius-element, 8px);
-  color: var(--color-text-primary);
+  min-height: 32px;
+  background: #191b1f;
+  border: 1px solid #3b3e46;
+  border-radius: 6px;
+  color: var(--t-text);
   font: inherit;
-  font-size: 14px;
-  padding: 7px 10px;
+  font-size: 13px;
+  padding: 5px 9px;
 }
+.t-select:hover { border-color: #4a4d55; }
+.t-select:focus { outline: none; border-color: #6a6d75; }
 .t-form > * {
   flex-shrink: 0;
 }
@@ -1675,16 +1706,6 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 }
 
 @media (max-width: 767px) {
-  .t-header {
-    padding: 6px 12px;
-  }
-  .t-track {
-    padding: 0 12px;
-  }
-  .t-composer {
-    padding-left: 12px;
-    padding-right: 12px;
-  }
   .t-input {
     font-size: 16px; /* no zoom on focus in iOS Safari */
   }
@@ -1711,36 +1732,48 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   max-height: min(55vh, 45cqh);
   overflow-y: auto;
   overscroll-behavior: contain;
-  border-top: 1px solid var(--t-border);
-  padding: 10px 16px 0;
-}
-.t-dock + .t-composer {
-  border-top: none;
+  padding: 6px 0 8px;
 }
 .t-dock-inner {
-  max-width: 820px;
+  width: min(var(--t-column), calc(100cqw - var(--t-gutter) * 2));
   margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
+/* A request: a card in the column, marked as waiting for you. */
 .t-req {
-  border: 1px solid var(--color-warning);
-  border-radius: 12px;
-  background: var(--t-soft);
-  padding: 10px 12px;
+  position: relative;
+  border: 1px solid #4a4330;
+  border-radius: 10px;
+  background: #211f1a;
+  padding: 11px 13px 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+  box-shadow: 0 7px 20px #0e0f121f;
+  font-size: 12.5px;
+}
+.t-req::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--t-attention);
 }
 .t-req-title {
-  font-weight: var(--font-weight-semibold, 600);
+  font-size: 13px;
+  font-weight: 640;
+  color: var(--t-text);
   overflow-wrap: anywhere;
   padding: 0;
 }
 .t-req-reason {
-  font-size: 13px;
+  font-size: 12px;
   color: var(--t-muted);
 }
 .t-req-from {
@@ -1757,11 +1790,13 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-req-body .t-diff {
   max-height: 28vh;
 }
+.t-req-body .t-pre { padding: 7px 9px; border-radius: 6px; background: var(--t-sunk); border: 1px solid var(--t-line); }
 .t-req-plan {
   max-height: 32vh;
   overflow: auto;
-  border: 1px solid var(--t-border);
-  border-radius: var(--radius-element, 8px);
+  border: 1px solid var(--t-line);
+  border-radius: 6px;
+  background: var(--t-sunk);
   padding: 2px 12px;
 }
 .t-req-actions {
@@ -1793,10 +1828,11 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   all: unset;
   box-sizing: border-box;
   cursor: pointer;
-  border: 1px solid var(--t-border);
-  border-radius: 10px;
-  padding: 7px 12px;
-  min-height: 36px;
+  border: 1px solid var(--t-line-strong);
+  border-radius: 7px;
+  background: #26282d;
+  padding: 6px 11px;
+  min-height: 34px;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -1815,10 +1851,11 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   background: var(--color-overlay-pressed, var(--color-overlay-hover));
 }
 .t-option-label {
-  font-weight: var(--font-weight-medium, 500);
+  font-weight: 560;
+  color: var(--t-text);
 }
 .t-option-desc {
-  font-size: 12px;
+  font-size: 11px;
   color: var(--t-muted);
 }
 .t-tool-row {
@@ -1841,11 +1878,8 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   white-space: nowrap;
 }
 @media (max-width: 767px) {
-  .t-dock {
-    padding-left: 12px;
-    padding-right: 12px;
-    max-height: min(50vh, 40cqh);
-  }
+  .t-dock { max-height: min(50vh, 40cqh); }
+  .t-dock-inner { width: auto; margin: 0 8px; }
 }
 .t-runner-waiting {
   display: flex;
@@ -1888,20 +1922,74 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   min-width: var(--t-panel-min, 0);
   display: flex;
   flex-direction: column;
-  border-left: 1px solid var(--t-border);
-  background: #16171a;
+  border-left: 1px solid var(--t-line);
+  background: var(--t-sunk);
   color: #e6e6e6;
 }
-.t-term-head {
+
+/* The side panel's strip (PanelStrip.tsx, Railyard's): Terminal, Changes, Files, then the open
+   tab's actions and Close. As tall as the session's header, so the two lines meet. */
+.t-panel-strip {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  border-bottom: 1px solid #2a2c31;
-  background: var(--color-background-card, #1d1f23);
-  color: var(--color-text-primary);
+  gap: 4px;
+  min-height: var(--t-head-h);
+  padding: 0 8px 0 10px;
+  border-bottom: 1px solid var(--t-line);
+  background: var(--t-sunk);
+  color: var(--t-text);
   min-width: 0;
+}
+.t-panel-tabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px;
+}
+.t-panel-tabs::-webkit-scrollbar { display: none; }
+.t-panel-tab {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 28px;
+  padding: 0 9px 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--t-muted);
+  font-size: 12px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.t-panel-tab svg { width: 13px; height: 13px; flex: none; }
+.t-panel-tab:hover { background: #222429; color: var(--t-text); }
+.t-panel-tab[aria-selected="true"] { border-color: #3a3d44; background: #26282d; color: var(--t-text); }
+.t-panel-tab:focus-visible { outline: 2px solid var(--t-accent); outline-offset: -2px; }
+.t-panel-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.t-panel-icon {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 5px;
+  color: var(--t-muted);
+  cursor: pointer;
+}
+.t-panel-icon svg { width: 15px; height: 15px; }
+.t-panel-icon:hover { background: #2a2c31; color: var(--t-text); }
+.t-panel-icon:focus-visible { outline: 2px solid var(--t-accent); outline-offset: -2px; }
+@media (pointer: coarse) {
+  .t-panel-tab { height: 38px; padding: 0 12px; }
+  .t-panel-icon { width: 40px; height: 40px; }
 }
 .t-term-tabs {
   flex: 1;
@@ -2217,18 +2305,6 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   min-width: 0;
   max-width: none;
 }
-/* Tabs get a row of their own, so every shell's × and the + stay in reach. */
-.t-term-cover .t-term-head {
-  flex-wrap: wrap;
-  row-gap: 4px;
-}
-.t-term-cover .t-term-tabs {
-  order: 2;
-  flex-basis: 100%;
-}
-.t-term-cover .t-term-actions {
-  margin-left: auto;
-}
 @media (max-width: 767px) {
   .t-key {
     flex: 1 1 0;
@@ -2363,24 +2439,31 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   color: var(--color-text-red, var(--color-error));
 }
 
+/* The queue: a card over the composer, one line per message (Railyard's queued list). */
 .t-queue {
   flex: none;
-  max-width: 820px;
-  width: 100%;
-  margin: 0 auto;
+  width: min(var(--t-column), calc(100cqw - var(--t-gutter) * 2));
+  margin: 0 auto 6px;
   box-sizing: border-box;
-  padding: 6px 16px 0;
+  padding: 7px 8px 6px 12px;
+  border: 1px solid var(--t-line);
+  border-radius: 10px;
+  background: var(--t-raised);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   max-height: 30vh;
   overflow-y: auto;
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .t-queue { width: auto; margin: 0 8px 6px; }
 }
 .t-queue-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  min-height: 22px;
+  font-size: 11px;
   color: var(--t-muted);
   min-width: 0;
 }
@@ -2390,30 +2473,32 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 }
 .t-queue-list {
   list-style: none;
-  margin: 0;
+  margin: 0 0 2px;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
 }
 .t-queued {
   display: flex;
   align-items: center;
   gap: 6px;
-  border: 1px dashed var(--t-border);
-  border-radius: 10px;
-  padding: 4px 4px 4px 10px;
-  font-size: 14px;
+  min-height: 30px;
+  padding: 2px 0 2px 2px;
+  border-top: 1px solid var(--t-line);
+  font-size: 12.5px;
+  color: var(--t-body);
   min-width: 0;
 }
+.t-queue-list > .t-queued:first-child { border-top: 0; }
 .t-queued-text {
   flex: 1;
   min-width: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: 4.5em;
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
+.t-queued-tools button, .t-queued-tools .t-icon-btn { width: 25px; height: 24px; color: var(--t-muted); }
+.t-queued-tools svg { width: 13px; height: 13px; }
 .t-queued-files {
   color: var(--t-muted);
   font-size: 12px;
@@ -2441,8 +2526,8 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   flex-direction: column;
 }
 .t-scheduled-when {
-  font-size: 12px;
-  color: var(--t-muted);
+  font-size: 10.5px;
+  color: var(--t-quiet);
 }
 .t-scheduled.stuck .t-scheduled-when {
   color: var(--color-text-red, var(--color-error));
@@ -2474,12 +2559,109 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   gap: 6px;
 }
 
-.t-inbox-head {
+/* ---------- pages (Home, Settings) ----------
+   Railyard's host page: the header line, then a column of sections with small uppercase heads and
+   quiet one-line rows. */
+
+.t-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--t-chat);
+  container-type: inline-size;
+}
+.t-page-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  min-height: var(--t-head-h);
+  padding: 0 19px;
+  border-bottom: 1px solid var(--t-line);
+}
+.t-page-head > svg, .t-page-head > .astryx-icon { width: 15px; height: 15px; color: var(--t-quiet); flex: none; }
+.t-page-head h1 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 645;
+  color: var(--t-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.t-page-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.t-page-column {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  width: min(720px, calc(100cqw - var(--t-gutter) * 2));
+  margin: 0 auto;
+  padding: 22px 0 48px;
+}
+@media (max-width: 767px) {
+  .t-page-head { padding: 0 12px; min-height: 52px; }
+}
+.t-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.t-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-height: 26px;
 }
+.t-section-head h2,
+.t-section h2.t-section-title {
+  margin: 0;
+  color: var(--t-quiet);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.t-empty-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px;
+  border: 1px dashed var(--t-line-strong);
+  border-radius: 8px;
+  color: var(--t-muted);
+  font-size: 12px;
+}
+.t-empty-card svg { width: 15px; height: 15px; color: var(--t-quiet); flex: none; }
+/* A bordered list of rows. */
+.t-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--t-line);
+  border-radius: 8px;
+  background: var(--t-raised);
+  overflow: hidden;
+}
+.t-list-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px;
+}
+.t-list > * + * { border-top: 1px solid var(--t-line); }
+.t-list-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.t-list-title { color: var(--t-text); font-size: 13px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-list-sub { color: var(--t-muted); font-size: 11.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-list-end { flex: none; display: flex; align-items: center; gap: 6px; align-self: center; }
+.t-runner-dot { display: inline-flex; padding-top: 5px; flex: none; }
+.t-runner-waiting { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 12px; margin-top: 4px; }
+.t-title-button.t-runner-name { font-size: inherit; font-weight: inherit; max-width: 100%; margin: 0; padding: 0; }
+
+/* Home's inbox: groups by what each needs, one line per session. */
 .t-inbox-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2487,28 +2669,33 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   align-items: center;
   gap: 4px;
 }
-.t-inbox {
+.t-inbox-group { display: flex; flex-direction: column; gap: 6px; }
+.t-inbox-group + .t-inbox-group { margin-top: 8px; }
+.t-inbox-kind {
   display: flex;
-  flex-direction: column;
-  border: 1px solid var(--t-border);
-  border-radius: var(--radius-element, 8px);
-  overflow: hidden;
+  align-items: center;
+  gap: 7px;
+  padding: 0 2px;
+  color: var(--t-muted);
+  font-size: 12px;
+  font-weight: 600;
 }
+.t-inbox-count { color: var(--t-faint); font-weight: 500; font-variant-numeric: tabular-nums; }
+.t-inbox-mark { width: 7px; height: 7px; border-radius: 50%; background: var(--t-quiet); flex: none; }
+.t-inbox-mark.needs { background: var(--t-attention); }
+.t-inbox-mark.failed { background: var(--t-failed); }
+.t-inbox-mark.finished { background: var(--t-accent); }
+.t-inbox-mark.working { background: var(--t-working); animation: t-pulse 1.4s ease-in-out infinite; }
+.t-inbox-mark.watching { background: var(--t-working); }
+.t-inbox-mark.scheduled { background: transparent; border: 1px solid var(--t-quiet); box-sizing: border-box; }
 .t-inbox-row {
   display: flex;
   align-items: center;
   gap: 4px;
   padding-right: 6px;
-  border-top: 1px solid var(--t-border);
   min-width: 0;
 }
-.t-inbox-row > .t-link {
-  max-width: 42%;
-  padding: 8px;
-}
-.t-inbox-row:first-child {
-  border-top: none;
-}
+.t-inbox-row > .t-link { max-width: 42%; padding: 8px; }
 .t-inbox-main {
   all: unset;
   box-sizing: border-box;
@@ -2516,39 +2703,34 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 10px 12px;
+  gap: 3px;
+  padding: 9px 12px;
   cursor: pointer;
 }
-.t-inbox-main:hover {
-  background: var(--color-overlay-hover);
-}
-.t-inbox-main:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: -2px;
-}
-.t-inbox-kind {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--t-muted);
-}
-.t-inbox-row.needs .t-inbox-kind {
-  color: var(--color-text-yellow, var(--color-warning));
-}
-.t-inbox-row.failed .t-inbox-kind {
-  color: var(--color-text-red, var(--color-error));
-}
-.t-inbox-row.finished .t-inbox-kind {
-  color: var(--color-text-blue, var(--color-accent));
-}
-.t-inbox-why {
-  font-size: 12px;
-  color: var(--t-muted);
+.t-inbox-row:hover { background: #23252a; }
+.t-inbox-main:focus-visible { outline: 2px solid var(--t-accent); outline-offset: -2px; }
+.t-inbox-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.t-inbox-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--t-text);
+  font-size: 13px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.t-inbox-meta { display: flex; gap: 4px; flex: none; max-width: 45%; color: var(--t-quiet); font-size: 11px; white-space: nowrap; overflow: hidden; }
+.t-inbox-meta .t-proj { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.t-inbox-sub { display: flex; flex-wrap: wrap; gap: 2px 10px; padding-left: 21px; color: var(--t-muted); font-size: 11.5px; }
+.t-inbox-why {
+  padding-left: 21px;
+  font-size: 11.5px;
+  color: #e3aaa1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t-inbox-row.finished .t-inbox-title { font-weight: 600; }
 .t-notify {
   display: flex;
   align-items: center;
@@ -2785,63 +2967,30 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   :is(button[type], [role="button"], a[href], summary) {
     min-width: 44px;
   }
-  /* Header: one row: the title, then the chips scrolling sideways (no wrapping), about 56 px. */
-  .t-header {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    column-gap: 8px;
-    row-gap: 2px;
-    padding: 4px 12px;
-  }
-  .t-header-top {
-    flex: 0 1 auto;
-    max-width: 42%;
-    min-width: 0;
-  }
-  .t-header .t-chips {
-    flex: 1 1 0;
-    min-width: 0;
-    margin-top: 0;
-  }
-  .t-header > .t-inline-status {
-    flex: 1 1 100%;
-  }
-  .t-queue {
-    max-height: 26vh;
-  }
-  /* Header chips: each a 44 px tap target with a slimmer pill drawn
-     inside it; the folder line goes (the sidebar and Home show it). */
-  .t-header-sub {
-    display: none;
-  }
-  .t-chips {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    margin-top: 2px;
-  }
-  .t-chips::-webkit-scrollbar {
-    display: none;
-  }
-  .t-chips .t-chip {
+  /* Chips: a 44 px tap target with the pill drawn inside it. */
+  .t-chips .t-chip:not(.t-paid-badge) {
     flex: none;
     position: relative;
     border: none;
-    background: none;
-    padding: 0 12px;
+    background: none !important;
+    padding: 0 10px;
   }
-  .t-chips .t-chip.t-chip-info {
-    align-self: stretch;
-  }
-  .t-chips .t-chip::before {
+  .t-chips .t-chip:not(.t-paid-badge)::before {
     content: "";
     position: absolute;
-    inset: 7px 0;
-    border: 1px solid var(--t-border);
-    border-radius: var(--radius-full, 999px);
+    z-index: -1;
+    inset: 8px 0;
+    border: 1px solid var(--t-line);
+    border-radius: 6px;
     pointer-events: none;
   }
+  .t-chips { isolation: isolate; }
+  .t-composer-controls .t-chips .t-chip::before { border: 0; background: #292b31; }
+  .t-chips .t-chip.t-chip-info::before { inset: 0; }
+  .t-composer-controls .t-chips .t-chip.t-chip-info::before,
+  .t-composer-controls .t-chips .t-chip.t-fallback-chip::before { background: none; }
+  .t-header-chips { flex-wrap: nowrap; }
+  .t-header-meta { padding-bottom: 2px; margin-top: -8px; }
   .t-plus {
     all: unset;
     box-sizing: border-box;
@@ -2883,15 +3032,6 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 
 /* ---------- P5b: the panel's list (shells, then the agent) and Copy ---------- */
 
-.t-term-title {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .t-term-main {
   flex: 1;
   min-height: 0;
@@ -3142,22 +3282,46 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-term-api-badge > span { border-left: 1px solid currentColor; padding-left: 8px; }
 .t-row-title.t-api-title { color: var(--t-api); }
 .t-billing-unknown { color: var(--t-muted); margin-right: 6px; }
-.t-settings-page { box-sizing: border-box; width: 100%; max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; overflow-y: auto; display: flex; flex-direction: column; gap: 20px; }
-.t-settings-body { display: flex; gap: 32px; align-items: flex-start; }
-.t-settings-nav { flex: none; width: 160px; display: flex; flex-direction: column; gap: 2px; }
-.t-settings-nav a { padding: 8px 12px; border-radius: 8px; color: var(--color-text-primary); text-decoration: none; }
-.t-settings-nav a[aria-current="page"] { background: var(--color-overlay-pressed, var(--color-overlay-hover)); }
-.t-settings-nav a:focus-visible { outline: 2px solid var(--color-accent); }
-.t-credentials { box-sizing: border-box; flex: 1; min-width: 0; max-width: 720px; display: flex; flex-direction: column; gap: 20px; }
+/* Settings: Railyard's page head, then the pages' list beside the one shown. */
+.t-settings-page .t-page-head h1 { font-size: 13px; font-weight: 645; margin: 0; }
+.t-settings-body {
+  display: flex;
+  gap: 28px;
+  align-items: flex-start;
+  width: min(940px, calc(100cqw - var(--t-gutter) * 2));
+  margin: 0 auto;
+  padding: 20px 0 48px;
+}
+.t-settings-nav {
+  position: sticky;
+  top: 20px;
+  flex: none;
+  width: 168px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.t-settings-nav a {
+  padding: 6px 9px;
+  border-radius: 5px;
+  color: var(--t-muted);
+  font-size: 12.5px;
+  text-decoration: none;
+}
+.t-settings-nav a:hover { background: #23252a; color: var(--t-text); }
+.t-settings-nav a[aria-current="page"] { background: var(--t-accent-surface); color: var(--t-text); font-weight: 600; }
+.t-settings-nav a:focus-visible { outline: 2px solid var(--t-accent); outline-offset: -2px; }
+.t-credentials { box-sizing: border-box; flex: 1; min-width: 0; max-width: 720px; display: flex; flex-direction: column; gap: 18px; }
+.t-credentials > h2:first-child,
+.t-credentials > .astryx-heading:first-child { font-size: 15px; font-weight: 640; margin: 2px 0 0; }
 @media (max-width: 767px) {
-  .t-settings-body { flex-direction: column; gap: 16px; }
-  .t-settings-nav { width: 100%; flex-direction: row; overflow-x: auto; scrollbar-width: none; }
-  .t-settings-nav a { flex: none; }
-  .t-settings-nav a { padding: 10px 12px; }
+  .t-settings-body { flex-direction: column; gap: 14px; width: auto; padding: 0 12px 40px; }
+  .t-settings-nav { position: sticky; top: 0; z-index: 2; width: auto; margin: 0 -12px; padding: 8px 12px; flex-direction: row; overflow-x: auto; scrollbar-width: none; background: var(--t-chat); border-bottom: 1px solid var(--t-line); }
+  .t-settings-nav a { flex: none; padding: 8px 11px; }
   .t-credentials { width: 100%; }
 }
 .t-credential-harness { display: flex; flex-direction: column; gap: 16px; }
-.t-credential-slot { border: 1px solid var(--t-border); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.t-credential-slot { border: 1px solid var(--t-line); border-radius: 9px; background: var(--t-raised); padding: 14px; display: flex; flex-direction: column; gap: 12px; }
 .t-credential-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; font-weight: 600; }
 .t-credential-status { color: var(--t-muted); margin-left: auto; font-size: 13px; font-weight: 400; }
 .t-credential-hint { color: var(--t-muted); font-size: 13px; }
@@ -3171,7 +3335,7 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-azure { display: flex; flex-direction: column; gap: 12px; }
 .t-azure .t-field input { min-width: 0; width: 100%; box-sizing: border-box; }
 .t-azure-endpoint { margin-top: -6px; font-size: 12px; color: var(--t-muted); overflow-wrap: anywhere; }
-.t-azure-row { border: 1px solid var(--t-border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.t-azure-row { border: 1px solid var(--t-line); border-radius: 9px; background: var(--t-raised); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .t-azure-names { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 9em); gap: 8px; }
 .t-azure-override { font-size: 13px; align-self: flex-start; }
 .t-azure-table { border-collapse: collapse; font-size: 12px; color: var(--t-muted); font-variant-numeric: tabular-nums; width: 100%; table-layout: fixed; cursor: default; }
@@ -3510,8 +3674,6 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 
 .t-updates-auto { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--t-border); }
 .t-updates-warning { color: var(--color-text-yellow, var(--color-warning)); font-weight: 600; }
-/* The computer's name on Home: tap to rename; keeps the list's own type size */
-.t-title-button.t-runner-name { font-size: inherit; font-weight: inherit; max-width: 100%; }
 
 /* Fork (SPEC §16): a fork's link back, and Fork from here under a reply that ends a turn. Quiet:
    shown on hover where there is one, always on touch. */

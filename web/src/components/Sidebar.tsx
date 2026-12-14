@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { DropdownMenu, DropdownMenuDivider, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { Icon } from "@astryxdesign/core/Icon";
 import { useAppShellMobile } from "@astryxdesign/core/AppShell";
-import { BarsArrowDownIcon, CheckIcon, ChevronRightIcon, Cog6ToothIcon, FolderIcon, HomeIcon, LinkIcon, MagnifyingGlassIcon, PlusIcon, ServerIcon, UserCircleIcon } from "@heroicons/react/24/outline";
+import { BarsArrowDownIcon, CheckIcon, ChevronRightIcon, Cog6ToothIcon, FolderIcon, HomeIcon, LinkIcon, MagnifyingGlassIcon, PlusIcon, ServerIcon, UserCircleIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { rpc } from "../connection";
 import { navigate, useRoute } from "../route";
 import { archivedSessions, folderTree, foldWorktrees, folderName, inProject, isHomeChat, listed, mergeRows, recentSessions, splitPinned, waitingOn, type FolderNode, type Row, type TreeSort } from "../sessionList";
@@ -56,10 +56,10 @@ const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigat
 export function Sidebar({ drawer }: { drawer?: boolean }) {
   const mobile = useAppShellMobile();
   if (mobile.isMobile !== !!drawer) return null;
-  return <SidebarBody />;
+  return <SidebarBody drawer={drawer} />;
 }
 
-function SidebarBody() {
+function SidebarBody({ drawer }: { drawer?: boolean }) {
   const runners = useStore((s) => s.runners);
   const user = useStore((s) => s.user);
   const summaries = useStore((s) => s.summaries);
@@ -304,7 +304,13 @@ function SidebarBody() {
             <Icon icon={LinkIcon} size="sm" />
           </span>
           <span className="t-brand-name">Tether</span>
-          <HideSidebarButton />
+          {drawer ? (
+            <button type="button" className="t-side-toggle t-side-close" aria-label="Close navigation" title="Close" onClick={close}>
+              <Icon icon={XMarkIcon} size="sm" />
+            </button>
+          ) : (
+            <HideSidebarButton />
+          )}
         </div>
         <button type="button" className="t-new-session" disabled={!online.length} onClick={newSession}>
           <Icon icon={PlusIcon} size="sm" />
