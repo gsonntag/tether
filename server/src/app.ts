@@ -7,7 +7,7 @@ import { malformedId, parseBrowserMessage, parseRunnerMessage } from "../../shar
 import { browserUser, DEV, isOwner, isRunner, isSharedPerson, viewerFrom, type Viewer } from "./identity";
 import { Relay } from "./relay";
 import { listedTenant, type RunnerOwners } from "./tenancy";
-import { localHostOk, localOriginOk, serveStatic } from "./local";
+import { localCsp, localHostOk, localOriginOk, serveStatic } from "./local";
 import { chmodSync, existsSync, lstatSync, unlinkSync } from "node:fs";
 
 type Conn = { kind: "browser" | "runner"; viewer: Viewer };
@@ -156,54 +156,61 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
     },
   };
 
+  /** Every HTTP answer, before local mode adds its content security policy. */
+  const route = async (req: Request, srv: Server<Conn>): Promise<Response | undefined> => {
+    const url = new URL(req.url);
+    if (local) {
+      // Every request, the health check and WebSocket upgrades included (local.ts: DNS rebinding,
+      // other pages on other local ports).
+      if (!localHostOk(req, srv.port!)) return new Response("this server answers only 127.0.0.1 and localhost on its own port", { status: 403 });
+      if (!localOriginOk(req, srv.port!)) return new Response("cross-origin request refused", { status: 403 });
+    }
+    if (url.pathname === "/api/health") return Response.json({ ok: true });
+    if (dev && !loopbackHost(req)) return new Response("dev mode answers only localhost", { status: 403 });
+
+    const viewer = await identify(req);
+    if (url.pathname === "/api/me") {
+      if (!viewer) return Response.json({ error: "unauthenticated" }, { status: 401 });
+      return Response.json({ ...browserUser(viewer), allowed: allowed(viewer), dev, ...(local ? { local: true } : {}) });
+    }
+    if (url.pathname === "/api/ws-ticket") {
+      // Same checks as opening the socket: the ticket keeps a socket open (tickets.ts).
+      const noStore = { "Cache-Control": "no-store" };
+      if (req.method !== "GET") return new Response("GET only", { status: 405, headers: noStore });
+      if (!local && !originAllowed(req, opts.allowedOrigins)) return new Response("cross-origin request refused", { status: 403, headers: noStore });
+      if (!viewer) return Response.json({ error: "unauthenticated" }, { status: 401, headers: noStore });
+      if (!allowed(viewer)) return new Response("owners only", { status: 403, headers: noStore });
+      return Response.json({ ticket: relay.tickets.issue(viewer.id, viewer.role) }, { headers: noStore });
+    }
+    if (url.pathname === "/api/ws") {
+      // Local mode checked the exact Origin for every request above.
+      if (!local && !originAllowed(req, opts.allowedOrigins)) return new Response("cross-origin socket refused", { status: 403 });
+      // Local mode: signed out (no key) is 401, so the page shows that rather than reconnecting.
+      if (local && !viewer) return new Response("unauthenticated", { status: 401 });
+      if (!allowed(viewer)) return new Response("owners only", { status: 403 });
+      if (srv.upgrade(req, { data: { kind: "browser", viewer: viewer! } })) return;
+      return new Response("expected a WebSocket", { status: 426 });
+    }
+    if (url.pathname === "/api/runner") {
+      if (!isRunner(viewer)) return new Response("runner service token required", { status: 403 });
+      if (srv.upgrade(req, { data: { kind: "runner", viewer: viewer! } })) return;
+      return new Response("expected a WebSocket", { status: 426 });
+    }
+    if (local?.staticDir && !url.pathname.startsWith("/api/")) {
+      const res = await serveStatic(local.staticDir, req);
+      if (res) return res;
+    }
+    return new Response("not found", { status: 404 });
+  };
   const server = Bun.serve<Conn>({
     port: opts.port,
     hostname: opts.hostname,
     idleTimeout: 120,
     async fetch(req, srv) {
-      const url = new URL(req.url);
-      if (local) {
-        // Every request, the health check and WebSocket upgrades included (local.ts: DNS rebinding,
-        // other pages on other local ports).
-        if (!localHostOk(req, srv.port!)) return new Response("this server answers only 127.0.0.1 and localhost on its own port", { status: 403 });
-        if (!localOriginOk(req, srv.port!)) return new Response("cross-origin request refused", { status: 403 });
-      }
-      if (url.pathname === "/api/health") return Response.json({ ok: true });
-      if (dev && !loopbackHost(req)) return new Response("dev mode answers only localhost", { status: 403 });
-
-      const viewer = await identify(req);
-      if (url.pathname === "/api/me") {
-        if (!viewer) return Response.json({ error: "unauthenticated" }, { status: 401 });
-        return Response.json({ ...browserUser(viewer), allowed: allowed(viewer), dev, ...(local ? { local: true } : {}) });
-      }
-      if (url.pathname === "/api/ws-ticket") {
-        // Same checks as opening the socket: the ticket keeps a socket open (tickets.ts).
-        const noStore = { "Cache-Control": "no-store" };
-        if (req.method !== "GET") return new Response("GET only", { status: 405, headers: noStore });
-        if (!local && !originAllowed(req, opts.allowedOrigins)) return new Response("cross-origin request refused", { status: 403, headers: noStore });
-        if (!viewer) return Response.json({ error: "unauthenticated" }, { status: 401, headers: noStore });
-        if (!allowed(viewer)) return new Response("owners only", { status: 403, headers: noStore });
-        return Response.json({ ticket: relay.tickets.issue(viewer.id, viewer.role) }, { headers: noStore });
-      }
-      if (url.pathname === "/api/ws") {
-        // Local mode checked the exact Origin for every request above.
-        if (!local && !originAllowed(req, opts.allowedOrigins)) return new Response("cross-origin socket refused", { status: 403 });
-        // Local mode: signed out (no key) is 401, so the page shows that rather than reconnecting.
-        if (local && !viewer) return new Response("unauthenticated", { status: 401 });
-        if (!allowed(viewer)) return new Response("owners only", { status: 403 });
-        if (srv.upgrade(req, { data: { kind: "browser", viewer: viewer! } })) return;
-        return new Response("expected a WebSocket", { status: 426 });
-      }
-      if (url.pathname === "/api/runner") {
-        if (!isRunner(viewer)) return new Response("runner service token required", { status: 403 });
-        if (srv.upgrade(req, { data: { kind: "runner", viewer: viewer! } })) return;
-        return new Response("expected a WebSocket", { status: 426 });
-      }
-      if (local?.staticDir && !url.pathname.startsWith("/api/")) {
-        const res = await serveStatic(local.staticDir, req);
-        if (res) return res;
-      }
-      return new Response("not found", { status: 404 });
+      const res = await route(req, srv);
+      // Local mode: the desktop window's content security policy on every answer (local.ts localCsp).
+      if (res && local) res.headers.set("Content-Security-Policy", localCsp(srv.port!));
+      return res;
     },
     websocket,
   });

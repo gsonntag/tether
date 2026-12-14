@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startApp } from "./app";
 import { Relay } from "./relay";
-import { cookieValue, LOCAL_KEY_COOKIE, localConfigFrom, localIdentify, TokenFile } from "./local";
+import { cookieValue, LOCAL_KEY_COOKIE, localConfigFrom, localCsp, localIdentify, TokenFile } from "./local";
 import { PROTOCOL_VERSION } from "../../shared/protocol";
 
 const stops: (() => void)[] = [];
@@ -328,5 +328,22 @@ describe("configuration", () => {
     expect(cookieValue("a=1; tether_local_key=xyz; b=2", "tether_local_key")).toBe("xyz");
     expect(cookieValue("xtether_local_key=xyz", "tether_local_key")).toBeUndefined();
     expect(cookieValue(null, "tether_local_key")).toBeUndefined();
+  });
+});
+
+describe("the content security policy", () => {
+  test("every answer in local mode carries it, with this port's WebSocket; dev mode sends none", async () => {
+    const { base, port } = setup();
+    const csp = localCsp(port);
+    expect(csp).toBe(`default-src 'self'; script-src 'self'; style-src-elem 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' ws://127.0.0.1:${port}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`);
+    for (const [path, h] of [["/", {}], ["/s/x", {}], ["/assets/app-123.js", {}], ["/api/me", cookie()], ["/api/me", {}], ["/api/health", {}], ["/missing.js", {}]] as const) {
+      const res = await fetch(`http://${base}${path}`, { headers: h });
+      expect(res.headers.get("content-security-policy")).toBe(csp);
+    }
+    // Refusals too (a rebinding Host).
+    expect((await fetch(`http://${base}/`, { headers: { Host: "evil.example" } })).headers.get("content-security-policy")).toBe(csp);
+    const dev = startApp({ port: 0, hostname: "127.0.0.1", dev: true, log: () => {} });
+    stops.push(dev.stop);
+    expect((await fetch(`http://127.0.0.1:${dev.server.port}/api/health`)).headers.get("content-security-policy")).toBeNull();
   });
 });
