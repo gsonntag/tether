@@ -7,7 +7,8 @@ import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { ShowSidebarButton } from "./SidebarToggle";
 import { Icon } from "@astryxdesign/core/Icon";
 import { IconButton } from "@astryxdesign/core/IconButton";
-import { CheckIcon, ComputerDesktopIcon, HomeIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import { CheckIcon, ComputerDesktopIcon, EllipsisHorizontalIcon, HomeIcon } from "@heroicons/react/24/outline";
+import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { isApiBilling } from "../../../shared/labels";
 import { HARNESS_LABELS } from "../../../shared/transcript";
 import { rpc } from "../connection";
@@ -49,9 +50,9 @@ export function Home() {
                 description={!linkOpen ? undefined : shared ? "Ask the owner to share a runner with you in Settings → Runners." : local ? "This computer's runner starts with Tether and shows up here in a moment. Add an SSH host from the sidebar to run sessions there too." : "Start the runner on a machine with TETHER_URL and TETHER_TOKEN set, and it shows up here."}
               />
             ) : (
-              <div className="t-list" role="list">
+              <div className="t-runner-grid" role="list">
                 {runners.map((r) => (
-                  <RunnerRow key={r.id} runner={r} linkOpen={linkOpen} />
+                  <RunnerCard key={r.id} runner={r} linkOpen={linkOpen} />
                 ))}
               </div>
             )}
@@ -141,7 +142,12 @@ function Inbox() {
   );
 }
 
-function RunnerRow({ runner, linkOpen }: { runner: KnownRunner; linkOpen: boolean }) {
+/**
+ * A runner on Home: one compact card. Its name and kind, how it is (connected, what works there,
+ * what needs you), its agents as glyphs (versions on hover), and the rest (Ping, Rename, Forget)
+ * in its menu.
+ */
+function RunnerCard({ runner, linkOpen }: { runner: KnownRunner; linkOpen: boolean }) {
   const now = useNow();
   const [check, setCheck] = useState<string>();
   // A ping result describes one connection; it means nothing after a reconnect or a drop.
@@ -152,12 +158,13 @@ function RunnerRow({ runner, linkOpen }: { runner: KnownRunner; linkOpen: boolea
     setCheck(undefined);
   }
   const status = runnerStatus(runner, linkOpen, now);
-  // In the desktop app, the local runner is on this very computer: a ping would only time localhost.
-  const isLocal = useStore((s) => s.local) && runner.id === LOCAL_RUNNER_ID;
   const summaries = useStore((s) => s.summaries);
   const waiting = useMemo(() => waitingOn(summaries, runner.id), [summaries, runner.id]);
-  const harnesses = runner.harnesses.map((h) => `${HARNESS_LABELS[h.id] ?? h.id} ${h.version}`).join(" · ") || "No harnesses found";
-  const host = runner.hostname !== runner.name ? `${runner.hostname} · ` : "";
+  const working = useMemo(() => Object.values(summaries[runner.id]?.sessions ?? {}).filter((x) => x.status === "running" && !x.parentSessionId && !x.archived).length, [summaries, runner.id]);
+  // In the desktop app: the runner on this computer, or one of its SSH hosts.
+  const local = useStore((s) => s.local);
+  const isLocal = local && runner.id === LOCAL_RUNNER_ID;
+  const kind = isLocal ? "This computer" : local ? "SSH host" : undefined;
   const [renaming, setRenaming] = useState(false);
   const [renameBusy, setRenameBusy] = useState(false);
   const nameInput = useRef<HTMLInputElement>(null);
@@ -177,55 +184,74 @@ function RunnerRow({ runner, linkOpen }: { runner: KnownRunner; linkOpen: boolea
     }
   };
   const canRename = linkOpen && runner.online && accessOf(runner) === "manage";
-  const label = renaming ? (
-    <input ref={nameInput} className="t-title-input" aria-label="Computer name" placeholder="Name (blank for default)" defaultValue={runner.name} maxLength={60} onBlur={() => finishName(true)} onKeyDown={(e) => {
-      if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); finishName(e.key === "Enter"); }
-    }} />
-  ) : canRename ? (
-    <button type="button" className="t-title-button t-runner-name" title="Rename" aria-label={`Rename computer: ${runner.name || runner.id}`} disabled={renameBusy} onClick={() => { editingName.current = true; setRenaming(true); }}>
-      {runner.name || runner.id}
-    </button>
-  ) : (
-    runner.name || runner.id
-  );
-
   const ping = async () => {
     const t0 = performance.now();
     try {
       await rpc(runner.id, "ping", {});
-      setCheck(`Answered in ${Math.round(performance.now() - t0)} ms`);
+      setCheck(`answered in ${Math.round(performance.now() - t0)} ms`);
     } catch (e) {
       setCheck((e as Error).message);
     }
   };
+  const live = linkOpen && runner.online;
+  const line = live
+    ? [status.label, working ? `${working} working` : "", waiting.length ? `${waiting.length} need${waiting.length === 1 ? "s" : ""} you` : "", check ?? ""].filter(Boolean).join(" · ")
+    : [status.label, check ?? ""].filter(Boolean).join(" · ");
+  const menu = [
+    ...(live && !isLocal ? [<DropdownMenuItem key="ping" label="Ping" onClick={() => void ping()} />] : []),
+    ...(canRename ? [<DropdownMenuItem key="rename" label="Rename" isDisabled={renameBusy} onClick={() => { editingName.current = true; setRenaming(true); }} />] : []),
+    ...(linkOpen && !runner.online ? [<DropdownMenuItem key="forget" label="Forget" onClick={() => forgetRunner(runner.id)} />] : []),
+  ];
 
   return (
-    <div className="t-list-row t-runner-item" role="listitem">
-      <span className="t-runner-dot">
+    <div className={`t-runner-card${live ? "" : " offline"}`} role="listitem">
+      <div className="t-runner-card-head">
         <RunnerDot runner={runner} now={now} />
-      </span>
-      <div className="t-list-main">
-        <div className="t-list-title">{label}</div>
-        <div className="t-list-sub">{[status.label, check].filter(Boolean).join(" · ")}</div>
-        <div className="t-list-sub">{host + harnesses}</div>
-        {waiting.length > 0 && (
-          <span className="t-runner-waiting">
-            <span className="t-needs">Needs you:</span>
-            {waiting.map((w) => (
-              <button key={w.id} type="button" className="t-link" onClick={() => openSession(runner.id, w.id)}>
-                {w.title || "Untitled"}
-              </button>
-            ))}
+        {renaming ? (
+          <input ref={nameInput} className="t-title-input t-runner-card-name" aria-label="Computer name" placeholder="Name (blank for default)" defaultValue={runner.name} maxLength={60} onBlur={() => finishName(true)} onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); finishName(e.key === "Enter"); }
+          }} />
+        ) : (
+          <span className="t-runner-card-name" title={runner.hostname && runner.hostname !== runner.name ? runner.hostname : undefined}>
+            {runner.name || runner.id}
           </span>
         )}
-      </div>
-      <div className="t-list-end">
-        {!linkOpen || (isLocal && runner.online) ? undefined : runner.online ? (
-          <Button label="Ping" size="sm" variant="secondary" clickAction={ping} />
-        ) : (
-          <IconButton label={`Forget ${runner.name || runner.id}`} tooltip="Forget" size="sm" variant="ghost" icon={<Icon icon={XMarkIcon} />} onClick={() => forgetRunner(runner.id)} />
+        {kind && <span className="t-runner-card-kind">{kind}</span>}
+        {menu.length > 0 && (
+          <DropdownMenu
+            renderTrigger={(p) => (
+              <button type="button" className="t-runner-card-more" {...p} aria-label={`${runner.name || runner.id} menu`} title="More">
+                <EllipsisHorizontalIcon aria-hidden />
+              </button>
+            )}
+          >
+            {menu}
+          </DropdownMenu>
         )}
       </div>
+      <div className="t-runner-card-status">{line}</div>
+      {runner.harnesses.length > 0 ? (
+        <div className="t-runner-card-agents" aria-label="Agents">
+          {runner.harnesses.map((h) => (
+            <span key={h.id} className="t-runner-card-agent" title={`${HARNESS_LABELS[h.id] ?? h.id} ${h.version}`}>
+              <HarnessGlyph harness={h.id} />
+              <span>{HARNESS_LABELS[h.id] ?? h.id}</span>
+            </span>
+          ))}
+        </div>
+      ) : (
+        live && <div className="t-runner-card-status">No agents found</div>
+      )}
+      {waiting.length > 0 && (
+        <span className="t-runner-waiting">
+          <span className="t-needs">Needs you:</span>
+          {waiting.map((w) => (
+            <button key={w.id} type="button" className="t-link" onClick={() => openSession(runner.id, w.id)}>
+              {w.title || "Untitled"}
+            </button>
+          ))}
+        </span>
+      )}
     </div>
   );
 }
