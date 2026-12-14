@@ -47,7 +47,8 @@ export function NewSessionDialog() {
   const runnerFilter = useStore((s) => s.runnerFilter);
   const online = runners.filter((r) => r.online);
   const [runnerId, setRunnerId] = useState<string>();
-  const defaultRunnerId = (runnerFilter && online.some((r) => r.id === runnerFilter) ? runnerFilter : undefined) ?? online[0]?.id;
+  const asked = useStore((s) => s.newSessionRunner);
+  const defaultRunnerId = (asked && online.some((r) => r.id === asked) ? asked : undefined) ?? (runnerFilter && online.some((r) => r.id === runnerFilter) ? runnerFilter : undefined) ?? online[0]?.id;
   const rid = runnerId && online.some((r) => r.id === runnerId) ? runnerId : defaultRunnerId;
   const projects = useStore((s) => (rid ? (s.projects[rid] ?? NO_PROJECTS) : NO_PROJECTS));
   // The harnesses this runner drives (Claude Code first); a choice only when there are several.
@@ -174,7 +175,7 @@ export function NewSessionDialog() {
     return list.slice(0, 50);
   }, [projects, path]);
 
-  const close = () => useStore.setState({ newSessionOpen: false });
+  const close = () => useStore.setState({ newSessionOpen: false, newSessionRunner: undefined });
   const create = async () => {
     if (!rid || !typed || busy || creating.current) return;
     creating.current = true;

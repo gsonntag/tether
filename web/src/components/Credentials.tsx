@@ -32,10 +32,11 @@ const labels: Record<CredentialSource, string> = { anthropic: "Anthropic API key
 export function Settings({ page: asked, loginTarget, runners: propRunners, role: propRole }: { page: SettingsPage; loginTarget?: { runnerId?: string; harness?: HarnessId }; runners?: KnownRunner[]; role?: string }) {
   const storeRunners = useStore((s) => s.runners);
   const storeRole = useStore((s) => s.user?.role);
+  const local = useStore((s) => s.local);
   const allRunners = propRunners ?? storeRunners;
   const role = propRole ?? storeRole;
-  const visiblePages = visibleSettingsPages(allRunners, role);
-  const page = resolveSettingsPage(asked, allRunners, role);
+  const visiblePages = visibleSettingsPages(allRunners, role, local);
+  const page = resolveSettingsPage(asked, allRunners, role, local);
   // The URL keeps the asked page: before hello and the runner list arrive nothing looks usable, so
   // rewriting it to the fallback would stick and lose every reload or deep link.
   const pageRunners = runnersForPage(allRunners, page);
@@ -69,7 +70,7 @@ export function Settings({ page: asked, loginTarget, runners: propRunners, role:
       <DisplaySettings />
       </> : page === "runners" ? <>
       <Heading level={2}>Runners</Heading>
-      <RunnersSettings />
+      <RunnersSettings local={local} />
       </> : page === "updates" ? <HarnessUpdates /> : <>
       <Heading level={2}>{page === "bedrock" ? "Amazon Bedrock" : PAGE_LABELS[page]}</Heading>
       {pageRunners.length > 1 && <label className="t-field">Runner<select className="t-select" value={allUsageRunners ? ALL : runner?.id ?? ""} onChange={(e) => setChosen(e.target.value)}>{page === "usage" && <option value={ALL}>All runners</option>}{pageRunners.map((r) => <option key={r.id} value={r.id}>{r.name || r.id}{page === "usage" && !r.online ? " (offline)" : ""}</option>)}</select></label>}

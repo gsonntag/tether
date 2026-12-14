@@ -24,7 +24,8 @@ export function Home() {
   const runners = useStore((s) => s.runners);
   const linkOpen = useStore((s) => s.link === "open");
   const role = useStore((s) => s.user?.role);
-  const shared = !!role && role !== "owner";
+  const local = useStore((s) => s.local);
+  const shared = !local && !!role && role !== "owner";
 
   return (
     <div className="t-page">
@@ -44,7 +45,7 @@ export function Home() {
               <EmptyState
                 icon={<Icon icon={ComputerDesktopIcon} size="lg" />}
                 title={!linkOpen ? "Connecting…" : shared ? "No runners shared with you yet" : "No runner has connected yet"}
-                description={!linkOpen ? undefined : shared ? "Ask the owner to share a runner with you in Settings → Runners." : "Start the runner on a machine with TETHER_URL and TETHER_TOKEN set, and it shows up here."}
+                description={!linkOpen ? undefined : shared ? "Ask the owner to share a runner with you in Settings → Runners." : local ? "This computer's runner starts with Tether and shows up here in a moment. Add an SSH host from the sidebar to run sessions there too." : "Start the runner on a machine with TETHER_URL and TETHER_TOKEN set, and it shows up here."}
               />
             ) : (
               <div className="t-list" role="list">

@@ -19,6 +19,8 @@ import { childrenOpen, childrenToggle, fewChildren, loadChildrenOpen, moreLabel,
 import { useNow } from "./useNow";
 import { SidebarHandle } from "./WidthHandle";
 import { HideSidebarButton } from "./SidebarToggle";
+import { HOST_STATE_LABEL, hostDot, hostOfRunner, hostsBridge, useHosts, type HostView } from "../desktop";
+import { localOwnerName } from "../localMode";
 
 /** Subagent rows shown under a session before "N more". */
 const CHILD_ROWS = 5;
@@ -72,6 +74,10 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
   const filter = useStore((s) => s.projectFilter);
   const runnerFilter = useStore((s) => s.runnerFilter);
   const linkOpen = useStore((s) => s.link === "open");
+  const local = useStore((s) => s.local);
+  // The desktop app's SSH hosts (desktop.ts); none in a browser.
+  const desktopHosts = !!hostsBridge();
+  const hosts = useHosts((s) => s.hosts);
   const route = useRoute();
   const now = useNow();
   const [query, setQuery] = useState("");
@@ -159,7 +165,9 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
     const ids = new Set<string>([...online.map((r) => r.id), ...rest.map((r) => r.runnerId)]);
     return runners.filter((r) => ids.has(r.id) && (!activeRunner || r.id === activeRunner));
   }, [runners, onlineKey, rest, activeRunner]);
-  const showRunners = treeRunners.length > 1;
+  // SSH hosts whose runner isn't at the server (setting up, disconnected): rows of their own.
+  const hostOnly = useMemo(() => hosts.filter((h) => !h.runnerId || !treeRunners.some((r) => r.id === h.runnerId)), [hosts, treeRunners]);
+  const showRunners = treeRunners.length + (activeRunner ? 0 : hostOnly.length) > 1;
   const tree = useMemo(() => {
     const rowsBy = new Map<string, Row[]>();
     for (const r of rest) rowsBy.set(r.runnerId, [...(rowsBy.get(r.runnerId) ?? []), r]);
@@ -418,16 +426,32 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
             <>
               <div className="t-list-head">
                 <span className="t-grow">{showRunners ? "Runners" : "Sessions"}</span>
+                {desktopHosts && (
+                  <button type="button" className="t-add-host" onClick={() => (close(), useHosts.setState({ addOpen: true }))}>
+                    <Icon icon={PlusIcon} size="sm" />
+                    Add host
+                  </button>
+                )}
               </div>
               <div className="t-tree">
                 {!online.length && !rest.length && <div className="t-empty-line">No runner connected.</div>}
-                {online.length > 0 && !rest.length && !tree.some((t) => t.folders.length) && <div className="t-empty-line">{pinned.length ? "No other recent sessions." : "No sessions yet."}</div>}
+                {online.length > 0 && !showRunners && !rest.length && !tree.some((t) => t.folders.length) && <div className="t-empty-line">{pinned.length ? "No other recent sessions." : "No sessions yet."}</div>}
                 {tree.map(({ runner, folders }) => {
                   if (!showRunners) return <Fragment key={runner.id}>{folders.map((f) => folder(runner.id, f))}</Fragment>;
                   const key = `runner:${runner.id}`;
                   const isOpen = nodeOpen(open[key]);
                   const st = runnerStatus(runner, linkOpen, now);
                   const needs = needsYou(runner.id);
+                  const host = desktopHosts ? hostOfRunner(hosts, runner.id) : undefined;
+                  if (host) {
+                    // An SSH host's runner: the name opens the host's page, the arrow folds its sessions.
+                    return (
+                      <div className="t-tree-runner" key={runner.id}>
+                        <HostRow host={host} open={isOpen} onToggle={() => setOpen(key, !isOpen)} needs={needs} selected={route.page === "host" && route.hostId === host.id} onOpen={() => (setOpen(key, true), close())} />
+                        {isOpen && <div className="t-tree-children t-runner-children">{folders.length ? folders.map((f) => folder(runner.id, f)) : <div className="t-empty-line">{runner.online ? "No sessions yet." : "Offline."}</div>}</div>}
+                      </div>
+                    );
+                  }
                   return (
                     <div className="t-tree-runner" key={runner.id}>
                       <button type="button" className="t-tree-row t-runner-row" aria-expanded={isOpen} title={st.label} onClick={() => setOpen(key, !isOpen)}>
@@ -443,6 +467,12 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
                     </div>
                   );
                 })}
+                {!activeRunner &&
+                  hostOnly.map((h) => (
+                    <div className="t-tree-runner" key={h.id}>
+                      <HostRow host={h} selected={route.page === "host" && route.hostId === h.id} onOpen={close} />
+                    </div>
+                  ))}
               </div>
             </>
           )}
@@ -476,7 +506,7 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
         </div>
 
         <div className="t-side-foot">
-          {user ? <AccountMenu name={user.name || user.email} email={user.email} picture={user.picture} /> : <span className="t-grow" />}
+          {user && local ? <LocalAccount name={localOwnerName(user.name)} /> : user ? <AccountMenu name={user.name || user.email} email={user.email} picture={user.picture} /> : <span className="t-grow" />}
           {footRunners.map((r) => {
             const st = runnerStatus(r, linkOpen, now);
             return (
@@ -502,7 +532,7 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
             title="Settings"
             aria-current={isSettingsPage(route.page) ? "page" : undefined}
             onClick={() => {
-              navigate({ page: defaultSettingsPage(runners, user?.role) });
+              navigate({ page: defaultSettingsPage(runners, user?.role, local) });
               close();
             }}
           >
@@ -511,6 +541,56 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
         </div>
       </nav>
       <SidebarHandle />
+    </div>
+  );
+}
+
+/**
+ * Local mode (the desktop app): the person using this computer. There is no Foliation account, so
+ * nothing to switch or sign out of.
+ */
+function LocalAccount({ name }: { name: string }) {
+  return (
+    <span className="t-side-account t-side-account-local" title="You, on this computer" aria-label={`You: ${name}`}>
+      <Icon icon={UserCircleIcon} size="sm" color="secondary" />
+      <span className="t-side-account-name">{name}</span>
+    </span>
+  );
+}
+
+/**
+ * An SSH host in the runner tree (the desktop app): its name opens the host's page, with a dot for
+ * how it is (connected, setting up, needs attention); the arrow, when it has sessions, folds them.
+ */
+function HostRow({ host, open, onToggle, needs = 0, selected, onOpen }: { host: HostView; open?: boolean; onToggle?: () => void; needs?: number; selected: boolean; onOpen: () => void }) {
+  const dot = hostDot(host.state);
+  const label = HOST_STATE_LABEL[host.state];
+  return (
+    <div className="t-tree-row t-runner-row t-host-row" aria-current={selected ? "page" : undefined}>
+      {onToggle ? (
+        <button type="button" className="t-host-chev" aria-expanded={!!open} aria-label={`${open ? "Fold" : "Show"} ${host.name}'s sessions`} onClick={onToggle}>
+          <span className={`t-tree-chev${open ? " open" : ""}`} aria-hidden="true">
+            <Icon icon={ChevronRightIcon} size="sm" />
+          </span>
+        </button>
+      ) : (
+        <span className="t-host-chev" aria-hidden="true" />
+      )}
+      <button
+        type="button"
+        className="t-host-open"
+        title={`${host.name} (${host.alias}): ${label}`}
+        aria-label={`Host ${host.name}: ${label}`}
+        onClick={() => {
+          navigate({ page: "host", hostId: host.id });
+          onOpen();
+        }}
+      >
+        <Icon icon={ServerIcon} size="sm" />
+        <span className="t-tree-label">{host.name}</span>
+        {needs > 0 && <span className="t-needs">{needs} need you</span>}
+        <span className={`t-host-dot ${dot}`} role="img" aria-label={label} />
+      </button>
     </div>
   );
 }

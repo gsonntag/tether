@@ -3,6 +3,7 @@
 //   #/l/<code>                          a session, by its short link (runner modules/links): what the bar shows
 //   #/s/<runnerId>/<sessionId>          a session (both URI-encoded): old links, and until the session's code is known; then replaced by its #/l/…
 //   #/settings/runners (owners: rename and share runners),
+//   #/host/<hostId>                    an SSH host's page (the desktop app only: desktop.ts)
 //   #/settings/credentials, #/settings/azure, #/settings/texting, #/settings/notifications, #/settings/agents, #/settings/updates, #/settings/usage   Settings' subpages
 
 import { harnessLoginHref } from "../../shared/harnessLogin";
@@ -10,7 +11,7 @@ import { HARNESS_LABELS, type HarnessId } from "../../shared/transcript";
 import { useSyncExternalStore } from "react";
 import { linkCache, type LinkCache } from "./linkCache";
 
-export type Route = { page: "home" } | { page: "accounts" } | { page: "runners" } | { page: "credentials"; runnerId?: string; harness?: HarnessId } | { page: "azure" } | { page: "bedrock" } | { page: "texting" } | { page: "notifications" } | { page: "display" } | { page: "agents" } | { page: "updates" } | { page: "usage" } | { page: "session"; runnerId: string; sessionId: string; code?: string } | { page: "link"; code: string };
+export type Route = { page: "home" } | { page: "accounts" } | { page: "runners" } | { page: "credentials"; runnerId?: string; harness?: HarnessId } | { page: "azure" } | { page: "bedrock" } | { page: "texting" } | { page: "notifications" } | { page: "display" } | { page: "agents" } | { page: "updates" } | { page: "usage" } | { page: "session"; runnerId: string; sessionId: string; code?: string } | { page: "link"; code: string } | { page: "host"; hostId: string };
 
 export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/");
@@ -29,6 +30,7 @@ export function parseRoute(hash: string): Route {
     try { return { page: "credentials", runnerId: decodeURIComponent(parts[2]), harness: parts[3] as HarnessId }; } catch {}
   }
   if (parts[0] === "credentials" || parts[0] === "settings") return { page: "credentials" };
+  if (parts[0] === "host" && parts[1] && /^h_[a-f0-9]{8,32}$/.test(parts[1])) return { page: "host", hostId: parts[1] };
   // Any code: one that can't be a code shows "doesn't exist" (ShortLink.tsx), not Home.
   if (parts[0] === "l" && parts[1]) return { page: "link", code: parts.slice(1).join("/").replace(/\/+$/, "") };
   if (parts[0] === "s" && parts[1] && parts[2]) {
@@ -57,6 +59,7 @@ export function presenceFor(hash: string, visible: boolean, cache: Pick<LinkCach
 export function formatRoute(r: Route): string {
   if (r.page === "credentials" && r.runnerId && r.harness) return harnessLoginHref(r.runnerId, r.harness);
   if (r.page === "link" || (r.page === "session" && r.code)) return `#/l/${r.code}`;
+  if (r.page === "host") return `#/host/${r.hostId}`;
   return r.page === "session" ? `#/s/${encodeURIComponent(r.runnerId)}/${encodeURIComponent(r.sessionId)}` : r.page === "accounts" ? "#/settings/accounts" : r.page === "runners" ? "#/settings/runners" : r.page === "credentials" ? "#/settings/credentials" : r.page === "azure" ? "#/settings/azure" : r.page === "bedrock" ? "#/settings/bedrock" : r.page === "texting" ? "#/settings/texting" : r.page === "notifications" ? "#/settings/notifications" : r.page === "display" ? "#/settings/display" : r.page === "agents" ? "#/settings/agents" : r.page === "updates" ? "#/settings/updates" : r.page === "usage" ? "#/settings/usage" : "#/";
 }
 
