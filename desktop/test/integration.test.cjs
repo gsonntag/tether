@@ -62,7 +62,8 @@ test('server, runner and app client: sessions, stopAll, resumeAll, renew', { ski
     const env = runnerEnv({ paths, home, user: 'test', path: process.env.PATH, env: { TETHER_FAKE_HARNESS: '1', TETHER_FAKE_SLOW_MS: '20000', TETHER_FAKE_DELAY_MS: '50' } });
     assert.equal(await svc.ensure(runtime, env), 'started');
 
-    client = new AppClient({ url: origin, token: tokens.app, runnerId: RUNNER_ID, renewMs: 300 });
+    let appToken = tokens.app;
+    client = new AppClient({ url: origin, token: () => appToken, runnerId: RUNNER_ID, renewMs: 300 });
     client.start();
     const info = await client.waitForRunner(30_000);
     assert.equal(info.id, RUNNER_ID);
@@ -92,6 +93,13 @@ test('server, runner and app client: sessions, stopAll, resumeAll, renew', { ski
     await sleep(500);
     const snap = await client.rpc(RUNNER_ID, 'subscribe', { sessionId });
     assert.ok(!JSON.stringify(snap.messages).includes('Fake reply to: after'), 'the held message stays held after resumeAll');
+
+    // The token file gets a new app token: the server closes the old token's socket (4005, revoked)
+    // and the client comes back with the new one. The runner's token is unchanged: it stays.
+    appToken = prepareTokens(paths.tokensFile).app;
+    await until('the revoked socket to close', () => !client.open, 10_000);
+    await until('the client back with the new token', () => client.open && client.runner(), 20_000);
+    assert.equal((await client.rpc(RUNNER_ID, 'ping')).runnerId, RUNNER_ID);
 
     // The server ends when the app's end of its stdin closes (the app crashed).
     const pid = server.child.pid;

@@ -4,14 +4,17 @@
 //
 // Browser sockets are closed after REAUTH_MS (5 min, server/src/relay.ts) unless renewed, so this
 // fetches a ticket from /api/ws-ticket (with the same token) every couple of minutes and sends it
-// as `renew`, as the page does (web/src/link.ts). It reconnects with backoff when the socket drops.
+// as `renew`, as the page does (web/src/link.ts). It reconnects with backoff when the socket drops,
+// whatever the reason: the server closes it with 4005 when its sign-in ran out or its token was
+// revoked (the token file changed). `token` may be a function, read again for every connection and
+// renewal, so a reconnect after the token file changes uses the new token.
 
 const { EventEmitter } = require('node:events');
 const { randomUUID } = require('node:crypto');
 
 class AppClient extends EventEmitter {
   /**
-   * @param {{ url: string, token: string, runnerId: string, renewMs?: number, WebSocket?: any, fetch?: typeof fetch, log?: (l: string) => void }} o
+   * @param {{ url: string, token: string | (() => string), runnerId: string, renewMs?: number, WebSocket?: any, fetch?: typeof fetch, log?: (l: string) => void }} o
    */
   constructor(o) {
     super();
@@ -47,6 +50,10 @@ class AppClient extends EventEmitter {
     this.failAll(new Error('The app client closed.'));
   }
 
+  get token() {
+    return typeof this.o.token === 'function' ? this.o.token() : this.o.token;
+  }
+
   get wsUrl() {
     return `${this.o.url.replace(/^http/, 'ws').replace(/\/$/, '')}/api/ws`;
   }
@@ -56,7 +63,7 @@ class AppClient extends EventEmitter {
     let ws;
     try {
       // Node's WebSocket (undici) takes headers, and sends no Origin: not a browser page.
-      ws = new this.WS(this.wsUrl, { headers: { Authorization: `Bearer ${this.o.token}` } });
+      ws = new this.WS(this.wsUrl, { headers: { Authorization: `Bearer ${this.token}` } });
     } catch (e) {
       this.retry();
       return;
@@ -105,7 +112,7 @@ class AppClient extends EventEmitter {
 
   /** A fresh ticket from /api/ws-ticket, sent as `renew` (keeps the socket signed in). */
   async renew() {
-    const res = await this.fetch(`${this.o.url}/api/ws-ticket`, { headers: { Authorization: `Bearer ${this.o.token}` }, signal: AbortSignal.timeout(10_000) });
+    const res = await this.fetch(`${this.o.url}/api/ws-ticket`, { headers: { Authorization: `Bearer ${this.token}` }, signal: AbortSignal.timeout(10_000) });
     if (!res.ok) throw new Error(`ws-ticket answered ${res.status}`);
     const { ticket } = await res.json();
     if (typeof ticket === 'string' && this.open) this.ws.send(JSON.stringify({ t: 'renew', ticket }));
