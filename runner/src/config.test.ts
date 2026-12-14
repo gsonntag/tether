@@ -48,3 +48,15 @@ test("cloud-made hostnames get a stable friendly name instead", () => {
   expect(name).toBe(niceName("abc"));
   expect(displayName({ runnerId: "abc", name: "Laptop" }, "instance-1")).toBe("Laptop");
 });
+
+test("TETHER_RUNNER_ID fixes the id (a desktop runner's matches its token's name) and is written to runner.json", () => {
+  const file = join(dir(), "runner.json");
+  writeFileSync(file, '{"runnerId":"old-uuid","name":"Mac"}');
+  const cfg = loadConfig(file, "runner-mac");
+  expect(cfg).toMatchObject({ runnerId: "runner-mac", name: "Mac" });
+  expect(JSON.parse(readFileSync(file, "utf8")).runnerId).toBe("runner-mac");
+  expect(loadConfig(join(dir(), "runner.json"), "runner-mac:host1").runnerId).toBe("runner-mac:host1");
+  // Without it the file's id stands.
+  expect(loadConfig(file, "").runnerId).toBe("runner-mac");
+  for (const bad of ["has space", "x".repeat(129), "a/b"]) expect(() => loadConfig(file, bad)).toThrow("TETHER_RUNNER_ID");
+});

@@ -1,6 +1,11 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { Server, ServerWebSocket } from "bun";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { backoffDelay, Connection } from "./connection";
+import { appUrlOf, dialTarget, fileEndpoint, readUrlFile } from "./endpoint";
+import { redact } from "../credentials";
 import { PROTOCOL_VERSION } from "../../../shared/protocol";
 
 test("backoff doubles from 1 s to a 30 s cap, with jitter", () => {
@@ -255,4 +260,103 @@ test("events are capped on the way out, and one still too big becomes resync", a
   expect(JSON.stringify(capped).length).toBeLessThan(100 * 1024);
   expect(guarded).toEqual({ t: "event", sessionId: "claude:1", seq: 2, event: { type: "resync" } });
   expect(conn.connected).toBe(true);
+});
+
+describe("TETHER_URL_FILE (endpoint.ts)", () => {
+  const dir = () => mkdtempSync(join(tmpdir(), "tether-urlfile-"));
+
+  test("read again before every dial: a change made while disconnected moves the next dial to the new server and token", async () => {
+    const a = fakeServer(0, { token: "token-a-xxxxxxxx" });
+    const b = fakeServer(0, { token: "token-b-xxxxxxxx" });
+    cleanup.push(() => b.server.stop(true));
+    const file = join(dir(), "url.json");
+    writeFileSync(file, JSON.stringify({ url: a.url, token: "token-a-xxxxxxxx" }));
+    const { conn, logs } = runner("", { url: undefined, token: undefined, endpoint: fileEndpoint(file) });
+    conn.start();
+    await until(() => conn.connected);
+    expect(a.frames[0]).toMatchObject({ t: "hello" });
+    writeFileSync(file, JSON.stringify({ url: b.url, token: "token-b-xxxxxxxx" }));
+    a.server.stop(true);
+    await until(() => b.frames.some((m) => m.t === "hello"), 8000);
+    await until(() => conn.connected);
+    expect(logs.some((l) => l.includes(`connected to ${b.url}`))).toBe(true);
+    // Every token read is redacted from then on.
+    expect(redact("token-a-xxxxxxxx token-b-xxxxxxxx")).toBe("[redacted] [redacted]");
+  }, 15_000);
+
+  test("a missing or broken file is a failed dial: it backs off, says so once, and connects once the file is there", async () => {
+    const s = fakeServer(0, { token: "token-c-xxxxxxxx" });
+    cleanup.push(() => s.server.stop(true));
+    const file = join(dir(), "url.json");
+    const { conn, logs } = runner("", { url: undefined, token: undefined, endpoint: fileEndpoint(file) });
+    conn.start();
+    await until(() => logs.filter((l) => l.startsWith("retrying in")).length >= 2, 8000);
+    expect(logs.filter((l) => l.startsWith("no endpoint to dial")).length).toBe(1);
+    expect(conn.connected).toBe(false);
+    writeFileSync(file, "{broken");
+    await until(() => logs.some((l) => l.includes("isn't valid JSON")), 8000);
+    writeFileSync(file, JSON.stringify({ url: s.url, token: "token-c-xxxxxxxx" }));
+    await until(() => conn.connected, 12_000);
+    // The backoff is reset only by a welcome.
+    expect(s.frames[0]).toMatchObject({ t: "hello" });
+  }, 25_000);
+
+  test("a socket endpoint dials ws+unix", async () => {
+    const path = join(dir(), "app.sock");
+    const frames: any[] = [];
+    const server = Bun.serve({
+      unix: path,
+      fetch(req, srv) {
+        if (req.headers.get("authorization") !== "Bearer token-d-xxxxxxxx") return new Response("no", { status: 403 });
+        if (new URL(req.url, "http://x").pathname !== "/api/runner") return new Response("path", { status: 404 });
+        if (srv.upgrade(req, { data: undefined })) return;
+        return new Response("expected a WebSocket", { status: 426 });
+      },
+      websocket: {
+        message(ws, raw) {
+          const m = JSON.parse(String(raw));
+          frames.push(m);
+          if (m.t === "hello") ws.send(JSON.stringify({ t: "welcome" }));
+        },
+      },
+    });
+    cleanup.push(() => server.stop(true));
+    const file = join(dir(), "url.json");
+    writeFileSync(file, JSON.stringify({ socket: path, token: "token-d-xxxxxxxx" }));
+    const { conn, logs } = runner("", { url: undefined, token: undefined, endpoint: fileEndpoint(file) });
+    conn.start();
+    await until(() => conn.connected);
+    expect(frames[0]).toMatchObject({ t: "hello" });
+    expect(logs.some((l) => l.includes(`connected to unix:${path}`))).toBe(true);
+  });
+
+  test("what a URL file may say", () => {
+    const d = dir();
+    const at = (v: unknown) => {
+      const f = join(d, `${Math.random()}.json`);
+      writeFileSync(f, typeof v === "string" ? v : JSON.stringify(v));
+      return f;
+    };
+    expect(readUrlFile(at({ url: "http://127.0.0.1:18891", token: "t" }))).toEqual({ url: "http://127.0.0.1:18891", token: "t" });
+    expect(readUrlFile(at({ socket: "/home/u/.tether/run/app.sock", token: "t", appUrl: "http://127.0.0.1:1" }))).toEqual({ socket: "/home/u/.tether/run/app.sock", token: "t", appUrl: "http://127.0.0.1:1" });
+    for (const bad of [{ url: "http://x" }, { url: "ftp://x", token: "t" }, { socket: "rel/app.sock", token: "t" }, { url: "http://x", socket: "/s", token: "t" }, { token: "t" }, [], "nope"]) {
+      let msg = "";
+      try {
+        readUrlFile(at(bad));
+      } catch (e) {
+        msg = (e as Error).message;
+      }
+      expect(msg).not.toBe("");
+      expect(msg).not.toContain('"t"');
+    }
+    expect(() => readUrlFile(join(d, "missing.json"))).toThrow("ENOENT");
+    expect(dialTarget({ url: "https://tether.example/", token: "t" })).toBe("wss://tether.example/api/runner");
+    expect(dialTarget({ socket: "/s/app.sock", token: "t" })).toBe("ws+unix:///s/app.sock:/api/runner");
+    expect(appUrlOf({ socket: "/s", token: "t" })).toBe("http://127.0.0.1");
+    expect(appUrlOf({ url: "http://127.0.0.1:5", token: "t" })).toBe("http://127.0.0.1:5");
+  });
+
+  test("a connection needs url and token, or an endpoint", () => {
+    expect(() => new Connection({ hello: async () => ({}) as any, onRpc: async () => ({ ok: true, data: null }) })).toThrow();
+  });
 });

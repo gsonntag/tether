@@ -162,7 +162,7 @@ export const pushModule: Module = {
   name: "push",
   start(ctx) {
     const store = new SubscriptionStore(join(ctx.dataDir, "push.json"));
-    const sender = new PushSender(ctx.appUrl, ctx.log, (e) => endpointProblem(e, DEV), DEV);
+    const sender = new PushSender(() => ctx.appUrl, ctx.log, (e) => endpointProblem(e, DEV), DEV);
     const n = new Notifier(ctx, store, sender);
     const later = (ms: number, f: () => Promise<void>) => setTimeout(() => void f().catch((e) => ctx.log(`notify failed: ${e?.message ?? e}`)), ms);
     const offs = [

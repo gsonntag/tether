@@ -1,5 +1,6 @@
 // Tether runner: runs coding agents on this machine and serves them to the Tether app. It dials
-// out to the app (TETHER_URL) with an app service token (TETHER_TOKEN).
+// out to the app (TETHER_URL) with an app service token (TETHER_TOKEN), or to wherever
+// TETHER_URL_FILE says before each dial (the desktop app: core/endpoint.ts).
 
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -16,18 +17,47 @@ import { MODULES, startModules } from "./modules";
 import { PhoneLine } from "./modules/phoneLine";
 import { ShortLinks } from "./modules/links/store";
 import { readBuildInfo } from "./build";
+import { TMUX_SOCKET } from "./terminal/tmux";
+import { appUrlOf, fileEndpoint } from "./core/endpoint";
+import { fakeHarness } from "./core/fakeHarness";
+import { HARNESS_BINS } from "./adapters/detect";
+import type { HarnessId } from "../../shared/transcript";
 
 // No silent defaults outside dev: a runner that quietly dialled localhost with token "dev" would
 // look healthy while serving nobody.
 const DEV = process.env.TETHER_DEV === "1";
+const URL_FILE = process.env.TETHER_URL_FILE || "";
 const url = process.env.TETHER_URL || (DEV ? "http://localhost:8790" : "");
 const token = process.env.TETHER_TOKEN || (DEV ? "dev" : "");
-if (!url || !token) {
-  console.error(`Set ${[!url && "TETHER_URL", !token && "TETHER_TOKEN"].filter(Boolean).join(" and ")} (the app's URL and a runner service token), or TETHER_DEV=1 for a local dev server.`);
+if (!URL_FILE && (!url || !token)) {
+  console.error(`Set ${[!url && "TETHER_URL", !token && "TETHER_TOKEN"].filter(Boolean).join(" and ")} (the app's URL and a runner service token), TETHER_URL_FILE, or TETHER_DEV=1 for a local dev server.`);
   process.exit(1);
 }
 // The runner's own token never leaves in an answer (a file view of /proc/self/environ, a shell's output).
-registerSecret(token);
+if (token) registerSecret(token);
+/** where links to the app point: TETHER_URL, or the URL file's as last read */
+let appUrl = url;
+/**
+ * With TETHER_URL_FILE, read before every dial: the desktop app may move its server or change the
+ * token while the runner runs. Each token read is redacted from then on. A missing or broken file is
+ * a failed dial (backoff), never an exit.
+ */
+const endpoint = URL_FILE ? fileEndpoint(URL_FILE, (ep) => (appUrl = appUrlOf(ep))) : undefined;
+if (endpoint) {
+  try {
+    endpoint();
+  } catch (e) {
+    console.log(`TETHER_URL_FILE: ${(e as Error).message}; the runner starts anyway and keeps trying.`);
+  }
+}
+
+// TETHER_FAKE_HARNESS=1: a scripted harness under Claude Code's id (core/fakeHarness.ts), and no
+// real one: their binaries are made unfindable, so nothing real is started, asked or updated.
+const FAKE = process.env.TETHER_FAKE_HARNESS === "1";
+const fake = FAKE ? fakeHarness(process.env, DATA_DIR) : undefined;
+if (FAKE) for (const k of Object.keys(HARNESS_BINS) as HarnessId[]) HARNESS_BINS[k] = `/nonexistent/tether-fake-harness/${k}`;
+// A private tmux socket directory (TMUX_TMPDIR, the desktop app's runners): tmux wants it to exist.
+if (process.env.TMUX_TMPDIR) mkdirSync(process.env.TMUX_TMPDIR, { recursive: true, mode: 0o700 });
 
 const config = loadConfig();
 const credentials = new CredentialStore();
@@ -36,18 +66,17 @@ const runnerFolder = join(import.meta.dir, "..");
 const build = await readBuildInfo(runnerFolder);
 const runner = createRunner({
   costsFile: join(DATA_DIR, "costs.json"),
-  cswap: process.env.TETHER_CSWAP !== "0",
+  cswap: !FAKE && process.env.TETHER_CSWAP !== "0",
   credentials,
-  url,
-  token,
+  ...(endpoint ? { endpoint } : { url, token }),
   runnerId: config.runnerId,
   name: displayName(config),
   defaultName: displayName({ ...config, name: undefined }),
   version: pkg.version,
   build,
   detectBuild: () => readBuildInfo(runnerFolder, undefined, true),
-  detectHarnesses: () => detectHarnesses(),
-  adapters: [claudeAdapter, codexAdapter, antigravityAdapter, opencodeAdapter],
+  detectHarnesses: fake ? async () => [{ id: fake.id, version: "0.0.0-fake" }] : () => detectHarnesses(),
+  adapters: fake ? [fake] : [claudeAdapter, codexAdapter, antigravityAdapter, opencodeAdapter],
   noticesFile: join(CONFIG_DIR, "notices.json"),
   attachmentsDir: join(CONFIG_DIR, "attachments"),
   core: {
@@ -68,16 +97,32 @@ mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
 chmodSync(CONFIG_DIR, 0o700);
 const phoneLine = new PhoneLine();
 const links = new ShortLinks(join(CONFIG_DIR, "modules", "links", "links.json"), Date.now, undefined, (line) => console.log(`[links] ${line}`));
-const stopModules = await startModules(MODULES, (m) => {
+// With the fake harness, no harness updates or their checks (they'd run the real binaries).
+const stopModules = await startModules(FAKE ? MODULES.filter((m) => m.name !== "updates") : MODULES, (m) => {
   const dataDir = join(CONFIG_DIR, "modules", m.name);
   mkdirSync(dataDir, { recursive: true });
-  return { bus: runner.bus, ops: runner.ops, dataDir, log: (line) => console.log(`[${m.name}] ${line}`), runnerId: config.runnerId, appUrl: url, attachmentsDir: join(CONFIG_DIR, "attachments"), phoneLine, links, ...runner.look };
+  return {
+    bus: runner.bus,
+    ops: runner.ops,
+    dataDir,
+    log: (line) => console.log(`[${m.name}] ${line}`),
+    runnerId: config.runnerId,
+    // A getter: TETHER_URL_FILE may name another URL later.
+    get appUrl() {
+      return appUrl;
+    },
+    attachmentsDir: join(CONFIG_DIR, "attachments"),
+    phoneLine,
+    links,
+    ...runner.look,
+  };
 });
 
 const buildStamp = build ? ` (${build.commit}${build.dirty ? ", local changes" : ""})` : "";
-console.log(`Tether runner ${pkg.version}${buildStamp}: ${displayName(config)} (${config.runnerId}), config in ${CONFIG_DIR}`);
+console.log(`Tether runner ${pkg.version}${buildStamp}: ${displayName(config)} (${config.runnerId}), config in ${CONFIG_DIR}, data in ${DATA_DIR}, tmux socket ${TMUX_SOCKET}${process.env.TMUX_TMPDIR ? ` in ${process.env.TMUX_TMPDIR}` : ""}${FAKE ? ", fake harness" : ""}`);
 console.log(`harnesses: ${(await runner.harnesses()).map((h) => `${h.id} ${h.version}`).join(", ") || "none found"}`);
 await runner.start();
+if (runner.live.pausedAll()) console.log("paused (stopAll from the desktop app): nothing is sent until resumeAll");
 
 let stopping = false;
 for (const sig of ["SIGINT", "SIGTERM"] as const)

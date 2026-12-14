@@ -167,8 +167,8 @@ export interface ModuleContext {
   viewersOf(id: string): string[];
   /** the sessions whose "Session can text me" box is ticked, loaded or not (SessionPrefs.canText), with their titles, newest activity first; never archived ones */
   texters?(): { id: string; title: string }[];
-  /** the app's URL (TETHER_URL) */
-  appUrl: string;
+  /** the app's URL (TETHER_URL, or TETHER_URL_FILE's now: index.ts makes it a getter, so read it when used) */
+  readonly appUrl: string;
   /** where attachments are kept (CONFIG_DIR/attachments) */
   attachmentsDir?: string;
   /** what Tether's API cost ledger holds for a session (undefined: no entry) */
