@@ -27,6 +27,7 @@ import { canFork, forkRunning, forkSession, useForking } from "../fork";
 import { btwQuestion, BTW_NO_FILES, canSideChat, withBtw } from "../sideChat";
 import { SideChatChips, SideChatPanel, useSideChats, type SideState } from "./SideChatPanel";
 import { SessionControls, SessionHeader } from "./SessionHeader";
+import { PageFrame } from "./PageFrame";
 import { HarnessGlyph } from "./SessionRow";
 import type { PanelTabs, SideTab } from "./PanelStrip";
 import { Transcript } from "./Transcript";
@@ -199,15 +200,17 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   if (!view?.window || !view.state || !summary) {
     if (view?.error)
       return (
-        <EmptyState
-          title="Can't open this session"
-          description={runnerOnline === false ? "Its runner is offline. It opens here as soon as the runner is back." : view.error}
-        />
+        <PageFrame title={summary?.title}>
+          <EmptyState
+            title="Can't open this session"
+            description={runnerOnline === false ? "Its runner is offline. It opens here as soon as the runner is back." : view.error}
+          />
+        </PageFrame>
       );
     return (
-      <div className="t-session" style={{ alignItems: "center", justifyContent: "center" }}>
+      <PageFrame title={summary?.title}>
         <Spinner size="lg" label={runnerOnline === false ? "Waiting for the runner…" : "Opening…"} />
-      </div>
+      </PageFrame>
     );
   }
 
@@ -287,13 +290,15 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     else openShell();
   };
   /** Changes or Files beside the chat, in the terminal panel's place (one or the other). */
-  const showChanges = (tab: "changes" | "files") => {
+  /** `tab`: the one to show; none: the pane opens on the tab used last (kept per device). */
+  const showChanges = (tab?: "changes" | "files") => {
     setAsk(null);
     setPanel(null);
     // In the side chat's place too: tucked away (Side chats opens it again), not closed.
     setSide(null);
     setChanges(true);
-    setChangesWant((w) => ({ tab, n: (w?.n ?? 0) + 1 }));
+    // Without one, no ask: a pane opening now shows its stored tab.
+    setChangesWant((w) => (tab ? { tab, n: (w?.n ?? 0) + 1 } : undefined));
   };
   const terminalChip = hasPanel && (
     <button
@@ -317,7 +322,8 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
       aria-label="Changes"
       aria-pressed={changes && (!runnerFiles || changesTab === "changes")}
       title={changes ? undefined : "This folder's git changes, beside the chat"}
-      onClick={() => (changes && (!runnerFiles || changesTab === "changes") ? (setAsk(null), setChanges(false)) : showChanges("changes"))}
+      // Closed: the pane as it was left (Changes or Files). Open on Files: to Changes. Open on Changes: closes.
+      onClick={() => (!changes ? showChanges() : !runnerFiles || changesTab === "changes" ? (setAsk(null), setChanges(false)) : showChanges("changes"))}
     >
       <DocumentTextIcon aria-hidden />
       <span>Changes</span>

@@ -85,7 +85,7 @@ export function Transcript({ window: w, onOlder, footer }: { window: TranscriptW
 
   const rows = useMemo(() => collapseErrors(w.messages), [w.messages]);
   const { fork, running, modelName, settings } = useSessionCtx();
-  const turns = useMemo(() => turnHeads(rows.messages, !!running), [rows.messages, running]);
+  const turns = useMemo(() => turnHeads(rows.messages, !!running, w.hasOlder), [rows.messages, running, w.hasOlder]);
   const unanswered = useMemo(() => {
     const out = new Set<string>();
     for (let i = rows.messages.length - 1; i >= 0 && rows.messages[i]!.role !== "assistant"; i--) if (rows.messages[i]!.role === "user") out.add(rows.messages[i]!.id);

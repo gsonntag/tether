@@ -292,7 +292,8 @@ export const Message = memo(function Message({ msg, failed, forkable, turn, turn
   return (
     <div className={`t-msg assistant${turn ? " t-turn-start" : ""}`}>
       {turn && <TurnHeadRow status={turn} state={turnState ?? "done"} model={turnModel} />}
-      <div className="t-parts">
+      {/* The reply itself, without its turn head (the e2e scripts read it). */}
+      <div className="t-parts" data-testid="reply">
         {parts.map((p, i) => (
           <PartView key={i} rowKey={`${msg.id}:${i}`} part={p} streaming={!!msg.streaming && i === parts.length - 1} cut={cutFor(i)} root={projectPath} />
         ))}

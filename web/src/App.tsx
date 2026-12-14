@@ -11,6 +11,7 @@ import { ArchiveWorktreeDialog } from "./components/ArchiveWorktreeDialog";
 import { NewSessionDialog } from "./components/NewSessionDialog";
 import { SessionView } from "./components/SessionView";
 import { ShortLink } from "./components/ShortLink";
+import { PageFrame } from "./components/PageFrame";
 import { Sidebar } from "./components/Sidebar";
 import { useRoute } from "./route";
 import { isSettingsPage } from "./settings";
@@ -59,13 +60,15 @@ export function App() {
   );
 }
 
-function Blocked({ auth }: { auth: "signedOut" | "notOwner" }) {
+export function Blocked({ auth }: { auth: "signedOut" | "notOwner" }) {
   return (
+    <PageFrame>
     <EmptyState
       icon={<Icon icon={LockClosedIcon} size="lg" />}
       title={auth === "signedOut" ? "Sign in to use Tether" : "This Tether belongs to someone else"}
       description={auth === "signedOut" ? "Your Foliation session has ended. Reload to sign in again." : "Only the app's owners can use it, because it runs commands on their machines."}
       actions={auth === "signedOut" ? <Button label="Reload" variant="primary" onClick={() => location.reload()} /> : undefined}
     />
+    </PageFrame>
   );
 }

@@ -36,3 +36,23 @@ test("the status line", () => {
   expect(turnStatus({ state: "stopped" })).toBe("Stopped");
   expect(toolName("Read")).toBe("Read");
 });
+
+test("with older messages not loaded, a reply at the start of the window gets no head (it may be mid-turn)", () => {
+  const msgs = [reply("a0"), reply("a1"), user("u1"), reply("a2")];
+  expect([...turnHeads(msgs, false, true).heads.keys()]).toEqual(["a2"]);
+  // all loaded: it starts a turn
+  expect([...turnHeads(msgs, false, false).heads.keys()]).toEqual(["a0", "a2"]);
+});
+
+test("notices after the last reply don't stop it being the working turn", () => {
+  const { heads } = turnHeads([user("u"), reply("a"), notice("n", "Context compacted")], true);
+  expect(heads.get("a")?.state).toBe("working");
+});
+
+test("a long transcript is read in one pass", () => {
+  const msgs: Msg[] = [];
+  for (let i = 0; i < 20000; i++) msgs.push(i % 2 ? reply(`a${i}`) : user(`u${i}`));
+  const t0 = performance.now();
+  expect(turnHeads(msgs, true).heads.size).toBe(10000);
+  expect(performance.now() - t0).toBeLessThan(500);
+});

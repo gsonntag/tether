@@ -100,7 +100,7 @@ async function turn(p, text, ms = 180_000) {
     if (Date.now() > end) fail("the turn never ended");
     await sleep(500);
   }
-  return (await p.locator(".t-msg.assistant").last().innerText()).replace(/\s*Fork from here\s*$/, "").trim();
+  return (await p.locator('.t-msg.assistant [data-testid="reply"]').last().innerText()).replace(/\s*Fork from here\s*$/, "").trim();
 }
 const newSession = async (p, harness) => {
   const model = harness === "codex" ? CODEX_MODEL : CLAUDE_MODEL;

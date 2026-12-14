@@ -94,3 +94,15 @@ test("an owner's chip keeps the account name beside plan limits (G8)", () => {
   expect(html).toContain(`t-chip-account">Work<`);
   expect(html).toContain("Work · Max");
 });
+
+test("with no composer (a subagent, a read-only harness) the header line says what it runs on", () => {
+  const st = { ...state, fallbackChain: undefined, billing: { kind: "plan", label: "Claude plan" }, effort: "high", permissionMode: "default" } as unknown as LiveState;
+  const child = renderToStaticMarkup(<SessionHeader runnerId="r" session={{ ...session, parentSessionId: "claude:p" }} state={st} children={[]} />);
+  expect(child).toContain("t-header-meta");
+  expect(child).toContain("Claude plan");
+  const ro = renderToStaticMarkup(<SessionHeader runnerId="r" session={session} state={st} children={[]} capabilities={{ canSteer: false, terminal: "none", subagents: { view: false, stop: false, steer: false }, transcriptOnly: "Read only." } as any} />);
+  expect(ro).toContain("Claude plan");
+  expect(ro).toMatch(/t-settings-chip[^>]*>[^<]*High/);
+  // a main session with a composer keeps them in the composer, not here
+  expect(renderToStaticMarkup(<SessionHeader runnerId="r" session={session} state={st} children={[]} />)).not.toContain("Claude plan");
+});

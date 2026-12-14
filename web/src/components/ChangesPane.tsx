@@ -93,7 +93,7 @@ export function ChangesPane({
   onSent: () => void;
   /** the side panel's tabs (PanelStrip.tsx): Terminal goes back to SessionView */
   tabs?: PanelTabs;
-  /** a tab the session's header asked for (its Changes or Files button), each ask once */
+  /** a tab the session's header asked for (its Files button, or Changes while Files shows), each ask once; none: the tab used last */
   want?: { tab: Tab; n: number };
   /** the tab in front, for the header's buttons */
   onTab?: (tab: Tab) => void;

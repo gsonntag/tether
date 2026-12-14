@@ -87,3 +87,12 @@ test("HarnessGlyph renders SVG logos for Claude, Codex, and Antigravity instead 
   expect(oc).toContain("<svg");
   expect(oc).not.toContain("•");
 });
+
+test("a row that failed and is watching says both", () => {
+  const html = render(row({ unread: "failed", watching: [{ kind: "monitor", label: "build" }] as any }));
+  expect(html).toContain("t-unread failed");
+  expect(html).toContain("t-watching");
+  expect(html).not.toContain("t-ago");
+  // finished while it still watches: the watching says it, no Finished mark
+  expect(render(row({ unread: "finished", watching: [{ kind: "monitor", label: "build" }] as any }))).not.toContain("t-unread");
+});

@@ -110,7 +110,7 @@ async function turn(p, text, { approve = false, ms = 240_000 } = {}) {
     if (!approve && st?.requests?.length) fail(`it asked for ${st.requests[0].tool}`);
     await sleep(500);
   }
-  return (await p.locator(".t-msg.assistant").last().innerText()).trim();
+  return (await p.locator('.t-msg.assistant [data-testid="reply"]').last().innerText()).trim();
 }
 const newSession = async (p, harness, mode) => {
   const r = await rpcVia(p, "newSession", { harness, projectPath: SCRATCH, model: harness === "codex" ? CODEX_MODEL : CLAUDE_MODEL, permissionMode: mode });
@@ -216,7 +216,7 @@ const steps = {
     if ((await rpcVia(p, "listSessions", { query: "" })).ok?.sessions?.length !== before) fail("Cancel made a session");
     ok("Cancel does nothing");
     const f = await page(phone, sessionUrl(id));
-    await f.getByRole("button", { name: "Session menu" }).locator("span").waitFor({ state: "visible", timeout: 30_000 });
+    await f.getByRole("button", { name: "Session menu" }).locator("svg").waitFor({ state: "visible", timeout: 30_000 });
     await shot(f, "phone-header");
     await openMenu(f, true);
     await noOverflow(f, "the phone's dialog");
@@ -573,7 +573,7 @@ const steps = {
     await f.locator(".t-msg.notice", { hasText: "Moved from Codex" }).first().waitFor({ timeout: 30_000 });
     await noOverflow(f, "the moved session on a phone");
     await shot(f, "round-phone");
-    if (!(await f.getByRole("button", { name: "Session menu" }).locator("span").isVisible())) fail("the menu's glyph is hidden on a phone");
+    if (!(await f.getByRole("button", { name: "Session menu" }).locator("svg").isVisible())) fail("the menu's glyph is hidden on a phone");
     // (Not tap(): following the bottom scrolls it away again under a synthetic tap.)
     await f.locator(".t-msg.notice", { hasText: "Moved from Codex" }).first().getByRole("button", { name: "Open it" }).evaluate((b) => b.click());
     await f.waitForFunction((c) => decodeURIComponent(location.hash).includes(c), codexId, { timeout: 15_000 });

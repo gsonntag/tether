@@ -912,7 +912,9 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 @container (max-width: 480px) {
   .t-header-context { display: none; }
   /* A phone: Terminal, Changes and the menu; the PR and Files are in the panel (its strip and Git bar). */
-  .t-header-pin > .t-chip-files, .t-header-pin > .t-chip-pr { display: none; }
+  .t-header-pin > .t-chip-files { display: none; }
+  .t-header-pin .t-chip-pr { padding: 0 6px; }
+  .t-header-pin .t-chip-pr > .t-pr-rest { display: none; }
 }
 /* The line under the title: where it came from, subagents, side chats, texting, context. */
 .t-header-meta {
@@ -2624,6 +2626,7 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.t-page-center { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px 16px; }
 .t-page-column {
   display: flex;
   flex-direction: column;

@@ -45,6 +45,7 @@ export function SessionHeader({
   startedBy,
   extra,
   sideChats,
+  capabilities,
 }: {
   runnerId: string;
   session: SessionSummary;
@@ -98,8 +99,16 @@ export function SessionHeader({
   const tighter = turn?.looser ?? (turn?.permissionMode !== undefined && rank(state.permissionMode) >= 0 && rank(turn.permissionMode) > rank(state.permissionMode));
   const folder = session.projectPath.replace(/\/+$/, "").split("/").pop() || session.projectPath;
   const origin = session.sideOf ? <SideOf runnerId={runnerId} parentId={session.sideOf} /> : session.forkedFrom ? <ForkedFrom runnerId={runnerId} from={session.forkedFrom} /> : undefined;
+  // No composer here (a subagent, a harness Tether only reads): what it runs on, read-only, on this line.
+  const readOnly = isChild || !!capabilities?.transcriptOnly;
   const chips = (
     <>
+      {readOnly && <BillingChip compact runnerId={runnerId} session={session} state={state} capabilities={capabilities} onSwitch={(source) => void call(rpc(runnerId, "setSessionSource", { sessionId: session.id, source }))} />}
+      {capabilities?.transcriptOnly && !isChild && (
+        <span className="t-chip t-chip-info t-settings-chip" title="Set where this session runs">
+          {[modelLabel(state.model, models?.models, state.modelResolved), state.effort && effortLabel(state.effort), state.permissionMode && permissionModeLabel(state.permissionMode)].filter(Boolean).join(" · ")}
+        </span>
+      )}
       {isChild && (
         <button type="button" className="t-chip" onClick={() => openSession(runnerId, session.parentSessionId!)}>
           ← Main session
@@ -157,7 +166,7 @@ export function SessionHeader({
         {/* The menu, Changes, Terminal: pinned outside the chips (which scroll sideways on a phone), always on screen. */}
         {extra && <div className="t-header-pin">{extra}</div>}
       </div>
-      {(origin || isChild || startedBy || (textMe && state.canText) || children.length > 0 || sideChats || (!isChild && state.context)) && (
+      {(origin || readOnly || startedBy || (textMe && state.canText) || children.length > 0 || sideChats || (!isChild && state.context)) && (
         <div className="t-header-meta">
           {origin}
           <div className="t-chips t-header-chips">{chips}</div>
@@ -264,7 +273,7 @@ export function SessionControls({
   if (isChild) return null;
 
   return (
-    <div className={`t-chips t-controls${paid ? " t-paid-chips" : ""}`}>
+    <div className={`t-chips t-controls${paid ? " t-paid-chips" : ""}`} data-testid="session-settings">
       <BillingChip
         compact
         runnerId={runnerId}

@@ -180,6 +180,11 @@ export function SessionRow({ row, now, selected, child, runnerLabel, canPin, hid
     }
   };
 
+  // What the row ends with: Needs you; else Failed or Finished (unread) and what it's watching, both
+  // when both; else how long ago (nothing while it works: its dot says so).
+  const needsYou = !!row.requests || row.status === "waiting";
+  const unreadMark = !needsYou && !!row.unread && !(row.unread === "finished" && (row.backgroundSubagents || row.watching));
+  const watchingNow = !needsYou && !!row.watching && row.status === "idle";
   return (
     <div
       className={`t-row${child ? " t-child" : ""}${row.unread ? " unread" : ""}${selected ? " selected" : ""}${pinnable ? " t-pinnable" : ""}${pinnable && pinned ? " t-pinned" : ""}${row.missing ? " t-missing" : ""}`}
@@ -243,17 +248,14 @@ export function SessionRow({ row, now, selected, child, runnerLabel, canPin, hid
           {runnerLabel && <span className="t-proj">{runnerLabel}</span>}
           {archived && <span className="t-archived">Archived</span>}
           {row.missing && <span className="t-archived">Not found on this computer</span>}
-          {(!!row.requests || row.status === "waiting") ? (
-            <span className="t-needs">Needs you</span>
-          ) : row.unread && !(row.unread === "finished" && (row.backgroundSubagents || row.watching)) ? (
+          {needsYou && <span className="t-needs">Needs you</span>}
+          {unreadMark && (
             <span className={`t-unread ${row.unread}`} title={row.unread === "failed" ? "Failed" : "Finished"}>
               <span className="t-sr">{row.unread === "failed" ? "Failed" : "Finished"}</span>
             </span>
-          ) : row.watching && row.status === "idle" ? (
-            <span className="t-watching" title={watchingTitle(row.watching)}>{watchingChip(row.watching, now)}</span>
-          ) : row.status === "running" ? null : (
-            <span className="t-ago">{shortAgo(row.updatedAt, now)}</span>
           )}
+          {watchingNow && <span className="t-watching" title={watchingTitle(row.watching!)}>{watchingChip(row.watching!, now)}</span>}
+          {!needsYou && !unreadMark && !watchingNow && row.status !== "running" && <span className="t-ago">{shortAgo(row.updatedAt, now)}</span>}
           <StatusDot status={row.status} requests={row.requests} />
         </span>
         {pinnable && (

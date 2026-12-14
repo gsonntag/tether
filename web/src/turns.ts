@@ -19,17 +19,28 @@ const isStop = (m: Msg | undefined) => m?.role === "notice" && m.parts.some((p) 
 /**
  * The turns in `msgs`: a run of replies after anything else starts one, keyed by its first reply's
  * id. The last run is working while `running` and nothing of yours came after it; a run that ended
- * in an error failed; one followed by "Interrupted" stopped. `replyModel` maps each of your messages
- * to the model of the reply that followed it.
+ * in an error failed; one followed by "Interrupted" stopped. `cut`: older messages aren't loaded,
+ * so a run at the very start may be the middle of a turn: it gets no head. `replyModel` maps each of
+ * your messages to the model of the reply that followed it.
  */
-export function turnHeads(msgs: Msg[], running: boolean): { heads: Map<string, TurnHead>; replyModel: Map<string, string> } {
+export function turnHeads(msgs: Msg[], running: boolean, cut = false): { heads: Map<string, TurnHead>; replyModel: Map<string, string> } {
   const heads = new Map<string, TurnHead>();
   const replyModel = new Map<string, string>();
+  // The last message that is yours or a reply: a run ending there is the newest turn.
+  let lastTalk = -1;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i]!.role === "user" || msgs[i]!.role === "assistant") {
+      lastTalk = i;
+      break;
+    }
+  }
   let lastUser: string | undefined;
+  let seenUser = false;
   for (let i = 0; i < msgs.length; i++) {
     const m = msgs[i]!;
     if (m.role === "user") {
       lastUser = m.id;
+      seenUser = true;
       continue;
     }
     if (m.role !== "assistant" || msgs[i - 1]?.role === "assistant") continue;
@@ -38,15 +49,18 @@ export function turnHeads(msgs: Msg[], running: boolean): { heads: Map<string, T
     const run = msgs.slice(i, j + 1);
     const model = run.find((x) => x.model)?.model;
     if (model && lastUser) replyModel.set(lastUser, model);
+    // Where its turn began isn't loaded (nothing of yours before it in the window): no head.
+    const headless = cut && !seenUser;
     lastUser = undefined;
-    const last = !msgs.slice(j + 1).some((x) => x.role === "user" || x.role === "assistant");
-    let state: TurnState = run.some((x) => x.error) ? "failed" : isStop(msgs[j + 1]) ? "stopped" : "done";
-    let tool: string | undefined;
-    if (last && running && state === "done") {
-      state = "working";
-      for (const x of run) for (const p of x.parts) if (p.type === "tool" && p.status === "running") tool = p.name;
+    if (!headless) {
+      let state: TurnState = run.some((x) => x.error) ? "failed" : isStop(msgs[j + 1]) ? "stopped" : "done";
+      let tool: string | undefined;
+      if (j === lastTalk && running && state === "done") {
+        state = "working";
+        for (const x of run) for (const p of x.parts) if (p.type === "tool" && p.status === "running") tool = p.name;
+      }
+      heads.set(m.id, { state, ...(tool ? { tool } : {}), ...(model ? { model } : {}) });
     }
-    heads.set(m.id, { state, ...(tool ? { tool } : {}), ...(model ? { model } : {}) });
     i = j;
   }
   return { heads, replyModel };

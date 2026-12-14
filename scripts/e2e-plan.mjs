@@ -13,6 +13,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const { chromium } = await import(process.env.PLAYWRIGHT ?? "/home/ubuntu/foliation/web/site/node_modules/playwright/index.mjs");
+// The session's title line and its settings (Model, Effort, Mode and the source sit in the composer's
+// bar, [data-testid=session-settings]); textContent there keeps a chip's name when a narrow bar hides it.
+const headText = (p) => p.evaluate(() => [document.querySelector(".t-header")?.innerText ?? "", document.querySelector('[data-testid="session-settings"]')?.textContent ?? ""].join("\n"));
 const BASE = process.env.BASE ?? "http://127.0.0.1:5180";
 const RUNNER = process.env.RUNNER ?? "tether-dev";
 const SHOTS = process.env.SHOTS ?? "/tmp/tether-e2e-plan";
@@ -183,7 +186,7 @@ async function review(h, { startMode, task, expect }) {
     }
   }
   await dialog(b).waitFor({ timeout: 30_000 });
-  const modeNow = await a.locator(".t-header").innerText();
+  const modeNow = await headText(a);
   if (!/Mode\s*Plan/.test(modeNow)) fail(`${h}: not in Plan mode after revising: ${modeNow}`);
   ok(`${h}: a revised plan came back, still in Plan mode`);
 

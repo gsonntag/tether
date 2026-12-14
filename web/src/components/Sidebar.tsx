@@ -48,6 +48,11 @@ const loadSort = (): TreeSort => (readJson<string>(SORT_KEY, "recent") === "name
 
 /** ⌘N (Ctrl+N elsewhere) opens New session where the browser lets a page have it (the desktop app). */
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+/**
+ * Browsers keep ⌘N/Ctrl+N for a new window, so the hint shows only in the desktop app (Electron),
+ * which hands the key to the page. The key is listened for everywhere.
+ */
+const keyReaches = typeof navigator !== "undefined" && (/\bElectron\//.test(navigator.userAgent) || !!(globalThis as { tetherDesktop?: unknown }).tetherDesktop);
 
 /**
  * `drawer`: the phone's drawer (App.tsx mobileNav content). On a phone the shell's top bar would
@@ -304,8 +309,8 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
 
   const needsYou = (id: string) => waitingOn(summaries, id).length;
   const needsTotal = runners.reduce((n, r) => n + needsYou(r.id), 0);
-  const singleRunner = runners.length === 1 ? runners[0] : undefined;
-  const singleStatus = singleRunner && runnerStatus(singleRunner, linkOpen, now);
+  // Without the runner level in the tree, the foot says how each runner is (one, or one online and others not).
+  const footRunners = showRunners ? [] : runners.slice(0, 4);
 
   return (
     <div className="t-side-frame" data-hidden={hidden || undefined}>
@@ -326,7 +331,7 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
         <button type="button" className="t-new-session" disabled={!online.length} onClick={newSession}>
           <Icon icon={PlusIcon} size="sm" />
           <span>New session</span>
-          <kbd aria-hidden="true">{isMac ? "⌘ N" : "Ctrl N"}</kbd>
+          {keyReaches && <kbd aria-hidden="true">{isMac ? "⌘ N" : "Ctrl N"}</kbd>}
         </button>
         <div className="t-side-search">
           <span className="t-search-box">
@@ -472,20 +477,24 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
 
         <div className="t-side-foot">
           {user ? <AccountMenu name={user.name || user.email} email={user.email} picture={user.picture} /> : <span className="t-grow" />}
-          {singleRunner && singleStatus && (
-            <button
-              type="button"
-              className="t-side-icon t-side-runner"
-              title={`${singleRunner.name || singleRunner.id}: ${singleStatus.label}`}
-              aria-label={`Runner ${singleRunner.name || singleRunner.id}: ${singleStatus.label}`}
-              onClick={() => {
-                navigate({ page: "home" });
-                close();
-              }}
-            >
-              <span className={`t-host-dot${singleStatus.variant === "success" ? " on" : ""}`} />
-            </button>
-          )}
+          {footRunners.map((r) => {
+            const st = runnerStatus(r, linkOpen, now);
+            return (
+              <button
+                key={r.id}
+                type="button"
+                className="t-side-icon t-side-runner"
+                title={`${r.name || r.id}: ${st.label}`}
+                aria-label={`Runner ${r.name || r.id}: ${st.label}`}
+                onClick={() => {
+                  navigate({ page: "home" });
+                  close();
+                }}
+              >
+                <span className={`t-host-dot${st.variant === "success" ? " on" : ""}`} />
+              </button>
+            );
+          })}
           <button
             type="button"
             className={isSettingsPage(route.page) ? "t-settings t-side-icon selected" : "t-settings t-side-icon"}
