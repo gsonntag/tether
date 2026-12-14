@@ -28,7 +28,6 @@ import { RequestBroker, type PolicyStep } from "./broker";
 import { EventBus } from "./bus";
 import { Connection, type ConnectionOptions } from "./connection";
 import type { Endpoint } from "./endpoint";
-import { HubPort } from "./hubPort";
 import { PeerPort } from "./peerPort";
 import type { CoreEvents } from "./events";
 import { LiveControl } from "./live";
@@ -124,13 +123,11 @@ export function createRunner(o: RunnerOptions) {
     ...(process.env.TETHER_PEERS === "0" ? {} : { spawnedFamily: true }),
     existingWorktrees: true,
     archiveWorktree: true,
-    canText: true,
     stopAll: true,
     ...(prefs.paused() ? { paused: prefs.paused() } : {}),
     ...(azureCopy ? { azureCopyKey: azureCopy.publicKey } : {}),
     // The relay shows the runner to these people (shared/access.ts) and only its owners see the list.
     ...(prefs.shared().length ? { shared: prefs.shared() } : {}),
-    ...(hubPort.state ? { textingHub: hubPort.state } : {}),
   });
 
   const conn = new Connection({
@@ -145,23 +142,14 @@ export function createRunner(o: RunnerOptions) {
     // anything until browsers subscribe again: the core stops tails on `disconnected`.
     onState: (connected, push) => (connected ? bus.emit("connected", { push }) : bus.emit("disconnected", {})),
     onViewers: (sessions) => bus.emit("viewers", { sessions }),
-    onTextHub: (hub) => hubPort.gotHub(hub),
-    onTexting: (from, m) => hubPort.gotFrame(from, m),
     onPeerRunners: (list) => peerPort.gotRunners(list),
     onPeer: (from, m) => peerPort.gotFrame(from, m),
     ...o.connection,
   });
-  // The server forgets this runner's hub with the connection; it says again after the next hello.
-  bus.on("disconnected", () => hubPort.gotHub(null));
-  // Likewise the runners it can reach: none until the server says again.
+  // The server forgets the runners it can reach with the connection: none until it says again.
   bus.on("disconnected", () => peerPort.gotRunners([]));
   const peerPort = new PeerPort((m) => conn.send(m));
 
-  const hubPort: HubPort = new HubPort(
-    (m) => conn.send(m),
-    () => conn.buffered(),
-    () => void helloInfo().then((runner) => conn.send({ t: "hello", runner })),
-  );
   const prefs = new Prefs(o.prefsFile);
   readRunnerSettingsFrom(() => prefs.settings());
   const costs = new CostLedger(o.costsFile);
@@ -310,21 +298,10 @@ export function createRunner(o: RunnerOptions) {
         return s ? lookAt(s) : undefined;
       },
       loaded: () => [...core.sessions.values()].map(lookAt),
-      // From runner.json, not the lists (they hold only recent sessions, and none until discovery).
-      texters: () =>
-        prefs
-          .texters()
-          .map((id) => {
-            const row = core.sessions.get(id)?.summary ?? core.book.get(id);
-            return { id, title: prefs.get(id).title ?? row?.title ?? "", at: row?.updatedAt ?? prefs.get(id).at ?? 0 };
-          })
-          .sort((a, b) => b.at - a.at)
-          .map(({ id, title }) => ({ id, title })),
       viewersOf: (id: string) => live.read.viewersOf(id),
       notifyApp: (n: AppNotice) => void conn.send({ t: "notify", n }),
       apiCost: (id: string) => (costs.has(id) || prefs.get(id).metered ? costs.get(id) : undefined),
       hiddenFolder: (path: string) => core.hidden(path),
-      hub: hubPort,
       peerLink: peerPort,
       sessions: {
         adapters: () => o.adapters ?? [],

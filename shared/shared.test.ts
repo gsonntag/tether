@@ -79,8 +79,6 @@ describe("wire", () => {
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, existingWorktrees: 1 } })) as any).runner.existingWorktrees).toBeUndefined();
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, archiveWorktree: true } })) as any).runner.archiveWorktree).toBe(true);
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, archiveWorktree: "yes" } })) as any).runner.archiveWorktree).toBeUndefined();
-    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, canText: true } })) as any).runner.canText).toBe(true);
-    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, canText: 1 } })) as any).runner.canText).toBeUndefined();
     for (const bad of [{ id: "x" }, { ...runner, harnesses: "no" }, { ...runner, protocol: "1" }, { ...runner, hostname: 3 }, { ...runner, id: "" }, null])
       expect(parseRunnerMessage(JSON.stringify({ t: "hello", runner: bad }))).toBeNull();
   });

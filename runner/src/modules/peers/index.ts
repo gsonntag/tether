@@ -5,14 +5,12 @@
 // (shared/fromTether.ts) so the transcript shows who wrote it. Nothing asks the person; loops are
 // capped instead (caps.ts).
 //
-// The same server carries text_person (the texting module texts the person for the session, through
-// phoneLine.ts, only when its "Session can text me" box is ticked), and with it Tether's instructions for every session it runs (instructions.ts: concise
-// replies, texting only through text_person).
+// The same server carries Tether's instructions for every session it runs (instructions.ts).
 
 import { join } from "node:path";
 import { markTitle, parseSessionMessage, peerHops, sessionMessage } from "../../../../shared/fromTether";
 import { MESSAGE_TEXT_MAX } from "../../../../shared/limits";
-import { matching, PEER_SERVER, PEER_TOOLS, reachable, statusWord, TEXT_PERSON } from "../../../../shared/peers";
+import { matching, PEER_SERVER, PEER_TOOLS, reachable, statusWord } from "../../../../shared/peers";
 import { remoteId, splitRemote, type PeerLinkOp, type PeerRunner } from "../../../../shared/peerLink";
 import { runnerSettings } from "../../core/runnerSettings";
 import { sessionInstructions } from "./instructions";
@@ -25,8 +23,6 @@ import { BROADCAST_MAX, PeerCaps } from "./caps";
 import { peerSecret, peerToken, PeerSocket, type PeerAnswer, type PeerCall } from "./server";
 import { ASK_DEFAULT_MIN, ASK_MAX_MIN } from "./tools";
 import { Children } from "./children";
-import { IMAGE_REFUSED, ImageFailures } from "../texting/images";
-import { CANT_TEXT } from "../phoneLine";
 
 /** A session another computer can message, as `list` sends it. */
 interface RemoteRow {
@@ -87,17 +83,14 @@ export class Peers {
   private asks: Ask[] = [];
 
   constructor(
-    private ctx: Pick<ModuleContext, "sessions" | "session" | "log" | "phoneLine" | "hiddenFolder"> & Partial<Pick<ModuleContext, "peerLink" | "runnerId">> & { ops?: Pick<ModuleContext["ops"], "call">; dataDir?: string } & Pick<ConstructorParameters<typeof Children>[0], "worktreeCleaned" | "worktreeKeeps">,
+    private ctx: Pick<ModuleContext, "sessions" | "session" | "log" | "hiddenFolder"> & Partial<Pick<ModuleContext, "peerLink" | "runnerId">> & { ops?: Pick<ModuleContext["ops"], "call">; dataDir?: string } & Pick<ConstructorParameters<typeof Children>[0], "worktreeCleaned" | "worktreeKeeps">,
     now: () => number = Date.now,
   ) {
     this.caps = new PeerCaps(now);
     this.children = new Children(ctx);
-    this.imageFails = new ImageFailures(now);
     this.now = now;
   }
   private now: () => number;
-  /** text_person images refused, per session */
-  private imageFails: ImageFailures;
 
   // ---------------- events ----------------
 
@@ -164,20 +157,6 @@ export class Peers {
         return this.children.archive(from, str(a.to));
       case PEER_TOOLS.broadcast:
         return this.broadcastFrom(from, str(a.text), { project: str(a.project), status: str(a.status), scope: str(a.scope) });
-      case TEXT_PERSON: {
-        // The image is read and checked once, where it's sent (texting's personText). Refusals
-        // count here: past a few, every image is refused (no probing the machine's paths).
-        const image = str(a.image).trim();
-        if (image && !this.imageFails.allowed(from)) return { text: `${IMAGE_REFUSED} Nothing was sent.`, isError: true };
-        // Only a session whose "Session can text me" box is ticked texts.
-        const look = this.ctx.session(from);
-        if (look && (!look.state?.canText || look.summary.archived)) return { text: CANT_TEXT, isError: true };
-        const phone = this.ctx.phoneLine?.phone;
-        if (!phone) return { text: "Texting is off in Tether, so nothing was sent. Say it in your reply instead.", isError: true };
-        const r = await phone.text(from, str(a.message), image ? { image } : {});
-        if (image && r.isError && r.text.startsWith(IMAGE_REFUSED)) this.imageFails.failed(from);
-        return r;
-      }
       default:
         return { text: `There's no tool ${c.tool}.`, isError: true };
     }

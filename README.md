@@ -104,52 +104,7 @@ prices, split into plan usage and API keys, next to what Tether's own ledgers bi
 what caching saved. The plan's 5-hour and weekly limits are at the top. The logs are first read when
 you open the page, which can take a few seconds; after that only what's new is read.
 
-**Texting** (iMessage through [Photon Spectrum](https://photon.codes), or a Discord bot): the runner can text you when
-a session has a request, needs you in the terminal, fails, or ends its turn with a question. Nothing
-is texted for a session you're looking at in Tether. Each text starts with its session's number.
-With several computers, turn on **Text for all my computers** (Settings → Messaging) on the one
-that has messaging set up: it texts for all of them with one set of numbers, and your replies,
-photos and files reach the session on whichever computer it runs. The others need no messaging set
-up. While that computer is offline no texts go out, and the app shows a yellow banner. See SPEC §11.
-
-- **Which sessions:** only those whose **Session can text me** box is ticked (the phone chip in the
-  session's header) text you or get your texts. With none ticked, a plain text gets "No session can
-  text you".
-- **Answering a request:** reply `y` or `n` to a command, edit or plan, or an option's letter to a
-  question. Anything else goes to the agent as your words. A reply answers only the request its
-  text was about. If that request has already been answered, Tether says so instead of passing the
-  reply on.
-- **Choosing the session:** `2 do X`, `[2] do X` or a threaded reply goes to session 2. Plain text
-  goes to the only open session. If several are open, Tether texts you a numbered list to pick from.
-  A session takes replies for 30 minutes after its last text.
-- **Confirmation:** a reply that was passed on to its session gets a ✅ reaction, not another text.
-  The session's answer comes back by text.
-- **Agents texting you:** sessions text you with Tether's `text_person` tool.
-- **Secrets:** your known keys are removed from texts, but anything else the agent writes can appear
-  in one.
-- **Setup:** add a Photon project's id and secret and your verified phone number under
-  **Settings → Messaging** (or in `runner.env`). They're stored on the runner. The app server can't
-  send texts itself because a Foliation app has no internet access.
-- **Discord:** the same thing over a Discord bot, in a DM or one server channel. Only the user IDs
-  you set can drive it; everyone else (and other bots) is ignored. Every ID listed is treated as
-  you and sees everything (list only your own accounts). In the channel, start with
-  @ and the bot's name or reply to one of its messages (anything else there is ignored); its answer
-  comes back in the channel, where everyone in it can read it. Everything else Tether sends goes to
-  your DMs (or wherever **Send to** says, when more than one connector is on). An answer always goes
-  back the way you wrote. Files you send reach the session.
-  To set it up:
-  1. In the [Developer Portal](https://discord.com/developers/applications), make an application,
-     open **Bot**, **Reset Token** and copy it, and turn on **Message Content Intent**.
-  2. Under **OAuth2 → URL Generator**, tick the `bot` scope and the permissions View Channels, Send
-     Messages, Read Message History, Attach Files and Add Reactions; open the URL and add the bot to
-     a server of yours (the bot can only DM you if you share a server).
-  3. In Discord, turn on **Settings → Advanced → Developer Mode**, then right-click your name and
-     **Copy User ID** (and the channel, if you want one: **Copy Channel ID**).
-  4. In **Settings → Messaging → Discord**, save the bot token, your user ID (and the channel), and
-     turn it on; or set `TETHER_DISCORD_TOKEN`, `TETHER_DISCORD_OWNER_IDS` and
-     `TETHER_DISCORD_CHANNEL_ID` in `runner.env`. Prefer the settings page: a token in `runner.env`
-     stays readable in `/proc/<runner pid>/environ` to any process running as your user.
-     In a channel, mention the bot user itself (not its role).
+Texting (SMS, iMessage, Discord) was removed; Web Push notifications remain.
 
 **Settings** also has **Notifications** (Web Push on each device) and **Agents** (runner-wide agent
 settings).
@@ -200,8 +155,6 @@ Runner (`runner.env` in production, or the shell in dev):
 | `TETHER_HIDE_PROJECTS` | | folders to leave out of the session lists |
 | `TETHER_PEERS` | | `0` turns off session-to-session messaging |
 | `TETHER_MAX_LIVE_SESSIONS` | no limit | the most sessions kept live at once; one more is refused with a clear error. Subagents and restart rejoins don't count. For shared hosts |
-| `TETHER_PHOTON_PROJECT_ID`, `TETHER_PHOTON_PROJECT_SECRET`, `TETHER_TEXT_PHONE` | | texting, instead of Settings → Messaging (these take precedence) |
-| `TETHER_DISCORD_TOKEN`, `TETHER_DISCORD_OWNER_IDS`, `TETHER_DISCORD_CHANNEL_ID` | | the Discord connector, instead of Settings → Messaging (these take precedence; owner ids comma-separated) |
 
 On first start the runner writes `runner.json` with a generated `runnerId`. Set `"name"` there to
 change its label (the default is the hostname). Never copy a `runner.json` between machines,

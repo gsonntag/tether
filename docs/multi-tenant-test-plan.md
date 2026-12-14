@@ -17,11 +17,9 @@ Tether has three layers, and each one keeps tenants apart in its own way:
 | **Runner** (one per tenant) | Its own **Linux user**, systemd user unit, `~/.config/tether`, `~/.claude`, `~/.codex`, checkouts, tmux server and Codex daemon. Everything a runner serves locally is a Unix socket (mode 600) in a 700 folder. The one TCP listener, the private Codex proxy for API-key sessions, requires a random bearer kept in a private file. |
 | **Agents** | Run as the tenant's Linux user, so a tenant's agent can do anything that user can. They can't do more: no `sudo`, no `docker` group, and no shared writable folders. |
 
-Everything a runner holds belongs to its one tenant: sessions, texting
-connectors, short links, peers, push subscriptions, credentials and billing sources, harness
+Everything a runner holds belongs to its one tenant: sessions, short links, peers, push subscriptions, credentials and billing sources, harness
 updates, and notices. None of these features can reach another runner. Peers use a local socket.
-Short links resolve through the `resolveLink` rpc, which the relay gates. Texting replies route
-by message ids kept on the runner.
+Short links resolve through the `resolveLink` rpc, which the relay gates.
 
 - **Model A (separate apps):** each tenant's org deploys its own `tether` app, and no Tether
   process is shared. This is the strongest separation and needs no Tether configuration. Use it
@@ -219,8 +217,6 @@ same time.
   changes, and bob's `claude --version` doesn't.
 - [ ] **Push:** each tenant turns on notifications on a phone. A permission request in alice's
   session notifies only alice's devices.
-- [ ] **Texting** (optional): each tenant uses **their own** Photon project or Discord bot and their
-  own number. A text from alice's phone reaches only alice's Home, and a reply goes back only to alice.
 - [ ] **Restarts:** restart alice's runner while bob has a turn running. Bob's turn isn't affected,
   and alice's running turns continue after the restart.
 
@@ -257,10 +253,6 @@ These are outside this change and scoped for later:
 2. **The owner map is static.** Changing it needs `fol env set …` and a server restart. Browser
    sockets close within 5 minutes of a share being revoked (renew tickets). *Follow-up:* an admin
    page, or a Foliation group per runner.
-3. **Shared texting credentials expose texts.** If two tenants configure the same Photon project or
-   Discord bot token, either can read the other's messages. Routing is still per runner, so replies
-   don't cross. *Follow-up:* the server refuses a second runner that reports the same connector
-   identity.
 4. **Terminals and shells don't count toward `TETHER_MAX_LIVE_SESSIONS`.** Only the per-user slice
    caps them.
 5. **No provisioner.** Tenants are made by hand (§2.5). SPEC §1's "provisioner module" for cloud

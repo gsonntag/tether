@@ -8,7 +8,6 @@
 
 import { capEvent, guardFrame } from "../../../shared/limits";
 import { redactValue } from "../credentials";
-import { parseHubFrame, type HubFrame, type TextingHubInfo } from "../../../shared/textingHub";
 import { parsePeerFrame, parsePeerRunners, type PeerLinkFrame, type PeerRunner } from "../../../shared/peerLink";
 import { describeEndpoint, dialTarget, type Endpoint } from "./endpoint";
 import { CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_RUNNER_ID, type AzureCopyRequest, type PushKeys, type ResultMsg, type RunnerInfo, type RunnerToServer, type ServerToRunner } from "../../../shared/protocol";
@@ -33,10 +32,6 @@ export interface ConnectionOptions {
   onState?: (connected: boolean, push?: PushKeys) => void;
   /** which devices look at which sessions (presence) */
   onViewers?: (sessions: Record<string, string[]>) => void;
-  /** the runner that texts for this one (shared/textingHub.ts), or none */
-  onTextHub?: (hub: TextingHubInfo | null) => void;
-  /** a texting hub frame from runner `from` */
-  onTexting?: (from: string, m: HubFrame) => void;
   /** the person's other runners this one can reach sessions on (shared/peerLink.ts) */
   onPeerRunners?: (runners: PeerRunner[]) => void;
   /** a peer link frame from runner `from` */
@@ -57,14 +52,6 @@ export interface ConnectionOptions {
   backoff?: (attempt: number) => number;
   WebSocket?: typeof WebSocket;
   fetch?: typeof fetch;
-}
-
-/** The hub the server named, checked (null: none). */
-function textHubOf(h: unknown): TextingHubInfo | null {
-  if (!h || typeof h !== "object") return null;
-  const v = h as Record<string, unknown>;
-  if (typeof v.id !== "string" || !v.id) return null;
-  return { id: v.id, name: typeof v.name === "string" && v.name ? v.name.slice(0, 200) : v.id, up: v.up === true, images: v.images === true };
 }
 
 /** 1 s, 2 s, 4 s … up to 30 s, each ±20% so a fleet of runners doesn't reconnect in lockstep. */
@@ -217,11 +204,7 @@ export class Connection {
       }
       else if (m.t === "detach") this.opts.onDetach?.(m.attachIds);
       else if (m.t === "unwatched") this.opts.onUnwatched?.(m.sessionIds);
-      else if (m.t === "textHub") this.opts.onTextHub?.(textHubOf(m.hub));
-      else if (m.t === "texting") {
-        const f = parseHubFrame(m.m);
-        if (f && typeof m.from === "string") this.opts.onTexting?.(m.from, f);
-      } else if (m.t === "peerRunners") {
+      else if (m.t === "peerRunners") {
         const list = parsePeerRunners(m.runners);
         if (list) this.opts.onPeerRunners?.(list);
       } else if (m.t === "peer") {

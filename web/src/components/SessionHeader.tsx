@@ -2,7 +2,7 @@ import { BEDROCK_LABEL } from "../../../shared/credentials";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Icon } from "@astryxdesign/core/Icon";
-import { ArrowsRightLeftIcon, DevicePhoneMobileIcon, FolderIcon, ServerIcon, StopIcon } from "@heroicons/react/24/outline";
+import { ArrowsRightLeftIcon, FolderIcon, ServerIcon, StopIcon } from "@heroicons/react/24/outline";
 import { isApiBilling, contextDetail, contextPercent, effortLabel, findModel, modelLabel, permissionModeLabel } from "../../../shared/labels";
 import { HARNESS_LABELS, type HarnessCapabilities, type LiveState, type ModelList, type SessionSummary } from "../../../shared/transcript";
 import { useAccountLabel } from "../accountLabel";
@@ -15,7 +15,7 @@ import { ShowSidebarButton } from "./SidebarToggle";
 import { BillingChip, useSources } from "./BillingChip";
 import { FallbackChainDialog } from "./FallbackChainDialog";
 import { ChoiceMenu } from "./ChoiceMenu";
-import { accessOf, offersCanText } from "../runners";
+import { accessOf } from "../runners";
 import { shownStatus } from "../sessionList";
 import { StatusDot } from "./SessionRow";
 import { StartedChips, SubagentChips } from "./SubagentChips";
@@ -32,7 +32,7 @@ const useRunnerLabel = (runnerId: string) =>
 /**
  * The session's title row (Railyard's header): the title (click to rename), its state, then the
  * runner and folder, and `actions` (the session menu, PR, Changes, Terminal, Files, Archive). Under
- * it, only when there's something to say: where it came from, its subagents and side chats, texting,
+ * it, only when there's something to say: where it came from, its subagents and side chats,
  * context, and a turn that still runs with older settings. The model, effort, mode and source sit in
  * the composer's bar (SessionControls).
  */
@@ -67,8 +67,6 @@ export function SessionHeader({
   const isChild = !!session.parentSessionId;
   const subagents = children.filter((c) => !c.spawned);
   const started = children.filter((c) => c.spawned);
-  // Only where the runner takes it, for its owner, on a main session (runners.ts offersCanText).
-  const textMe = useStore((s) => offersCanText(s.runners.find((r) => r.id === runnerId), session));
   const runnerLabel = useRunnerLabel(runnerId);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleBusy, setTitleBusy] = useState(false);
@@ -123,13 +121,6 @@ export function SessionHeader({
           ← Started by {startedBy.title ? `“${startedBy.title}”` : "another session"}
         </button>
       )}
-      {/* Texting is in the session menu; the line says so only while it's on. */}
-      {textMe && state.canText && (
-        <span className="t-chip t-chip-info t-text-me-chip t-text-me-on" title="This session can text you. Change it in the session menu (⋯).">
-          <DevicePhoneMobileIcon aria-hidden />
-          <span>Texts you</span>
-        </span>
-      )}
       <SubagentChips runnerId={runnerId} children={subagents} />
       <StartedChips runnerId={runnerId} started={started} />
       {sideChats}
@@ -170,7 +161,7 @@ export function SessionHeader({
         {/* The menu, Changes, Terminal: pinned outside the chips (which scroll sideways on a phone), always on screen. */}
         {extra && <div className="t-header-pin">{extra}</div>}
       </div>
-      {(origin || readOnly || startedBy || (textMe && state.canText) || children.length > 0 || sideChats || (!isChild && state.context)) && (
+      {(origin || readOnly || startedBy || children.length > 0 || sideChats || (!isChild && state.context)) && (
         <div className="t-header-meta">
           {origin}
           <div className="t-chips t-header-chips">{chips}</div>

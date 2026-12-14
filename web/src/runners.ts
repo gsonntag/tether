@@ -30,16 +30,6 @@ export const canPin = (runners: RunnerInfo[], runnerId: string) => !!runners.fin
 export const asksWorktree = (runners: RunnerInfo[], runnerId: string, s: Pick<SessionSummary, "archived" | "worktreeOf" | "worktreeHandMade">) =>
   !s.archived && !!s.worktreeOf && !s.worktreeHandMade && !!runners.find((r) => r.id === runnerId)?.archiveWorktree;
 
-/**
- * Whether a session's header offers the "Session can text me" box: its runner takes `setCanText`
- * (RunnerInfo.canText), you own it (only its owners pick what texts their phone, shared/access.ts),
- * and it's a main session: not a subagent (it texts as its main session) nor a side chat. On an
- * older runner, not one of its Home agent's chats either (remove once no runner sends homeFolder).
- */
-export function offersCanText(runner: RunnerInfo | undefined, s: Pick<SessionSummary, "parentSessionId" | "sideOf" | "projectPath">): boolean {
-  return !!runner?.canText && accessOf(runner) === "manage" && !s.parentSessionId && !s.sideOf && runner.homeFolder !== s.projectPath;
-}
-
 /** Connected first, then by name. */
 export function sortRunners(list: KnownRunner[]): KnownRunner[] {
   const label = (r: KnownRunner) => r.name || r.id;
@@ -50,19 +40,6 @@ export function sortRunners(list: KnownRunner[]): KnownRunner[] {
 export function reconnected(before: KnownRunner[], after: KnownRunner[]): string[] {
   const prev = new Map(before.map((r) => [r.id, r]));
   return after.filter((r) => r.online && (!prev.get(r.id)?.online || prev.get(r.id)?.connectedAt !== r.connectedAt)).map((r) => r.id);
-}
-
-/**
- * Why texting is down, when one of your runners is the texting hub (SPEC §11 Texting) and none can
- * text now: the hub is offline (as last seen), or can't reach its messaging app. Undefined when a
- * hub can text, or none was ever seen.
- */
-export function textingDown(runners: KnownRunner[]): string | undefined {
-  const hubs = runners.filter((r) => r.textingHub && accessOf(r) === "manage");
-  if (!hubs.length || hubs.some((r) => r.online && r.textingHub!.up)) return undefined;
-  const h = hubs.find((r) => r.online) ?? [...hubs].sort((a, b) => b.lastSeen - a.lastSeen)[0]!;
-  const name = h.name || h.id;
-  return h.online ? `Texting is unavailable: ${name} can't reach its messaging app.` : `Texting is unavailable: ${name} is offline.`;
 }
 
 /** What you may do on a runner (shared/access.ts): absent from the server means you own it. */

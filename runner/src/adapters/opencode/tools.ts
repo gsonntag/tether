@@ -6,7 +6,7 @@
 // prompt carries the instructions (`system`).
 
 import type { ToolServer } from "../../core/adapter";
-import { PEER_SERVER, PEER_TOOLS, TEXT_PERSON } from "../../../../shared/peers";
+import { PEER_SERVER, PEER_TOOLS } from "../../../../shared/peers";
 import { addConfig, daemon } from "./daemon";
 import { getSession, quiet } from "./db";
 import type { OcPart } from "./parts";
@@ -36,7 +36,7 @@ export function setToolServer(server: ToolServer): () => void {
 export const toolServer = () => current;
 
 /** Tether's tools by OpenCode's names for them (`<server>_<tool>`): only these, so a server of the person's named like Tether's isn't taken for it. */
-export const tetherToolNames = (server = PEER_SERVER) => [...Object.values(PEER_TOOLS), TEXT_PERSON].map((t) => `${server}_${t}`);
+export const tetherToolNames = (server = PEER_SERVER) => Object.values(PEER_TOOLS).map((t) => `${server}_${t}`);
 
 /** Whether an OpenCode permission request is for one of Tether's own tools. */
 export const isTetherTool = (permission: unknown) => {

@@ -2,7 +2,7 @@ import { accessAllows } from "../../shared/access";
 import type { OpName, RunnerInfo } from "../../shared/protocol";
 import { accessOf } from "./runners";
 
-export type SettingsPage = "runners" | "credentials" | "accounts" | "azure" | "bedrock" | "texting" | "notifications" | "display" | "agents" | "updates" | "usage";
+export type SettingsPage = "runners" | "credentials" | "accounts" | "azure" | "bedrock" | "notifications" | "display" | "agents" | "updates" | "usage";
 
 /** Pages about this person and device, not a runner: everyone sees them. */
 const PERSONAL_PAGES = ["notifications", "display"] as const;
@@ -13,7 +13,6 @@ export const SETTINGS_PAGES: readonly SettingsPage[] = [
   "accounts",
   "azure",
   "bedrock",
-  "texting",
   "notifications",
   "display",
   "agents",
@@ -27,7 +26,6 @@ export const PAGE_OPS: Record<Exclude<SettingsPage, (typeof PERSONAL_PAGES)[numb
   accounts: "credentials",
   azure: "setAzure",
   bedrock: "setBedrock",
-  texting: "messagingStatus",
   agents: "setRunnerSettings",
   updates: "harnessUpdate",
   usage: "usage",
@@ -39,7 +37,6 @@ export const PAGE_LABELS: Record<SettingsPage, string> = {
   accounts: "Accounts",
   azure: "Azure",
   bedrock: "Bedrock",
-  texting: "Messaging",
   notifications: "Notifications",
   display: "Display",
   agents: "Agents",

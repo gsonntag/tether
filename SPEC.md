@@ -85,7 +85,7 @@ share only ever views. Settings → Runners shows each runner's version (short g
 ("Behind <branch> by N commits: pull and restart the runner to update"); in production the server has no `.git/`,
 so the runner's own `behind` count drives the note, with a server build comparison as fallback in dev mode. The list lives on the runner (runner.json `sharedWith`, op
 `setRunnerAccess`) and the relay enforces it on every frame (shared/access.ts: `VIEW_OPS`, and
-`MANAGE_OPS` that stay the owner's: sharing, name, keys, texting, updates, runner settings, usage). Settings
+`MANAGE_OPS` that stay the owner's: sharing, name, keys, updates, runner settings, usage). Settings
 pages and runner pickers show only what the person's access allows (`shared/access.ts`); pages with no usable
 runners are hidden from the menu, and shared people see only their own device notifications. View never includes the git or files modules' ops (they read the folder,
 secrets too) or making short links. A runner not shared with you leaves no trace: the server never
@@ -1206,7 +1206,7 @@ event (with the message's text) and the queued message's id from `SessionActions
   stricter session reach a looser caller through the child). A request it (or its subagent) waits
   on, still open after 0.8 s, or a terminal prompt, is passed on once a turn and counts as a
   report. Reports carry the hops the start carried, so they neither grow nor reset the caller's
-  chain. It stops reporting when the person types into it, runs a `!` command, texts it or presses
+  chain. It stops reporting when the person types into it, runs a `!` command or presses
   Stop, after 20 reports, or when the caller is archived; the child itself goes on as a normal
   session either way. Caps: at most 5 children still at work per caller (one idle after its turn
   doesn't count; starts side by side reserve their slot at once); a child may start children, a
@@ -1226,7 +1226,7 @@ event (with the message's text) and the queued message's id from `SessionActions
   turn or request, a rate-limit retry, its setup, any queued message, scheduled or held, background
   work: "wait for its report, or tether_send it to stop"), once the person took it over, and when
   it's pinned. The person takes a child over (released `person`, for good) when they type into it,
-  run a `!` command, text it, press Stop, take it to its terminal, or unarchive it (Unarchive, or a
+  run a `!` command, press Stop, take it to its terminal, or unarchive it (Unarchive, or a
   message they send it); whatever it was released for before.
   **Cascade:** a child whose starter is archived (by the person: the core's `archived` event; done
   with it: `tether_archive`; at its next report, for one that worked then; and the peers sweep,
@@ -1246,11 +1246,7 @@ event (with the message's text) and the queued message's id from `SessionActions
   process start: with **Concise replies** on (a runner setting, Settings → Agents, default on),
   "end each turn with a short reply: 1–3 sentences, outcome first, then a link; details (≤ ~5
   bullets) only for a decision or a failure; no test counts, file lists or recaps unless asked";
-  always, "to text the person, use `text_person`" and "archive a session you started with
-  `tether_archive` once you're done with it".
-- **`text_person(message)`** on the same server texts the person through the texting module (§11
-  Texting, "Agents texting the person"), only when the session's **Session can text me** box is
-  ticked; otherwise it returns an error saying so (put it in the reply instead), and the rule says so.
+  always, "archive a session you started with `tether_archive` once you're done with it".
 
 ## 10. UI
 
@@ -2196,181 +2192,9 @@ clears on the other.
 **P5: Daily-driver features.** Steer and queue, attachments, web push notifications (requests,
 finished, failed), and the Home inbox. After P5, v2 replaces v1 in production.
 
-**Texting (a module, `runner/src/modules/texting`).** iMessages through Photon Spectrum for a
-request, "needs you", a failed turn, a turn whose last message asks the person something, and the
-agent's answer after the person texted it (a turn that just finishes doesn't text), each with a link
-to the session; skipped while the session is viewed. Only from a session whose **Session can text
-me** box is ticked (a per-session checkbox, off by default for new sessions, in the header's phone
-chip for its owner: `setCanText`, a manage op; `SessionPrefs.canText` → `LiveState.canText`, kept
-however old, carried to a successor, a TUI's `/clear` too; a subagent goes by its main session's; an
-archived session doesn't text): an unticked session texts nothing, not its requests, not its turns'
-ends, not its `text_person`, and the person's texts reach only ticked sessions. The
-first start with the box ticks, once, every session that held a number, was among Tether's
-remembered texts or was written by text (`texting.json` `canTextMigrated`), keeping its number. A
-runner without it says nothing (`RunnerInfo.canText`) and shows no box. A request's text is
-one plain question in the agent's voice, under ~100 characters, with the session's link on its own
-line below: "[2] Can I clean up the hide-checkin worktree? y/n", "[3] Can I run the jungle test
-suite? y/n". The words come from the tool call's own `description` (Claude Code's Bash) or a
-deterministic reading of the command (`texting/summary.ts`: its programs, the riskiest first). No
-command text, no harness warning, no explanation: those stay in Tether behind the link. A question
-carries its options; a plan asks "Can I go ahead with the plan to …?". Known secrets are redacted. Replies route by number: each text
-starts with its session's number (1-9, kept while the session is open, 30 minutes after its last
-text); `n text` or a threaded reply goes straight there; plain text goes to the open session last
-texted or answered. A threaded reply to a text whose session isn't open any more (or to a message
-Tether doesn't know) never goes by plain routing (a "y" mustn't approve another session's
-request): it's held and the picker asks. With none open, plain text is held and answered with a numbered picker of the
-ticked sessions (numbers offered for them, newest activity first, open 30 minutes; plain text never
-goes to an offered number unpicked); with none ticked, "No session can text you". A number that
-isn't open is held the same way, its picker listing only the open sessions still waiting (one
-answered by text or in Tether since its last text drops out; its number still works). Unticking a
-session drops its number: `n text` or a threaded reply to it gets "[n] can't text you anymore" for
-30 minutes (until the number is taken again).
-Tether owns every reply on the thread: the text-me skill (`textme`), which used to text from the
-same number and split replies with Tether through `~/.local/state/imessage-thread/`, is gone, and
-agents text only through Tether (`text_person`, below). On an open request, `y` allows
-(approves a plan), `n` denies, a letter answers a question, and anything else is the person's words
-to the agent (a denial's reason, which the agent reads and answers). Otherwise a reply is the
-person's own message (`live.tell`, defanged). A reply passed on gets a ✅ reaction (tapback) on the
-person's phone, and no text back. One runner holds the link; keys live on it
-(`texting.json`, mode 600, or `runner.env`).
-
-*One number for every computer* (the texting hub: `shared/textingHub.ts`, `texting/hubChannel.ts`,
-`texting/hubWire.ts`). A person with several runners turns **Text for all my computers** on for one
-of them in Settings → Messaging (`setTextingHub`, an owner's op; `texting.json` `hub`). That runner's
-hello says so with whether it can text now (`textingHub: {up, images}`, said again when that
-changes). The relay names each runner's hub (`{t: "textHub", hub}` on connect and whenever it
-changes; none for a hub itself): a connected hub of the same person's (the same token, or tokens
-with the same people in TETHER_RUNNER_OWNERS), one that can text first, then the longest connected.
-It passes `{t: "texting"}` frames only between a runner and its hub; a call to anyone else is
-answered "That computer is offline." The other runners (spokes) need no messaging set up: their
-last channel is the hub's (`hubChannel.ts`), used when no connector of their own is connected.
-- Out: a spoke's text goes to the hub with the session it's about; the hub numbers it in its own
-  router (the session kept as `\u0001<runner>\u0001<session>`), so every computer's sessions share
-  one set of numbers and one picker, sends it on its connector, and notes it for threaded replies.
-  An image after a text, a request's text and `text_person` go the same way. Answered on the
-  spoke (in Tether, a new turn, a closed request), its slot changes on the hub too. The spoke
-  gates its own sessions' texts by their box, and turns away a reply the hub hands one that's
-  unticked ("[n] can't text you anymore"). It tells the hub the whole set of its ticked sessions,
-  with names (at start, whenever its hub (re)connects, and when a box changes): the hub's picker
-  offers them (`texting.json` `remoteTexters`, 7 days after last heard), and the numbers of the
-  spoke's other sessions go.
-- In: a reply the hub's router gives to a spoke's session goes there (`deliver`), with the ✅
-  handed back and the files the person sent (fetched and checked on the hub: HEIC made JPEG). The
-  spoke takes it as its own connector's message: a request's y/n, or words and files to the agent.
-  What it answers goes back the way the person wrote (`hub:<connector>`, the hub's DM or the
-  channel a message was written in, under the channel rule below).
-- Files travel in 256 KB pieces before the call that carries them, paced so the socket's buffer
-  stays under 2 MB (the relay closes one past 12 MB): up to 25 MB a file, 64 MB half-sent from one
-  runner, dropped 2 minutes after their last piece.
-- The hub down (offline, or no connector connected): no texts go, and the app shows a yellow
-  "Texting is unavailable" banner while it knows of one of your runners as the hub.
-
-*Connectors* (`texting/connector.ts`, listed in `texting/connectors.ts`). Texts travel over
-messaging connectors: iMessage (`imessage.ts`, Photon) and a Discord bot (`discord.ts`, its Gateway
-WebSocket and REST API with no library: identify with GUILD_MESSAGES, DIRECT_MESSAGES and
-MESSAGE_CONTENT, heartbeats, resume after a drop, reconnect with backoff; a refused token or intent
-stops it with why). A connector is only a transport: its settings (secrets write-only), a link that
-hears the person and sends text (and images, where it takes them), and its status. Everything above
-(numbers, the picker, y/n, threaded replies, rate caps) is one router for all of them.
-Tether's texts go to the connector chosen under **Send to**, else the one the person last wrote on,
-else the first connected (one that's on and really connected). Whatever follows the person's
-message about a session goes back on the connector it came by, saved per session
-(`replyVia`, with the DM it came from). A shared place (a Discord channel others read) gets Tether's
-direct reply to that message (the picker, a problem with it) and the answer of the one turn it
-started, under one rule: the channel message counts only if the session was
-idle with nothing queued when it came; any other input (a DM, Tether's web, a report, a request
-answer, a held text picked from elsewhere, another turn) ends that claim; only the turn it started
-may answer there, once. In doubt, the DM. Reports, failures, requests and text_person go privately. Files the person sends are stored with the session like
-composer uploads and go with their words; held with the picker's
-text, they go where it goes, and any that go nowhere (the hold moves on or expires, a reply that
-isn't delivered) are reported. Discord: only the owner user ids set may drive it, in a DM or the one
-channel set, where only a message that starts by mentioning the bot or replies to one of its
-messages counts; anyone else, bots, webhooks and the bot itself are ignored silently. Tether's own
-messages go to the owner's DM; only an answer to something written in the channel goes there.
-Messages are split at 2000 characters, masked links are spelled out (and any left escaped);
-mentions never ping. At most 900 fresh identifies a day across reconnects; a resume URL off
-discord.gg is never used. Its settings live in `texting.json` under `connectors.discord`
-(mode 600) or `runner.env` (`TETHER_DISCORD_TOKEN`, `TETHER_DISCORD_OWNER_IDS`,
-`TETHER_DISCORD_CHANNEL_ID`); it's off until set. Tether's secrets (`TETHER_TOKEN`, the connectors'
-keys) aren't passed to agents' environments: every process the runner starts gets `childEnv()`
-(`runner/src/childEnv.ts`). Agents run as the same user, so files the runner can read they can too. A token set in `runner.env` also stays in
-`/proc/<runner pid>/environ`, readable to same-user processes: the settings page (`texting.json`) is
-the recommended place for it. A session sees Discord's words marked
-`[From Discord] ` (shown "via Discord"). Ops: `messagingStatus`, `setConnector`,
-`setMessagingPrefer`, `testConnector` (the iMessage-only `textingStatus`/`setTexting`/`textingTest`
-stay for an older web).
-
-*Who a text belongs to*, in order (`texting/router.ts`):
-1. A threaded reply belongs to the session that sent the message it answers (a request's text
-   answers only that request, #66).
-2. `n text` (and just `n`) goes to session n.
-3. Plain text goes to the open session last texted or answered (but with two or more open requests
-   it's held and the picker asks, so a plain "y" can't approve the wrong one), or gets the numbered
-   picker of ticked sessions; with none ticked, "No session can text you".
-There is no Home agent to text: its old chats are ordinary sessions in a hidden folder (§2 Project),
-reached by a text only when their box is ticked; agents can't message them or start sessions in that
-folder (`tether_send`, `tether_start` refuse any hidden folder's).
-
-*Files and images.* Files the person sends on any connector (iMessage attachments through Photon,
-Discord's from its CDN) go as the *Connectors* paragraph says, stored by the runner as an upload is
-(`core/attachments.ts` storeFile: a safe name, an image's extension made its type's, the
-session's 2 GB, read-only, never over another file), which reads them itself, outside every
-session's sandbox. Each read is
-bounded: at most its cap (10 MB an image, 25 MB a file), counted as it streams whatever size it
-claimed, and 30 s (iMessage's download; Discord's own limits; the stash's outer bound), so a stalled
-download can't hold up the text queue; one that fails is skipped and the person is told. An image
-is what its bytes say (PNG, JPEG, GIF, WebP, HEIC): one that only claims to be is stored as a plain
-file. HEIC is turned into JPEG with ImageMagick when the runner has it, and so is a PNG, JPEG or WebP
-over 2048 px on its long edge (ATTACH_IMAGE_EDGE) or too big for the model APIs (NATIVE_IMAGE_MAX),
-scaled to fit: `convert` told the input's coder, run with only PATH and its own temporary folder
-in its environment (never the runner's tokens), `-limit memory 256MiB -limit map 512MiB -limit
-disk 256MiB -limit area 128MP -limit width 16KP -limit height 16KP -limit time …`, its temporary
-files in a `tether-magick-*` folder of its own that's removed after (ones older than an hour are
-swept when texting starts), at most 2 at once (a finished one hands its slot straight on), waiting
-and running within 30 s, output capped. Without it (or when it fails, or no slot frees in time) a big
-image goes as it came, and a HEIC by path, named `.heic` whatever the sender called it, with a note
-saying so in the message (`phoneLine.ts` heicNote). Files alone are "(sent a file)"; while a request
-waits they go to the agent and the request still waits on the person; with an answer to a request
-they follow it (queued after its turn). Files held with a text the picker holds go where it goes,
-or with whatever text takes the held one over (`2 what's wrong here`), and a
-caption sent after its photo takes the photo along. Held files are kept in memory only: after a
-runner restart they're gone, and the person is told so when the held text goes (a hold of only
-files isn't passed on as words). Held files the person never sends on (no pick within 10 minutes)
-are dropped and the person is told then, once. A send that fails says so and that the file didn't
-go, in one text. A voice note, contact card, poll or app card (iMessage) gets one short text per
-message ("Only text and files get through, so I left the rest out."); the words with it still go.
-Reactions and read receipts are ignored. Every call into a connector made while handling the
-person's text (a send, the ✅, opening iMessage's chat) gives up after 30 s (`PHOTON.ms`): logged,
-and the queue goes on; a text whose send timed out may have gone, so text_person tells the agent
-not to send it again.
-
-Out, images are read by the runner itself, outside every session's sandbox, and go only to the
-person: their DM on Discord, their phone on iMessage. `text_person` takes an optional `image` where
-the connector takes images (`Connector.images`:
-iMessage, each image its own message after the words; Discord, an attachment): an absolute path to
-a .png/.jpg/.gif/.webp/.heic file, opened once without following a final symlink or blocking on a
-FIFO, checked on that handle (a regular file of at most 10 MB whose first bytes match), sent as the
-bytes checked (`Outbound.files`; a path handed to a connector, `Outbound.images`, is checked the
-same way). The file is read once, where it's sent. Every refusal says the same thing (no telling
-which paths exist), a refused image doesn't use up the agent's text cap, and a session past 5
-refusals in 10 minutes has every image refused before anything goes; nothing goes.
-
-On iMessage only texts from the person's own number are heard (`link.ts` fromOwner): the sender's
-Apple address must be a phone number (no `@`; an Apple ID email is never taken, whatever digits it
-has) that is exactly the configured phone once both are in E.164 (`+1 555-123-4567` is
-`+15551234567`); another country's number ending in the same digits isn't. (Discord: the owner user
-ids.) A link sent with its preview (`richlink`) is its URL as words.
-A text heard twice (same message id) is taken once.
-
-*Agents texting the person.* Texts go through Tether (the text-me skill is removed): every
-session Tether runs has `text_person(message)` (§9a). A session texts when its **Session can text
-me** box is ticked; unticked, the tool refuses and nothing goes. Requests' own texts follow the same
-box. A session's text is stamped with its number like any other (`[n] …`, status "texted you", the
-link as usual) and goes out even while the session is open in Tether, cut at 300 characters, and
-capped at 3 per sender and 10 in all per 10 minutes (a refused or failed one is the tool's error,
-and says to put it in the reply instead). A reply routes like a reply to any of Tether's texts
-(threaded, `n text`, the open session last texted; ✅, taken once), so it reaches that session as
-the person's message, and its answer comes back by text.
+**Texting was removed.** Agents no longer text the person (SMS, iMessage, Discord), there is no
+texting hub between runners, and no "Session can text me" box. Older transcripts still show messages
+that came in by text as the person's, marked "via iMessage" / "via Discord" (`shared/fromTether.ts`).
 
 **P5b: Shell from the main UI.** `!` commands in the composer (§9 Shell commands): run at once on the
 runner, a card with live output, Stop, and the output sent to the agent through the queue (waiting
