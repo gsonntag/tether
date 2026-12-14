@@ -36,7 +36,10 @@ const PRODUCT_NAME = 'Tether';
 const PARTITION = 'persist:tether';
 /** The cookie the local server reads (server/src/local.ts LOCAL_KEY_COOKIE). */
 const LOCAL_KEY_COOKIE = 'tether_local_key';
-const THIS_COMPUTER = process.platform === 'darwin' ? 'This Mac' : 'This computer';
+/** The local runner's name, as the sidebar, Home and other computers' sessions show it. */
+const RUNNER_NAME = 'Local';
+/** This machine, mid-sentence in the app's own dialogs. */
+const THIS_COMPUTER = process.platform === 'darwin' ? 'this Mac' : 'this computer';
 
 app.setName(PRODUCT_NAME);
 /** The main process's log: stdout (tests, a terminal) and, once the data folder is known, logs/main.log. */
@@ -108,7 +111,7 @@ async function launch() {
   runnerService = new RunnerService({ paths, home: app.getPath('home'), log });
   const saved = runnerService.saved();
   const runnerRuntime = installRunnerRuntime(runtime, paths.runtimesDir, { keep: [saved.runtimeId] });
-  prepareRunnerHome(paths, THIS_COMPUTER);
+  prepareRunnerHome(paths, RUNNER_NAME);
   const env = await shellEnv;
   if (env.status !== 'ok') log(`the login shell's PATH wasn't read (${env.reason}); using the usual places`);
   const user = safeUser();
@@ -185,7 +188,7 @@ async function launch() {
 
   createWindow();
   if (!started.ok) {
-    messageBox(electron.dialog, () => mainWindow, { type: 'warning', message: `${THIS_COMPUTER}'s runner couldn't start.`, detail: started.message, buttons: ['OK'] }).catch(() => {});
+    messageBox(electron.dialog, () => mainWindow, { type: 'warning', message: "The local runner couldn't start.", detail: started.message, buttons: ['OK'] }).catch(() => {});
   }
 }
 
@@ -360,14 +363,14 @@ async function decideQuit() {
       await box({
         type: 'warning',
         message: list.length === 1 ? "A session didn't stop." : `${list.length} sessions didn't stop.`,
-        detail: `${list.map((s) => `• ${s.title || s.id}: ${s.why}`).join('\n')}\n\nTether stops ${THIS_COMPUTER}'s runner next, and closes its terminals.`,
+        detail: `${list.map((s) => `• ${s.title || s.id}: ${s.why}`).join('\n')}\n\nTether stops the local runner next, and closes its terminals.`,
         buttons: ['Continue'],
       });
     },
     reportCancelled: async (list) => {
       await box({
         type: 'warning',
-        message: `Stopping was cancelled: ${THIS_COMPUTER}'s runner was resumed while it stopped sessions.`,
+        message: 'Stopping was cancelled: the local runner was resumed while it stopped sessions.',
         detail: `${list.length ? `Not stopped:\n${list.map((s) => `• ${s.title || s.id}`).join('\n')}\n\n` : ''}Tether didn't quit. Quit again to choose.`,
         buttons: ['OK'],
       });
@@ -386,7 +389,7 @@ async function decideQuit() {
     askStopFailed: async (err) => {
       const res = await box({
         type: 'warning',
-        message: `Tether couldn't stop ${THIS_COMPUTER}'s runner.`,
+        message: "Tether couldn't stop the local runner.",
         detail: `${err.message}.\n\nIt may still be running. Quit anyway, or cancel and try again.`,
         buttons: ['Quit Anyway', 'Cancel'],
         defaultId: 1,

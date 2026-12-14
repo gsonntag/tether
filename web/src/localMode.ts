@@ -27,3 +27,6 @@ export function signedOutCopy(local: boolean): { title: string; description: str
     ? { title: "This window isn't signed in to Tether", description: "Tether's local server didn't recognise this window's key (it changes every time Tether opens). Reload; if that doesn't help, quit Tether and open it again." }
     : { title: "Sign in to use Tether", description: "Your Foliation session has ended. Reload to sign in again." };
 }
+
+/** The desktop app's own runner on this computer (desktop/electron/paths.cjs RUNNER_ID). */
+export const LOCAL_RUNNER_ID = "runner-local";

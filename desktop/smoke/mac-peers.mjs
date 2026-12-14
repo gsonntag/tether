@@ -1,0 +1,153 @@
+// Sessions on This Mac and an SSH host talking (shared/peerLink.ts), desktop notifications, and a
+// stored session's mode, in the packaged app on a real Mac with real Claude on both computers.
+//
+//   node smoke/mac-peers.mjs <alias> [stored session id]   e.g. node smoke/mac-peers.mjs dev claude:6c19…
+//
+// The host is added when it isn't there yet (as in mac-host.mjs) and left added. A real Claude
+// session on each computer: the Mac one asks the host one a question with tether_ask, and the
+// answer must come back into the Mac session. Notifications are caught as the app shows them.
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { homedir, userInfo } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { _electron as electron } from '@playwright/test';
+
+assert.equal(process.platform, 'darwin', 'macOS only');
+const [alias, storedId] = process.argv.slice(2);
+assert.ok(alias, 'usage: node smoke/mac-peers.mjs <alias> [stored session id]');
+const require = createRequire(import.meta.url);
+const { AppClient } = require('../electron/app-client.cjs');
+
+const desktop = join(dirname(fileURLToPath(import.meta.url)), '..');
+const executablePath = join(desktop, 'out', `Tether-darwin-${process.arch}`, 'Tether.app', 'Contents', 'MacOS', 'Tether');
+const home = homedir();
+const userData = join(home, 'Library', 'Application Support', 'Tether');
+const output = join(desktop, 'smoke', 'output', 'mac-peers');
+mkdirSync(output, { recursive: true });
+const env = { HOME: home, USER: userInfo().username, LOGNAME: userInfo().username, SHELL: userInfo().shell || '/bin/zsh', TMPDIR: process.env.TMPDIR, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}) };
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const step = (s) => console.log(`ok - ${s}`);
+const note = (s) => console.log(`   ${s}`);
+async function until(what, fn, ms = 20_000, every = 500) {
+  const end = Date.now() + ms;
+  let last;
+  while (Date.now() < end) {
+    try {
+      last = await fn();
+      if (last) return last;
+    } catch (e) {
+      last = e;
+    }
+    await sleep(every);
+  }
+  throw new Error(`timed out waiting for ${what}${last instanceof Error ? `: ${last.message}` : ''}`);
+}
+const onHost = (cmd) => execFileSync('ssh', ['-o', 'BatchMode=yes', alias, cmd], { encoding: 'utf8', timeout: 60_000 });
+const texts = (snap) => snap.messages.flatMap((m) => m.parts.filter((p) => p.type === 'text').map((p) => `${m.role}: ${p.text}`));
+const tools = (snap) => snap.messages.flatMap((m) => m.parts.filter((p) => p.type === 'tool').map((p) => `${p.name} ${p.status}: ${String(p.output ?? '').slice(0, 300)}`));
+const hostsFile = () => (existsSync(join(userData, 'hosts.json')) ? JSON.parse(readFileSync(join(userData, 'hosts.json'), 'utf8')).hosts : []);
+const hostState = async (page) => (await page.locator('.t-host-status').textContent().catch(() => '')) ?? '';
+
+let app;
+let page;
+let client;
+let mainLog = '';
+try {
+  app = await electron.launch({ executablePath, env, timeout: 90_000 });
+  app.process().stdout.on('data', (c) => (mainLog += c));
+  app.process().stderr.on('data', (c) => (mainLog += c));
+  page = await app.firstWindow();
+  await page.setViewportSize({ width: 1280, height: 800 }).catch(() => {});
+  await until('the app page', async () => /^http:\/\/127\.0\.0\.1:\d+\//.test(page.url()), 60_000);
+  // Every notification the app shows, caught as it is shown.
+  await app.evaluate(({ Notification }) => {
+    globalThis.__shown = [];
+    const show = Notification.prototype.show;
+    Notification.prototype.show = function () {
+      globalThis.__shown.push({ title: this.title, body: this.body });
+      return show.call(this);
+    };
+  });
+  const port = JSON.parse(readFileSync(join(userData, 'port.json'), 'utf8')).port;
+  const tokens = JSON.parse(readFileSync(join(userData, 'runner-tokens.json'), 'utf8'));
+  client = new AppClient({ url: `http://127.0.0.1:${port}`, token: tokens.app, runnerId: 'runner-local' });
+  client.start();
+  await client.waitForRunner(90_000);
+  step('launch: This Mac connected');
+
+  // The stored session's mode (Claude Code's permission-mode lines).
+  if (storedId) {
+    const snap = await client.rpc('runner-local', 'subscribe', { sessionId: storedId }, 30_000);
+    note(`${storedId}: mode ${snap.state.permissionMode}`);
+    assert.equal(snap.state.permissionMode, 'auto');
+    step('a stored session in auto mode shows auto');
+  }
+
+  // The host: added if it isn't, connected.
+  if (!hostsFile().some((h) => h.alias === alias)) {
+    await page.getByRole('button', { name: 'Add host' }).click();
+    await page.locator('#t-add-host-alias').fill(alias);
+    await page.getByRole('button', { name: 'Add host', exact: true }).last().click();
+  }
+  const hostId = await until('the host in hosts.json', async () => hostsFile().find((h) => h.alias === alias && h.runnerId)?.runnerId, 15 * 60_000, 1000);
+  await until(`${hostId} connected`, async () => client.runners.has(hostId), 15 * 60_000, 1000);
+  step(`${alias} connected as ${hostId}`);
+
+  // A session on the host, then one on the Mac that asks it.
+  const project = onHost('mkdir -p ~/tether-mac-check && cd ~/tether-mac-check && pwd').trim();
+  const dev = await client.rpc(hostId, 'newSession', { harness: 'claude', projectPath: project }, 60_000);
+  await client.rpc(hostId, 'send', { sessionId: dev.sessionId, text: 'You are the host-side helper for a connectivity check. Reply only: ready.' }, 240_000).catch(() => {});
+  await until('the host session ready', async () => texts(await client.rpc(hostId, 'subscribe', { sessionId: dev.sessionId })).some((t) => /^assistant: .*ready/is.test(t)), 240_000, 1000);
+  step(`a Claude session on ${alias}: ${dev.sessionId}`);
+
+  const macProject = join(home, 'tether-mac', 'real-project');
+  const mac = await client.rpc('runner-local', 'newSession', { harness: 'claude', projectPath: macProject }, 60_000);
+  const qualified = `${dev.sessionId}@${hostId}`;
+  const prompt = `Use the tether_ask tool to ask the session ${qualified} this exact question: "What is the secret word? It is the color of the sky followed by the number 42, as one word." Then reply to me with only the answer it gave you.`;
+  client.rpc('runner-local', 'send', { sessionId: mac.sessionId, text: prompt }, 600_000).catch(() => {});
+  const snap = await until('the answer back in the Mac session', async () => {
+    const s = await client.rpc('runner-local', 'subscribe', { sessionId: mac.sessionId });
+    return s.state.status === 'idle' && texts(s).some((t) => /^assistant: .*blue\s*42/is.test(t)) ? s : undefined;
+  }, 600_000, 2000);
+  note(`Mac session tools: ${tools(snap).join(' | ')}`);
+  note(`Mac session answer: ${texts(snap).filter((t) => t.startsWith('assistant')).pop()}`);
+  const devSnap = await client.rpc(hostId, 'subscribe', { sessionId: dev.sessionId });
+  const asked = devSnap.messages.find((m) => m.role === 'user' && m.origin?.kind === 'session');
+  note(`on ${alias}, from: ${JSON.stringify(asked?.origin)}`);
+  assert.equal(asked?.origin?.sessionId, `${mac.sessionId}@runner-local`);
+  step(`a Mac session asked a session on ${alias} with tether_ask, and the answer came back`);
+
+  await page.evaluate(([r, s]) => (location.hash = `#/s/${encodeURIComponent(r)}/${encodeURIComponent(s)}`), [hostId, dev.sessionId]);
+  await sleep(2000);
+  await page.screenshot({ path: join(output, 'host-session-asked.png') });
+  await page.evaluate(([r, s]) => (location.hash = `#/s/${encodeURIComponent(r)}/${encodeURIComponent(s)}`), ['runner-local', mac.sessionId]);
+  await sleep(2000);
+  await page.screenshot({ path: join(output, 'mac-session-asking.png') });
+
+  // Notifications: the turns that finished while the window looked elsewhere.
+  const shown = await app.evaluate(() => globalThis.__shown);
+  note(`notifications shown: ${JSON.stringify(shown)}`);
+  assert.ok(shown.some((n) => /Finished/.test(n.body)), 'a "Finished." notification was shown');
+  step(`desktop notifications shown: ${shown.length}`);
+} catch (e) {
+  console.error(`\nMAC-PEERS FAILED: ${e.stack || e}`);
+  console.error(`--- main process log ---\n${mainLog}`);
+  if (page) await page.screenshot({ path: join(output, 'failure.png') }).catch(() => {});
+  process.exitCode = 1;
+} finally {
+  client?.close();
+  // Quit the way a person does, keeping the runners running.
+  if (app) {
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+    }).catch(() => {});
+    await app.evaluate(({ app }) => setTimeout(() => app.quit(), 0)).catch(() => {});
+    await sleep(5000);
+    await app.close().catch(() => {});
+  }
+}

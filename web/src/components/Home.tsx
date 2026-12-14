@@ -1,3 +1,4 @@
+import { LOCAL_RUNNER_ID } from "../localMode";
 import { needsHarnessLogin } from "../../../shared/harnessLogin";
 import { HarnessLoginLink } from "./HarnessLogin";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -151,6 +152,8 @@ function RunnerRow({ runner, linkOpen }: { runner: KnownRunner; linkOpen: boolea
     setCheck(undefined);
   }
   const status = runnerStatus(runner, linkOpen, now);
+  // In the desktop app, the local runner is on this very computer: a ping would only time localhost.
+  const isLocal = useStore((s) => s.local) && runner.id === LOCAL_RUNNER_ID;
   const summaries = useStore((s) => s.summaries);
   const waiting = useMemo(() => waitingOn(summaries, runner.id), [summaries, runner.id]);
   const harnesses = runner.harnesses.map((h) => `${HARNESS_LABELS[h.id] ?? h.id} ${h.version}`).join(" · ") || "No harnesses found";
@@ -217,7 +220,7 @@ function RunnerRow({ runner, linkOpen }: { runner: KnownRunner; linkOpen: boolea
         )}
       </div>
       <div className="t-list-end">
-        {!linkOpen ? undefined : runner.online ? (
+        {!linkOpen || (isLocal && runner.online) ? undefined : runner.online ? (
           <Button label="Ping" size="sm" variant="secondary" clickAction={ping} />
         ) : (
           <IconButton label={`Forget ${runner.name || runner.id}`} tooltip="Forget" size="sm" variant="ghost" icon={<Icon icon={XMarkIcon} />} onClick={() => forgetRunner(runner.id)} />

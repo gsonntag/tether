@@ -111,7 +111,7 @@ async function quitFlow(d) {
       }
     } catch (e) {
       log(`stopAll failed: ${e.message}`);
-      notStopped = [{ id: '', title: "This Mac's sessions", why: `Tether couldn't confirm they stopped (${e.message}). Its runner is stopped next.` }];
+      notStopped = [{ id: '', title: 'Local sessions', why: `Tether couldn't confirm they stopped (${e.message}). Its runner is stopped next.` }];
     }
     progress(false);
     if (notStopped.length) await d.reportNotStopped(notStopped);

@@ -110,8 +110,8 @@ const rpc = (op, args, ms) => client.rpc('runner-local', op, args, ms);
 try {
   // 1. First launch: files, the agent, This Mac.
   let { page, info, port } = await launch('launch1');
-  assert.equal(info.name, 'This Mac');
-  step(`launch: port ${port}, This Mac connected`);
+  assert.equal(info.name, 'Local');
+  step(`launch: port ${port}, Local connected`);
   for (const f of [join(userData, 'runner-tokens.json'), join(runnerHome, 'config', 'endpoint.json'), join(userData, 'port.json')]) note(`${f}: ${mode(f)}`);
   assert.equal(mode(join(userData, 'runner-tokens.json')), '600');
   assert.equal(mode(join(runnerHome, 'config', 'endpoint.json')), '600');
@@ -186,7 +186,7 @@ try {
   log = await quit(0);
   const asked = /\[mac-real\] dialog: [^\n]*/.exec(log)?.[0];
   note(asked ?? '(no dialog)');
-  assert.match(asked ?? '', /Sessions are still running on This Mac\./);
+  assert.match(asked ?? '', /Sessions are still running on this Mac\./);
   await until('the agent booted out', () => !launchctlPrint(), 60_000);
   assert.ok(!existsSync(plist), 'the plist is removed');
   step('busy turn, quit with Stop: the dialog asked, the agent is booted out and its plist removed');

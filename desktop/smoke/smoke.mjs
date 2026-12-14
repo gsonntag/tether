@@ -33,8 +33,9 @@ assert.ok(existsSync(executablePath), `no packaged app at ${executablePath}: run
 
 const PORT = Number(process.env.SMOKE_PORT || 18911);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
-/** The runner's name: "This Mac" on macOS, "This computer" elsewhere (runner-service.cjs). */
-const HERE = platform === 'darwin' ? 'This Mac' : 'This computer';
+/** The local runner's name, and this machine as the quit dialogs say it (main.cjs). */
+const NAME = 'Local';
+const HERE = platform === 'darwin' ? 'this Mac' : 'this computer';
 const SLOW_MS = 8000;
 // Short on purpose: the runner's tmux and Codex sockets must fit in 104 bytes (macOS's sun_path).
 const tmpBase = process.env.SMOKE_TMP || (platform === 'darwin' ? '/tmp/tether-smoke' : '/tmp/claude-1001');
@@ -272,7 +273,7 @@ try {
   // 1. Launch.
   let { page, info } = await launch('launch 1');
   assert.equal(info.id, 'runner-local');
-  assert.equal(info.name, HERE);
+  assert.equal(info.name, NAME);
   assert.ok(info.stopAll, 'the runner takes stopAll');
   const firstPid = runnerPid();
   assert.ok(firstPid && alive(firstPid), 'the runner runs, detached');

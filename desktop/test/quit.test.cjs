@@ -92,7 +92,7 @@ test('unknown (runner not connected, list failed): it asks, never quits silently
 test('unknown, then "Stop the runner and quit": stopAll is tried, its failure said, the runner stopped', async () => {
   const { d, calls, stopAllOpts } = deps({ state: { known: false, why: 'x' }, answer: 'stop', stopAllError: 'Not connected to the local server.' });
   assert.equal(await quitFlow(d), 'quit');
-  assert.deepEqual(calls.filter((c) => !c.startsWith('progress')), ['list', 'askUnknown:x', 'stopAll', "report:This Mac's sessions", 'stopRunner', 'killTerminals']);
+  assert.deepEqual(calls.filter((c) => !c.startsWith('progress')), ['list', 'askUnknown:x', 'stopAll', 'report:Local sessions', 'stopRunner', 'killTerminals']);
   // The runner didn't answer the list: it isn't waited on long for stopAll either.
   assert.deepEqual(stopAllOpts, [{ quick: true }]);
 });
