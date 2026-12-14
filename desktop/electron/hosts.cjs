@@ -230,9 +230,10 @@ class HostManager extends EventEmitter {
   /**
    * The whole checklist, fixing what it can: reach, host key, sign-in, platform, git, Bun, the
    * runner's files, linger, its service, then connect and check its harnesses. `update`: install
-   * the app's runner even on a host already set up, and restart it there.
+   * the app's runner even on a host already set up, and restart it there. `takeOver`: this run is
+   * the person's Take over (only this run: a later Check again never takes over by itself).
    */
-  setup(id, { update = false } = {}) {
+  setup(id, { update = false, takeOver = false } = {}) {
     const h = this.host(id);
     return this.withLock(id, async () => {
       if (this.closed) return;
@@ -242,15 +243,15 @@ class HostManager extends EventEmitter {
       this.changed();
       const ssh = this.ssh(h);
       l.ssh = ssh;
-      // A new runner needs the tunnel down while its service restarts; it comes back in the connect step.
-      if (update) this.stopTunnel(h);
+      // An update leaves the tunnel up: the service step restarts the runner (only once ownership is
+      // confirmed there, on the host), and the new runner dials the same socket.
       const ctx = {
         ssh,
         alias: h.alias,
         host: h,
         update,
         instance: this.instance,
-        takeOver: !!l.takeOver,
+        takeOver,
         checksOnly: false,
         log: this.log,
         bunVersion: this.bunVersion(),
@@ -297,7 +298,6 @@ class HostManager extends EventEmitter {
       if (result.ok) {
         this.patch(h, { setupDone: true, connect: true });
         l.lingerCommand = undefined;
-        l.takeOver = false;
         this.log(`host ${h.alias}: ready`);
       } else if (!this.runnerOf(h) && h.connect === false) {
         this.stopTunnel(h);
@@ -357,8 +357,7 @@ class HostManager extends EventEmitter {
   /** Take over: this computer's Tether installs its runner on a host another computer's set up. */
   takeOver(id) {
     this.host(id);
-    this.liveOf(id).takeOver = true;
-    return this.setup(id);
+    return this.setup(id, { takeOver: true });
   }
 
   /** loginctl enable-linger without sudo; refused: the checklist offers the sudo command in a terminal. */

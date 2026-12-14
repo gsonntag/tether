@@ -367,7 +367,7 @@ class SshHost {
 
   /** Starts the runner when it isn't running: { running, started }. `clearSocket`: before a tunnel starts, remove a stale socket. */
   async ensureRunning(instance, { clearSocket = false } = {}) {
-    const r = await this.checkedScript(scripts.ENSURE_SCRIPT, [scripts.checkInstance(instance), ...(clearSocket ? ['clear'] : [])], 60_000);
+    const r = await this.checkedScript(scripts.ensureScript(instance, { clear: clearSocket }), [], 60_000);
     if (r.result === 'missing') throw new HostError(`The runner isn't installed on ${this.alias} any more. Check again to set it up.`, 'not_installed');
     return { running: r.running === 'yes', started: r.started === 'yes' };
   }
@@ -383,7 +383,7 @@ class SshHost {
    * service definition. Throws, naming what's left, when they aren't all gone.
    */
   async removeAll(instance) {
-    const r = await this.checkedScript(scripts.REMOVE_SCRIPT, [scripts.checkInstance(instance)], 90_000);
+    const r = await this.checkedScript(scripts.removeScript(instance), [], 90_000);
     if (r.result !== 'ok') {
       const left = lines(r._stdout, 'left', 12);
       throw new HostError(`${PRODUCT_NAME} could not remove its files from ${this.alias}${left.length ? ` (${left.join(', ')} are still there)` : ''}. The host stays in the list: check again, or remove them there yourself, then remove the host again.`, 'remove');

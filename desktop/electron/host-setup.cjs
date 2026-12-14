@@ -223,7 +223,7 @@ const STEPS = [
         }
       }
       ctx.note('Starting the runner…');
-      await ctx.ssh.installService({ home: ctx.host.home, runtimeId: runtime, bun: ctx.bun, mode, runnerId: ctx.host.runnerId, name: ctx.host.name, env: ctx.runnerEnv(v), instance: ctx.instance });
+      await ctx.ssh.installService({ home: ctx.host.home, runtimeId: runtime, bun: ctx.bun, mode, runnerId: ctx.host.runnerId, name: ctx.host.name, env: ctx.runnerEnv(v), instance: ctx.instance, takeOver: !!ctx.takeOver });
       await ctx.ssh.writeEndpoint(ctx.endpoint(), ctx.instance);
       ctx.record({ mode, bun: ctx.bun, runtimeId: runtime });
       return { note: describeMode(mode) };

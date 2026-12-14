@@ -123,8 +123,10 @@ test('scripts: valid sh, values checked, the runner\'s environment follows the s
   check('probe', scripts.PROBE_SCRIPT);
   check('bun', scripts.bunFinalizeScript());
   check('runtime', scripts.runtimeFinalizeScript());
-  check('ensure', scripts.ENSURE_SCRIPT);
-  check('remove', scripts.REMOVE_SCRIPT);
+  check('ensure', scripts.ensureScript(INSTANCE, { clear: true }));
+  check('remove', scripts.removeScript(INSTANCE));
+  check('owner', scripts.ownerCheck(INSTANCE, { takeOver: true }));
+  assert.throws(() => scripts.ensureScript('nope'));
   const env = scripts.runnerEnvFor({ home: '/home/me', runnerId: 'runner-devbox', path: '/usr/bin:/bin', extra: { TETHER_FAKE_HARNESS: '1', OPENAI_API_KEY: 'sk-x', TETHER_FAKE_X: 'a b;c' } });
   assert.equal(env.TETHER_RUNNER_ID, 'runner-devbox');
   assert.equal(env.TETHER_TMUX_SOCKET, 'tether-desktop');
@@ -380,13 +382,33 @@ test('a host over the fake ssh: probe, Bun, upload, endpoint, service (detached)
   execFileSync('python3', ['-c', `import socket; s=socket.socket(socket.AF_UNIX); s.bind(${JSON.stringify(join(home, '.tether', 'run', 'app.sock'))})`]);
   assert.deepEqual(await ssh.ensureRunning(INSTANCE), { running: true, started: false });
   assert.ok(existsSync(join(home, '.tether', 'run', 'app.sock')), "a setup check leaves a (maybe live) tunnel's socket alone");
-  // Another computer's Tether: nothing cleared, rewritten, restarted or removed.
+  // Another computer's Tether: nothing cleared, rewritten, restarted or removed, and nothing made or
+  // chmodded first either (the ownership check is read-only and comes before the folder checks).
+  chmodSync(join(home, '.tether', 'data'), 0o755);
+  execFileSync('mv', [join(home, '.tether', 'logs'), join(home, '.tether', 'logs.away')]);
   await assert.rejects(ssh.ensureRunning(OTHER, { clearSocket: true }), (e) => e.code === 'other_instance');
   assert.ok(existsSync(join(home, '.tether', 'run', 'app.sock')));
   await assert.rejects(ssh.writeEndpoint({ socket: '/x/.tether/run/app.sock', token: 'z'.repeat(40) }, OTHER), (e) => e.code === 'other_instance');
   assert.equal(JSON.parse(readFileSync(ep, 'utf8')).token, token, 'the endpoint was not rewritten');
   await assert.rejects(ssh.removeAll(OTHER), (e) => e.code === 'other_instance');
   assert.ok(process.kill(pid, 0) && existsSync(join(home, '.tether', 'state')), 'not stopped, not removed');
+  assert.equal(mode(join(home, '.tether', 'data')), 0o755, 'no chmod');
+  assert.ok(!existsSync(join(home, '.tether', 'logs')), 'no folder made');
+  execFileSync('mv', [join(home, '.tether', 'logs.away'), join(home, '.tether', 'logs')]);
+  // Another computer took the host over since this setup's probe: the install refuses before any
+  // write or restart, unless this invocation is a Take over.
+  const state = join(home, '.tether', 'state');
+  const mine = readFileSync(state, 'utf8');
+  writeFileSync(state, mine.replace(`instance=${INSTANCE}`, `instance=${OTHER}`));
+  const envBefore = readFileSync(join(home, '.tether', 'runner.env'), 'utf8');
+  await assert.rejects(ssh.installService({ home, runtimeId: '0.1.0-test', bun, mode: 'detached', runnerId: 'runner-devbox', name: 'Dev box', env: { ...env, TETHER_TEST_X: '1' }, instance: INSTANCE }), (e) => e.code === 'other_instance');
+  assert.ok(readFileSync(state, 'utf8').includes(`instance=${OTHER}`), 'state untouched');
+  assert.equal(readFileSync(join(home, '.tether', 'runner.env'), 'utf8'), envBefore, 'runner.env untouched');
+  assert.equal(Number(readFileSync(join(home, '.tether', 'runner.pid'), 'utf8')), pid, 'not restarted');
+  await ssh.installService({ home, runtimeId: '0.1.0-test', bun, mode: 'detached', runnerId: 'runner-devbox', name: 'Dev box', env, instance: INSTANCE, takeOver: true });
+  assert.ok(readFileSync(state, 'utf8').includes(`instance=${INSTANCE}`), 'taken over');
+  pid = Number(readFileSync(join(home, '.tether', 'runner.pid'), 'utf8'));
+  await ssh.writeEndpoint({ socket: `${home}/.tether/run/app.sock`, token }, INSTANCE);
   assert.deepEqual(await ssh.ensureRunning(INSTANCE, { clearSocket: true }), { running: true, started: false });
   assert.ok(!existsSync(join(home, '.tether', 'run', 'app.sock')), 'cleared before a tunnel starts');
   process.kill(pid, 'SIGKILL');
@@ -513,6 +535,7 @@ test('folders on the host: a link (or a file) where a folder of ~/.tether should
   symlinkSync(outside, join(home, '.tether', 'run'));
   execFileSync('python3', ['-c', `import socket; s=socket.socket(socket.AF_UNIX); s.bind(${JSON.stringify(join(outside, 'app.sock'))})`]);
   await assert.rejects(ssh.prepareFolder(), (e) => e.code === 'tether_not_folder' && e.message.startsWith('~/.tether/run on devbox is a link or a file'));
+  writeFileSync(join(home, '.tether', 'state'), `mode=detached\ninstance=${INSTANCE}\n`);
   await assert.rejects(ssh.ensureRunning(INSTANCE), (e) => e.code === 'tether_not_folder');
   await assert.rejects(ssh.writeEndpoint({ socket: '/x/.tether/run/app.sock', token: 't'.repeat(40) }, INSTANCE), (e) => e.code === 'tether_not_folder');
   assert.equal(mode(outside), 0o755, 'no chmod through the link');
@@ -645,4 +668,68 @@ test('a failed rm on the host is reported with what is left, and nothing is forg
   } finally {
     chmodSync(join(home, '.tether', 'data', 'stuck'), 0o700);
   }
+});
+
+test('a Take over is for its own run only: after a failed one, Check again does not take over', async () => {
+  const f = fakeHost();
+  const dir = tmp();
+  const tokensFile = join(dir, 'runner-tokens.json');
+  prepareTokens(tokensFile);
+  const { EventEmitter } = require('node:events');
+  const client = Object.assign(new EventEmitter(), { runners: new Map() });
+  const hm = new HostManager({ file: join(dir, 'hosts.json'), tokensFile, localSocket: '/tmp/x.sock', client, runtime: { root: f.runtime, dev: true }, cacheDirs: [], env: f.env, sshPath: FAKE_SSH, instance: INSTANCE });
+  const h = { id: 'h_00000000000000bb', alias: 'devbox', name: 'Dev box', runnerId: 'runner-devbox', home: '/home/t', setupDone: true, auto: true, connect: true };
+  hm.hosts.push(h);
+  const installs = [];
+  const values = { ...LINUX, bunFound: [{ version: '1.4.2', path: '/home/t/.bun/bin/bun' }], runtimesReady: [hm.runtimeInfo().id], installedRuntime: hm.runtimeInfo().id, installedMode: 'systemd', installedBun: '/home/t/.bun/bin/bun', installedRunnerId: 'runner-devbox', installedInstance: OTHER };
+  hm.ssh = () => ({
+    probe: async () => ({ ...values }),
+    configForwards: async () => [],
+    prepareFolder: async () => {},
+    writeEndpoint: async () => installs.push('endpoint'),
+    ensureRunning: async () => ({ running: true }),
+    installService: async (o) => {
+      installs.push(`install takeOver=${o.takeOver}`);
+      throw new HostError('the install failed', 'service');
+    },
+  });
+  const r1 = await hm.takeOver(h.id);
+  assert.equal(r1.ok, false);
+  assert.deepEqual(installs, ['install takeOver=true']);
+  const r2 = await hm.check(h.id);
+  assert.equal(r2.ok, false);
+  assert.equal(r2.steps.find((s) => s.id === 'owner').action.id, 'take_over', 'asks again');
+  assert.deepEqual(installs, ['install takeOver=true'], 'no install without a new Take over');
+  hm.shutdown();
+});
+
+test('Remove when ~/.tether is already gone still removes the service definitions, and says when it can\'t', async () => {
+  const f = fakeHost();
+  const ssh = f.ssh();
+  const home = join(f.root, 'devbox', 'home');
+  const unitDir = join(home, '.config', 'systemd', 'user');
+  const agents = join(home, 'Library', 'LaunchAgents');
+  mkdirSync(unitDir, { recursive: true });
+  mkdirSync(agents, { recursive: true });
+  writeFileSync(join(unitDir, 'tether-desktop-runner.service'), '[Service]\n');
+  writeFileSync(join(unitDir, 'someone-else.service'), '[Service]\n');
+  writeFileSync(join(agents, 'dev.tether.desktop.host-runner.plist'), '<plist/>');
+  assert.ok(!existsSync(join(home, '.tether')));
+  chmodSync(unitDir, 0o500);
+  try {
+    await assert.rejects(ssh.removeAll(INSTANCE), (e) => e.code === 'remove' && /~\/\.config\/systemd\/user\/tether-desktop-runner\.service/.test(e.message));
+  } finally {
+    chmodSync(unitDir, 0o700);
+  }
+  await ssh.removeAll(INSTANCE);
+  assert.ok(!existsSync(join(unitDir, 'tether-desktop-runner.service')));
+  assert.ok(!existsSync(join(agents, 'dev.tether.desktop.host-runner.plist')));
+  assert.ok(existsSync(join(unitDir, 'someone-else.service')), "another service's unit stays");
+  assert.ok(!existsSync(join(home, '.tether')), 'nothing made');
+  // Another computer's state: refused before any change, even to the service definitions.
+  mkdirSync(join(home, '.tether'), { mode: 0o700 });
+  writeFileSync(join(home, '.tether', 'state'), `instance=${OTHER}\n`);
+  writeFileSync(join(unitDir, 'tether-desktop-runner.service'), '[Service]\n');
+  await assert.rejects(ssh.removeAll(INSTANCE), (e) => e.code === 'other_instance');
+  assert.ok(existsSync(join(unitDir, 'tether-desktop-runner.service')));
 });

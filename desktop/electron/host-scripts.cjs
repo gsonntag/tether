@@ -100,12 +100,20 @@ const checkBun = (p) => check('Bun path', p, remotePath(p) && p.endsWith('/bun')
 const checkInstance = (i) => check('instance id', i, typeof i === 'string' && INSTANCE_PATTERN.test(i));
 
 /**
- * Stops a script when another computer's Tether set this host up (the state file's instance=):
- * result=other. Nothing of that computer's is changed until this one takes over (a new install,
- * which writes this app's instance). A state from before instances counts as this app's. $1 = ours.
+ * The ownership check, READ-ONLY and first in every script that changes anything there: it creates,
+ * chmods and writes nothing. ~/.tether (when there) and its state file must not be links; when the
+ * state names another computer's Tether (instance=), the script stops with result=other, so nothing
+ * of that computer's is changed. `takeOver`: this invocation is the person's Take over (an install
+ * only), which may replace it. A state from before instance ids counts as this app's.
  */
-const INSTANCE_GUARD = `inst=$(sed -n 's/^instance=//p' "$T/state" 2>/dev/null | head -n 1)
-if [ -n "$inst" ] && [ "$inst" != "$1" ]; then echo "result=other"; exit 0; fi`;
+function ownerCheck(instance, { takeOver = false } = {}) {
+  checkInstance(instance);
+  return `T="$HOME/.tether"
+if [ -L "$T" ] || { [ -e "$T" ] && [ ! -d "$T" ]; }; then echo "result=unsafe"; echo "unsafeDir=~/.tether"; exit 0; fi
+if [ -L "$T/state" ] || { [ -e "$T/state" ] && [ ! -f "$T/state" ]; }; then echo "result=unsafe"; echo "unsafeDir=~/.tether/state"; exit 0; fi
+inst=$(sed -n 's/^instance=//p' "$T/state" 2>/dev/null | head -n 1)
+if [ -n "$inst" ] && [ "$inst" != "${instance}" ] && [ "${takeOver ? 1 : 0}" != 1 ]; then echo "result=other"; exit 0; fi`;
+}
 
 /** Whether pid $pid is this app's runner: its command runs a runtime's runner under ~/.tether. Sets $ours. */
 const OURS = `ours=no
@@ -228,9 +236,8 @@ echo "result=ok"
 function endpointScript(endpoint, instance) {
   const json = JSON.stringify(endpoint);
   if (/[\0-\x1f\x7f']/u.test(json)) throw new Error('invalid endpoint');
-  return `${PREPARE}
-set -- ${checkInstance(instance)}
-${INSTANCE_GUARD}
+  return `${ownerCheck(instance)}
+${PREPARE}
 e="$T/config/endpoint.json"
 if [ -d "$e" ] && [ ! -L "$e" ]; then echo "result=unsafe"; echo "unsafeDir=~/.tether/config/endpoint.json"; exit 0; fi
 tmp=$(mktemp "$T/config/endpoint.XXXXXX") || { echo "result=failed"; exit 0; }
@@ -267,7 +274,7 @@ function runnerEnvFor({ home, runnerId, path, extra = {} }) {
  * service definition, then (re)starts the runner. Prints result=ok, or result=failed with the end
  * of its log. Every value is checked; the env values are single-quoted.
  */
-function installServiceScript({ home, runtimeId, bun, mode, runnerId, name, env, instance }) {
+function installServiceScript({ home, runtimeId, bun, mode, runnerId, name, env, instance, takeOver = false }) {
   checkHome(home);
   checkInstance(instance);
   checkId(runtimeId);
@@ -283,7 +290,10 @@ function installServiceScript({ home, runtimeId, bun, mode, runnerId, name, env,
     .join('\n');
   const runnerJson = JSON.stringify({ runnerId, name: String(name || '').replace(/[^\x20-\x7e]/gu, '').slice(0, 60) || runnerId });
   const delim = `TETHER_EOF_${createHash('sha256').update(envText + runnerJson).digest('hex').slice(0, 16)}`;
-  return `${PREPARE}
+  // Ownership again, right before any write or restart: another computer may have taken the host
+  // over since this setup's probe. Only a Take over (this invocation) replaces another's install.
+  return `${ownerCheck(instance, { takeOver })}
+${PREPARE}
 mode=$1
 cat > "$T/runner.env" <<'${delim}'
 ${envText}
@@ -402,13 +412,14 @@ fi`;
 }
 
 /**
- * `sh -s -- <instance> [clear]`: is the runner running? Starts it when it isn't (the host rebooted, a
- * detached runner died). With `clear`, removes a stale tunnel socket. Not when another computer's
- * Tether set the host up (result=other).
+ * Is the runner running? Starts it when it isn't (the host rebooted, a detached runner died).
+ * `clear`: removes a stale tunnel socket. Not when another computer's Tether set the host up
+ * (result=other, checked before anything is made or changed).
  */
-const ENSURE_SCRIPT = `${PREPARE}
-[ -r "$T/state" ] || { echo "result=missing"; exit 0; }
-${INSTANCE_GUARD}
+function ensureScript(instance, { clear = false } = {}) {
+  return `${ownerCheck(instance)}
+[ -f "$T/state" ] || { echo "result=missing"; exit 0; }
+${PREPARE}
 mode=$(sed -n 's/^mode=//p' "$T/state" | head -n 1)
 ${statusScript()}
 if [ "$running" != yes ]; then
@@ -424,41 +435,49 @@ if [ "$running" != yes ]; then
   echo "started=yes"
 fi
 echo "running=$running"
-# Only before the app starts its tunnel ($2 = clear): no tunnel of this app is up then, so a socket
-# left there is stale, and sshd would refuse to bind over it. (A setup check leaves a live one alone.)
-[ "$2" = clear ] && [ -S "$T/run/app.sock" ] && rm -f "$T/run/app.sock"
+${clear ? `# Only before the app starts its tunnel: no tunnel of this app is up then, so a socket left there
+# is stale, and sshd would refuse to bind over it. (A setup check leaves a live one alone.)
+[ -S "$T/run/app.sock" ] && rm -f "$T/run/app.sock"` : ''}
 echo "result=ok"
 `;
+}
 
 /** What the app makes in ~/.tether: these go on Remove, and nothing else there. */
 const APP_ENTRIES = [...TETHER_DIRS, 'runner.env', 'runner.sh', 'state', 'runner.pid'];
 
 /**
- * `sh -s -- <instance>`: stops the runner and removes what the app put on the host: its service
- * definition, its tmux server, and its own entries in ~/.tether (APP_ENTRIES), never anything else
- * there; ~/.tether itself only if that leaves it empty. Then checks they're gone: result=ok, or
- * result=failed with each leftover. Not when another computer's Tether set the host up (result=other).
+ * Stops the runner and removes what the app put on the host: its service definition (systemd unit,
+ * LaunchAgent), its tmux server, and its own entries in ~/.tether (APP_ENTRIES), never anything else
+ * there; ~/.tether itself only if that leaves it empty. The service definition goes even when
+ * ~/.tether is already gone. Then checks all of it is gone: result=ok, or result=failed with each
+ * leftover. Not when another computer's Tether set the host up (result=other, before any change).
  */
-const REMOVE_SCRIPT = `
-T="$HOME/.tether"
-if [ -L "$T" ]; then echo "result=unsafe"; echo "unsafeDir=~/.tether"; exit 0; fi
-[ -d "$T" ] || { echo "result=ok"; exit 0; }
-${INSTANCE_GUARD}
+function removeScript(instance) {
+  return `${ownerCheck(instance)}
 ${stopScript()}
-if command -v systemctl >/dev/null 2>&1; then systemctl --user disable ${UNIT} >/dev/null 2>&1; rm -f "$HOME/.config/systemd/user/${UNIT}"; systemctl --user daemon-reload >/dev/null 2>&1; fi
-rm -f "$HOME/Library/LaunchAgents/${LABEL}.plist" 2>/dev/null
-# The runner's own tmux server (its private socket), and the terminals in it.
-[ -d "$T/tmux" ] && [ ! -L "$T/tmux" ] && command -v tmux >/dev/null 2>&1 && TMUX_TMPDIR="$T/tmux" tmux -L ${TMUX_SOCKET} kill-server >/dev/null 2>&1
-# rm never follows a link it removes, nor one inside a folder it removes.
-for e in ${APP_ENTRIES.join(' ')}; do rm -rf "$T/$e" 2>/dev/null; done
+u="$HOME/.config/systemd/user/${UNIT}"
+a="$HOME/Library/LaunchAgents/${LABEL}.plist"
+if command -v systemctl >/dev/null 2>&1; then systemctl --user disable ${UNIT} >/dev/null 2>&1; fi
+rm -f "$u" "$a" 2>/dev/null
+if command -v systemctl >/dev/null 2>&1; then systemctl --user daemon-reload >/dev/null 2>&1; fi
 left=no
-for e in ${APP_ENTRIES.join(' ')}; do
-  if [ -e "$T/$e" ] || [ -L "$T/$e" ]; then echo "left=~/.tether/$e"; left=yes; fi
+for f in "$u" "$a"; do
+  if [ -e "$f" ] || [ -L "$f" ]; then echo "left=$(echo "$f" | sed "s|^$HOME|~|")"; left=yes; fi
 done
+if [ -d "$T" ]; then
+  # The runner's own tmux server (its private socket), and the terminals in it.
+  [ -d "$T/tmux" ] && [ ! -L "$T/tmux" ] && command -v tmux >/dev/null 2>&1 && TMUX_TMPDIR="$T/tmux" tmux -L ${TMUX_SOCKET} kill-server >/dev/null 2>&1
+  # rm never follows a link it removes, nor one inside a folder it removes.
+  for e in ${APP_ENTRIES.join(' ')}; do rm -rf "$T/$e" 2>/dev/null; done
+  for e in ${APP_ENTRIES.join(' ')}; do
+    if [ -e "$T/$e" ] || [ -L "$T/$e" ]; then echo "left=~/.tether/$e"; left=yes; fi
+  done
+fi
 [ "$left" = yes ] && { echo "result=failed"; exit 0; }
-rmdir "$T" 2>/dev/null
+[ -d "$T" ] && rmdir "$T" 2>/dev/null
 echo "result=ok"
 `;
+}
 
 /** `sh -s`: the runner's log's end. */
 const LOG_SCRIPT = `tail -n 30 "$HOME/.tether/logs/runner.log" 2>/dev/null | sed 's/^/log=/'`;
@@ -553,7 +572,7 @@ function runtimeArchive(root) {
 }
 
 module.exports = {
-  UNIT, LABEL, TMUX_SOCKET, TETHER_DIRS, APP_ENTRIES, INSTANCE_PATTERN, checkInstance, PROBE_SCRIPT, PREPARE, endpointScript, ENSURE_SCRIPT, REMOVE_SCRIPT, LOG_SCRIPT, LINGER_SCRIPT,
+  UNIT, LABEL, TMUX_SOCKET, TETHER_DIRS, APP_ENTRIES, INSTANCE_PATTERN, checkInstance, PROBE_SCRIPT, PREPARE, ownerCheck, endpointScript, ensureScript, removeScript, LOG_SCRIPT, LINGER_SCRIPT,
   bunUploadCommand, bunFinalizeScript, runtimeUploadCommand, runtimeFinalizeScript, installServiceScript, runnerEnvFor, runnerPathFor,
   runtimeFiles, runtimeArchive, tarHeader, leftOut, checkHome, checkId, checkRunnerId, checkVersion, checkSha, checkMode, checkBun,
   ID_PATTERN, RUNNER_ID_PATTERN, VERSION_PATTERN,
