@@ -7,12 +7,18 @@
 const PRODUCT_NAME = 'Tether';
 const ALIAS_PATTERN = /^[A-Za-z0-9._@:-]{1,253}$/u;
 
+// Host keys: StrictHostKeyChecking=yes always, whatever ~/.ssh/config says (accept-new or no there
+// would let ssh trust an unknown key, or one that changed, without the fingerprint check of the
+// host key step), and UpdateHostKeys=no, so ssh adds no key to known_hosts on its own. Command-line
+// options win over the config file's. A key is only ever trusted through host-keys.cjs's flow.
 // No agent or X11 forwarding, and no forwardings from ~/.ssh/config, whatever it says: the host
 // gets nothing of this computer's. The first SetEnv wins, so this harmless one overrides any in
 // ssh_config. (The tunnel, host-tunnel.cjs, has its own options: it needs its one -R forward.)
 const SSH_OPTIONS = [
   '-T',
   '-o', 'BatchMode=yes',
+  '-o', 'StrictHostKeyChecking=yes',
+  '-o', 'UpdateHostKeys=no',
   '-o', 'ServerAliveInterval=15',
   '-o', 'ServerAliveCountMax=3',
   '-o', 'ConnectTimeout=20',
@@ -69,4 +75,7 @@ const lines = (stdout, key, max = 40) =>
 const REMOTE_PATH = /^\/[A-Za-z0-9_@%+=:,./-]{1,1000}$/u;
 const remotePath = (p) => typeof p === 'string' && REMOTE_PATH.test(p) && !p.split('/').includes('..');
 
-module.exports = { PRODUCT_NAME, ALIAS_PATTERN, SSH_OPTIONS, sshEnv, HostError, validateAlias, parseKeyValues, lines, REMOTE_PATH, remotePath };
+/** The host key options every ssh the app runs carries (the tunnel and assisted terminals too). */
+const HOST_KEY_OPTIONS = ['-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no'];
+
+module.exports = { PRODUCT_NAME, HOST_KEY_OPTIONS, ALIAS_PATTERN, SSH_OPTIONS, sshEnv, HostError, validateAlias, parseKeyValues, lines, REMOTE_PATH, remotePath };

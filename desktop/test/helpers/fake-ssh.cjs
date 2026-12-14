@@ -5,6 +5,9 @@
 //   unreachable*  "Could not resolve hostname" (exit 255)
 //   refused*      "Permission denied (publickey,password)." (exit 255)
 //   hostkey*      "Host key verification failed." (exit 255)
+//   changed*      "REMOTE HOST IDENTIFICATION HAS CHANGED" (exit 255)
+// Like a host whose key isn't trusted yet, it refuses any call without -o StrictHostKeyChecking=yes
+// and -o UpdateHostKeys=no (exit 255), so a code path that forgets them fails its test.
 //   anything else runs the command. With -N (a tunnel) it waits until killed; drop* exits at once.
 // Service managers are shims that fail (systemctl, loginctl, launchctl, busctl), so a host here is
 // always "detached": nothing is ever started under this machine's real user manager.
@@ -37,6 +40,15 @@ if (/^unreachable/.test(alias)) {
 }
 if (/^refused/.test(alias)) {
   process.stderr.write(`${alias}: Permission denied (publickey,password).\n`);
+  process.exit(255);
+}
+const opt = (o) => args.some((a, i) => a === o && args[i - 1] === '-o');
+if (!opt('StrictHostKeyChecking=yes') || !opt('UpdateHostKeys=no')) {
+  process.stderr.write('fake ssh: called without -o StrictHostKeyChecking=yes -o UpdateHostKeys=no\n');
+  process.exit(255);
+}
+if (/^changed/.test(alias)) {
+  process.stderr.write('@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.\n');
   process.exit(255);
 }
 if (/^hostkey/.test(alias)) {

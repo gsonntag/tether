@@ -148,6 +148,8 @@ class HostManager extends EventEmitter {
       setupDone: !!h.setupDone,
       state,
       busy: l.busy ?? null,
+      /** the tunnel: stopped, connecting, up, down (retrying) */
+      tunnel: l.tunnelState,
       detail: l.detail || '',
       steps: l.steps,
       os: h.os ?? null,
@@ -380,7 +382,7 @@ class HostManager extends EventEmitter {
       ...(this.o.tunnelBackoff ? { backoff: this.o.tunnelBackoff } : {}),
       log: this.log,
       // Before each start: the runner runs there (started again after a reboot) and no stale socket is in the way.
-      beforeStart: () => ssh.ensureRunning(),
+      beforeStart: () => ssh.ensureRunning({ clearSocket: true }),
     });
     tunnel.on('state', (state, detail) => {
       l.tunnelState = state;

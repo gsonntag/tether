@@ -18,7 +18,8 @@
 //   2. A fake session on the host runs a slow turn; quit the app (nothing runs on This computer, so
 //      no dialog): the tunnel ends, the host's runner keeps working, and the turn finishes.
 //   3. Relaunch: the host reconnects by itself and the result is there (and in the window).
-//   4. Remove host: the runner stops there and ~/.tether is gone.
+//   4. A link in place of ~/.tether/run is refused; a swapped host key is refused (CHANGED).
+//   5. Remove host: the runner stops there and ~/.tether is gone.
 // Screenshots (desktop/test/output): the Add host dialog, the add-host checklist, the host key, the
 // host page, the sidebar with two runners, the host's session after relaunch.
 
@@ -285,9 +286,39 @@ async function main() {
   await shot('host-session-after-relaunch-1280x800');
   step('relaunch: the host reconnected by itself and the result shows');
 
-  // 4. Remove.
   const hostId = JSON.parse(readFileSync(join(userData, 'hosts.json'), 'utf8')).hosts[0].id;
   await page.evaluate((id) => (location.hash = `#/host/${id}`), hostId);
+  const checkAgain = () => page.locator('.t-section').filter({ hasText: 'Connection and tools' }).getByRole('button', { name: 'Check again' }).click();
+
+  // A link where ~/.tether/run should be: the checklist stops there, and nothing is changed through it.
+  asTester('mkdir -p /tmp/elsewhere && chmod 755 /tmp/elsewhere && mv ~/.tether/run ~/.tether/run.real && ln -s /tmp/elsewhere ~/.tether/run');
+  await checkAgain();
+  await until('the folder step refusing the link', async () => /~\/\.tether\/run on devbox is a link or a file/.test((await stepStatus('folder').textContent().catch(() => '')) ?? ''), 60_000);
+  assert.equal(asTester('stat -c %a /tmp/elsewhere').trim(), '755', 'no chmod through the link');
+  asTester('rm ~/.tether/run && mv ~/.tether/run.real ~/.tether/run');
+  await checkAgain();
+  await until('connected again', async () => (await hostState()).startsWith('Connected') && (await stepStatus('folder').count()) === 0, 90_000, 500);
+  step('a link in place of ~/.tether/run is refused (nothing changed through it); fixed, it connects again');
+
+  // The host's key is replaced: Check again shows the CHANGED warning, the tunnel won't connect.
+  dockerExec([container, 'sh', '-c', 'mkdir -p /root/keys && cp -p /etc/ssh/ssh_host_* /root/keys/ && rm -f /etc/ssh/ssh_host_* && ssh-keygen -A >/dev/null && systemctl restart ssh']);
+  await checkAgain();
+  await until('the CHANGED warning', async () => /host key has CHANGED/.test((await stepStatus('host_key').textContent().catch(() => '')) ?? ''), 60_000);
+  assert.match((await stepStatus('host_key').textContent()) ?? '', /Remove the old host key/);
+  await page.getByRole('button', { name: 'Disconnect' }).click();
+  await until('disconnected', async () => !client.runners.has('runner-devbox'), 30_000);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await until('the tunnel refusing the changed key', async () => /tunnel to devbox ended|devbox's host key has CHANGED/.test(readFileSync(join(userData, 'logs', 'main.log'), 'utf8').split('[desktop] host devbox: ready').at(-1)) || /CHANGED/.test(await hostState()), 60_000, 500);
+  await sleep(3000);
+  assert.ok(!client.runners.has('runner-devbox'), 'never connected with the changed key');
+  assert.equal((readFileSync(join(sshDir, 'known_hosts'), 'utf8').match(/ssh-ed25519/g) ?? []).length, 1, 'the new key was not added to known_hosts');
+  await shot('host-key-changed-1280x800');
+  dockerExec([container, 'sh', '-c', 'cp -p /root/keys/ssh_host_* /etc/ssh/ && systemctl restart ssh']);
+  await checkAgain();
+  await until('connected with the original key', async () => (await hostState()).startsWith('Connected') && client.runners.has('runner-devbox'), 120_000, 500);
+  step('a swapped host key is refused (CHANGED warning, no connection, known_hosts unchanged); the original key connects again');
+
+  // 4. Remove.
   await page.getByRole('button', { name: 'Remove host' }).click();
   await page.getByRole('button', { name: 'Remove', exact: true }).click();
   await until('the host gone from the list', async () => JSON.parse(readFileSync(join(userData, 'hosts.json'), 'utf8')).hosts.length === 0, 90_000, 500);

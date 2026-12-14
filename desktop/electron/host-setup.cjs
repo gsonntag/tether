@@ -109,6 +109,17 @@ const STEPS = [
     },
   },
   {
+    // ~/.tether and every folder the runner uses in it: real folders of this account (never a link
+    // that would redirect what the app writes, never another user's), closed to others.
+    id: 'folder',
+    label: 'Tether folder',
+    async check(ctx) {
+      if (ctx.checksOnly) return undefined;
+      await ctx.ssh.prepareFolder();
+      return { note: '~/.tether, private to you' };
+    },
+  },
+  {
     // A Bun found on the host at least as new as the one the app bundles, else the app's pinned
     // one, uploaded to ~/.tether/bun/<version>/ (host-bun.cjs).
     id: 'bun',

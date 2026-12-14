@@ -12,7 +12,7 @@
 // output goes only to the window, and the app is told only the exit code.
 
 const { isAbsolute } = require('node:path');
-const { HostError, PRODUCT_NAME, SSH_OPTIONS, validateAlias } = require('./host-common.cjs');
+const { HOST_KEY_OPTIONS, HostError, PRODUCT_NAME, SSH_OPTIONS, validateAlias } = require('./host-common.cjs');
 
 /** The fixes a window can ask for, by id. Each is one command below. */
 const ASSIST_FIXES = new Set(['copy_ssh_key', 'add_ssh_key', 'create_ssh_key', 'remove_host_key', 'sudo_linger', 'install_git']);
@@ -46,8 +46,8 @@ function remoteWord(value, pattern, what) {
   return value;
 }
 
-// The app's own ssh options, minus the two a terminal can't have: -T (no terminal) and
-// BatchMode=yes (no prompts), since a person may type a password here.
+// The app's own ssh options (StrictHostKeyChecking=yes among them), minus the two a terminal can't
+// have: -T (no terminal) and BatchMode=yes (no prompts), since a person may type a password here.
 const TERMINAL_SSH_OPTIONS = SSH_OPTIONS.filter((word, i) => word !== '-T' && word !== 'BatchMode=yes' && SSH_OPTIONS[i + 1] !== 'BatchMode=yes');
 
 /** `ssh -t <options> [-F <config>] <alias> <words...>`: a terminal on the host for a command that asks for a secret there. */
@@ -82,9 +82,11 @@ function assistedCommand(fix, values) {
   let args;
   switch (fix) {
     // Copies this computer's public key to the host; ssh-copy-id asks for the password once.
+    // The host key is trusted by then (the host key step comes first); ssh-copy-id's own ssh must
+    // never accept another one.
     case 'copy_ssh_key':
       file = 'ssh-copy-id';
-      args = [...(values.configFile ? ['-F', localPath(values.configFile, 'SSH configuration file')] : []), validateAlias(values.alias)];
+      args = [...HOST_KEY_OPTIONS, ...(values.configFile ? ['-F', localPath(values.configFile, 'SSH configuration file')] : []), validateAlias(values.alias)];
       break;
     // Loads this computer's keys into the SSH agent; asks for each key's passphrase.
     case 'add_ssh_key':

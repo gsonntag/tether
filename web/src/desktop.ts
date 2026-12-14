@@ -47,6 +47,8 @@ export interface HostView {
   setupDone: boolean;
   state: HostState;
   busy: "setup" | "update" | "remove" | null;
+  /** the tunnel: stopped, connecting, up, or down (trying again) */
+  tunnel: "stopped" | "connecting" | "up" | "down";
   detail: string;
   steps: HostStep[];
   os: string | null;

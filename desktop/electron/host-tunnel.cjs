@@ -10,7 +10,7 @@
 
 const { spawn } = require('node:child_process');
 const { EventEmitter } = require('node:events');
-const { remotePath, sshEnv, validateAlias } = require('./host-common.cjs');
+const { HOST_KEY_OPTIONS, remotePath, sshEnv, validateAlias } = require('./host-common.cjs');
 
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15_000, 30_000];
 /** A tunnel that stayed up this long counts as having worked: the next failure starts the backoff over. */
@@ -24,6 +24,7 @@ function tunnelArgs({ alias, remoteSocket, localSocket, configFile }) {
     '-N',
     '-T',
     '-o', 'BatchMode=yes',
+    ...HOST_KEY_OPTIONS,
     '-o', 'ExitOnForwardFailure=yes',
     '-o', 'StreamLocalBindUnlink=yes',
     '-o', 'ServerAliveInterval=15',
@@ -86,6 +87,7 @@ class HostTunnel extends EventEmitter {
         await this.beforeStart();
       } catch (e) {
         if (!this.wanted) return;
+        this.log(`tunnel to ${this.alias}: the check before starting failed: ${e?.message ?? e}`);
         this.retry(e?.message || 'The host could not be reached.');
         return;
       }
@@ -113,8 +115,10 @@ class HostTunnel extends EventEmitter {
         ? 'The host refused the forward (an old socket may be in the way); trying again.'
         : /Permission denied/iu.test(stderr)
           ? 'The host did not accept the SSH sign-in.'
-          : /Host key verification failed|HOST IDENTIFICATION HAS CHANGED/iu.test(stderr)
-            ? "The host's key is not trusted (or changed)."
+          : /HOST IDENTIFICATION HAS CHANGED|Host key for .{1,300} has changed/iu.test(stderr)
+            ? "The host's key has CHANGED, so Tether won't connect. Check again on this page to see what to do."
+            : /Host key verification failed|host key is known/iu.test(stderr)
+              ? "The host's key isn't trusted on this computer. Check again on this page to compare and trust it."
             : code === 255
               ? 'The host could not be reached.'
               : 'The connection ended.';

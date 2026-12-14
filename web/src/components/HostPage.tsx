@@ -67,7 +67,8 @@ function StatusSection({ host }: { host: HostView }) {
       </div>
       <div className="t-host-status" aria-live="polite">
         {status}
-        {host.detail && host.state !== "connected" ? <span className="t-host-detail"> · {host.detail}</span> : null}
+        {/* Why the connection is down; a failed step says it itself below. */}
+        {host.detail && host.state !== "connected" && !(current && current.status !== "running") ? <span className="t-host-detail"> · {host.detail}</span> : null}
       </div>
       {host.steps.length > 0 && (
         <div className="t-checklist" aria-label="Setup checklist">
@@ -349,7 +350,7 @@ function ToolsSection({ host }: { host: HostView }) {
       setBusy(false);
     }
   };
-  const connected = host.state === "connected" || host.state === "connecting" || host.state === "reconnecting";
+  const connected = host.state === "connected" || host.tunnel !== "stopped";
   return (
     <section className="t-section" aria-labelledby="t-host-tools">
       <div className="t-section-head">

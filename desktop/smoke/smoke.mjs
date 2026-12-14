@@ -246,8 +246,19 @@ async function cleanup() {
       execFileSync('tmux', ['-S', sock, 'kill-server'], { stdio: 'ignore' });
     } catch {}
   }
-  // A shell in the killed tmux may still be writing its history: retry the removal a moment later.
-  if (!process.env.SMOKE_KEEP) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  // A shell in the killed tmux may still be writing its history (.bash_history) for a few seconds:
+  // try the removal again for up to 15 s, then leave the folder rather than fail a passed run.
+  if (!process.env.SMOKE_KEEP) {
+    for (let i = 0; i < 60; i++) {
+      try {
+        rmSync(root, { recursive: true, force: true });
+        break;
+      } catch (e) {
+        if (i === 59) console.log(`left ${root}: ${e.code}`);
+        else await sleep(250);
+      }
+    }
+  }
 }
 
 try {

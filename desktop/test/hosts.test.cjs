@@ -23,6 +23,7 @@ const tmp = () => mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 'tether-hos
 const mode = (p) => statSync(p).mode & 0o777;
 const FAKE_SSH = join(__dirname, 'helpers', 'fake-ssh.cjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const hasHostKeyOptions = (a) => ['StrictHostKeyChecking=yes', 'UpdateHostKeys=no'].every((o) => a.some((x, i) => x === o && a[i - 1] === '-o'));
 const which = (cmd) => execFileSync('sh', ['-c', `command -v ${cmd}`], { encoding: 'utf8' }).trim();
 
 test('tokens: hosts keep theirs across launches; added and dropped one at a time', () => {
@@ -75,12 +76,14 @@ test('aliases, names, ids and bridge arguments are checked', () => {
 
 test('assisted commands: exact argument arrays from checked values', () => {
   const copy = assist.assistedCommand('copy_ssh_key', { alias: 'devbox', configFile: '/tmp/x config' });
-  assert.deepEqual([copy.file, ...copy.args], ['ssh-copy-id', '-F', '/tmp/x config', 'devbox']);
-  assert.equal(copy.display, "ssh-copy-id -F '/tmp/x config' devbox");
+  assert.deepEqual([copy.file, ...copy.args], ['ssh-copy-id', '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no', '-F', '/tmp/x config', 'devbox']);
+  assert.equal(copy.display, "ssh-copy-id -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -F '/tmp/x config' devbox");
   const sudo = assist.assistedCommand('sudo_linger', { alias: 'devbox', user: 'tester' });
   assert.equal(sudo.file, 'ssh');
   assert.deepEqual(sudo.args.slice(-4), ['sudo', 'loginctl', 'enable-linger', 'tester']);
   assert.ok(sudo.args.includes('-t') && !sudo.args.includes('BatchMode=yes'), 'a terminal, prompts allowed');
+  assert.ok(hasHostKeyOptions(sudo.args), 'never accepts another host key, even in a terminal');
+  assert.ok(hasHostKeyOptions(assist.assistedCommand('install_git', { alias: 'd', os: 'Darwin' }).args));
   assert.throws(() => assist.assistedCommand('sudo_linger', { alias: 'devbox', user: 'a;rm' }));
   assert.throws(() => assist.assistedCommand('rm_rf', { alias: 'devbox' }));
   assert.deepEqual(assist.assistedCommand('install_git', { alias: 'd', os: 'Linux', osVersion: 'Ubuntu 24.04 LTS' }).args.slice(-4), ['sudo', 'apt-get', 'install', 'git']);
@@ -94,6 +97,9 @@ test('assisted commands: exact argument arrays from checked values', () => {
 test('the tunnel: a Unix socket forward to the server socket, with the plan\'s options', () => {
   const args = tunnelArgs({ alias: 'devbox', remoteSocket: '/home/me/.tether/run/app.sock', localSocket: '/Users/me/.tether-desktop/run/app.sock' });
   for (const o of ['StreamLocalBindUnlink=yes', 'ExitOnForwardFailure=yes', 'ServerAliveInterval=15', 'BatchMode=yes']) assert.ok(args.includes(o), o);
+  assert.ok(hasHostKeyOptions(args));
+  const { sshArgs } = require('../electron/ssh-host.cjs');
+  assert.ok(hasHostKeyOptions(sshArgs('devbox', 'true', undefined)));
   assert.ok(args.includes('-N'));
   assert.equal(args[args.indexOf('-R') + 1], '/home/me/.tether/run/app.sock:/Users/me/.tether-desktop/run/app.sock');
   assert.equal(args.at(-1), 'devbox');
@@ -174,6 +180,7 @@ function stubCtx(values, over = {}) {
       if (values instanceof Error) throw values;
       return { ...values };
     },
+    prepareFolder: async () => calls.push(['prepareFolder']),
     signInHelp: async () => ({ primary: 'copy_ssh_key', command: 'ssh-copy-id devbox', secondary: null, explain: null }),
     assistedCommand: async (fix) => ({ display: `cmd ${fix}` }),
     installBun: async (...a) => (calls.push(['installBun', a[0]]), (values.bunFound = [{ version: '1.4.2', path: '/home/t/.tether/bun/1.4.2/bun' }])),
@@ -210,7 +217,7 @@ test('setup: a fresh Linux host goes through every step, installing Bun and the 
   const r = await runSetup(ctx, { onProgress: (s) => progress.push(s) });
   assert.equal(r.ok, true, JSON.stringify(r.steps));
   assert.deepEqual(r.steps.map((s) => s.status), Array(r.steps.length).fill('ok'));
-  assert.deepEqual(calls.map((c) => c[0]), ['installBun', 'installRuntime', 'writeEndpoint', 'installService', 'connect']);
+  assert.deepEqual(calls.map((c) => c[0]), ['prepareFolder', 'installBun', 'installRuntime', 'writeEndpoint', 'installService', 'connect']);
   assert.deepEqual(calls.find((c) => c[0] === 'installService').slice(1), ['systemd', '0.1.0-aaaaaaaaaaaa']);
   assert.equal(host.mode, 'systemd');
   assert.ok(progress.some((p) => p.find((s) => s.id === 'bun')?.status === 'running'));
@@ -223,13 +230,13 @@ test('setup: a host already set up and running keeps its runner (no update) and 
   ctx.host.setupDone = true;
   const r = await runSetup(ctx);
   assert.equal(r.ok, true);
-  assert.deepEqual(calls.map((c) => c[0]), ['writeEndpoint', 'ensureRunning', 'connect']);
+  assert.deepEqual(calls.map((c) => c[0]), ['prepareFolder', 'writeEndpoint', 'ensureRunning', 'connect']);
   assert.match(r.steps.find((s) => s.id === 'runtime').note, /update is available/);
   // Update runner installs the app's and restarts it.
   const u = stubCtx({ ...values }, { update: true });
   u.ctx.host.setupDone = true;
   assert.equal((await runSetup(u.ctx)).ok, true);
-  assert.deepEqual(u.calls.map((c) => c[0]), ['installRuntime', 'writeEndpoint', 'installService', 'connect']);
+  assert.deepEqual(u.calls.map((c) => c[0]), ['prepareFolder', 'installRuntime', 'writeEndpoint', 'installService', 'connect']);
 });
 
 test('setup: failures stop at their step with the right fix', async () => {
@@ -364,7 +371,9 @@ test('a host over the fake ssh: probe, Bun, upload, endpoint, service (detached)
   // A stale tunnel socket is cleared; a running runner is left alone; a dead one is started again.
   execFileSync('python3', ['-c', `import socket; s=socket.socket(socket.AF_UNIX); s.bind(${JSON.stringify(join(home, '.tether', 'run', 'app.sock'))})`]);
   assert.deepEqual(await ssh.ensureRunning(), { running: true, started: false });
-  assert.ok(!existsSync(join(home, '.tether', 'run', 'app.sock')));
+  assert.ok(existsSync(join(home, '.tether', 'run', 'app.sock')), "a setup check leaves a (maybe live) tunnel's socket alone");
+  assert.deepEqual(await ssh.ensureRunning({ clearSocket: true }), { running: true, started: false });
+  assert.ok(!existsSync(join(home, '.tether', 'run', 'app.sock')), 'cleared before a tunnel starts');
   process.kill(pid, 'SIGKILL');
   await sleep(200);
   const again = await ssh.ensureRunning();
@@ -373,6 +382,10 @@ test('a host over the fake ssh: probe, Bun, upload, endpoint, service (detached)
 
   await ssh.removeAll();
   assert.ok(!existsSync(join(home, '.tether')), '~/.tether is gone');
+  // Every ssh on the way had the host key options (the fake refuses calls without them, too).
+  const calls = readFileSync(join(f.root, 'calls.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((a) => !a.includes('-G'));
+  assert.ok(calls.length >= 10);
+  for (const a of calls) assert.ok(hasHostKeyOptions(a), JSON.stringify(a));
   await sleep(200);
   assert.throws(() => process.kill(pid, 0), 'the runner stopped');
   pid = undefined;
@@ -384,6 +397,9 @@ test('ssh failures become messages that say what to do; host keys of unknown hos
   await assert.rejects(f.ssh('refused-x').probe(), (e) => e.code === 'auth' && e.methods.includes('password'));
   await assert.rejects(f.ssh('hostkey-x').probe(), (e) => e.code === 'host_key');
   assert.equal(await f.ssh('hostkey-x').hostKeyState(), 'unknown');
+  await assert.rejects(f.ssh('changed-x').probe(), (e) => e.code === 'host_key_changed' && /CHANGED/.test(e.message) && /never accepts a changed host key/.test(e.message));
+  assert.equal(await f.ssh('changed-x').hostKeyState(), 'changed');
+  await assert.rejects(f.ssh('changed-x').scanHostKey(), (e) => e.code === 'host_key_changed');
   assert.equal(await f.ssh('devbox').hostKeyState(), 'trusted');
 });
 
@@ -413,7 +429,13 @@ test('the tunnel keeps trying with backoff, and stops for good when told', async
   up.stop();
   await sleep(100);
   assert.ok(child.killed || child.exitCode !== null || child.signalCode);
-  const args = JSON.parse(readFileSync(join(f.root, 'calls.log'), 'utf8').trim().split('\n').at(-1));
+  const changed = new HostTunnel({ alias: 'changed-x', remoteSocket: '/home/t/.tether/run/app.sock', localSocket: '/tmp/x.sock', sshPath: FAKE_SSH, env: f.env, backoff: [5000] });
+  const why = new Promise((r) => changed.on('state', (s, d) => s === 'down' && r(d)));
+  changed.start();
+  assert.match(await why, /CHANGED, so Tether won't connect/);
+  changed.stop();
+  for (const a of readFileSync(join(f.root, 'calls.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))) assert.ok(hasHostKeyOptions(a), JSON.stringify(a));
+  const args = JSON.parse(readFileSync(join(f.root, 'calls.log'), 'utf8').trim().split('\n').filter((l) => l.includes('-R')).at(-2));
   assert.equal(args[args.indexOf('-R') + 1], '/home/t/.tether/run/app.sock:/tmp/x.sock');
 });
 
@@ -452,4 +474,53 @@ test('the host list: add starts setup, views carry no secrets, remove forgets th
   assert.equal(hm.hosts.length, 0);
   assert.ok(!('runner-box' in JSON.parse(readFileSync(tokensFile, 'utf8'))));
   hm.shutdown();
+});
+
+test('folders on the host: a link (or a file) where a folder of ~/.tether should be stops everything, changing nothing through it', async () => {
+  const f = fakeHost();
+  const ssh = f.ssh();
+  const home = join(f.root, 'devbox', 'home');
+  const { symlinkSync, lstatSync, chmodSync: chmod } = require('node:fs');
+  await ssh.prepareFolder();
+  const outside = join(f.root, 'outside');
+  mkdirSync(outside, { mode: 0o755 });
+  chmod(outside, 0o755);
+  // ~/.tether/run → elsewhere: refused, and elsewhere keeps its mode.
+  execFileSync('rm', ['-rf', join(home, '.tether', 'run')]);
+  symlinkSync(outside, join(home, '.tether', 'run'));
+  execFileSync('python3', ['-c', `import socket; s=socket.socket(socket.AF_UNIX); s.bind(${JSON.stringify(join(outside, 'app.sock'))})`]);
+  await assert.rejects(ssh.prepareFolder(), (e) => e.code === 'tether_not_folder' && e.message.startsWith('~/.tether/run on devbox is a link or a file'));
+  await assert.rejects(ssh.ensureRunning(), (e) => e.code === 'tether_not_folder');
+  await assert.rejects(ssh.writeEndpoint({ socket: '/x/.tether/run/app.sock', token: 't'.repeat(40) }), (e) => e.code === 'tether_not_folder');
+  assert.equal(mode(outside), 0o755, 'no chmod through the link');
+  assert.ok(existsSync(join(outside, 'app.sock')), 'no socket removed through the link');
+  execFileSync('rm', [join(home, '.tether', 'run')]);
+  // ~/.tether/runtime as a file; ~/.tether itself a link.
+  writeFileSync(join(home, '.tether', 'runtime-x'), '');
+  execFileSync('rm', ['-rf', join(home, '.tether', 'runtime')]);
+  writeFileSync(join(home, '.tether', 'runtime'), 'not a folder');
+  await assert.rejects(ssh.prepareFolder(), (e) => /~\/\.tether\/runtime on devbox is a link or a file/.test(e.message));
+  execFileSync('rm', [join(home, '.tether', 'runtime')]);
+  execFileSync('mv', [join(home, '.tether'), join(f.root, 'real-tether')]);
+  symlinkSync(join(f.root, 'real-tether'), join(home, '.tether'));
+  await assert.rejects(ssh.prepareFolder(), (e) => /^~\/\.tether on devbox is a link/.test(e.message));
+  execFileSync('rm', [join(home, '.tether')]);
+  // endpoint.json as a link to another file: replaced by a private regular file, the other untouched.
+  await ssh.prepareFolder();
+  const victim = join(outside, 'victim');
+  writeFileSync(victim, 'keep me');
+  symlinkSync(victim, join(home, '.tether', 'config', 'endpoint.json'));
+  const token = randomSecret();
+  await ssh.writeEndpoint({ socket: `${home}/.tether/run/app.sock`, token });
+  const ep = join(home, '.tether', 'config', 'endpoint.json');
+  assert.ok(lstatSync(ep).isFile() && !lstatSync(ep).isSymbolicLink());
+  assert.equal(mode(ep), 0o600);
+  assert.equal(JSON.parse(readFileSync(ep, 'utf8')).token, token);
+  assert.equal(readFileSync(victim, 'utf8'), 'keep me');
+  assert.deepEqual(execFileSync('ls', [join(home, '.tether', 'config')], { encoding: 'utf8' }).trim().split('\n'), ['endpoint.json'], 'no temporary file left');
+  // An upload never writes through a link either.
+  symlinkSync(victim, join(home, '.tether', 'runtime', 'r1.tar.gz.partial'));
+  await ssh.run(scripts.runtimeUploadCommand('r1'), Buffer.from('data'));
+  assert.equal(readFileSync(victim, 'utf8'), 'keep me');
+  assert.equal(readFileSync(join(home, '.tether', 'runtime', 'r1.tar.gz.partial'), 'utf8'), 'data');
 });

@@ -121,22 +121,36 @@ sha256() {${SHA_CMD}
   printf '%s' "$actual"
 }`;
 
-/** ~/.tether and its folders, mode 700, refusing a link or another user's folder. */
+/** The folders the app uses under ~/.tether (the runner's config, data and tmux folders among them). */
+const TETHER_DIRS = ['bun', 'runtime', 'config', 'data', 'tmux', 'run', 'logs'];
+
+/**
+ * ~/.tether and each folder the app uses in it, checked BEFORE anything is changed, written or
+ * removed there: each must be a real folder (never a symbolic link, which chmod, rm and > would
+ * follow; never a file) owned by this account, else the script stops with
+ *   result=unsafe   unsafeDir=<path>   (a link or not a folder)
+ *   result=foreign  unsafeDir=<path>   (another user's)
+ * Missing ones are made, and all are closed to other users (700). Defines $T. Fails closed.
+ */
 const PREPARE = `
 umask 077
 T="$HOME/.tether"
-if [ -L "$T" ] || { [ -e "$T" ] && [ ! -d "$T" ]; }; then echo "result=unsafe"; exit 0; fi
-mkdir -p "$T" || { echo "result=failed"; exit 0; }
-if [ "$(ls -ldn "$T" | awk '{print $3}')" != "$(id -u)" ]; then echo "result=foreign"; exit 0; fi
-chmod 700 "$T"
-for d in bun runtime config data tmux run logs; do
-  if [ -L "$T/$d" ]; then echo "result=unsafe"; exit 0; fi
-  mkdir -p "$T/$d" && chmod 700 "$T/$d"
-done
+tether_dir() {
+  p="$HOME/$1"
+  if [ -L "$p" ] || { [ -e "$p" ] && [ ! -d "$p" ]; }; then echo "result=unsafe"; echo "unsafeDir=~/$1"; exit 0; fi
+  [ -d "$p" ] || mkdir "$p" 2>/dev/null || { echo "result=failed"; echo "unsafeDir=~/$1"; exit 0; }
+  if [ -L "$p" ] || [ ! -d "$p" ]; then echo "result=unsafe"; echo "unsafeDir=~/$1"; exit 0; fi
+  if [ "$(ls -ldn "$p" | awk '{print $3}')" != "$(id -u)" ]; then echo "result=foreign"; echo "unsafeDir=~/$1"; exit 0; fi
+  chmod 700 "$p"
+}
+tether_dir .tether
+for d in ${TETHER_DIRS.join(' ')}; do tether_dir ".tether/$d"; done
 `;
 
 /** `sh -s -- <version>`: receives Bun on stdin into ~/.tether/bun/<version>/bun.partial. */
-const bunUploadCommand = (version) => `sh -c 'umask 077 && d="$HOME/.tether/bun/$1" && mkdir -p "$d" && cat > "$d/bun.partial"' tether-upload ${checkVersion(version)}`;
+// The version's folder must be a real folder; the upload is written with noclobber (set -C) after
+// removing any old one, so it never follows a link. (prepareFolder checked ~/.tether/bun just before.)
+const bunUploadCommand = (version) => `sh -c 'umask 077 && d="$HOME/.tether/bun/$1" && { [ ! -L "$d" ] || exit 3; } && { [ -d "$d" ] || mkdir "$d"; } && [ ! -L "$d" ] && rm -f "$d/bun.partial" && set -C && cat > "$d/bun.partial"' tether-upload ${checkVersion(version)}`;
 
 /** `sh -s -- <version> <sha256>`: checks the uploaded Bun and puts it in place. */
 function bunFinalizeScript() {
@@ -155,7 +169,7 @@ echo "result=ok"; echo "bun=$d/bun"
 }
 
 /** Receives the runtime archive on stdin into ~/.tether/runtime/<id>.tar.gz.partial. */
-const runtimeUploadCommand = (id) => `sh -c 'umask 077 && mkdir -p "$HOME/.tether/runtime" && cat > "$HOME/.tether/runtime/$1.tar.gz.partial"' tether-upload ${checkId(id)}`;
+const runtimeUploadCommand = (id) => `sh -c 'umask 077 && r="$HOME/.tether/runtime" && [ -d "$r" ] && [ ! -L "$r" ] && rm -f "$r/$1.tar.gz.partial" && set -C && cat > "$r/$1.tar.gz.partial"' tether-upload ${checkId(id)}`;
 
 /**
  * `sh -s -- <id> <sha256> <bun>`: checks the archive, unpacks it to runtime/<id>.tmp, runs
@@ -188,8 +202,23 @@ echo "result=ok"
 `;
 }
 
-/** Receives endpoint.json (the runner's TETHER_URL_FILE, with its token) on stdin, mode 600. */
-const ENDPOINT_COMMAND = `sh -c 'umask 077 && mkdir -p "$HOME/.tether/config" && chmod 700 "$HOME/.tether" "$HOME/.tether/config" && cat > "$HOME/.tether/config/endpoint.json.tmp" && chmod 600 "$HOME/.tether/config/endpoint.json.tmp" && mv -f "$HOME/.tether/config/endpoint.json.tmp" "$HOME/.tether/config/endpoint.json" && echo result=ok'`;
+/**
+ * Writes endpoint.json (the runner's TETHER_URL_FILE, with its token), sent as this script on
+ * stdin (never in an argument): after the folder checks, into a new mode 600 file made by mktemp
+ * (O_EXCL: never through a link), then renamed over the old one (a rename replaces a link, never
+ * follows it). Atomic: the runner never reads half a file.
+ */
+function endpointScript(endpoint) {
+  const json = JSON.stringify(endpoint);
+  if (/[\0-\x1f\x7f']/u.test(json)) throw new Error('invalid endpoint');
+  return `${PREPARE}
+e="$T/config/endpoint.json"
+if [ -d "$e" ] && [ ! -L "$e" ]; then echo "result=unsafe"; echo "unsafeDir=~/.tether/config/endpoint.json"; exit 0; fi
+tmp=$(mktemp "$T/config/endpoint.XXXXXX") || { echo "result=failed"; exit 0; }
+printf '%s\n' '${json}' > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$e" || { rm -f "$tmp"; echo "result=failed"; exit 0; }
+echo "result=ok"
+`;
+}
 
 /** The runner's environment on the host (runner.env): the separation rule, and test knobs. No secret. */
 function runnerEnvFor({ home, runnerId, path, extra = {} }) {
@@ -246,8 +275,12 @@ cat > "$T/runner.sh" <<'${delim}'
 set -a
 . "${T}/runner.env"
 set +a
-mkdir -p "${T}/tmux" "${T}/run" && chmod 700 "${T}/tmux" "${T}/run"
-(umask 077; echo $$ > "${T}/runner.pid")
+# Its folders must still be real folders of this account (never links): else it doesn't start.
+for d in "${T}" "${T}/tmux" "${T}/run" "${T}/config" "${T}/data"; do
+  if [ -L "$d" ] || [ ! -d "$d" ] || [ "$(ls -ldn "$d" | awk '{print $3}')" != "$(id -u)" ]; then echo "tether: $d is not a folder of this account; not starting" >&2; exit 1; fi
+done
+chmod 700 "${T}/tmux" "${T}/run"
+(umask 077; rm -f "${T}/runner.pid"; set -C; echo $$ > "${T}/runner.pid")
 cd "${T}/runtime/${runtimeId}/runner" || exit 1
 exec "${bun}" src/index.ts
 ${delim}
@@ -345,9 +378,8 @@ if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -o args= -p "$pid" 2>/dev/n
 fi`;
 }
 
-/** `sh -s`: is the runner running? Starts it when it isn't (the host rebooted, a detached runner died). Removes a stale tunnel socket. */
-const ENSURE_SCRIPT = `
-T="$HOME/.tether"
+/** `sh -s -- [clear]`: is the runner running? Starts it when it isn't (the host rebooted, a detached runner died). With `clear`, removes a stale tunnel socket. */
+const ENSURE_SCRIPT = `${PREPARE}
 [ -r "$T/state" ] || { echo "result=missing"; exit 0; }
 mode=$(sed -n 's/^mode=//p' "$T/state" | head -n 1)
 ${statusScript()}
@@ -364,9 +396,9 @@ if [ "$running" != yes ]; then
   echo "started=yes"
 fi
 echo "running=$running"
-mkdir -p "$T/run" && chmod 700 "$T/run"
-# No tunnel can be up while the app is connecting: a socket left there is stale, and sshd would refuse to bind over it.
-[ -S "$T/run/app.sock" ] && rm -f "$T/run/app.sock"
+# Only before the app starts its tunnel ($1 = clear): no tunnel of this app is up then, so a socket
+# left there is stale, and sshd would refuse to bind over it. (A setup check leaves a live one alone.)
+[ "$1" = clear ] && [ -S "$T/run/app.sock" ] && rm -f "$T/run/app.sock"
 echo "result=ok"
 `;
 
@@ -475,7 +507,7 @@ function runtimeArchive(root) {
 }
 
 module.exports = {
-  UNIT, LABEL, TMUX_SOCKET, PROBE_SCRIPT, PREPARE, ENDPOINT_COMMAND, ENSURE_SCRIPT, REMOVE_SCRIPT, LOG_SCRIPT, LINGER_SCRIPT,
+  UNIT, LABEL, TMUX_SOCKET, TETHER_DIRS, PROBE_SCRIPT, PREPARE, endpointScript, ENSURE_SCRIPT, REMOVE_SCRIPT, LOG_SCRIPT, LINGER_SCRIPT,
   bunUploadCommand, bunFinalizeScript, runtimeUploadCommand, runtimeFinalizeScript, installServiceScript, runnerEnvFor, runnerPathFor,
   runtimeFiles, runtimeArchive, tarHeader, leftOut, checkHome, checkId, checkRunnerId, checkVersion, checkSha, checkMode, checkBun,
   ID_PATTERN, RUNNER_ID_PATTERN, VERSION_PATTERN,

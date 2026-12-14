@@ -282,11 +282,29 @@ class SshHost {
 
   // ---- installing and running the runner (host-scripts.cjs) ----------------------------------
 
-  /** ~/.tether and its folders, private. Throws a HostError naming the problem. */
+  /**
+   * A script's answer when its folder checks (host-scripts.cjs PREPARE) refused: a HostError naming
+   * the folder. Nothing was changed there.
+   */
+  folderError(r) {
+    const dir = /^~\/\.tether[A-Za-z0-9._/-]{0,80}$/u.test(r.unsafeDir ?? '') ? r.unsafeDir : '~/.tether';
+    if (r.result === 'unsafe') return new HostError(`${dir} on ${this.alias} is a link or a file, not a folder, so ${PRODUCT_NAME} won't use it or change anything through it. Move it out of the way there (it may have been put there to redirect ${PRODUCT_NAME}'s files), then check again.`, 'tether_not_folder');
+    if (r.result === 'foreign') return new HostError(`${dir} on ${this.alias} belongs to another user, which can mean someone tampered with it, so ${PRODUCT_NAME} won't change it. Check who owns it (ls -ld ${dir}) and have it removed, then check again.`, 'foreign_folder');
+    if (r.result === 'failed' && r.unsafeDir) return new HostError(`${PRODUCT_NAME} could not make ${dir} on ${this.alias}. Check that your home folder there is writable, then check again.`, 'tether_folder');
+    return null;
+  }
+
+  /** A script that starts with the folder checks: its answer, or the folder's HostError. */
+  async checkedScript(text, args = [], timeout, long = []) {
+    const r = await this.script(text, args, timeout, long);
+    const e = this.folderError(r);
+    if (e) throw e;
+    return r;
+  }
+
+  /** ~/.tether and its folders, private, each a real folder of this account. Throws a HostError naming the problem. */
   async prepareFolder() {
-    const r = await this.script(scripts.PREPARE + '\necho "result=ok"\n');
-    if (r.result === 'unsafe') throw new HostError(`~/.tether on ${this.alias} is a link or a file, not a folder, so ${PRODUCT_NAME} won't use it or change it. Move it out of the way there, then check again.`, 'tether_not_folder');
-    if (r.result === 'foreign') throw new HostError(`~/.tether on ${this.alias} belongs to another user, which can mean someone tampered with it, so ${PRODUCT_NAME} won't change it. Check who owns it (ls -ld ~/.tether) and have it removed, then check again.`, 'foreign_folder');
+    const r = await this.checkedScript(scripts.PREPARE + '\necho "result=ok"\n');
     if (r.result !== 'ok') throw new HostError(`${PRODUCT_NAME} could not make ~/.tether on ${this.alias}. Check that your home folder there is writable, then check again.`, 'tether_folder');
   }
 
@@ -295,7 +313,7 @@ class SshHost {
     await this.prepareFolder();
     const up = await this.run(scripts.bunUploadCommand(version), binary, UPLOAD_TIMEOUT_MS);
     if (up.code !== 0) throw new HostError(`${PRODUCT_NAME} could not copy Bun to ${this.alias}. Check that your home folder there is writable and has room, then check again.`, 'bun_install');
-    const r = await this.script(scripts.bunFinalizeScript(), [scripts.checkVersion(version), scripts.checkSha(sha256)], CHECK_TIMEOUT_MS);
+    const r = await this.checkedScript(scripts.bunFinalizeScript(), [scripts.checkVersion(version), scripts.checkSha(sha256)], CHECK_TIMEOUT_MS);
     if (r.result === 'checksum') throw new HostError(`Bun's copy on ${this.alias} did not match its checksum, so it was deleted. Check again to copy it once more.`, 'bun_checksum');
     if (r.result === 'nosha') throw new HostError(`${this.alias} has no sha256sum, shasum or openssl, so ${PRODUCT_NAME} can't check what it copies there. Install one of them, then check again.`, 'no_sha');
     if (r.result === 'wontrun') throw new HostError(`Bun ${version} was copied to ${this.alias} but doesn't run there. Install Bun ${version} or newer there yourself (https://bun.sh), then check again.`, 'bun_wont_run');
@@ -308,7 +326,7 @@ class SshHost {
     await this.prepareFolder();
     const up = await this.run(scripts.runtimeUploadCommand(id), archive.data, UPLOAD_TIMEOUT_MS);
     if (up.code !== 0) throw new HostError(`${PRODUCT_NAME} could not copy the runner to ${this.alias}. Check that your home folder there is writable and has room, then check again.`, 'upload');
-    const r = await this.script(scripts.runtimeFinalizeScript(), [scripts.checkId(id), scripts.checkSha(archive.sha256), scripts.checkBun(bun)], INSTALL_TIMEOUT_MS, ['log']);
+    const r = await this.checkedScript(scripts.runtimeFinalizeScript(), [scripts.checkId(id), scripts.checkSha(archive.sha256), scripts.checkBun(bun)], INSTALL_TIMEOUT_MS, ['log']);
     if (r.result === 'checksum') throw new HostError(`The runner's copy on ${this.alias} did not match its checksum, so it was deleted. Check again to copy it once more.`, 'upload_checksum');
     if (r.result === 'unpack') throw new HostError(`${PRODUCT_NAME} could not unpack the runner on ${this.alias} (tar). Check again to retry.`, 'unpack');
     if (r.result === 'install') {
@@ -319,15 +337,15 @@ class SshHost {
     if (r.result !== 'ok') throw new HostError(`${PRODUCT_NAME} could not install the runner on ${this.alias}. Check again to retry.`, 'install');
   }
 
-  /** Writes the runner's endpoint file (its token) on stdin only. */
+  /** Writes the runner's endpoint file (its token): the token travels in the script on stdin only. */
   async writeEndpoint(endpoint) {
-    const { stdout, code } = await this.run(scripts.ENDPOINT_COMMAND, `${JSON.stringify(endpoint)}\n`);
-    if (code !== 0 || !/result=ok/u.test(stdout)) throw new HostError(`${PRODUCT_NAME} could not write the runner's settings on ${this.alias}. Check that your home folder there is writable, then check again.`, 'endpoint');
+    const r = await this.checkedScript(scripts.endpointScript(endpoint));
+    if (r.result !== 'ok') throw new HostError(`${PRODUCT_NAME} could not write the runner's settings on ${this.alias}. Check that your home folder there is writable, then check again.`, 'endpoint');
   }
 
   /** Installs the service definition and (re)starts the runner. */
   async installService(o) {
-    const r = await this.script(scripts.installServiceScript(o), [scripts.checkMode(o.mode)], 90_000, ['log']);
+    const r = await this.checkedScript(scripts.installServiceScript(o), [scripts.checkMode(o.mode)], 90_000, ['log']);
     if (r.result !== 'ok') {
       const e = new HostError(`The runner didn't start on ${this.alias}. The end of its log is below; ~/.tether/logs/runner.log there has all of it.`, 'service');
       e.log = lines(r._stdout, 'log', 20);
@@ -335,9 +353,9 @@ class SshHost {
     }
   }
 
-  /** Starts the runner when it isn't running, and clears a stale tunnel socket: { running, started }. */
-  async ensureRunning() {
-    const r = await this.script(scripts.ENSURE_SCRIPT, [], 60_000);
+  /** Starts the runner when it isn't running: { running, started }. `clearSocket`: before a tunnel starts, remove a stale socket. */
+  async ensureRunning({ clearSocket = false } = {}) {
+    const r = await this.checkedScript(scripts.ENSURE_SCRIPT, clearSocket ? ['clear'] : [], 60_000);
     if (r.result === 'missing') throw new HostError(`The runner isn't installed on ${this.alias} any more. Check again to set it up.`, 'not_installed');
     return { running: r.running === 'yes', started: r.started === 'yes' };
   }
