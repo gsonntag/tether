@@ -78,7 +78,7 @@ try {
   client = new AppClient({ url: `http://127.0.0.1:${port}`, token: tokens.app, runnerId: 'runner-local' });
   client.start();
   await client.waitForRunner(90_000);
-  step('launch: This Mac connected');
+  step('launch: Local connected');
 
   // The stored session's mode (Claude Code's permission-mode lines).
   if (storedId) {
@@ -97,6 +97,15 @@ try {
   const hostId = await until('the host in hosts.json', async () => hostsFile().find((h) => h.alias === alias && h.runnerId)?.runnerId, 15 * 60_000, 1000);
   await until(`${hostId} connected`, async () => client.runners.has(hostId), 15 * 60_000, 1000);
   step(`${alias} connected as ${hostId}`);
+  // A host set up by an earlier build keeps its runner until Update runner (the host page's button).
+  const rec = hostsFile().find((h) => h.alias === alias);
+  const view = (await page.evaluate(() => window.tetherDesktop.hosts.list())).find((h) => h.id === rec.id);
+  if (view?.updateAvailable) {
+    note(`${alias} runs runner ${rec.runtimeId}: Update runner`);
+    await page.evaluate((id) => window.tetherDesktop.hosts.update(id), rec.id);
+    await until('the host on the new runner', async () => hostsFile().find((h) => h.id === rec.id)?.runtimeId !== rec.runtimeId && client.runners.has(hostId), 15 * 60_000, 2000);
+    step(`${alias} updated to runner ${hostsFile().find((h) => h.id === rec.id).runtimeId}`);
+  }
 
   // A session on the host, then one on the Mac that asks it.
   const project = onHost('mkdir -p ~/tether-mac-check && cd ~/tether-mac-check && pwd').trim();

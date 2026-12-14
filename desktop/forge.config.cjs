@@ -19,6 +19,8 @@ module.exports = {
     executableName: (process.env.TETHER_TARGET_PLATFORM || process.platform) === 'linux' ? 'tether' : 'Tether',
     appBundleId: BUNDLE_ID,
     appCategoryType: 'public.app-category.developer-tools',
+    // assets/icon.icns on macOS (assets/icon.png is the 1024-px source for other platforms).
+    icon: join(__dirname, 'assets', 'icon'),
     asar: true,
     ignore: (path) => !ALLOWED.test(path) || /\.test\.cjs$/.test(path),
   },

@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { DropdownMenu, DropdownMenuDivider, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { Icon } from "@astryxdesign/core/Icon";
 import { useAppShellMobile } from "@astryxdesign/core/AppShell";
-import { BarsArrowDownIcon, CheckIcon, ChevronRightIcon, Cog6ToothIcon, FolderIcon, HomeIcon, LinkIcon, MagnifyingGlassIcon, PlusIcon, ServerIcon, UserCircleIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import { BarsArrowDownIcon, CheckIcon, ChevronRightIcon, Cog6ToothIcon, FolderIcon, HomeIcon, MagnifyingGlassIcon, PlusIcon, ServerIcon, UserCircleIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { rpc } from "../connection";
 import { navigate, useRoute } from "../route";
 import { archivedSessions, folderTree, nodeOpen, projectOf, revealIn, foldWorktrees, folderName, inProject, isHomeChat, listed, mergeRows, recentSessions, splitPinned, waitingOn, type FolderNode, type Row, type TreeSort } from "../sessionList";
@@ -325,7 +325,7 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
       <nav className="t-side" aria-label="Side navigation">
         <div className="t-side-brand">
           <span className="t-brand-mark" aria-hidden="true">
-            <Icon icon={LinkIcon} size="sm" />
+            <img src="/mark.svg" alt="" width={22} height={22} />
           </span>
           <span className="t-brand-name">Tether</span>
           {drawer ? (
