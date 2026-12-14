@@ -29,7 +29,7 @@ function readRuntime(root) {
 }
 
 function layout(root, id, bun) {
-  return { root, id, bun, server: join(root, 'server'), runner: join(root, 'runner'), web: join(root, 'web', 'dist'), serverHost: join(root, 'server-host.ts') };
+  return { root, id, bun, server: join(root, 'server'), runner: join(root, 'runner'), web: join(root, 'web', 'dist'), serverHost: join(root, 'server-host.ts'), ptyHost: join(root, 'pty-host.ts') };
 }
 
 /**
@@ -45,6 +45,7 @@ function findRuntime({ isPackaged, resourcesPath, desktopDir, env = process.env,
   const repo = join(desktopDir, '..');
   const rt = layout(repo, 'dev', env.TETHER_DESKTOP_BUN || which('bun', env.PATH) || 'bun');
   rt.serverHost = join(desktopDir, 'runtime', 'server-host.ts');
+  rt.ptyHost = join(desktopDir, 'runtime', 'pty-host.ts');
   rt.dev = true;
   rt.runnerId = 'dev';
   return rt;

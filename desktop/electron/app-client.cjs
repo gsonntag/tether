@@ -97,6 +97,7 @@ class AppClient extends EventEmitter {
       const hadRunner = this.runners.has(this.o.runnerId);
       this.runners.clear();
       if (hadRunner) this.emit('runner', undefined);
+      this.emit('runners', this.runners);
       if (was) this.emit('close');
       this.retry();
     };
@@ -135,6 +136,8 @@ class AppClient extends EventEmitter {
       if (now && !before) this.refreshSessions().catch(() => {});
       if (!now) this.sessions.clear();
       if (JSON.stringify(now) !== JSON.stringify(before)) this.emit('runner', now);
+      // Every runner (SSH hosts' too: hosts.cjs follows theirs).
+      this.emit('runners', this.runners);
       return;
     }
     if (m.t === 'summary' && m.runnerId === this.o.runnerId && m.summary) {

@@ -38,6 +38,14 @@ function desktopPaths({ userData, home, env = process.env }) {
     urlFile: join(runnerConfigDir, 'endpoint.json'),
     /** what the app last started (mode, runtime, pid for a detached runner) */
     serviceFile: join(runnerHome, 'service.json'),
+    /**
+     * The local server's Unix socket (TETHER_LOCAL_SOCKET): SSH hosts' runners reach it through
+     * `ssh -R`. In the runner's short folder (no spaces, few bytes), in a folder only its owner may enter.
+     */
+    serverSocket: join(runnerHome, 'run', 'app.sock'),
+    /** SSH hosts (hosts.cjs): the list, and the Bun downloads they get */
+    hostsFile: join(userData, 'hosts.json'),
+    downloadsDir: join(userData, 'downloads'),
   };
 }
 

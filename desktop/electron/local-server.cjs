@@ -69,15 +69,22 @@ async function endStaleServer(pidFile) {
 }
 
 /** The server's environment: only what it needs (never a FOLIATION_ISSUER from the app's environment). */
-function serverEnv({ env = process.env, port, key, tokensFile, webDir }) {
+function serverEnv({ env = process.env, port, key, tokensFile, webDir, socket }) {
   const out = {};
   for (const k of ['HOME', 'USER', 'LOGNAME', 'PATH', 'TMPDIR', 'LANG', 'LC_ALL']) if (env[k]) out[k] = env[k];
-  return { ...out, TETHER_LOCAL: '1', PORT: String(port), TETHER_LOCAL_KEY: key, TETHER_LOCAL_TOKENS: tokensFile, TETHER_WEB_DIR: webDir };
+  // The owner's name the window shows (server/src/local.ts localOwner): Bun reads it from USER.
+  if (!out.USER) {
+    try {
+      out.USER = require('node:os').userInfo().username;
+    } catch {}
+  }
+  // TETHER_LOCAL_SOCKET: the Unix socket SSH hosts' runners reach through `ssh -R` (runners only).
+  return { ...out, TETHER_LOCAL: '1', PORT: String(port), TETHER_LOCAL_KEY: key, TETHER_LOCAL_TOKENS: tokensFile, TETHER_WEB_DIR: webDir, ...(socket ? { TETHER_LOCAL_SOCKET: socket } : {}) };
 }
 
 class LocalServer {
   /**
-   * @param {{ runtime: any, port: number, key: string, tokensFile: string, logFile: string, pidFile: string, env?: object, healthTimeoutMs?: number }} o
+   * @param {{ runtime: any, port: number, key: string, tokensFile: string, logFile: string, pidFile: string, socket?: string, env?: object, healthTimeoutMs?: number }} o
    */
   constructor(o) {
     this.o = o;
@@ -95,7 +102,7 @@ class LocalServer {
     const fd = openLog(logFile);
     const child = spawn(runtime.bun, [runtime.serverHost, join(runtime.server, 'src', 'index.ts')], {
       cwd: runtime.server,
-      env: serverEnv({ env: this.o.env, port, key: this.o.key, tokensFile: this.o.tokensFile, webDir: runtime.web }),
+      env: serverEnv({ env: this.o.env, port, key: this.o.key, tokensFile: this.o.tokensFile, webDir: runtime.web, socket: this.o.socket }),
       stdio: ['pipe', fd, fd],
     });
     closeSync(fd);

@@ -7,6 +7,7 @@
 //   shared/          the shared sources
 //   web/dist/        the web build (run `bun run build` in web/ first; scripts/package.mjs does)
 //   server-host.ts   desktop/runtime/server-host.ts
+//   pty-host.ts      desktop/runtime/pty-host.ts (assisted fixes' terminals, electron/fix-terminal.cjs)
 //   runtime.json     { id, version, bun, target }
 // Tests, fixtures and dev-only scripts are left out.
 
@@ -108,6 +109,7 @@ export async function buildRuntime(target) {
   rmSync(join(out, 'shared', 'bun.lock'), { force: true });
   cpSync(web, join(out, 'web', 'dist'), { recursive: true });
   cpSync(join(desktop, 'runtime', 'server-host.ts'), join(out, 'server-host.ts'));
+  cpSync(join(desktop, 'runtime', 'pty-host.ts'), join(out, 'pty-host.ts'));
   // The hash covers what the runtime runs (sources, lockfiles, Bun, target); node_modules follow from the lockfiles.
   const h = createHash('sha256');
   h.update(`${platform}-${arch}\0${bun.sha256}\0`);
