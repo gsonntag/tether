@@ -142,8 +142,8 @@ try {
 
   // 3. A real turn on the host.
   const rpc = (op, args, ms) => client.rpc(runnerId, op, args, ms);
-  // A throwaway folder on the host; the session is archived before the host is removed.
-  const project = onHost('mkdir -p /tmp/tether-checks && cd /tmp/tether-checks && pwd').trim();
+  // A check folder under the host's main project (~/tether/.tether-checks/…, grouped under it in the sidebar); archived before the host is removed.
+  const project = onHost('main=$HOME/tether; [ -d "$main" ] || main=$HOME; d="$main/.tether-checks/mac-host"; mkdir -p "$d"; if [ -d "$main/.git/info" ] && ! grep -qx \'.tether-checks/\' "$main/.git/info/exclude" 2>/dev/null; then echo \'.tether-checks/\' >> "$main/.git/info/exclude"; fi; cd "$d" && pwd').trim();
   const { sessionId } = await rpc('newSession', { harness, projectPath: project }, 60_000);
   rpc('send', { sessionId, text: 'This is a connectivity check. Reply with exactly the one word: pong. Do not run any tools.' }, 240_000).catch(() => {});
   await until(`${harness}'s reply on the host`, async () => texts(await rpc('subscribe', { sessionId })).some((t) => /^assistant: .*pong/is.test(t)), 240_000, 1000);

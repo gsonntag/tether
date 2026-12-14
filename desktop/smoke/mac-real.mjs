@@ -9,13 +9,25 @@
 // leaves the app's data folder and ~/.tether-desktop. One more real Claude turn runs for the quit dialog.
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from '@playwright/test';
+
+/**
+ * A check's folder: <the main project>/.tether-checks/<name>, so its sessions are grouped under that
+ * project in the sidebar; git ignores it through .git/info/exclude (no tracked file changes).
+ */
+function checkFolder(main, name) {
+  const dir = join(main, '.tether-checks', name);
+  mkdirSync(dir, { recursive: true });
+  const exclude = join(main, '.git', 'info', 'exclude');
+  if (existsSync(join(main, '.git', 'info')) && !(existsSync(exclude) && readFileSync(exclude, 'utf8').includes('.tether-checks/'))) appendFileSync(exclude, '\n.tether-checks/\n');
+  return dir;
+}
 
 assert.equal(process.platform, 'darwin', 'macOS only');
 const require = createRequire(import.meta.url);
@@ -32,10 +44,11 @@ const plist = join(home, 'Library', 'LaunchAgents', 'dev.tether.desktop.runner.p
 const label = `gui/${uid}/dev.tether.desktop.runner`;
 const output = join(desktop, 'smoke', 'output', 'mac-real');
 mkdirSync(output, { recursive: true });
-// A throwaway folder, not one of the person's projects; the sessions made in it are archived as each check ends.
-const project = process.env.MAC_REAL_PROJECT || '/tmp/tether-checks/mac-real';
+// A check folder under the person's main project (grouped under it in the sidebar); its sessions are archived as each check ends.
+const project = process.env.MAC_REAL_PROJECT || checkFolder(join(home, 'tether'), 'mac-real');
 mkdirSync(project, { recursive: true });
-if (!existsSync(join(project, '.git'))) {
+// Only when it isn't inside a repo already (MAC_REAL_PROJECT elsewhere): the checks expect git.
+if (spawnSync('git', ['rev-parse', '--git-dir'], { cwd: project }).status !== 0) {
   writeFileSync(join(project, 'README.md'), '# A scratch project for the Mac check\n');
   execFileSync('git', ['init', '-q'], { cwd: project });
   execFileSync('git', ['add', '.'], { cwd: project });

@@ -9,12 +9,24 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from '@playwright/test';
+
+/**
+ * A check's folder: <the main project>/.tether-checks/<name>, so its sessions are grouped under that
+ * project in the sidebar; git ignores it through .git/info/exclude (no tracked file changes).
+ */
+function checkFolder(main, name) {
+  const dir = join(main, '.tether-checks', name);
+  mkdirSync(dir, { recursive: true });
+  const exclude = join(main, '.git', 'info', 'exclude');
+  if (existsSync(join(main, '.git', 'info')) && !(existsSync(exclude) && readFileSync(exclude, 'utf8').includes('.tether-checks/'))) appendFileSync(exclude, '\n.tether-checks/\n');
+  return dir;
+}
 
 assert.equal(process.platform, 'darwin', 'macOS only');
 const [alias, storedId] = process.argv.slice(2);
@@ -108,16 +120,15 @@ try {
   }
 
   // A session on the host, then one on the Mac that asks it.
-  // Throwaway folders (here and on the host), not the person's projects; both sessions are archived at the end.
-  const project = onHost('mkdir -p /tmp/tether-checks && cd /tmp/tether-checks && pwd').trim();
+  // Check folders under the main project on each computer (~/tether/.tether-checks/…, grouped under it in the sidebar); both sessions are archived at the end.
+  const project = onHost('main=$HOME/tether; [ -d "$main" ] || main=$HOME; d="$main/.tether-checks/peers"; mkdir -p "$d"; if [ -d "$main/.git/info" ] && ! grep -qx \'.tether-checks/\' "$main/.git/info/exclude" 2>/dev/null; then echo \'.tether-checks/\' >> "$main/.git/info/exclude"; fi; cd "$d" && pwd').trim();
   // "Ask first", as strict as the Mac session: a session can't message one with looser permissions.
   const dev = await client.rpc(hostId, 'newSession', { harness: 'claude', projectPath: project, permissionMode: 'default' }, 60_000);
   await client.rpc(hostId, 'send', { sessionId: dev.sessionId, text: 'You are the host-side helper for a connectivity check. Reply only: ready.' }, 240_000).catch(() => {});
   await until('the host session ready', async () => texts(await client.rpc(hostId, 'subscribe', { sessionId: dev.sessionId })).some((t) => /^assistant: .*ready/is.test(t)), 240_000, 1000);
   step(`a Claude session on ${alias}: ${dev.sessionId}`);
 
-  const macProject = '/tmp/tether-checks/mac-peers';
-  mkdirSync(macProject, { recursive: true });
+  const macProject = checkFolder(join(home, 'tether'), 'peers');
   const mac = await client.rpc('runner-local', 'newSession', { harness: 'claude', projectPath: macProject, permissionMode: 'default' }, 60_000);
   const qualified = `${dev.sessionId}@${hostId}`;
   const prompt = `Use the tether_ask tool to ask the session ${qualified} this exact question: "What is the secret word? It is the color of the sky followed by the number 42, as one word." Then reply to me with only the answer it gave you.`;
