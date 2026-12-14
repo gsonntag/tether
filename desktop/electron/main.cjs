@@ -32,7 +32,16 @@ const LOCAL_KEY_COOKIE = 'tether_local_key';
 const THIS_COMPUTER = process.platform === 'darwin' ? 'This Mac' : 'This computer';
 
 app.setName(PRODUCT_NAME);
-const log = (line) => console.log(`[desktop] ${line}`);
+/** The main process's log: stdout (tests, a terminal) and, once the data folder is known, logs/main.log. */
+let logFile;
+const log = (line) => {
+  console.log(`[desktop] ${line}`);
+  if (logFile) {
+    try {
+      require('node:fs').appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`, { mode: 0o600 });
+    } catch {}
+  }
+};
 
 let paths;
 let server;
@@ -56,6 +65,9 @@ if (!app.requestSingleInstanceLock()) {
 async function launch() {
   paths = desktopPaths({ userData: app.getPath('userData'), home: app.getPath('home') });
   privateDir(paths.userData);
+  privateDir(paths.logsDir);
+  logFile = join(paths.logsDir, 'main.log');
+  log(`Tether ${app.getVersion()} starting`);
   const runtime = findRuntime({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, desktopDir: join(__dirname, '..') });
   log(`runtime ${runtime.id} at ${runtime.root}`);
 

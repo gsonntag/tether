@@ -109,6 +109,9 @@ ${vars}
 /** A value for systemd's Environment= and ExecStart=: quoted, with its specifiers and variables escaped. */
 const sdQuote = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%').replace(/\$/g, '$$$$')}"`;
 
+/** A path setting (WorkingDirectory=, append:): taken as the rest of the line, unquoted; only specifiers escaped. */
+const sdPath = (p) => String(p).replace(/%/g, '%%');
+
 function systemdUnit({ runtime, env, log }) {
   return `# Tether desktop app: This computer's runner. Written by the app; removed by "Stop sessions and quit".
 [Unit]
@@ -116,7 +119,7 @@ Description=Tether desktop runner (This computer)
 
 [Service]
 Type=simple
-WorkingDirectory=${sdQuote(runtime.runner)}
+WorkingDirectory=${sdPath(runtime.runner)}
 ${Object.entries(env)
   .map(([k, v]) => `Environment=${sdQuote(`${k}=${v}`)}`)
   .join('\n')}
@@ -125,8 +128,8 @@ Restart=on-failure
 RestartSec=3
 KillMode=mixed
 TimeoutStopSec=20
-StandardOutput=append:${log}
-StandardError=append:${log}
+StandardOutput=append:${sdPath(log)}
+StandardError=append:${sdPath(log)}
 `;
 }
 

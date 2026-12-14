@@ -20,5 +20,5 @@ for (const t of targets) {
   const [platform, arch] = t.split('-');
   const { out } = await buildRuntime({ platform, arch });
   console.log(`electron-forge package --platform=${platform} --arch=${arch}`);
-  execFileSync(join(desktop, 'node_modules', '.bin', 'electron-forge'), ['package', `--platform=${platform}`, `--arch=${arch}`], { cwd: desktop, stdio: 'inherit', env: { ...process.env, TETHER_RUNTIME_DIR: out } });
+  execFileSync(join(desktop, 'node_modules', '.bin', 'electron-forge'), ['package', `--platform=${platform}`, `--arch=${arch}`], { cwd: desktop, stdio: 'inherit', env: { ...process.env, TETHER_RUNTIME_DIR: out, TETHER_TARGET_PLATFORM: platform } });
 }

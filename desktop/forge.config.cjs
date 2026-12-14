@@ -13,7 +13,9 @@ const ALLOWED = /^(?:$|\/package\.json$|\/electron(?:$|\/[a-z-]+\.cjs$|\/stoppin
 module.exports = {
   packagerConfig: {
     name: 'Tether',
-    executableName: process.platform === 'linux' ? 'tether' : 'Tether',
+    // Linux: a lower-case `tether` binary; macOS: Contents/MacOS/Tether. The target, not this machine
+    // (scripts/package.mjs says which; a Mac build is often made on Linux).
+    executableName: (process.env.TETHER_TARGET_PLATFORM || process.platform) === 'linux' ? 'tether' : 'Tether',
     appBundleId: BUNDLE_ID,
     appCategoryType: 'public.app-category.developer-tools',
     asar: true,
