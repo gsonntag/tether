@@ -20,7 +20,6 @@ import { useNow } from "./useNow";
 import { SidebarHandle } from "./WidthHandle";
 import { HideSidebarButton } from "./SidebarToggle";
 import { HOST_STATE_LABEL, hostDot, hostOfRunner, hostsBridge, useHosts, type HostView } from "../desktop";
-import { localOwnerName } from "../localMode";
 
 /** Subagent rows shown under a session before "N more". */
 const CHILD_ROWS = 5;
@@ -506,7 +505,8 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
         </div>
 
         <div className="t-side-foot">
-          {user && local ? <LocalAccount name={localOwnerName(user.name)} /> : user ? <AccountMenu name={user.name || user.email} email={user.email} picture={user.picture} /> : <span className="t-grow" />}
+          {/* The desktop app has no account (it's this computer's): nothing to show there. */}
+          {user && !local ? <AccountMenu name={user.name || user.email} email={user.email} picture={user.picture} /> : <span className="t-grow" />}
           {footRunners.map((r) => {
             const st = runnerStatus(r, linkOpen, now);
             return (
@@ -542,19 +542,6 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
       </nav>
       <SidebarHandle />
     </div>
-  );
-}
-
-/**
- * Local mode (the desktop app): the person using this computer. There is no Foliation account, so
- * nothing to switch or sign out of.
- */
-function LocalAccount({ name }: { name: string }) {
-  return (
-    <span className="t-side-account t-side-account-local" title="You, on this computer" aria-label={`You: ${name}`}>
-      <Icon icon={UserCircleIcon} size="sm" color="secondary" />
-      <span className="t-side-account-name">{name}</span>
-    </span>
   );
 }
 

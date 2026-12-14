@@ -3925,8 +3925,6 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 /* ---------- the desktop app: local mode and SSH hosts (desktop.ts, HostPage.tsx) ----------
    Railyard's host page: a header line with the host's alias and dot, then quiet sections. */
 
-.t-side-account-local { cursor: default; }
-.t-side-account-local:hover { background: none; color: var(--t-muted); }
 .t-list-head .t-add-host {
   display: inline-flex;
   align-items: center;
