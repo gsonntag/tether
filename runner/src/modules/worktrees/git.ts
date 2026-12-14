@@ -12,7 +12,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { accessSync, constants, existsSync, readdirSync, readFileSync, readlinkSync, rmdirSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, statSync } from "node:fs";
 import type { WorktreeRecord } from "../../config";
 import { basename, dirname, join, resolve } from "node:path";
 import { childEnv } from "../../childEnv";
@@ -433,9 +433,10 @@ export async function removeOwnWorktree(own: WorktreeRecord, others: string[], g
  * of the sessions it checked first). Read from /proc. Undefined: Tether can't
  * tell (no /proc, as on macOS; or one of this user's processes that started after the worktree was
  * made hides its folder), so the worktree is kept. Other users' processes are out of sight (their
- * folders can't be read) and not counted.
+ * folders can't be read) and not counted. On macOS (no /proc) `lsof` answers (outsideUsersLsof).
  */
-export function outsideUsers(dir: string, proc = "/proc"): number | undefined {
+export function outsideUsers(dir: string, proc = "/proc", lsof: RunLsof = realLsof): number | undefined {
+  if (process.platform === "darwin" && proc === "/proc") return outsideUsersLsof(dir, lsof);
   const root = resolve(dir);
   let pids: string[];
   try {
@@ -486,6 +487,52 @@ export function outsideUsers(dir: string, proc = "/proc"): number | undefined {
     if ((cwd === root || cwd.startsWith(`${root}/`)) && Number(pid) !== process.pid) n++;
   }
   return n;
+}
+
+/** Runs lsof with these arguments: its stdout, or undefined when it failed or took too long. */
+export type RunLsof = (args: string[]) => string | undefined;
+
+const realLsof: RunLsof = (args) => {
+  try {
+    const bin = existsSync("/usr/sbin/lsof") ? "/usr/sbin/lsof" : "lsof";
+    const r = Bun.spawnSync([bin, ...args], { env: { PATH: "/usr/sbin:/usr/bin:/bin", LC_ALL: "C" }, stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 15_000 });
+    // lsof exits 1 when some of what it was asked about wasn't found; its output still stands.
+    return r.exitCode === 0 || (r.exitCode === 1 && r.stdout.length) ? r.stdout.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * outsideUsers on macOS: the working folders of this user's processes, from `lsof -d cwd`, which
+ * sees all of them (another user's are out of sight, as on Linux; they aren't counted). lsof names
+ * folders by their real path (/private/var/…, not /var/…), so `dir` is resolved the same way.
+ * Undefined when lsof can't answer.
+ */
+export function outsideUsersLsof(dir: string, lsof: RunLsof = realLsof): number | undefined {
+  let root: string;
+  try {
+    root = realpathSync(dir);
+  } catch {
+    root = resolve(dir);
+  }
+  const uid = process.getuid?.();
+  // -b: never block on a hung mount; -w: no warnings; -F pn: "p<pid>" then "n<folder>" per process.
+  const out = lsof(["-n", "-P", "-w", "-b", "-a", "-d", "cwd", ...(uid !== undefined ? ["-u", String(uid)] : []), "-F", "pn"]);
+  if (!out) return undefined;
+  let n = 0;
+  let pid = 0;
+  let seen = false;
+  for (const line of out.split("\n")) {
+    if (line.startsWith("p")) pid = Number(line.slice(1));
+    else if (line.startsWith("n")) {
+      seen = true;
+      const cwd = line.slice(1);
+      if ((cwd === root || cwd.startsWith(`${root}/`)) && pid !== process.pid) n++;
+    }
+  }
+  // Not even this process's own folder: lsof didn't really answer.
+  return seen ? n : undefined;
 }
 
 const lastLines = (s: string) => s.split("\n").filter(Boolean).slice(-3).join(" ").slice(0, 400);
