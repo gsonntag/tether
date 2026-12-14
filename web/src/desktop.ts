@@ -1,0 +1,163 @@
+// The desktop app (desktop/, Electron): what its preload bridge offers this page, when the page runs
+// there (`window.tetherDesktop`, desktop/electron/preload.cjs). In a browser there is no bridge and
+// none of this shows. SSH hosts live in the app's main process (desktop/electron/hosts.cjs); this
+// keeps the page's copy of their views, updated whenever the app says they changed.
+
+import { create } from "zustand";
+import type { HarnessId } from "../../shared/transcript";
+
+export type HostState = "setting_up" | "attention" | "connecting" | "connected" | "reconnecting" | "disconnected" | "removing";
+export type StepStatus = "pending" | "running" | "ok" | "failed" | "action" | "unchecked";
+
+export interface HostAction {
+  id: string;
+  kind: "one-click" | "assisted";
+  label: string;
+  description?: string;
+  /** an assisted fix's command, as it will run */
+  command?: string;
+  secondary?: HostAction;
+}
+
+export interface HostStep {
+  id: string;
+  label: string;
+  status: StepStatus;
+  note?: string;
+  code?: string;
+  message?: string;
+  log?: string[];
+  action?: HostAction;
+  /** a harness that isn't signed in: its sign-in, in Settings */
+  links?: { label: string; runnerId: string; harness: HarnessId }[];
+}
+
+export interface HostKeyScan {
+  hostname: string;
+  port: number;
+  keys: { name: string; type: string; fingerprint: string }[];
+}
+
+export interface HostView {
+  id: string;
+  alias: string;
+  name: string;
+  runnerId: string | null;
+  auto: boolean;
+  setupDone: boolean;
+  state: HostState;
+  busy: "setup" | "update" | "remove" | null;
+  /** the tunnel: stopped, connecting, up, or down (trying again) */
+  tunnel: "stopped" | "connecting" | "up" | "down";
+  detail: string;
+  steps: HostStep[];
+  os: string | null;
+  osVersion: string | null;
+  arch: string | null;
+  mode: string | null;
+  runtimeId: string | null;
+  appRuntimeId: string | null;
+  updateAvailable: boolean;
+  hostKey: HostKeyScan | null;
+  error: string | null;
+}
+
+export interface HostsBridge {
+  list(): Promise<HostView[]>;
+  add(alias: string, name?: string): Promise<HostView>;
+  rename(id: string, name: string): Promise<void>;
+  check(id: string): Promise<void>;
+  update(id: string): Promise<void>;
+  scanHostKey(id: string): Promise<HostKeyScan | null>;
+  acceptHostKey(id: string, fingerprints: string[]): Promise<void>;
+  rejectHostKey(id: string): Promise<void>;
+  enableLinger(id: string): Promise<{ enabled: boolean }>;
+  /** A host another computer's Tether set up: this computer installs its runner there instead. */
+  takeOver(id: string): Promise<void>;
+  connect(id: string): Promise<void>;
+  disconnect(id: string): Promise<void>;
+  setAuto(id: string, on: boolean): Promise<void>;
+  remove(id: string, forget?: boolean): Promise<void>;
+  openFix(id: string, fix: string, cols: number, rows: number): Promise<{ terminalId: string; command: string }>;
+  fixInput(terminalId: string, data: string): Promise<void>;
+  fixResize(terminalId: string, cols: number, rows: number): Promise<void>;
+  fixClose(terminalId: string): Promise<void>;
+  onChanged(fn: (list: HostView[]) => void): () => void;
+  onFixData(fn: (m: { terminalId: string; data: string }) => void): () => void;
+  onFixExit(fn: (m: { terminalId: string; code: number | null }) => void): () => void;
+}
+
+export interface DesktopBridge {
+  desktop: true;
+  platform: string;
+  version(): Promise<string>;
+  chooseFolder(): Promise<string | null>;
+  hosts?: HostsBridge;
+}
+
+/** The desktop app's bridge, when this page runs in it. */
+export function desktopBridge(): DesktopBridge | undefined {
+  const b = (globalThis as { tetherDesktop?: DesktopBridge }).tetherDesktop;
+  return b && b.desktop === true ? b : undefined;
+}
+
+/** The SSH host flows, when this page runs in the desktop app. */
+export const hostsBridge = (): HostsBridge | undefined => desktopBridge()?.hosts;
+
+/** "Error invoking remote method 'hosts:add': Error: <message>" → "<message>". */
+export function bridgeError(e: unknown): string {
+  const m = (e as Error)?.message ?? String(e);
+  return m.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, "") || "That did not work.";
+}
+
+interface HostsState {
+  /** the app's hosts; empty outside the desktop app */
+  hosts: HostView[];
+  loaded: boolean;
+  /** the Add host dialog */
+  addOpen: boolean;
+}
+
+export const useHosts = create<HostsState>(() => ({ hosts: [], loaded: false, addOpen: false }));
+
+let started = false;
+/** Follows the app's hosts (once). Nothing outside the desktop app. */
+export function startHosts(bridge: HostsBridge | undefined = hostsBridge()) {
+  if (started || !bridge) return;
+  started = true;
+  bridge.onChanged((hosts) => useHosts.setState({ hosts, loaded: true }));
+  void bridge.list().then(
+    (hosts) => useHosts.setState({ hosts, loaded: true }),
+    () => useHosts.setState({ loaded: true }),
+  );
+}
+
+/** The host whose runner this is, if any. */
+export const hostOfRunner = (hosts: HostView[], runnerId: string) => hosts.find((h) => h.runnerId === runnerId);
+
+/** What a host's state says, in a few words. */
+export const HOST_STATE_LABEL: Record<HostState, string> = {
+  setting_up: "Setting up…",
+  attention: "Needs attention",
+  connecting: "Connecting…",
+  connected: "Connected",
+  reconnecting: "Reconnecting…",
+  disconnected: "Disconnected",
+  removing: "Removing…",
+};
+
+/** The dot's look: on (connected), busy (setting up, connecting), off, or attention. */
+export function hostDot(state: HostState): "on" | "busy" | "off" | "attention" {
+  if (state === "connected") return "on";
+  if (state === "attention") return "attention";
+  if (state === "setting_up" || state === "connecting" || state === "reconnecting" || state === "removing") return "busy";
+  return "off";
+}
+
+/** Passed checks, the step that needs the person (or runs), and the ones not reached yet. */
+export function splitSteps(steps: HostStep[]) {
+  const passed = steps.filter((s) => s.status === "ok");
+  const current = steps.find((s) => s.status === "running" || s.status === "failed" || s.status === "action");
+  const later = steps.filter((s) => s.status === "pending" || (s.status === "unchecked" && s !== current));
+  return { passed, current, later };
+}

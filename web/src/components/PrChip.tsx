@@ -65,7 +65,9 @@ export function PrChip({ lookup }: { lookup?: PrLookup }) {
   const c = prChip(pr);
   return (
     <a className={`t-chip t-chip-pr ${c.tone}`} href={pr.url} target="_blank" rel="noopener noreferrer" title={c.title} aria-label={c.label}>
-      {c.text}
+      {/* On a phone only the number shows; its colour still says the state. */}
+      <span className="t-pr-num">{c.text.split(" · ")[0]}</span>
+      <span className="t-pr-rest">{c.text.slice(c.text.indexOf(" · "))}</span>
     </a>
   );
 }

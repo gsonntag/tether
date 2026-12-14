@@ -5,7 +5,9 @@
 // This Mac's runner (runtime copied to the app's data folder, run by launchd, systemd or detached);
 // the key cookie; the window on http://127.0.0.1:<port>/; the app client (its own WebSocket to the
 // server, owner rights) and resumeAll once the runner connects.
-// At quit: the dialog in quit.cjs.
+// SSH hosts (PR 4, hosts.cjs): the list, each host's setup and its tunnel; the window drives them
+// through the preload bridge (hosts:*), every call checked here.
+// At quit: the dialog in quit.cjs. Hosts' tunnels end; their runners keep working.
 
 const electron = require('electron');
 const { app, BrowserWindow, ipcMain, session, shell } = electron;
@@ -23,7 +25,10 @@ const { AppClient } = require('./app-client.cjs');
 const { busyState, describeBusy, quitFlow, BUTTONS, CHOICES, UNKNOWN_BUTTONS } = require('./quit.cjs');
 const { crashLimiter, messageBox, quitsWhenAllClosed, shouldResume } = require('./lifecycle.cjs');
 const { appOrigin, guardContents, secureSession, webPreferences } = require('./security.cjs');
-const { assertAppFrame } = require('./bridge-guard.cjs');
+const { assertAppFrame, checkArgs } = require('./bridge-guard.cjs');
+const { HostManager, validateHostId } = require('./hosts.cjs');
+const { FixTerminals } = require('./fix-terminal.cjs');
+const { validateFix } = require('./host-assist.cjs');
 
 const PRODUCT_NAME = 'Tether';
 /** The window's storage partition: persistent, so the page's localStorage outlives a launch. */
@@ -56,6 +61,8 @@ let quitting;
 let progressWindow;
 /** The runner's PATH (the login shell's): where tmux is when its server must be ended. */
 let runnerPathVar;
+let hosts;
+let fixTerminals;
 
 if (!app.requestSingleInstanceLock()) {
   // Another Tether owns the port and the runner: show its window instead.
@@ -87,11 +94,13 @@ async function launch() {
 
   const port = await choosePort();
   origin = appOrigin(port);
-  const tokens = prepareTokens(paths.tokensFile);
+  // SSH hosts' runners keep their tokens (hosts.json names them).
+  const tokens = prepareTokens(paths.tokensFile, HostManager.tokenNames(paths.hostsFile));
+  privateDir(dirname(paths.serverSocket));
   const key = randomSecret();
   writeUrlFile(paths.urlFile, port, tokens.runner);
 
-  server = new LocalServer({ runtime, port, key, tokensFile: paths.tokensFile, logFile: paths.serverLog, pidFile: paths.serverPidFile });
+  server = new LocalServer({ runtime, port, key, tokensFile: paths.tokensFile, logFile: paths.serverLog, pidFile: paths.serverPidFile, socket: paths.serverSocket });
   await server.start();
   log(`local server on ${origin}`);
 
@@ -145,10 +154,78 @@ async function launch() {
   });
   client.start();
 
+  const send = (channel, payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+  };
+  hosts = new HostManager({
+    file: paths.hostsFile,
+    tokensFile: paths.tokensFile,
+    localSocket: paths.serverSocket,
+    client,
+    runtime,
+    cacheDirs: [paths.downloadsDir, join(__dirname, '..', 'build', 'downloads')],
+    log,
+  });
+  hosts.on('changed', (list) => send('hosts:changed', list));
+  fixTerminals = new FixTerminals({ bun: runtime.bun, ptyHost: runtime.ptyHost, home: app.getPath('home'), send });
+  registerHostHandlers();
+  // Computing the runner's upload (its id says whether a host needs an update) takes a moment.
+  setImmediate(() => {
+    try {
+      hosts.runtimeInfo();
+    } catch (e) {
+      log(`the runner upload for hosts couldn't be prepared: ${e.message}`);
+    }
+    hosts.startAll();
+  });
+
   createWindow();
   if (!started.ok) {
     messageBox(electron.dialog, () => mainWindow, { type: 'warning', message: `${THIS_COMPUTER}'s runner couldn't start.`, detail: started.message, buttons: ['OK'] }).catch(() => {});
   }
+}
+
+/**
+ * The SSH host flows the window may ask for (preload.cjs `hosts`). Each checks the caller is the
+ * app's own window and every argument's type and shape; errors come back as messages only.
+ */
+function registerHostHandlers() {
+  const handle = (channel, types, fn) =>
+    ipcMain.handle(channel, async (event, ...args) => {
+      assertAppFrame(event, mainWindow, origin);
+      checkArgs(args, types);
+      try {
+        return await fn(...args);
+      } catch (e) {
+        // A message the window can show; never a stack.
+        throw new Error(e?.message ? String(e.message).slice(0, 2000) : 'That did not work.');
+      }
+    });
+  const id = (v) => validateHostId(v);
+  handle('hosts:list', [], () => hosts.list());
+  handle('hosts:add', ['string', 'string?'], (alias, name) => hosts.add(alias, name));
+  handle('hosts:rename', ['string', 'string'], (h, name) => hosts.rename(id(h), name));
+  handle('hosts:check', ['string'], (h) => void hosts.check(id(h)).catch(() => {}));
+  handle('hosts:update', ['string'], (h) => void hosts.update(id(h)).catch(() => {}));
+  handle('hosts:scan-key', ['string'], (h) => hosts.scanHostKey(id(h)));
+  handle('hosts:accept-key', ['string', 'string[]'], (h, fps) => hosts.acceptHostKey(id(h), fps));
+  handle('hosts:reject-key', ['string'], (h) => hosts.rejectHostKey(id(h)));
+  handle('hosts:enable-linger', ['string'], (h) => hosts.enableLinger(id(h)));
+  handle('hosts:take-over', ['string'], (h) => void hosts.takeOver(id(h)).catch(() => {}));
+  handle('hosts:connect', ['string'], (h) => void hosts.connect(id(h)));
+  handle('hosts:disconnect', ['string'], (h) => hosts.disconnect(id(h)));
+  handle('hosts:set-auto', ['string', 'boolean'], (h, on) => hosts.setAuto(id(h), on));
+  handle('hosts:remove', ['string', 'boolean'], (h, forget) => hosts.remove(id(h), { forget }));
+  handle('hosts:open-fix', ['string', 'string', 'int', 'int'], async (h, fix, cols, rows) => {
+    id(h);
+    validateFix(fix);
+    const command = await hosts.assistedCommand(h, fix);
+    const terminalId = fixTerminals.open({ command, cols, rows, onExit: () => hosts.afterAssist(h) });
+    return { terminalId, command: command.display };
+  });
+  handle('hosts:fix-input', ['string', 'string'], (t, data) => fixTerminals.input(t, data));
+  handle('hosts:fix-resize', ['string', 'int', 'int'], (t, cols, rows) => fixTerminals.resize(t, cols, rows));
+  handle('hosts:fix-close', ['string'], (t) => fixTerminals.close(t));
 }
 
 function createWindow() {
@@ -312,6 +389,8 @@ async function decideQuit() {
 
 /** The app's own parts end; This Mac's runner keeps running unless the quit flow stopped it. */
 async function shutdown() {
+  fixTerminals?.closeAll();
+  hosts?.shutdown();
   client?.close();
   await server?.stop().catch(() => {});
   server = undefined;

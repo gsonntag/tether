@@ -57,8 +57,12 @@ export function runnersForPage<T extends Pick<RunnerInfo, "access">>(runners: re
   return runners.filter((r) => accessAllows(accessOf(r), op));
 }
 
-/** Whether this settings page has anything the signed-in person can use. */
-export function isPageVisible(runners: readonly Pick<RunnerInfo, "access">[], page: SettingsPage, role?: string): boolean {
+/** Pages local mode (the desktop app) has no use for: this device's Web Push (no push there). */
+const CLOUD_ONLY_PAGES: readonly SettingsPage[] = ["notifications"];
+
+/** Whether this settings page has anything the signed-in person can use. `local`: the desktop app's own server (localMode.ts). */
+export function isPageVisible(runners: readonly Pick<RunnerInfo, "access">[], page: SettingsPage, role?: string, local = false): boolean {
+  if (local && CLOUD_ONLY_PAGES.includes(page)) return false;
   if ((PERSONAL_PAGES as readonly string[]).includes(page)) return true;
   // App owners see Settings → Runners to see their runners or "No runners of yours have connected yet".
   if (page === "runners" && role === "owner") return true;
@@ -66,20 +70,20 @@ export function isPageVisible(runners: readonly Pick<RunnerInfo, "access">[], pa
 }
 
 /** The settings pages to show in the Settings menu. */
-export function visibleSettingsPages(runners: readonly Pick<RunnerInfo, "access">[], role?: string): SettingsPage[] {
-  return SETTINGS_PAGES.filter((p) => isPageVisible(runners, p, role));
+export function visibleSettingsPages(runners: readonly Pick<RunnerInfo, "access">[], role?: string, local = false): SettingsPage[] {
+  return SETTINGS_PAGES.filter((p) => isPageVisible(runners, p, role, local));
 }
 
 /** The first settings page to land on: credentials if available, else the first visible page. */
-export function defaultSettingsPage(runners: readonly Pick<RunnerInfo, "access">[], role?: string): SettingsPage {
-  const visible = visibleSettingsPages(runners, role);
+export function defaultSettingsPage(runners: readonly Pick<RunnerInfo, "access">[], role?: string, local = false): SettingsPage {
+  const visible = visibleSettingsPages(runners, role, local);
   if (visible.includes("credentials")) return "credentials";
-  return visible[0] ?? "notifications";
+  return visible[0] ?? (local ? "display" : "notifications");
 }
 
 /** Resolves an asked page: if visible, use it; otherwise fall back to the default available page. */
-export function resolveSettingsPage(asked: SettingsPage, runners: readonly Pick<RunnerInfo, "access">[], role?: string): SettingsPage {
-  return isPageVisible(runners, asked, role) ? asked : defaultSettingsPage(runners, role);
+export function resolveSettingsPage(asked: SettingsPage, runners: readonly Pick<RunnerInfo, "access">[], role?: string, local = false): SettingsPage {
+  return isPageVisible(runners, asked, role, local) ? asked : defaultSettingsPage(runners, role, local);
 }
 
 /** Whether `page` is any Settings subpage. */

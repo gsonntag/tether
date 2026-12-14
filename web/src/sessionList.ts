@@ -108,7 +108,13 @@ export function groupByProject(list: Row[]): ProjectGroup[] {
     if (g) g.push(r);
     else by.set(key, [r]);
   }
-  const groups = [...by].map(([path, rows]) => ({ path, parts: path.split("/").filter(Boolean), depth: 1, label: "", rows }));
+  const labels = shortLabels([...by.keys()]);
+  return [...by].map(([path, rows]) => ({ path, label: labels.get(path)!, rows }));
+}
+
+/** Each folder's short name: its last part, with as many parents as it takes to tell it from the others. */
+export function shortLabels(paths: string[]): Map<string, string> {
+  const groups = paths.map((path) => ({ path, parts: path.split("/").filter(Boolean), depth: 1, label: "" }));
   const tail = (g: (typeof groups)[number]) => g.parts.slice(-g.depth).join("/") || g.path;
   // Same-named folders take one more parent each round, until every label differs (or a path runs out).
   for (;;) {
@@ -119,7 +125,73 @@ export function groupByProject(list: Row[]): ProjectGroup[] {
     if (!clash.length) break;
     for (const g of clash) g.depth++;
   }
-  return groups.map(({ path, label, rows }) => ({ path, label, rows }));
+  return new Map(groups.map((g) => [g.path, g.label]));
+}
+
+/** How the sidebar's tree orders its folders: by their newest session, or by name. */
+export type TreeSort = "recent" | "name";
+
+export interface FolderNode {
+  /** the project's folder (a worktree session's: its main checkout) */
+  path: string;
+  label: string;
+  /** its sessions the lists know, newest first */
+  rows: Row[];
+  /** every session the runner has there (listProjects), when it says */
+  sessions?: number;
+  updatedAt: number;
+}
+
+/**
+ * The sidebar's tree under one runner: a folder per project, from the sessions the lists know and
+ * the runner's projects (which may have none of those), each folder's sessions newest first.
+ * `sort`: folders by their newest activity, or by name.
+ */
+export function folderTree(list: Row[], projects: Pick<ProjectInfo, "path" | "sessions" | "updatedAt">[], sort: TreeSort): FolderNode[] {
+  const by = new Map<string, FolderNode>();
+  for (const r of [...list].sort(newestFirst)) {
+    const key = projectOf(r);
+    const f = by.get(key);
+    if (f) {
+      f.rows.push(r);
+      f.updatedAt = Math.max(f.updatedAt, r.updatedAt);
+    } else by.set(key, { path: key, label: "", rows: [r], updatedAt: r.updatedAt });
+  }
+  for (const p of projects) {
+    const key = trimmed(p.path);
+    const f = by.get(key);
+    if (f) f.sessions = Math.max(f.sessions ?? 0, p.sessions);
+    else by.set(key, { path: key, label: "", rows: [], sessions: p.sessions, updatedAt: p.updatedAt });
+  }
+  const labels = shortLabels([...by.keys()]);
+  const folders = [...by.values()].map((f) => ({ ...f, label: labels.get(f.path)! }));
+  return folders.sort(sort === "name" ? (a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }) || a.path.localeCompare(b.path) : (a, b) => b.updatedAt - a.updatedAt || a.path.localeCompare(b.path));
+}
+
+/**
+ * Whether a tree node (a folder, a runner) is open: as the person last left it on this device, else
+ * open. A folder with no sessions the lists know never opens (a click shows its whole list).
+ */
+export const nodeOpen = (stored: boolean | undefined, empty = false) => !empty && (stored ?? true);
+
+/**
+ * The tree's stored state once a session is opened: the nodes on its way (its runner, its folder)
+ * open again if they were closed, so the open session shows. Only on opening: closing a folder that
+ * holds the open session afterwards sticks. Undefined: nothing to change.
+ */
+export function revealIn(stored: Record<string, boolean>, keys: string[]): Record<string, boolean> | undefined {
+  const closed = keys.filter((k) => stored[k] === false);
+  if (!closed.length) return undefined;
+  const next = { ...stored };
+  for (const k of closed) next[k] = true;
+  return next;
+}
+
+/** Archived main sessions the lists still carry (they work, need you, or are open somewhere), newest first. */
+export function archivedSessions(summaries: Record<string, SummaryState>, runnerId?: string): Row[] {
+  return rows(summaries, runnerId)
+    .filter((r) => listed(r) && !!r.archived)
+    .sort(newestFirst);
 }
 
 /** Recent's groups, or none where the list stays flat: search results and a project's list. */

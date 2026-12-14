@@ -12,7 +12,11 @@ import { Markdown } from "./Markdown";
 import { hardBreaks } from "../breaks";
 import { checked } from "../parts";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { ExclamationTriangleIcon, InformationCircleIcon, PaperClipIcon } from "@heroicons/react/24/outline";
+import { CheckCircleIcon, ExclamationTriangleIcon, InformationCircleIcon, PaperClipIcon, StopCircleIcon, XCircleIcon } from "@heroicons/react/24/outline";
+import { Spinner } from "@astryxdesign/core/Spinner";
+import { HARNESS_LABELS } from "../../../shared/transcript";
+import type { TurnState } from "../turns";
+import { HarnessGlyph } from "./SessionRow";
 import { formatSize, isImageType, splitAttachments, type Attachment } from "../../../shared/attachments";
 import type { Msg, Part } from "../../../shared/transcript";
 import { fromTexted, TEXTED_VIA, undefang, type TextedKind } from "../../../shared/fromTether";
@@ -94,6 +98,27 @@ function Attached({ mimeType, data }: { mimeType: string; data: string }) {
   return <img className="t-img" alt="Attached image" src={`data:${mimeType};base64,${data}`} style={style} />;
 }
 
+const STATE_ICON: Record<TurnState, typeof CheckCircleIcon> = { done: CheckCircleIcon, working: CheckCircleIcon, failed: XCircleIcon, stopped: StopCircleIcon };
+
+/** The agent over the first reply of a turn (Railyard's): its mark and name, the model, and the turn's status. */
+function TurnHeadRow({ status, state, model }: { status: string; state: TurnState; model?: string }) {
+  const { sessionId, streamingAnimation } = useSessionCtx();
+  const harness = parseSessionId(sessionId)?.harness;
+  return (
+    <div className="t-agent-head">
+      <span className="t-agent-avatar" aria-hidden="true">
+        {harness ? <HarnessGlyph harness={harness} /> : null}
+      </span>
+      <span className="t-agent-name">{harness ? HARNESS_LABELS[harness] : "Agent"}</span>
+      {model && <span className="t-agent-model">{model}</span>}
+      <span className={`t-agent-status ${state}`} role={state === "working" ? "status" : undefined}>
+        {state === "working" ? streamingAnimation === false ? <span className="t-css-spinner" aria-hidden /> : <Spinner size="sm" aria-hidden /> : <Icon icon={STATE_ICON[state]} size="sm" />}
+        {status}
+      </span>
+    </div>
+  );
+}
+
 /** Fork from here (SPEC §16), "Forking…" while the session is being forked. */
 function ForkHere({ onFork }: { onFork: () => void }) {
   const { sessionId } = useSessionCtx();
@@ -105,7 +130,17 @@ function ForkHere({ onFork }: { onFork: () => void }) {
   );
 }
 
-export const Message = memo(function Message({ msg, failed, forkable }: { msg: Msg; failed?: boolean; forkable?: boolean }) {
+export const Message = memo(function Message({ msg, failed, forkable, turn, turnState, turnModel, meta }: {
+  msg: Msg;
+  failed?: boolean;
+  forkable?: boolean;
+  /** a reply that starts a turn: its one-line status ("Completed", "Using Bash"), state and model */
+  turn?: string;
+  turnState?: TurnState;
+  turnModel?: string;
+  /** yours: the model (and effort) it ran with, beside "You" */
+  meta?: string;
+}) {
   const { projectPath, runnerId, sessionId, fork } = useSessionCtx();
   const harness = parseSessionId(sessionId)?.harness;
   const loginLink = harness && <HarnessLoginLink runnerId={runnerId} harness={harness} />;
@@ -217,7 +252,11 @@ export const Message = memo(function Message({ msg, failed, forkable }: { msg: M
     const chips = files.filter((f) => !(hasImages && isImageType(f.mimeType)));
     return (
       <div className="t-msg user">
-        {via && <div className="t-via">via {TEXTED_VIA[via]}</div>}
+        <div className="t-msg-meta">
+          <span className="t-msg-who">You</span>
+          {via && <span className="t-via">via {TEXTED_VIA[via]}</span>}
+          {meta && <span className="t-msg-model">{meta}</span>}
+        </div>
         {shownParts.map((p, i) =>
           p.type === "text" ? (
             p.text ? (
@@ -251,8 +290,10 @@ export const Message = memo(function Message({ msg, failed, forkable }: { msg: M
     );
   }
   return (
-    <div className="t-msg assistant">
-      <div className="t-parts">
+    <div className={`t-msg assistant${turn ? " t-turn-start" : ""}`}>
+      {turn && <TurnHeadRow status={turn} state={turnState ?? "done"} model={turnModel} />}
+      {/* The reply itself, without its turn head (the e2e scripts read it). */}
+      <div className="t-parts" data-testid="reply">
         {parts.map((p, i) => (
           <PartView key={i} rowKey={`${msg.id}:${i}`} part={p} streaming={!!msg.streaming && i === parts.length - 1} cut={cutFor(i)} root={projectPath} />
         ))}

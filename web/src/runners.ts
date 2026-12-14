@@ -107,3 +107,8 @@ export function ago(ts: number, now = Date.now()): string {
   if (h < 48) return `${h} h ago`;
   return `${Math.floor(h / 24)} days ago`;
 }
+
+/** Online runners paused by the desktop app's "Stop sessions and quit" (RunnerInfo.paused), that this person may resume. */
+export function pausedRunners<T extends { online?: boolean; paused?: string; access?: string; stopAll?: boolean }>(runners: readonly T[]): T[] {
+  return runners.filter((r) => r.online && r.paused === "stopped" && !r.access);
+}

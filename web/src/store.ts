@@ -10,13 +10,15 @@ import { connect, on, onAuth, onLinkState, rpc, type AuthState, type LinkState }
 import { linkCache } from "./linkCache";
 import { startPresence, tellPresence } from "./presence";
 import { openSession, parseRoute, shortenHash, startShortUrls } from "./route";
-import { registerWorker, syncPush } from "./push";
+import { registerWorker, syncPush, unregisterWorker } from "./push";
 import { loadKnown, mergeRunners, reconnected, saveKnown, sortRunners, type KnownRunner } from "./runners";
 import { setHomeFolders } from "./sessionList";
 import { SessionModel, type SessionView, type Verdict } from "./sessionModel";
 import { resubscriber, Subscriptions } from "./subscriptions";
 import { pendingSender, reconcile, type PendingSend } from "./pendingSends";
 import { loadRunnerFilter, saveRunnerFilter } from "./runnerFilter";
+import { desktopBridge, startHosts } from "./desktop";
+import { fetchLocal } from "./localMode";
 
 /** Messages per `history` page closing a gap (the runner's most). */
 const GAP_PAGE = 200;
@@ -41,6 +43,11 @@ interface State {
   everOpen: boolean;
   auth: AuthState;
   user?: User;
+  /**
+   * Local mode (/api/me `local`): the desktop app's own server, no Foliation. Hides what only the
+   * cloud has (sign out, sharing, Web Push). Until /api/me answers: whether this is the desktop app.
+   */
+  local: boolean;
   /** the server speaks a newer protocol than this page: reload */
   stale: boolean;
   runners: KnownRunner[];
@@ -59,6 +66,8 @@ interface State {
   pending: Record<string, PendingSend[]>;
   /** the new-session dialog */
   newSessionOpen: boolean;
+  /** the runner it opens on (a host page's "New session on …"); cleared when it closes */
+  newSessionRunner?: string;
   /** the sidebar shows only this folder's sessions */
   projectFilter?: string;
   /** the sidebar shows only this runner's sessions */
@@ -89,6 +98,7 @@ export const useStore = create<State>(() => ({
   link: "connecting",
   everOpen: false,
   auth: "ok",
+  local: !!desktopBridge(),
   stale: false,
   runners: [],
   sidebarOpen: false,
@@ -141,13 +151,24 @@ export function start() {
   linkCache.setAsk((runnerId, sessionId) => rpc(runnerId, "linkFor", { sessionId }, 8_000).then((r) => r?.code ?? null));
   startShortUrls();
   // A notification clicked while a Tether window is open: that window opens the session (by its short link, when known).
-  registerWorker((url) => {
-    const at = url.indexOf("#");
-    if (at < 0) return;
-    const r = parseRoute(url.slice(at));
-    if (r.page === "session") openSession(r.runnerId, r.sessionId);
-    else location.hash = url.slice(at);
+  // Local mode (the desktop app) has no Web Push: no service worker there.
+  const worker = () =>
+    registerWorker((url) => {
+      const at = url.indexOf("#");
+      if (at < 0) return;
+      const r = parseRoute(url.slice(at));
+      if (r.page === "session") openSession(r.runnerId, r.sessionId);
+      else location.hash = url.slice(at);
+    });
+  // The cloud registers it at once, as before; if /api/me then says local mode, it goes again.
+  if (!get().local) worker();
+  void fetchLocal().then((local) => {
+    if (local === undefined) return;
+    if (local !== get().local) set({ local });
+    if (local) void unregisterWorker();
   });
+  // The desktop app's SSH hosts (desktop.ts); nothing in a browser.
+  startHosts();
   on("hello", (m) => {
     // The runners this person owns that this browser remembers (another person's never show).
     const before = get().user?.email === m.user.email ? get().runners : [];
@@ -177,7 +198,7 @@ export function start() {
       shortenHash();
     }
     // A runner that connected (or came back) hears of this device's subscription.
-    void syncPush(get().pushKey, runners.filter((r) => r.online && (back.includes(r.id) || !before.find((b) => b.id === r.id)?.online)).map((r) => r.id));
+    if (!get().local) void syncPush(get().pushKey, runners.filter((r) => r.online && (back.includes(r.id) || !before.find((b) => b.id === r.id)?.online)).map((r) => r.id));
   });
   on("summary", (m) => {
     const cur = get().summaries[m.runnerId] ?? emptySummary();

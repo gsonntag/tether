@@ -8,6 +8,9 @@ import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 
 const { chromium } = await import(process.env.PLAYWRIGHT ?? "/home/ubuntu/foliation/web/site/node_modules/playwright/index.mjs");
+// The session's title line and its settings (Model, Effort, Mode and the source sit in the composer's
+// bar, [data-testid=session-settings]); textContent there keeps a chip's name when a narrow bar hides it.
+const headText = (p) => p.evaluate(() => [document.querySelector(".t-header")?.innerText ?? "", document.querySelector('[data-testid="session-settings"]')?.textContent ?? ""].join("\n"));
 const BASE = process.env.BASE ?? "http://127.0.0.1:5180";
 const SHOTS = process.env.SHOTS ?? "/tmp/tether-e2e-p1";
 const SCRATCH = process.env.SCRATCH ?? `${process.env.HOME}/.local/share/tether-dev/projects/scratch`;
@@ -131,12 +134,12 @@ const steps = {
     const p = await page(desktop, session);
     await send(p, "Reply with one short sentence about lighthouses, then read README.md with the Read tool and quote its first line.");
     await running(p);
-    await p.waitForFunction(() => [...document.querySelectorAll(".t-msg.assistant")].some((e) => e.textContent.length > 20), null, { timeout: 60_000 });
+    await p.waitForFunction(() => [...document.querySelectorAll('.t-msg.assistant [data-testid="reply"]')].some((e) => e.textContent.length > 20), null, { timeout: 60_000 });
     await idle(p);
     await p.locator(".t-tool").first().waitFor();
     const t = await transcriptText(p);
     if (!/# Scratch/.test(t)) fail("reply doesn't quote README");
-    const header = await p.locator(".t-header").innerText();
+    const header = await headText(p);
     if (!/Haiku/.test(header)) fail(`header doesn't name the model: ${header}`);
     await shot(p, "desktop-session");
     await noOverflow(p, "desktop session");
@@ -164,7 +167,7 @@ const steps = {
   async interrupt() {
     const p = await page(desktop, session);
     await send(p, "Write a 500-word story about a lighthouse keeper. No tools.");
-    await p.waitForFunction(() => [...document.querySelectorAll(".t-msg.assistant")].at(-1)?.innerText.length > 80, null, { timeout: 60_000 });
+    await p.waitForFunction(() => [...document.querySelectorAll('.t-msg.assistant [data-testid="reply"]')].at(-1)?.innerText.length > 80, null, { timeout: 60_000 });
     await composer(p).press("Escape");
     await idle(p, 30_000);
     await p.getByText("Interrupted", { exact: true }).last().waitFor({ timeout: 15_000 });
@@ -176,7 +179,7 @@ const steps = {
     const a = await page(desktop, session);
     // Long enough that the phone usually opens mid-turn (Haiku counts to 250 before it does).
     await send(a, "Count from 1 to 1000, one number per line, no other text.");
-    await a.waitForFunction(() => /\b3\b/.test([...document.querySelectorAll(".t-msg.assistant")].at(-1)?.innerText ?? ""), null, { timeout: 60_000 });
+    await a.waitForFunction(() => /\b3\b/.test([...document.querySelectorAll('.t-msg.assistant [data-testid="reply"]')].at(-1)?.innerText ?? ""), null, { timeout: 60_000 });
     await a.close();
     const b = await page(phone, session);
     await running(b, 15_000).catch(() => console.log("    (the turn ended before the phone opened)"));
@@ -211,7 +214,7 @@ const steps = {
     if (!RESTART) return console.log("skip restart (set RESTART_RUNNER)");
     const p = await page(desktop, session);
     await send(p, "Count from 1 to 600, one number per line, no other text.");
-    await p.waitForFunction(() => /\b5\b/.test([...document.querySelectorAll(".t-msg.assistant")].at(-1)?.innerText ?? ""), null, { timeout: 60_000 });
+    await p.waitForFunction(() => /\b5\b/.test([...document.querySelectorAll('.t-msg.assistant [data-testid="reply"]')].at(-1)?.innerText ?? ""), null, { timeout: 60_000 });
     // Detached, not waited on: the restarted runner outlives this script.
     spawn("bash", ["-c", RESTART], { detached: true, stdio: "ignore" }).unref();
     // Since P5 the turn isn't simply stopped: Claude Code from before the restart may still be
@@ -221,7 +224,7 @@ const steps = {
     await shot(p, "after-restart");
     ok("runner restarted mid-turn: the page resubscribed and says so (continuing, or waiting for Claude Code from before the restart)");
     await send(p, "Reply with the word 'continued' only.");
-    await p.waitForFunction(() => /continued/i.test([...document.querySelectorAll(".t-msg.assistant")].at(-1)?.innerText ?? ""), null, { timeout: 90_000 });
+    await p.waitForFunction(() => /continued/i.test([...document.querySelectorAll('.t-msg.assistant [data-testid="reply"]')].at(-1)?.innerText ?? ""), null, { timeout: 90_000 });
     ok("the next message continues the same session");
     await p.close();
   },
@@ -275,7 +278,7 @@ const steps = {
     await p.locator(".t-msg").first().waitFor();
     await composer(p).fill("Count from 1 to 120, one number per line, no other text.");
     await p.getByRole("button", { name: "Send", exact: true }).click();
-    await p.waitForFunction(() => /\b10\b/.test([...document.querySelectorAll(".t-msg.assistant")].at(-1)?.innerText ?? ""), null, { timeout: 60_000 });
+    await p.waitForFunction(() => /\b10\b/.test([...document.querySelectorAll('.t-msg.assistant [data-testid="reply"]')].at(-1)?.innerText ?? ""), null, { timeout: 60_000 });
     await wheelUp(p, 400);
     await p.waitForTimeout(300);
     const at = await p.locator(".t-scroll").evaluate((e) => e.scrollTop);
@@ -297,7 +300,7 @@ const steps = {
     await p.locator(".t-msg").first().waitFor();
     await composer(p).fill("Count from 1 to 300, one number per line, no other text.");
     await p.getByRole("button", { name: "Send", exact: true }).click();
-    await p.waitForFunction(() => /\b20\b/.test([...document.querySelectorAll(".t-msg.assistant")].at(-1)?.innerText ?? ""), null, { timeout: 60_000 });
+    await p.waitForFunction(() => /\b20\b/.test([...document.querySelectorAll('.t-msg.assistant [data-testid="reply"]')].at(-1)?.innerText ?? ""), null, { timeout: 60_000 });
     const box = await p.locator(".t-scroll").boundingBox();
     const cdp = await p.context().newCDPSession(p);
     const x = Math.round(box.x + box.width / 2);
@@ -354,7 +357,7 @@ const steps = {
     const [text, title] = [await chip.innerText(), await chip.getAttribute("title")];
     if (!/^Context \d+%$/.test(text) || !/^[\d.]+[kM]? of [\d.]+[kM] context$/.test(title)) fail(`chip: ${text} / ${title}`);
     // The usage chip: what it draws from (this machine: a login), with limits when a rate_limit_event has them.
-    const plan = p.locator(".t-header .t-usage-chip");
+    const plan = p.locator('[data-testid="session-settings"] .t-usage-chip');
     const planText = (await plan.count()) ? `${await plan.innerText()} (${await plan.getAttribute("title")})` : "none reported";
     // With limits reported the chip shows only them ("Week 25%"); its label still names the plan.
     if (!/^(Claude plan|(5h|Week) \d+%)$/.test(await plan.innerText())) fail(`usage chip: ${planText}`);

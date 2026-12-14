@@ -15,6 +15,9 @@ import { mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, resolve, join } from "node:path";
 import { execFileSync } from "node:child_process";
 const { chromium } = await import(process.env.PLAYWRIGHT ?? "/home/ubuntu/foliation/web/site/node_modules/playwright/index.mjs");
+// The session's title line and its settings (Model, Effort, Mode and the source sit in the composer's
+// bar, [data-testid=session-settings]); textContent there keeps a chip's name when a narrow bar hides it.
+const headText = (p) => p.evaluate(() => [document.querySelector(".t-header")?.innerText ?? "", document.querySelector('[data-testid="session-settings"]')?.textContent ?? ""].join("\n"));
 const BASE = process.env.BASE ?? "http://127.0.0.1:5261";
 const ROOT = process.env.KEYS_ROOT ?? "/tmp/claude-1001/keys";
 assertLocal();
@@ -194,14 +197,14 @@ async function sideBySide(p,phone,cfg,planId,keyId) {
   assert(rows.find((r)=>r.id===planId)?.billing===cfg.plan,`list has ${JSON.stringify(rows.find((r)=>r.id===planId))} for the plan session`);
   assert(rows.find((r)=>r.id===keyId)?.billing===cfg.label,`list has ${JSON.stringify(rows.find((r)=>r.id===keyId))} for the key session`);
   await p.evaluate(()=>{location.hash="#/";});
-  await p.locator(".t-rows .t-row").first().waitFor({timeout:15000});
-  assert(await p.locator(".t-rows .t-api-title").count() === 0, "sidebar has payment-source differentiator");
+  await p.locator('nav[aria-label="Side navigation"] .t-row').first().waitFor({timeout:15000});
+  assert(await p.locator('nav[aria-label="Side navigation"] .t-api-title').count() === 0, "sidebar has payment-source differentiator");
   await noOverflow(p);
   await screenshot(p,`side-${cfg.source}-desktop`);
   await phone.reload();
   await phone.getByRole("button",{name:/navigation|menu/i}).first().tap();
-  await phone.locator(".t-rows .t-row").first().waitFor({timeout:15000});
-  assert(await phone.locator(".t-rows .t-api-title").count() === 0, "phone sidebar has payment-source differentiator");
+  await phone.locator('nav[aria-label="Side navigation"] .t-row').first().waitFor({timeout:15000});
+  assert(await phone.locator('nav[aria-label="Side navigation"] .t-api-title').count() === 0, "phone sidebar has payment-source differentiator");
   await screenshot(phone,`side-${cfg.source}-phone`);
   await phone.keyboard.press("Escape");
 }
@@ -360,7 +363,7 @@ async function realSources(p,phone) {
       await open(p,id);
       await p.locator(".t-paid-badge").waitFor({timeout:30000});
       const trust=await tuiStarts(p,id,cfg);
-      await p.locator(".t-chip-term:not(.t-chip-changes)").click();
+      await p.getByRole("button", { name: "Terminal", exact: true }).click();
       await p.locator(".t-term-agent").waitFor();
       await p.locator(".t-term-agent").click();
       await p.locator(".t-term-api-badge").waitFor({timeout:30000});
@@ -713,10 +716,10 @@ try {
         const badge = p.locator(".t-paid-badge");
         assert(await badge.locator(":scope > span").first().innerText() === billing.label, "wrong billing badge");
         assert(await badge.locator(".t-api-cost").innerText() === "est. $0.01", "session estimate missing or mislabeled");
-        assert(await p.locator(".t-chips > :first-child").getAttribute("class").then((v) => v.includes("t-paid-badge")), "API badge isn't first");
+        assert(await p.locator('[data-testid="session-settings"] > :first-child').getAttribute("class").then((v) => v.includes("t-paid-badge")), "API badge isn't first");
         const bounds = await badge.boundingBox();
         assert(bounds && bounds.x >= 0 && bounds.x + bounds.width <= (await p.viewportSize()).width, "API badge is off screen");
-        assert(!(await p.locator(".t-header").innerText()).includes("63%"), "plan usage leaked onto API session");
+        assert(!(await headText(p)).includes("63%"), "plan usage leaked onto API session");
         const colours = await badge.evaluate((el) => {
           const style = getComputedStyle(el);
           return { fg: style.color, bg: style.backgroundColor };
@@ -725,20 +728,20 @@ try {
         assert(contrast(colours.fg, colours.bg) >= 4.5, "billing badge contrast is below 4.5:1");
         await noOverflow(p);
         await screenshot(p, `${name}-${theme}-${source}`);
-        await p.evaluate(() => { const c = document.querySelector(".t-chip-options"); c.scrollLeft = c.scrollWidth; });
-        const after = await badge.boundingBox();
-        assert(after.x === bounds.x, "billing badge moved with scrolling chips");
+        // The settings wrap rather than scroll: nothing in the bar is out of view, the badge included.
+        const clipped = await p.evaluate(() => { const c = document.querySelector('[data-testid="session-settings"]'); return !c || c.scrollWidth > c.clientWidth + 1; });
+        assert(!clipped, "the composer's settings scroll or clip");
       }
       await inject(p, { kind: "apiKey", label: "Anthropic API key" }, theme, { usd: 1, estimated: true, complete: false });
       assert(await p.locator(".t-api-cost").innerText() === "est. $1.00" && (await p.locator(".t-api-cost").getAttribute("title")).includes("not the session's whole cost"), "partial subtotal shown as full total");
       await screenshot(p, `${name}-${theme}-partial-cost`);
       await inject(p, { kind: "unknown", label: "Unknown" }, theme);
       assert(await p.locator(".t-paid-badge").count() === 0, "unknown shown as API");
-      assert((await p.locator(".t-header").innerText()).includes("Unknown"), "unknown billing is hidden");
+      assert((await headText(p)).includes("Unknown"), "unknown billing is hidden");
       await screenshot(p, `${name}-${theme}-unknown`);
       await inject(p, { kind: "plan", label: "Claude plan" }, theme);
       assert(await p.locator(".t-paid-badge").count() === 0, "subscription has API colour");
-      assert((await p.locator(".t-chips > :first-child").innerText()).includes("Week 63%"), "plan usage isn't first before Mode");
+      assert((await p.locator('[data-testid="session-settings"] > :first-child').innerText()).includes("Week 63%"), "plan usage isn't first before Mode");
       await screenshot(p, `${name}-${theme}-subscription`);
     }
     await inject(p, { kind: "apiKey", label: "Anthropic API key" }, "dark");
@@ -757,7 +760,7 @@ try {
     await inject(p, { kind: "apiKey", label: "Anthropic API key" }, "dark");
     await p.evaluate(() => { location.hash = "#/"; });
     await p.locator(`.t-inbox-row[data-session="${session}"] .t-api-title`).waitFor();
-    if (name === "desktop") assert(await p.locator(".t-rows .t-api-title").count() === 0, "sidebar has API title styling");
+    if (name === "desktop") assert(await p.locator('nav[aria-label="Side navigation"] .t-api-title').count() === 0, "sidebar has API title styling");
     await screenshot(p, `${name}-home-api`);
     console.log(`ok ${name}: all source badges, neutral unknown, quiet subscription, phone pinning, neutral composer, tinted Home titles, plain sidebar titles, title cancel`);
   }

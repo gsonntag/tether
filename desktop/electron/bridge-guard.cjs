@@ -17,4 +17,25 @@ function reject() {
   throw new Error('This request is not available to this window.');
 }
 
-module.exports = { assertAppFrame };
+/**
+ * The arguments a bridge call sent, checked against its types: 'string' (≤ 4096 characters),
+ * 'string?' (or undefined/null), 'boolean', 'int' (a safe integer), 'string[]' (≤ 16 strings). No
+ * more arguments than types.
+ */
+function checkArgs(args, types) {
+  if (!Array.isArray(args) || args.length > types.length) throw new Error('Invalid request.');
+  types.forEach((type, i) => {
+    const v = args[i];
+    const str = (x) => typeof x === 'string' && x.length <= 4096;
+    const ok =
+      type === 'string' ? str(v)
+      : type === 'string?' ? v === undefined || v === null || str(v)
+      : type === 'boolean' ? typeof v === 'boolean'
+      : type === 'int' ? Number.isSafeInteger(v)
+      : type === 'string[]' ? Array.isArray(v) && v.length <= 16 && v.every(str)
+      : false;
+    if (!ok) throw new Error('Invalid request.');
+  });
+}
+
+module.exports = { assertAppFrame, checkArgs };

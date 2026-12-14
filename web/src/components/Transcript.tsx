@@ -14,6 +14,21 @@ import { Follow, FOLLOW_KEEP, Gesture, nextWindow, remap, restoreTop, rowAt, scr
 import { Message } from "./Message";
 import { useSessionCtx } from "./sessionContext";
 import { forkPoints } from "../../../shared/fork";
+import type { Msg } from "../../../shared/transcript";
+import { turnHeads, turnStatus } from "../turns";
+
+/** A row's turn head (a reply that starts a turn) or its model line (yours), as strings: rows stay memoized. */
+function turnProps(m: Msg, t: ReturnType<typeof turnHeads>, name: ((id: string) => string) | undefined, unanswered: Set<string>, settings: string | undefined) {
+  const label = (id?: string) => (id ? (name ? name(id) : id) : undefined);
+  if (m.role === "assistant") {
+    const h = t.heads.get(m.id);
+    return h ? { turn: turnStatus(h), turnState: h.state, turnModel: label(h.model) } : {};
+  }
+  if (m.role !== "user") return {};
+  const replied = t.replyModel.get(m.id);
+  // Your newest messages that nothing answered yet: what they run with now.
+  return { meta: replied ? label(replied) : unanswered.has(m.id) ? settings : undefined };
+}
 
 const NEAR_BOTTOM = 40;
 /** Fetch or mount older messages this far from the top, so a page is usually in before a fling gets there. */
@@ -69,7 +84,13 @@ export function Transcript({ window: w, onOlder, footer }: { window: TranscriptW
   const [paging, setPaging] = useState(false);
 
   const rows = useMemo(() => collapseErrors(w.messages), [w.messages]);
-  const { fork } = useSessionCtx();
+  const { fork, running, modelName, settings } = useSessionCtx();
+  const turns = useMemo(() => turnHeads(rows.messages, !!running, w.hasOlder), [rows.messages, running, w.hasOlder]);
+  const unanswered = useMemo(() => {
+    const out = new Set<string>();
+    for (let i = rows.messages.length - 1; i >= 0 && rows.messages[i]!.role !== "assistant"; i--) if (rows.messages[i]!.role === "user") out.add(rows.messages[i]!.id);
+    return out;
+  }, [rows.messages]);
   const forkable = useMemo(() => (fork ? forkPoints(w.messages, fork.running) : undefined), [w.messages, fork?.running, !!fork]);
   const msgs = rows.messages;
   const ids = useMemo(() => msgs.map((m) => m.id), [msgs]);
@@ -325,7 +346,7 @@ export function Transcript({ window: w, onOlder, footer }: { window: TranscriptW
           <div ref={list}>
             {msgs.slice(win.lo, win.hi).map((m) => (
               <div key={m.id} data-id={m.id}>
-                <Message msg={m} failed={rows.failed.has(m.id)} forkable={!!forkable?.has(m.id)} />
+                <Message msg={m} failed={rows.failed.has(m.id)} forkable={!!forkable?.has(m.id)} {...turnProps(m, turns, modelName, unanswered, settings)} />
               </div>
             ))}
           </div>

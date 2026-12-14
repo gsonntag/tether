@@ -12,6 +12,9 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 
 const { chromium } = await import(process.env.PLAYWRIGHT ?? "/home/ubuntu/foliation/web/site/node_modules/playwright/index.mjs");
+// The session's title line and its settings (Model, Effort, Mode and the source sit in the composer's
+// bar, [data-testid=session-settings]); textContent there keeps a chip's name when a narrow bar hides it.
+const headText = (p) => p.evaluate(() => [document.querySelector(".t-header")?.innerText ?? "", document.querySelector('[data-testid="session-settings"]')?.textContent ?? ""].join("\n"));
 const BASE = process.env.BASE ?? "http://127.0.0.1:5180";
 const RUNNER = process.env.RUNNER ?? "tether-dev";
 const SHOTS = process.env.SHOTS ?? "/tmp/tether-e2e-p2";
@@ -100,7 +103,7 @@ const steps = {
     await p.getByRole("button", { name: "Create", exact: true }).click();
     await p.waitForURL(/#\/s\//, { timeout: 60_000 });
     session = p.url();
-    const mode = await p.locator(".t-header").innerText();
+    const mode = await headText(p);
     if (!/Ask first/.test(mode)) fail(`header doesn't say Ask first: ${mode}`);
     ok(`new Haiku session in Ask first mode: ${sessionId()}`);
     await p.close();
@@ -171,7 +174,7 @@ const steps = {
     await shot(p, "deny-reason");
     await card(p).getByRole("textbox", { name: "Reason" }).press("Enter");
     await card(p).waitFor({ state: "detached", timeout: 10_000 });
-    await p.waitForFunction(() => /would have run/i.test([...document.querySelectorAll(".t-msg.assistant")].at(-1)?.innerText ?? ""), null, { timeout: 90_000 });
+    await p.waitForFunction(() => /would have run/i.test([...document.querySelectorAll('.t-msg.assistant [data-testid="reply"]')].at(-1)?.innerText ?? ""), null, { timeout: 90_000 });
     await idle(p, 120_000);
     if (existsSync(scratch("denied.txt"))) fail("denied.txt exists after the denial");
     ok("denied with a reason: Claude read it and carried on");
@@ -201,7 +204,7 @@ const steps = {
     await card(b).locator(".t-option", { hasText: "Blue" }).tap();
     await card(a).waitFor({ state: "detached", timeout: 10_000 });
     await idle(a);
-    await a.waitForFunction(() => /blue/i.test([...document.querySelectorAll(".t-msg.assistant")].at(-1)?.innerText ?? ""), null, { timeout: 30_000 });
+    await a.waitForFunction(() => /blue/i.test([...document.querySelectorAll('.t-msg.assistant [data-testid="reply"]')].at(-1)?.innerText ?? ""), null, { timeout: 30_000 });
     ok(`a question shows its options (${opts.join(", ")}) and a text box; tapping Blue on the phone answered it`);
     await a.close();
     await b.close();
@@ -343,7 +346,7 @@ const steps = {
     await button(card(p), "Send answer").tap();
     await card(p).waitFor({ state: "detached", timeout: 10_000 });
     await idle(p);
-    await p.waitForFunction(() => /S.*L/.test([...document.querySelectorAll(".t-msg.assistant")].at(-1)?.innerText ?? ""), null, { timeout: 30_000 });
+    await p.waitForFunction(() => /S.*L/.test([...document.querySelectorAll('.t-msg.assistant [data-testid="reply"]')].at(-1)?.innerText ?? ""), null, { timeout: 30_000 });
     ok("a multi-select question: options toggle and Send answer sends them together");
     await p.close();
   },

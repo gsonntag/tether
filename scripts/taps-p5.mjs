@@ -101,7 +101,7 @@ checks.push([`header ${headH} px tall (≤ 56)`, headH <= 56]);
 for (const w of [375, 393]) {
   await p.setViewportSize({ width: w, height: 812 });
   await p.waitForTimeout(300);
-  const t = await p.locator(".t-chip-term:not(.t-chip-changes)").boundingBox();
+  const t = await p.getByRole("button", { name: "Terminal", exact: true }).boundingBox();
   const inside = !!t && t.x >= 0 && t.x + t.width <= w && t.y >= 0 && t.width >= 44 && t.height >= 44;
   checks.push([`the terminal button wholly on screen at ${w} px (x ${Math.round(t?.x ?? -1)}–${Math.round((t?.x ?? 0) + (t?.width ?? 0))}, ${Math.round(t?.width ?? 0)} × ${Math.round(t?.height ?? 0)})`, inside]);
 }
@@ -114,9 +114,9 @@ await p.waitForTimeout(1000);
 small.push(...(await sweep("composer + menu")));
 await shot("plus-menu");
 await p.keyboard.press("Escape");
-await p.locator(".t-header .t-chip").first().tap();
+await p.getByRole("button", { name: /^Model:/ }).tap();
 await p.waitForTimeout(1000);
-small.push(...(await sweep("header menu")));
+small.push(...(await sweep("settings menu")));
 await p.keyboard.press("Escape");
 await p.locator(".t-files .t-file-x").first().tap();
 await box.fill("");

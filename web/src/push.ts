@@ -34,6 +34,15 @@ export function registerWorker(onOpen: (url: string) => void) {
   });
 }
 
+/** Local mode (the desktop app) has no Web Push: a service worker registered before /api/me said so goes. */
+export async function unregisterWorker() {
+  if (!pushSupported()) return;
+  registration = undefined;
+  try {
+    for (const reg of await navigator.serviceWorker.getRegistrations()) await reg.unregister();
+  } catch {}
+}
+
 const wanted = () => {
   try {
     return localStorage.getItem(KEY) === "on";

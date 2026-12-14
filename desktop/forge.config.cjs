@@ -7,8 +7,9 @@ const { cpSync, existsSync } = require('node:fs');
 const { join } = require('node:path');
 const { BUNDLE_ID } = require('./electron/runner-service.cjs');
 
-// The app archive: package.json and the main process (electron/*.cjs, the progress page). Nothing else.
-const ALLOWED = /^(?:$|\/package\.json$|\/electron(?:$|\/[a-z-]+\.cjs$|\/stopping\.html$))/;
+// The app archive: package.json, the main process (electron/*.cjs, the progress page) and the Bun
+// pin SSH hosts get (scripts/bun-release.json, electron/host-bun.cjs). Nothing else.
+const ALLOWED = /^(?:$|\/package\.json$|\/electron(?:$|\/[a-z-]+\.cjs$|\/stopping\.html$)|\/scripts(?:$|\/bun-release\.json$))/;
 
 module.exports = {
   packagerConfig: {

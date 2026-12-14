@@ -1,20 +1,27 @@
+import { useMemo, useState } from "react";
 import { AppShell } from "@astryxdesign/core/AppShell";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Icon } from "@astryxdesign/core/Icon";
 import { LockClosedIcon } from "@heroicons/react/24/outline";
+import { MobileNav } from "@astryxdesign/core/MobileNav";
 import { Settings } from "./components/Credentials";
 import { Home } from "./components/Home";
 import { ArchiveWorktreeDialog } from "./components/ArchiveWorktreeDialog";
 import { NewSessionDialog } from "./components/NewSessionDialog";
 import { SessionView } from "./components/SessionView";
 import { ShortLink } from "./components/ShortLink";
+import { PageFrame } from "./components/PageFrame";
 import { Sidebar } from "./components/Sidebar";
 import { useRoute } from "./route";
 import { isSettingsPage } from "./settings";
 import { useStore } from "./store";
-import { textingDown } from "./runners";
+import { pausedRunners, textingDown } from "./runners";
+import { rpc } from "./connection";
+import { AddHostDialog } from "./components/AddHostDialog";
+import { HostPage } from "./components/HostPage";
+import { signedOutCopy } from "./localMode";
 
 export function App() {
   const link = useStore((s) => s.link);
@@ -23,6 +30,8 @@ export function App() {
   const stale = useStore((s) => s.stale);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const texting = useStore((s) => textingDown(s.runners));
+  const runners = useStore((s) => s.runners);
+  const paused = useMemo(() => pausedRunners(runners), [runners]);
   const route = useRoute();
 
   const banner =
@@ -30,6 +39,8 @@ export function App() {
       <Banner status="info" container="section" collapsible={false} title="Tether was updated." endContent={<Button label="Reload" size="sm" onClick={() => location.reload()} />} />
     ) : link !== "open" && everOpen ? (
       <Banner status="error" container="section" collapsible={false} title={navigator.onLine ? "Reconnecting…" : "Offline · reconnecting…"} />
+    ) : paused.length ? (
+      <PausedBanner runners={paused} />
     ) : texting ? (
       <Banner status="warning" container="section" collapsible={false} title={texting} />
     ) : undefined;
@@ -39,7 +50,7 @@ export function App() {
       variant="section"
       banner={banner}
       sideNav={<Sidebar />}
-      mobileNav={{ isOpen: sidebarOpen, onOpenChange: (open) => useStore.setState({ sidebarOpen: open }) }}
+      mobileNav={{ isOpen: sidebarOpen, onOpenChange: (open) => useStore.setState({ sidebarOpen: open }), hasToggle: false, content: <MobileNav side="start" width={300} label="Sessions"><Sidebar drawer /></MobileNav> }}
     >
       {auth !== "ok" ? (
         <Blocked auth={auth} />
@@ -47,6 +58,8 @@ export function App() {
         <Settings key={route.page === "credentials" ? route.runnerId : undefined} page={route.page} loginTarget={route.page === "credentials" ? route : undefined} />
       ) : route.page === "link" ? (
         <ShortLink key={route.code} code={route.code} />
+      ) : route.page === "host" ? (
+        <HostPage key={route.hostId} hostId={route.hostId} />
       ) : route.page === "session" ? (
         <SessionView key={`${route.runnerId}\u0000${route.sessionId}`} runnerId={route.runnerId} sessionId={route.sessionId} />
       ) : (
@@ -54,17 +67,59 @@ export function App() {
       )}
       <NewSessionDialog />
       <ArchiveWorktreeDialog />
+      <AddHostDialog />
     </AppShell>
   );
 }
 
-function Blocked({ auth }: { auth: "signedOut" | "notOwner" }) {
+/**
+ * A runner paused by the desktop app's "Stop sessions and quit" (RunnerInfo.paused): nothing is sent
+ * there until Resume (the app resumes it when it opens; this is for when that didn't happen).
+ */
+function PausedBanner({ runners }: { runners: { id: string; name: string }[] }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const names = runners.map((r) => r.name || r.id).join(", ");
   return (
+    <Banner
+      status="warning"
+      container="section"
+      collapsible={false}
+      title={`${names}: paused after "Stop sessions and quit". Nothing is sent there until you resume.${error ? ` ${error}` : ""}`}
+      endContent={
+        <Button
+          label={busy ? "Resuming…" : "Resume"}
+          size="sm"
+          isDisabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            setError(undefined);
+            try {
+              await Promise.all(runners.map((r) => rpc(r.id, "resumeAll", {})));
+            } catch (e) {
+              setError(`Couldn't resume: ${(e as Error).message}`);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+      }
+    />
+  );
+}
+
+export function Blocked({ auth, local: propLocal }: { auth: "signedOut" | "notOwner"; local?: boolean }) {
+  const storeLocal = useStore((s) => s.local);
+  const local = propLocal ?? storeLocal;
+  const signedOut = signedOutCopy(local);
+  return (
+    <PageFrame>
     <EmptyState
       icon={<Icon icon={LockClosedIcon} size="lg" />}
-      title={auth === "signedOut" ? "Sign in to use Tether" : "This Tether belongs to someone else"}
-      description={auth === "signedOut" ? "Your Foliation session has ended. Reload to sign in again." : "Only the app's owners can use it, because it runs commands on their machines."}
+      title={auth === "signedOut" ? signedOut.title : "This Tether belongs to someone else"}
+      description={auth === "signedOut" ? signedOut.description : "Only the app's owners can use it, because it runs commands on their machines."}
       actions={auth === "signedOut" ? <Button label="Reload" variant="primary" onClick={() => location.reload()} /> : undefined}
     />
+    </PageFrame>
   );
 }

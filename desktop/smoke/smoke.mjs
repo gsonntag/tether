@@ -158,9 +158,15 @@ async function securityChecks(page) {
   assert.equal(res.headers.get('content-security-policy'), contentPolicy(PORT), 'the CSP header on the page');
   // No Node in the page; the bridge has only what it should.
   assert.deepEqual(await page.evaluate(() => [typeof require, typeof process, typeof window.tetherDesktop]), ['undefined', 'undefined', 'object']);
-  assert.deepEqual(await page.evaluate(() => Object.keys(window.tetherDesktop).sort()), ['chooseFolder', 'desktop', 'platform', 'version']);
+  assert.deepEqual(await page.evaluate(() => Object.keys(window.tetherDesktop).sort()), ['chooseFolder', 'desktop', 'hosts', 'platform', 'version']);
+  // PR 4's SSH host flows: functions only, and the main process checks every argument.
+  assert.deepEqual(await page.evaluate(() => Object.values(window.tetherDesktop.hosts).every((f) => typeof f === 'function')), true);
+  assert.deepEqual(await page.evaluate(() => window.tetherDesktop.hosts.list()), []);
+  assert.match(await page.evaluate(() => window.tetherDesktop.hosts.add('-oProxyCommand=evil').then(() => 'added', (e) => e.message)), /Enter an SSH host alias/);
+  assert.match(await page.evaluate(() => window.tetherDesktop.hosts.connect({ id: 1 }).then(() => 'ok', (e) => e.message)), /Invalid request/);
+  assert.match(await page.evaluate(() => window.tetherDesktop.hosts.remove('../x').then(() => 'ok', (e) => e.message)), /Invalid host/);
   assert.equal(await page.evaluate(() => window.tetherDesktop.version()), pkg.version);
-  step('preload bridge: version, no Node in the page');
+  step('preload bridge: version, host flows with checked arguments, no Node in the page');
   // A new window is refused; a web link goes to the system browser instead.
   assert.equal(await page.evaluate(() => window.open('https://example.com/new') === null), true);
   await sleep(300);
@@ -240,7 +246,19 @@ async function cleanup() {
       execFileSync('tmux', ['-S', sock, 'kill-server'], { stdio: 'ignore' });
     } catch {}
   }
-  if (!process.env.SMOKE_KEEP) rmSync(root, { recursive: true, force: true });
+  // A shell in the killed tmux may still be writing its history (.bash_history) for a few seconds:
+  // try the removal again for up to 15 s, then leave the folder rather than fail a passed run.
+  if (!process.env.SMOKE_KEEP) {
+    for (let i = 0; i < 60; i++) {
+      try {
+        rmSync(root, { recursive: true, force: true });
+        break;
+      } catch (e) {
+        if (i === 59) console.log(`left ${root}: ${e.code}`);
+        else await sleep(250);
+      }
+    }
+  }
 }
 
 try {

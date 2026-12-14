@@ -33,7 +33,14 @@ export function useSources(runnerId: string, harness: HarnessId, wanted: boolean
 /**
  * What the session draws from, loud on a key, and the way to change it.
  */
-export function BillingChip({ runnerId, session, state, capabilities, onSwitch, onRetryThrottled }: { runnerId: string; session: SessionSummary; state: LiveState; capabilities?: HarnessCapabilities; onSwitch: (source: BillingSource) => void; onRetryThrottled?: (on: boolean) => void }) {
+/** An account's name as a chip short of room says it: its first part, an email's name ("dev@example.com · Max" -> "dev"). */
+export const shortAccount = (label: string) => {
+  const first = label.split(" · ")[0]!.trim();
+  return first.includes("@") ? first.split("@")[0]! : first;
+};
+
+/** `compact`: in the composer's bar, the account by its short name (the whole name in its tooltip and label). */
+export function BillingChip({ runnerId, session, state, capabilities, onSwitch, onRetryThrottled, compact }: { runnerId: string; session: SessionSummary; state: LiveState; capabilities?: HarnessCapabilities; onSwitch: (source: BillingSource) => void; onRetryThrottled?: (on: boolean) => void; compact?: boolean }) {
   // A side chat keeps its session's source (SPEC §16a).
   const changeable = !session.parentSessionId && !session.sideOf && !!capabilities?.sourceSwitch;
   const { choices, refresh } = useSources(runnerId, session.harness, changeable);
@@ -52,7 +59,7 @@ export function BillingChip({ runnerId, session, state, capabilities, onSwitch, 
   const chip = paid ? { className: "t-chip t-paid-badge", title: billingLabel }
     : { className: "t-chip t-chip-info t-usage-chip", title: limits && ownerLabel ? [ownerLabel, usage.detail].filter(Boolean).join("\n") : usage.detail };
   const body = paid ? <><span>{billingLabel}</span><span className="t-api-cost" title={cost.detail}>{cost.text}</span></>
-    : limits ? (ownerLabel ? <><span className="t-chip-account">{ownerLabel}</span> · {limits.text}</> : limits.text) : usage.text;
+    : limits ? (ownerLabel ? <><span className="t-chip-account">{compact ? shortAccount(ownerLabel) : ownerLabel}</span> · {limits.text}</> : limits.text) : usage.text;
 
   const planSource = billing.source ?? "subscription";
   const planName = account.labels?.[planSource] || choices?.options.find((o) => o.source === planSource)?.billing.label || (billing.kind === "plan" ? billing.label : "Plan limits");

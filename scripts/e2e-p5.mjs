@@ -77,7 +77,7 @@ const noOverflow = async (p, where) => {
  * list ("Claude Code", "Codex") is what drives the agent from its terminal.
  */
 const pickTerminal = async (p, tap = false) => {
-  const chip = p.locator(".t-chip-term:not(.t-chip-changes)");
+  const chip = p.getByRole("button", { name: "Terminal", exact: true });
   if ((await chip.getAttribute("aria-pressed")) !== "true") await (tap ? chip.tap() : chip.click());
   // The panel opens on a project shell; once it's there (a click on the agent's entry while the
   // shell is still opening is taken back when it opens).
@@ -309,7 +309,7 @@ const steps = {
     await b.locator(".t-msg.user .t-bubble", { hasText: "PINEAPPLE" }).waitFor({ timeout: 15_000 });
     await idle(a, 180_000);
     await waitText(a, /PINEAPPLE[\s\S]*$/, "the steer reached the turn");
-    const last = (await a.locator(".t-msg.assistant").last().innerText()).toUpperCase();
+    const last = (await a.locator('.t-msg.assistant [data-testid="reply"]').last().innerText()).toUpperCase();
     if (!/PINEAPPLE/.test(last) && !/PINEAPPLE/.test((await transcriptText(a)).split("After that, also")[1] ?? "")) fail(`Claude didn't act on the steer: ${last}`);
     await idle(b);
     await sleep(800);
@@ -662,7 +662,7 @@ const steps = {
         // The terminal on one that has to move: the view and the panel go with it.
         const term = await newSession(p, harness);
         await waitState(p, (s) => s.mode === "stored", "codex: the process closed", WAIT);
-        await p.locator(".t-chip-term:not(.t-chip-changes)").click();
+        await p.getByRole("button", { name: "Terminal", exact: true }).click();
         await p.waitForFunction(() => [...(globalThis.__tetherTerms?.keys() ?? [])].some((k) => k.startsWith("sh-")), null, { timeout: 30_000 }).catch(() => {});
         await p.locator(".t-term-agent").click();
         await p.waitForURL((u) => idOf(u.href) !== idOf(term), { timeout: 60_000 });
@@ -739,7 +739,7 @@ const steps = {
       await p.locator(".t-msg.user img.t-img").last().waitFor({ timeout: 30_000 });
       await p.locator(".t-msg.user .t-msg-files .t-file", { hasText: "secret.txt" }).last().waitFor();
       await idle(p, 180_000);
-      const reply = (await p.locator(".t-msg.assistant").last().innerText()).toUpperCase().trim().split("\n").pop();
+      const reply = (await p.locator('.t-msg.assistant [data-testid="reply"]').last().innerText()).toUpperCase().trim().split("\n").pop();
       if (!/RED/.test(reply) || !/MANGO/.test(reply)) fail(`${who} replied: ${reply}`);
       await noOverflow(p, "phone with attachments");
       await shot(p, `attach-${who}-sent`);
@@ -875,7 +875,7 @@ const steps = {
     const b = await page(phone);
     await a.getByRole("heading", { name: "Home" }).waitFor();
     await rpcVia(a, "send", { sessionId: id, text: "Reply with exactly: INBOX" });
-    const rowOf = (p) => p.locator(".t-inbox-row", { has: p.locator(".t-row-title") }).filter({ hasText: "Finished" });
+    const rowOf = (p) => p.getByRole("list", { name: "Finished" }).getByRole("listitem");
     for (let i = 0; i < 240 && (await row(a, id))?.unread !== "finished"; i++) await sleep(500);
     if ((await row(a, id))?.unread !== "finished") fail("the row isn't unread");
     const title0 = (await row(a, id)).title;

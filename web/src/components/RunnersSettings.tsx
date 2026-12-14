@@ -13,21 +13,24 @@ import { useStore } from "../store";
  * People need a share on the Tether app in Foliation first; here you pick which runners they see
  * and whether they can drive them or only view. A viewer share on Foliation only ever views.
  */
-export function RunnersSettings() {
+export function RunnersSettings({ local = false }: { local?: boolean } = {}) {
   const runners = runnersForPage(useStore((s) => s.runners), "runners");
   const serverBuild = useStore((s) => s.serverBuild);
-  if (!runners.length) return <div className="t-inline-status">No runners of yours have connected yet.</div>;
+  if (!runners.length) return <div className="t-inline-status">{local ? "No runner has connected yet." : "No runners of yours have connected yet."}</div>;
   return (
     <>
-      <p className="t-settings-note">
-        Share Tether with someone in Foliation first. They see no runners until you add them to one here. "Can drive" lets them send messages and use terminals. "Can view" lets them read sessions only. Someone with a viewer share in Foliation can only view.
-      </p>
-      {runners.map((r) => <RunnerCard key={r.id} runner={r} serverBuild={serverBuild} />)}
+      {/* Local mode (the desktop app): one person, nobody to share with. */}
+      {!local && (
+        <p className="t-settings-note">
+          Share Tether with someone in Foliation first. They see no runners until you add them to one here. "Can drive" lets them send messages and use terminals. "Can view" lets them read sessions only. Someone with a viewer share in Foliation can only view.
+        </p>
+      )}
+      {runners.map((r) => <RunnerCard key={r.id} runner={r} serverBuild={serverBuild} sharing={!local} />)}
     </>
   );
 }
 
-export function RunnerCard({ runner, serverBuild: propServerBuild }: { runner: KnownRunner; serverBuild?: RunnerBuild }) {
+export function RunnerCard({ runner, serverBuild: propServerBuild, sharing = true }: { runner: KnownRunner; serverBuild?: RunnerBuild; sharing?: boolean }) {
   const linkOpen = useStore((s) => s.link === "open");
   const storeServerBuild = useStore((s) => s.serverBuild);
   const serverBuild = propServerBuild ?? storeServerBuild;
@@ -81,6 +84,7 @@ export function RunnerCard({ runner, serverBuild: propServerBuild }: { runner: K
         {updateNote && <div>{updateNote}</div>}
       </div>
       <NameField runner={runner} disabled={disabled} run={run} />
+      {sharing && <>
       <div className="t-share-list" role="list" aria-label="Shared with">
         {people.length === 0 ? (
           <div className="t-inline-status">Not shared with anyone.</div>
@@ -117,6 +121,7 @@ export function RunnerCard({ runner, serverBuild: propServerBuild }: { runner: K
         </select>
         <Button label="Share" variant="primary" type="submit" isDisabled={disabled || !email.trim()} />
       </form>
+      </>}
       {error && <div className="t-inline-status error" role="alert">{error}</div>}
     </section>
   );

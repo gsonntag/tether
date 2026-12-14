@@ -3,15 +3,10 @@ import { HarnessLoginLink } from "./HarnessLogin";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
-import { Heading } from "@astryxdesign/core/Heading";
 import { ShowSidebarButton } from "./SidebarToggle";
 import { Icon } from "@astryxdesign/core/Icon";
 import { IconButton } from "@astryxdesign/core/IconButton";
-import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
-import { List, ListItem } from "@astryxdesign/core/List";
-import { VStack } from "@astryxdesign/core/Stack";
-import { Text } from "@astryxdesign/core/Text";
-import { CheckIcon, ComputerDesktopIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import { CheckCircleIcon, CheckIcon, ComputerDesktopIcon, HomeIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { isApiBilling } from "../../../shared/labels";
 import { HARNESS_LABELS } from "../../../shared/transcript";
 import { rpc } from "../connection";
@@ -29,40 +24,40 @@ export function Home() {
   const runners = useStore((s) => s.runners);
   const linkOpen = useStore((s) => s.link === "open");
   const role = useStore((s) => s.user?.role);
-  const shared = !!role && role !== "owner";
+  const local = useStore((s) => s.local);
+  const shared = !local && !!role && role !== "owner";
 
   return (
-    <Layout
-      height="fill"
-      contentWidth={768}
-      content={
-        <LayoutContent padding={6}>
-          <VStack gap={6}>
-            <div className="t-page-title">
-              <ShowSidebarButton />
-              <Heading level={1}>Home</Heading>
+    <div className="t-page">
+      <div className="t-page-head">
+        <ShowSidebarButton />
+        <Icon icon={HomeIcon} size="sm" />
+        <h1>Home</h1>
+      </div>
+      <div className="t-page-body">
+        <div className="t-page-column">
+          <Inbox />
+          <section className="t-section" aria-labelledby="t-home-runners">
+            <div className="t-section-head">
+              <h2 id="t-home-runners">Runners</h2>
             </div>
-            <Inbox />
-            <VStack gap={4}>
-              <Heading level={2}>Runners</Heading>
-              {runners.length === 0 ? (
-                <EmptyState
-                  icon={<Icon icon={ComputerDesktopIcon} size="lg" />}
-                  title={!linkOpen ? "Connecting…" : shared ? "No runners shared with you yet" : "No runner has connected yet"}
-                  description={!linkOpen ? undefined : shared ? "Ask the owner to share a runner with you in Settings → Runners." : "Start the runner on a machine with TETHER_URL and TETHER_TOKEN set, and it shows up here."}
-                />
-              ) : (
-                <List hasDividers>
-                  {runners.map((r) => (
-                    <RunnerRow key={r.id} runner={r} linkOpen={linkOpen} />
-                  ))}
-                </List>
-              )}
-            </VStack>
-          </VStack>
-        </LayoutContent>
-      }
-    />
+            {runners.length === 0 ? (
+              <EmptyState
+                icon={<Icon icon={ComputerDesktopIcon} size="lg" />}
+                title={!linkOpen ? "Connecting…" : shared ? "No runners shared with you yet" : "No runner has connected yet"}
+                description={!linkOpen ? undefined : shared ? "Ask the owner to share a runner with you in Settings → Runners." : local ? "This computer's runner starts with Tether and shows up here in a moment. Add an SSH host from the sidebar to run sessions there too." : "Start the runner on a machine with TETHER_URL and TETHER_TOKEN set, and it shows up here."}
+              />
+            ) : (
+              <div className="t-list" role="list">
+                {runners.map((r) => (
+                  <RunnerRow key={r.id} runner={r} linkOpen={linkOpen} />
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -77,50 +72,74 @@ function Inbox() {
   const many = runners.filter((r) => r.online).length > 1;
   const unread = rows.filter((r) => r.inbox === "failed" || r.inbox === "finished" || (r.failure && needsHarnessLogin(r.failure)));
   const markRead = (r: InboxRow) => void rpc(r.runnerId, "setRead", { sessionId: r.id, read: true }).catch(() => {});
+  // One group per kind, in the inbox's order (what needs you first).
+  const groups: { kind: InboxKind; rows: InboxRow[] }[] = [];
+  for (const r of rows) {
+    const g = groups.at(-1);
+    if (g?.kind === r.inbox) g.rows.push(r);
+    else groups.push({ kind: r.inbox, rows: [r] });
+  }
   return (
-    <VStack gap={3}>
-      <div className="t-inbox-head">
-        <Heading level={2}>Sessions</Heading>
+    <section className="t-section" aria-labelledby="t-home-inbox">
+      <div className="t-section-head t-inbox-head">
+        <h2 id="t-home-inbox">Sessions</h2>
         <span className="t-inbox-actions">
           {unread.length > 1 && <Button label="Mark all read" size="sm" variant="ghost" onClick={() => unread.forEach(markRead)} />}
         </span>
       </div>
       {rows.length === 0 ? (
-        <div className="t-inline-status">Nothing needs you. Finished and failed turns show here until you look at them.</div>
-      ) : (
-        <div className="t-inbox" role="list">
-          {rows.map((r) => {
-            const login = r.failure && !isApiBilling(r.billing) && needsHarnessLogin(r.failure);
-            return (
-              <div key={`${r.runnerId}:${r.id}`} className={`t-inbox-row ${r.inbox}`} role="listitem" data-session={r.id}>
-                <button type="button" className="t-inbox-main" onClick={() => openSession(r.runnerId, r.id)}>
-                  <span className="t-inbox-kind">{KIND_LABEL[r.inbox]}</span>
-                  <span className={`t-row-title${isApiBilling(r.billing) ? " t-api-title" : ""}`} title={isApiBilling(r.billing) ? r.billing?.label : undefined}>
-                    <UnknownBillingMarker billing={r.billing} />
-                    {r.title || "Untitled"}
-                  </span>
-                  <span className="t-row-meta">
-                    <HarnessGlyph harness={r.harness} />
-                    <span className="t-proj">{folderName(r.projectPath)}</span>
-                    {many && <span className="t-proj">· {runners.find((x) => x.id === r.runnerId)?.name ?? r.runnerId}</span>}
-                    <span>· {shortAgo(r.updatedAt, now)}</span>
-                    {r.inbox === "needs" && (r.requests ?? 0) > 1 && <span>· {r.requests} requests</span>}
-                    {(r.queued ?? 0) > 0 && <span>· {r.queued} queued{r.queuePaused ? ", paused" : ""}</span>}
-                    {r.scheduledAt !== undefined && <span>· Scheduled {whenLabel(r.scheduledAt, now).replace(/^at /, "")}</span>}
-                    {r.watching && r.status !== "running" && <span className="t-watching" title={watchingTitle(r.watching)}>· {watchingChip(r.watching, now)}</span>}
-                  </span>
-                  {r.failure && (r.inbox === "failed" || login) && <span className="t-inbox-why">{r.failure}</span>}
-                </button>
-                {login && <HarnessLoginLink runnerId={r.runnerId} harness={r.harness} />}
-                {(r.inbox === "failed" || r.inbox === "finished" || login) && (
-                  <IconButton label={`Mark ${r.title || "this session"} read`} tooltip="Mark read" size="sm" variant="ghost" icon={<Icon icon={CheckIcon} />} onClick={() => markRead(r)} />
-                )}
-              </div>
-            );
-          })}
+        <div className="t-empty-card">
+          <Icon icon={CheckCircleIcon} size="sm" />
+          Nothing needs you. Finished and failed turns show here until you look at them.
         </div>
+      ) : (
+        groups.map((g) => (
+          <div key={g.kind} className={`t-inbox-group ${g.kind}`}>
+            <div className="t-inbox-kind">
+              <span className={`t-inbox-mark ${g.kind}`} aria-hidden="true" />
+              {KIND_LABEL[g.kind]}
+              <span className="t-inbox-count">{g.rows.length}</span>
+            </div>
+            <div className="t-inbox t-list" role="list" aria-label={KIND_LABEL[g.kind]}>
+              {g.rows.map((r) => {
+                const login = r.failure && !isApiBilling(r.billing) && needsHarnessLogin(r.failure);
+                return (
+                  <div key={`${r.runnerId}:${r.id}`} className={`t-inbox-row ${r.inbox}`} role="listitem" data-session={r.id}>
+                    <button type="button" className="t-inbox-main" onClick={() => openSession(r.runnerId, r.id)}>
+                      <span className="t-inbox-line">
+                        <HarnessGlyph harness={r.harness} />
+                        <span className={`t-inbox-title${isApiBilling(r.billing) ? " t-api-title" : ""}`} title={isApiBilling(r.billing) ? r.billing?.label : r.title}>
+                          <UnknownBillingMarker billing={r.billing} />
+                          {r.title || "Untitled"}
+                        </span>
+                        <span className="t-inbox-meta">
+                          <span className="t-proj">{folderName(r.projectPath)}</span>
+                          {many && <span className="t-proj">· {runners.find((x) => x.id === r.runnerId)?.name ?? r.runnerId}</span>}
+                          <span>· {shortAgo(r.updatedAt, now)}</span>
+                        </span>
+                      </span>
+                      {((r.inbox === "needs" && (r.requests ?? 0) > 1) || (r.queued ?? 0) > 0 || r.scheduledAt !== undefined || (r.watching && r.status !== "running")) && (
+                        <span className="t-inbox-sub">
+                          {r.inbox === "needs" && (r.requests ?? 0) > 1 && <span>{r.requests} requests</span>}
+                          {(r.queued ?? 0) > 0 && <span>{r.queued} queued{r.queuePaused ? ", paused" : ""}</span>}
+                          {r.scheduledAt !== undefined && <span>Scheduled {whenLabel(r.scheduledAt, now).replace(/^at /, "")}</span>}
+                          {r.watching && r.status !== "running" && <span className="t-watching" title={watchingTitle(r.watching)}>{watchingChip(r.watching, now)}</span>}
+                        </span>
+                      )}
+                      {r.failure && (r.inbox === "failed" || login) && <span className="t-inbox-why">{r.failure}</span>}
+                    </button>
+                    {login && <HarnessLoginLink runnerId={r.runnerId} harness={r.harness} />}
+                    {(r.inbox === "failed" || r.inbox === "finished" || login) && (
+                      <IconButton label={`Mark ${r.title || "this session"} read`} tooltip="Mark read" size="sm" variant="ghost" icon={<Icon icon={CheckIcon} />} onClick={() => markRead(r)} />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))
       )}
-    </VStack>
+    </section>
   );
 }
 
@@ -181,36 +200,32 @@ function RunnerRow({ runner, linkOpen }: { runner: KnownRunner; linkOpen: boolea
   };
 
   return (
-    <ListItem
-      label={label}
-      startContent={<RunnerDot runner={runner} now={now} />}
-      description={
-        <VStack gap={0.5}>
-          <Text type="supporting" display="block" maxLines={1}>
-            {[status.label, check].filter(Boolean).join(" · ")}
-          </Text>
-          <Text type="supporting" display="block" maxLines={1}>
-            {host + harnesses}
-          </Text>
-          {waiting.length > 0 && (
-            <span className="t-runner-waiting">
-              <span className="t-needs">Needs you:</span>
-              {waiting.map((w) => (
-                <button key={w.id} type="button" className="t-link" onClick={() => openSession(runner.id, w.id)}>
-                  {w.title || "Untitled"}
-                </button>
-              ))}
-            </span>
-          )}
-        </VStack>
-      }
-      endContent={
-        !linkOpen ? undefined : runner.online ? (
+    <div className="t-list-row t-runner-item" role="listitem">
+      <span className="t-runner-dot">
+        <RunnerDot runner={runner} now={now} />
+      </span>
+      <div className="t-list-main">
+        <div className="t-list-title">{label}</div>
+        <div className="t-list-sub">{[status.label, check].filter(Boolean).join(" · ")}</div>
+        <div className="t-list-sub">{host + harnesses}</div>
+        {waiting.length > 0 && (
+          <span className="t-runner-waiting">
+            <span className="t-needs">Needs you:</span>
+            {waiting.map((w) => (
+              <button key={w.id} type="button" className="t-link" onClick={() => openSession(runner.id, w.id)}>
+                {w.title || "Untitled"}
+              </button>
+            ))}
+          </span>
+        )}
+      </div>
+      <div className="t-list-end">
+        {!linkOpen ? undefined : runner.online ? (
           <Button label="Ping" size="sm" variant="secondary" clickAction={ping} />
         ) : (
           <IconButton label={`Forget ${runner.name || runner.id}`} tooltip="Forget" size="sm" variant="ghost" icon={<Icon icon={XMarkIcon} />} onClick={() => forgetRunner(runner.id)} />
-        )
-      }
-    />
+        )}
+      </div>
+    </div>
   );
 }
