@@ -277,3 +277,23 @@ export function localConfigFrom(env: Record<string, string | undefined>, serverD
     staticDir: env.TETHER_WEB_DIR || join(serverDir, "..", "web", "dist"),
   };
 }
+
+/**
+ * The desktop window's content security policy (docs/notes/desktop-plan.md, PR 3), sent with every
+ * answer in local mode only. xterm adds <style> elements and sets style attributes; messages show
+ * `data:` images, the composer `blob:` previews, and remote images come over https. The page talks
+ * only to this server: its own origin and its WebSocket on the same port.
+ */
+export function localCsp(port: number): string {
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src-elem 'self' 'unsafe-inline'",
+    "style-src-attr 'unsafe-inline'",
+    "img-src 'self' data: blob: https:",
+    `connect-src 'self' ws://127.0.0.1:${port}`,
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
