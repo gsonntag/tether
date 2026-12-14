@@ -132,7 +132,7 @@ const STEPS = [
     label: 'Tether folder',
     async check(ctx) {
       if (ctx.checksOnly) return undefined;
-      await ctx.ssh.prepareFolder();
+      await ctx.ssh.prepareFolder(ctx.instance, { takeOver: !!ctx.takeOver });
       return { note: '~/.tether, private to you' };
     },
   },
@@ -154,7 +154,7 @@ const STEPS = [
       const v = await ctx.probe();
       const pinned = await ctx.pinnedBun(hostTarget(v.os, v.arch));
       ctx.note(`Copying Bun ${pinned.version} to ${ctx.alias}…`);
-      await ctx.ssh.installBun(pinned.version, pinned.binary, pinned.sha256);
+      await ctx.ssh.installBun(pinned.version, pinned.binary, pinned.sha256, ctx.instance, { takeOver: !!ctx.takeOver });
       ctx.reprobe();
     },
   },
@@ -180,7 +180,7 @@ const STEPS = [
     },
     async fix(ctx) {
       ctx.note(`Copying the runner to ${ctx.alias} and installing its packages there…`);
-      await ctx.ssh.installRuntime(ctx.runtimeId, ctx.archive(), ctx.bun);
+      await ctx.ssh.installRuntime(ctx.runtimeId, ctx.archive(), ctx.bun, ctx.instance, { takeOver: !!ctx.takeOver });
       ctx.reprobe();
     },
   },

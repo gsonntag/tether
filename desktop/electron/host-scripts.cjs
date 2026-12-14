@@ -110,7 +110,7 @@ function ownerCheck(instance, { takeOver = false } = {}) {
   checkInstance(instance);
   return `T="$HOME/.tether"
 if [ -L "$T" ] || { [ -e "$T" ] && [ ! -d "$T" ]; }; then echo "result=unsafe"; echo "unsafeDir=~/.tether"; exit 0; fi
-if [ -L "$T/state" ] || { [ -e "$T/state" ] && [ ! -f "$T/state" ]; }; then echo "result=unsafe"; echo "unsafeDir=~/.tether/state"; exit 0; fi
+if [ -L "$T/state" ] || { [ -e "$T/state" ] && { [ ! -f "$T/state" ] || [ ! -r "$T/state" ]; }; }; then echo "result=unsafe"; echo "unsafeDir=~/.tether/state"; exit 0; fi
 inst=$(sed -n 's/^instance=//p' "$T/state" 2>/dev/null | head -n 1)
 if [ -n "$inst" ] && [ "$inst" != "${instance}" ] && [ "${takeOver ? 1 : 0}" != 1 ]; then echo "result=other"; exit 0; fi`;
 }
@@ -178,8 +178,9 @@ for d in ${TETHER_DIRS.join(' ')}; do tether_dir ".tether/$d"; done
 const bunUploadCommand = (version) => `sh -c 'umask 077 && d="$HOME/.tether/bun/$1" && { [ ! -L "$d" ] || exit 3; } && { [ -d "$d" ] || mkdir "$d"; } && [ ! -L "$d" ] && rm -f "$d/bun.partial" && set -C && cat > "$d/bun.partial"' tether-upload ${checkVersion(version)}`;
 
 /** `sh -s -- <version> <sha256>`: checks the uploaded Bun and puts it in place. */
-function bunFinalizeScript() {
-  return `${PREPARE}
+function bunFinalizeScript(instance, { takeOver = false } = {}) {
+  return `${ownerCheck(instance, { takeOver })}
+${PREPARE}
 version=$1; expected=$2
 d="$T/bun/$version"; p="$d/bun.partial"
 ${shaFunction}
@@ -201,8 +202,9 @@ const runtimeUploadCommand = (id) => `sh -c 'umask 077 && r="$HOME/.tether/runti
  * `bun install --frozen-lockfile` in runner/ there, then renames it into place with a .complete
  * marker, so a half install is never used. A failed install prints the end of its log.
  */
-function runtimeFinalizeScript() {
-  return `${PREPARE}
+function runtimeFinalizeScript(instance, { takeOver = false } = {}) {
+  return `${ownerCheck(instance, { takeOver })}
+${PREPARE}
 id=$1; expected=$2; bun=$3
 R="$T/runtime"; a="$R/$id.tar.gz.partial"; tmp="$R/$id.tmp"
 ${shaFunction}
@@ -456,12 +458,14 @@ function removeScript(instance) {
   return `${ownerCheck(instance)}
 ${stopScript()}
 u="$HOME/.config/systemd/user/${UNIT}"
+w="$HOME/.config/systemd/user/default.target.wants/${UNIT}"
 a="$HOME/Library/LaunchAgents/${LABEL}.plist"
 if command -v systemctl >/dev/null 2>&1; then systemctl --user disable ${UNIT} >/dev/null 2>&1; fi
-rm -f "$u" "$a" 2>/dev/null
+# Also the enablement link, which disable leaves when the user manager can't be reached.
+rm -f "$u" "$w" "$a" 2>/dev/null
 if command -v systemctl >/dev/null 2>&1; then systemctl --user daemon-reload >/dev/null 2>&1; fi
 left=no
-for f in "$u" "$a"; do
+for f in "$u" "$w" "$a"; do
   if [ -e "$f" ] || [ -L "$f" ]; then echo "left=$(echo "$f" | sed "s|^$HOME|~|")"; left=yes; fi
 done
 if [ -d "$T" ]; then

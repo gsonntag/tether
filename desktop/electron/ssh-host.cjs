@@ -299,6 +299,7 @@ class SshHost {
    */
   folderError(r) {
     const dir = /^~\/\.tether[A-Za-z0-9._/-]{0,80}$/u.test(r.unsafeDir ?? '') ? r.unsafeDir : '~/.tether';
+    if (r.result === 'unsafe' && dir === '~/.tether/state') return new HostError(`~/.tether/state on ${this.alias} is a link, not a plain file, or can't be read, so ${PRODUCT_NAME} can't tell which computer set the host up and changes nothing there. Fix or remove it there (ls -l ~/.tether/state), then check again.`, 'tether_state');
     if (r.result === 'unsafe') return new HostError(`${dir} on ${this.alias} is a link or a file, not a folder, so ${PRODUCT_NAME} won't use it or change anything through it. Move it out of the way there (it may have been put there to redirect ${PRODUCT_NAME}'s files), then check again.`, 'tether_not_folder');
     if (r.result === 'foreign') return new HostError(`${dir} on ${this.alias} belongs to another user, which can mean someone tampered with it, so ${PRODUCT_NAME} won't change it. Check who owns it (ls -ld ${dir}) and have it removed, then check again.`, 'foreign_folder');
     if (r.result === 'other') return otherInstance(this.alias);
@@ -315,17 +316,17 @@ class SshHost {
   }
 
   /** ~/.tether and its folders, private, each a real folder of this account. Throws a HostError naming the problem. */
-  async prepareFolder() {
-    const r = await this.checkedScript(scripts.PREPARE + '\necho "result=ok"\n');
+  async prepareFolder(instance, { takeOver = false } = {}) {
+    const r = await this.checkedScript(`${scripts.ownerCheck(instance, { takeOver })}\n${scripts.PREPARE}\necho "result=ok"\n`);
     if (r.result !== 'ok') throw new HostError(`${PRODUCT_NAME} could not make ~/.tether on ${this.alias}. Check that your home folder there is writable, then check again.`, 'tether_folder');
   }
 
   /** Uploads the pinned Bun (`binary`, a Buffer, and its SHA-256) to ~/.tether/bun/<version>/bun. Returns its path. */
-  async installBun(version, binary, sha256) {
-    await this.prepareFolder();
+  async installBun(version, binary, sha256, instance, { takeOver = false } = {}) {
+    await this.prepareFolder(instance, { takeOver });
     const up = await this.run(scripts.bunUploadCommand(version), binary, UPLOAD_TIMEOUT_MS);
     if (up.code !== 0) throw new HostError(`${PRODUCT_NAME} could not copy Bun to ${this.alias}. Check that your home folder there is writable and has room, then check again.`, 'bun_install');
-    const r = await this.checkedScript(scripts.bunFinalizeScript(), [scripts.checkVersion(version), scripts.checkSha(sha256)], CHECK_TIMEOUT_MS);
+    const r = await this.checkedScript(scripts.bunFinalizeScript(instance, { takeOver }), [scripts.checkVersion(version), scripts.checkSha(sha256)], CHECK_TIMEOUT_MS);
     if (r.result === 'checksum') throw new HostError(`Bun's copy on ${this.alias} did not match its checksum, so it was deleted. Check again to copy it once more.`, 'bun_checksum');
     if (r.result === 'nosha') throw new HostError(`${this.alias} has no sha256sum, shasum or openssl, so ${PRODUCT_NAME} can't check what it copies there. Install one of them, then check again.`, 'no_sha');
     if (r.result === 'wontrun') throw new HostError(`Bun ${version} was copied to ${this.alias} but doesn't run there. Install Bun ${version} or newer there yourself (https://bun.sh), then check again.`, 'bun_wont_run');
@@ -334,11 +335,11 @@ class SshHost {
   }
 
   /** Uploads the runtime archive and installs its packages there with the host's Bun. */
-  async installRuntime(id, archive, bun) {
-    await this.prepareFolder();
+  async installRuntime(id, archive, bun, instance, { takeOver = false } = {}) {
+    await this.prepareFolder(instance, { takeOver });
     const up = await this.run(scripts.runtimeUploadCommand(id), archive.data, UPLOAD_TIMEOUT_MS);
     if (up.code !== 0) throw new HostError(`${PRODUCT_NAME} could not copy the runner to ${this.alias}. Check that your home folder there is writable and has room, then check again.`, 'upload');
-    const r = await this.checkedScript(scripts.runtimeFinalizeScript(), [scripts.checkId(id), scripts.checkSha(archive.sha256), scripts.checkBun(bun)], INSTALL_TIMEOUT_MS, ['log']);
+    const r = await this.checkedScript(scripts.runtimeFinalizeScript(instance, { takeOver }), [scripts.checkId(id), scripts.checkSha(archive.sha256), scripts.checkBun(bun)], INSTALL_TIMEOUT_MS, ['log']);
     if (r.result === 'checksum') throw new HostError(`The runner's copy on ${this.alias} did not match its checksum, so it was deleted. Check again to copy it once more.`, 'upload_checksum');
     if (r.result === 'unpack') throw new HostError(`${PRODUCT_NAME} could not unpack the runner on ${this.alias} (tar). Check again to retry.`, 'unpack');
     if (r.result === 'install') {
