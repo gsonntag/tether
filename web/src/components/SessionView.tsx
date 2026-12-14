@@ -27,6 +27,7 @@ import { canFork, forkRunning, forkSession, useForking } from "../fork";
 import { btwQuestion, BTW_NO_FILES, canSideChat, withBtw } from "../sideChat";
 import { SideChatChips, SideChatPanel, useSideChats, type SideState } from "./SideChatPanel";
 import { SessionControls, SessionHeader } from "./SessionHeader";
+import { HarnessGlyph } from "./SessionRow";
 import type { PanelTabs, SideTab } from "./PanelStrip";
 import { Transcript } from "./Transcript";
 import { useFamily } from "./useChildren";
@@ -357,8 +358,16 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   const offline = !linkOpen ? "Reconnecting…" : runnerOnline === false ? "The runner is offline." : undefined;
   const starting = !inTerminal && !isChild ? startRow({ state, pending, label: HARNESS_LABELS[summary.harness], hasMessages: view.window.messages.length > 0 }) : undefined;
   const empty = !running && !starting && !pending.length && view.window.messages.length === 0 && !view.window.hasOlder && (
-    <div className="t-inline-status" style={{ padding: "16px 0" }}>
-      {isChild ? "Nothing here yet." : `No messages yet. What should ${agent} do?`}
+    <div className="t-empty-session">
+      <span className="t-empty-mark" aria-hidden="true">
+        <HarnessGlyph harness={summary.harness} />
+      </span>
+      <h2>{isChild ? "Nothing here yet." : `What should ${agent} do?`}</h2>
+      {!isChild && (
+        <p>
+          No messages yet. {HARNESS_LABELS[summary.harness]} works in <strong title={summary.projectPath}>{summary.projectPath}</strong>.
+        </p>
+      )}
     </div>
   );
   const beside = isChild ? 0 : (state.backgroundSubagents ?? 0);

@@ -1025,6 +1025,30 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   flex-direction: column;
 }
 
+/* A session with nothing in it yet (Railyard's empty state). */
+.t-empty-session {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: clamp(40px, 16vh, 150px) 12px 24px;
+  margin-left: calc(-1 * var(--t-indent));
+}
+.t-empty-mark {
+  display: grid;
+  place-items: center;
+  width: 47px;
+  height: 47px;
+  margin-bottom: 15px;
+  border-radius: 13px;
+  background: var(--t-accent-surface);
+  border: 1px solid var(--t-accent-border);
+}
+.t-empty-mark .t-glyph { width: 24px; height: 24px; }
+.t-empty-session h2 { margin: 0 0 7px; color: var(--t-text); font-size: 20px; font-weight: 640; letter-spacing: -0.03em; }
+.t-empty-session p { margin: 0; max-width: 460px; color: var(--t-muted); font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.t-empty-session strong { color: #d8dbdf; font-weight: 600; }
+
 /* ---------- messages ---------- */
 
 .t-session { --t-indent: 35px; }
@@ -1456,6 +1480,10 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-composer-controls > .t-chips { flex-wrap: wrap; row-gap: 4px; min-width: 0; }
 @media (pointer: coarse), (max-width: 767px) {
   .t-composer-controls > .t-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); padding-right: 14px; }
+}
+@media (max-height: 625px) {
+  .t-composer-field > .t-input { min-height: 44px; padding-top: 10px; }
+  .t-composer-keys { min-height: 22px; }
 }
 @container t-composer (max-width: 520px) {
   .t-composer-controls > .t-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); padding-right: 14px; }
