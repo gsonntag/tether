@@ -12,8 +12,6 @@
 // agent through the queue. The ❯ toggle adds or removes the ! (the way in on a phone).
 
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { IconButton } from "@astryxdesign/core/IconButton";
-import { Icon } from "@astryxdesign/core/Icon";
 import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { ArrowUpIcon, ChevronDownIcon, StopIcon } from "@heroicons/react/24/solid";
 import { ClockIcon, CommandLineIcon, PaperClipIcon, PlusIcon, XMarkIcon } from "@heroicons/react/24/outline";
@@ -104,8 +102,10 @@ export const Composer = forwardRef<
     onStop: () => Promise<void>;
     /** a send or Stop failed: the chat shows it */
     onFailed: (message: string) => void;
+    /** the session's settings, as chips in the bar beside Send (SessionHeader.tsx SessionControls) */
+    controls?: React.ReactNode;
   }
->(function Composer({ draftKey, running, waiting, disabled, placeholder, mainFree = false, agent = "Claude", canSteer = false, steerOnly = false, inTerminal = false, uploadTo, shell, loadCommands, refuse, onSend, onSchedule, sendNow, onStop, onFailed }, ref) {
+>(function Composer({ controls, draftKey, running, waiting, disabled, placeholder, mainFree = false, agent = "Claude", canSteer = false, steerOnly = false, inTerminal = false, uploadTo, shell, loadCommands, refuse, onSend, onSchedule, sendNow, onStop, onFailed }, ref) {
   const [text, setText] = useState(() => drafts.get(draftKey) ?? "");
   const [files, setFilesState] = useState<Pending[]>(() => draftFiles.get(draftKey) ?? []);
   const [busy, setBusy] = useState(false);
@@ -390,6 +390,54 @@ export const Composer = forwardRef<
             : `${agent} is working… (Enter to queue)`
       : (placeholder ?? "Message"));
 
+  const mod = isMac() ? "⌘" : "Ctrl+";
+  // The keys for what the box does now (composerKeys.ts), under it on a desktop.
+  const keyHint: [string, string][] =
+    mode === "shell"
+      ? [["↵", "run now"], ["⇧↵", "new line"]]
+      : mode === "terminal"
+        ? [["↵", "queue for Back to Tether"], ["⇧↵", "new line"]]
+        : steerOnly
+          ? [["↵", "send"], ["⇧↵", "new line"]]
+          : mode === "steer"
+            ? [["↵", "steer"], ["⇥", "queue"], [`${mod}↵`, "stop and send"], ["esc", "stop"]]
+            : mode === "queue"
+              ? [["↵", "queue"], [`${mod}↵`, "stop and send"], ["esc", "stop"]]
+              : [["↵", "send"], ["⇧↵", "new line"], ...(onSchedule ? ([["⌥↵", "send later"]] as [string, string][]) : [])];
+
+  // Send (or Steer, Queue, Run, Stop) and its menu: at the end of the bar; on a phone beside the box,
+  // so the settings have the bar to themselves.
+  const sendGroup = (
+      <div className="t-send-group">
+        {busyTurn && !hasContent && !shellOn ? (
+          <button type="button" className="t-send t-send-stop" aria-label="Stop" title="Stop (Esc)" onClick={() => void stop()}>
+            <StopIcon aria-hidden />
+            <span>Stop</span>
+          </button>
+        ) : (
+          <button type="button" className="t-send" aria-label={label} title={tip} disabled={shellOn ? busy || !!disabled : !hasContent || busy || !!disabled || uploading} onClick={() => void go(primary)}>
+            <span>{label}</span>
+            {primary === "shell" ? <CommandLineIcon aria-hidden /> : primary === "queue" ? <ClockIcon aria-hidden /> : <ArrowUpIcon aria-hidden />}
+          </button>
+        )}
+        {(sendMenu || canLater) && !phone && (
+          <DropdownMenu
+            alignment="end"
+            renderTrigger={(p) => (
+              <button type="button" className="t-more-send" aria-label="More ways to send" title="More ways to send" {...p}>
+                <ChevronDownIcon aria-hidden />
+              </button>
+            )}
+          >
+            {sendMenu && primary !== "queue" && <DropdownMenuItem label="Queue for after this turn" description="Tab" onClick={() => void go("queue")} />}
+            {sendMenu && <DropdownMenuItem label="Stop and send now" description="⌘/Ctrl+Enter" onClick={() => void go("stopSend")} />}
+            {sendMenu && <DropdownMenuItem label="Stop" description="Esc on an empty box" onClick={() => void stop()} />}
+            {canLater && <DropdownMenuItem label="Send later…" description="Alt+Enter" onClick={() => setLater(true)} />}
+          </DropdownMenu>
+        )}
+      </div>
+  );
+
   return (
     <div
       className={`t-composer${drag ? " dragging" : ""}${shellOn ? " shell" : ""}`}
@@ -417,7 +465,7 @@ export const Composer = forwardRef<
           </div>
         )}
         {later && canLater && <SendLater busy={busy || uploading || !!disabled} onPick={(at) => void go("later", at)} onClose={() => (setLater(false), box.current?.focus())} />}
-        {hint && <div className="t-inline-status">{hint}</div>}
+        {hint && <div className="t-inline-status t-composer-note">{hint}</div>}
         {files.length > 0 && (
           <div className="t-files" aria-label="Attachments">
             {files.map((f) => (
@@ -432,7 +480,11 @@ export const Composer = forwardRef<
             ))}
           </div>
         )}
-        <div className="t-composer-row">
+        <div className="t-composer-field">
+          <textarea ref={box} className="t-input" rows={1} value={text} placeholder={placeholderText} spellCheck={!shellOn} autoCapitalize={shellOn ? "off" : undefined} autoCorrect={shellOn ? "off" : undefined} aria-label="Message" aria-controls={menuOpen ? "t-command-menu" : undefined} aria-activedescendant={menuOpen && current ? `t-command-${current.name}` : undefined} onChange={(e) => change(e.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />
+          {phone && sendGroup}
+        </div>
+        <div className="t-composer-row t-composer-bar">
           {uploadTo && (
             <>
               <input ref={picker} type="file" multiple hidden aria-label="Attach files" onChange={(e) => (addFiles([...(e.target.files ?? [])]), (e.target.value = ""))} />
@@ -441,7 +493,7 @@ export const Composer = forwardRef<
           )}
           {phone && !shellOn && (uploadTo || (shell && !steerOnly) || sendMenu || canLater) ? (
             // A phone keeps its width for the words: attaching, the shell prompt and the other ways to
-            // send (while a turn runs) are one menu before the box.
+            // send (while a turn runs) are one menu at the start of the bar.
             <DropdownMenu
               renderTrigger={(p) => (
                 <button type="button" className="t-plus" aria-label={sendMenu || canLater ? "More ways to send" : "Attach or run a command"} disabled={!!disabled} {...p}>
@@ -488,31 +540,25 @@ export const Composer = forwardRef<
               )}
             </>
           )}
-          <textarea ref={box} className="t-input" rows={1} value={text} placeholder={placeholderText} spellCheck={!shellOn} autoCapitalize={shellOn ? "off" : undefined} autoCorrect={shellOn ? "off" : undefined} aria-label="Message" aria-controls={menuOpen ? "t-command-menu" : undefined} aria-activedescendant={menuOpen && current ? `t-command-${current.name}` : undefined} onChange={(e) => change(e.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />
-          {busyTurn && !hasContent && !shellOn ? (
-            <IconButton label="Stop" tooltip="Stop (Esc)" variant="secondary" icon={<Icon icon={StopIcon} />} onClick={() => void stop()} />
-          ) : (
-            <IconButton label={label} tooltip={tip} variant="primary" icon={<Icon icon={primary === "shell" ? CommandLineIcon : primary === "queue" ? ClockIcon : ArrowUpIcon} />} isDisabled={shellOn ? busy || !!disabled : !hasContent || busy || !!disabled || uploading} onClick={() => void go(primary)} />
-          )}
-          {(sendMenu || canLater) && !phone && (
-            <DropdownMenu
-              renderTrigger={(p) => (
-                <button type="button" className="t-more-send" aria-label="More ways to send" {...p}>
-                  <ChevronDownIcon aria-hidden />
-                </button>
-              )}
-            >
-              {sendMenu && primary !== "queue" && <DropdownMenuItem label="Queue for after this turn" description="Tab" onClick={() => void go("queue")} />}
-              {sendMenu && <DropdownMenuItem label="Stop and send now" description="⌘/Ctrl+Enter" onClick={() => void go("stopSend")} />}
-              {sendMenu && <DropdownMenuItem label="Stop" description="Esc on an empty box" onClick={() => void stop()} />}
-              {canLater && <DropdownMenuItem label="Send later…" description="Alt+Enter" onClick={() => setLater(true)} />}
-            </DropdownMenu>
-          )}
+          <div className="t-composer-controls">{controls}</div>
+          {!phone && sendGroup}
         </div>
       </div>
+      {!phone && !disabled && (
+        <div className="t-composer-keys" aria-hidden="true">
+          {keyHint.map(([k, what], i) => (
+            <span key={k}>
+              {i > 0 && <span className="t-key-sep">·</span>}
+              <kbd>{k}</kbd> {what}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 });
+
+const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
 /** A folder as the hint names it: its last part ("~/code/app" -> "app"). */
 const folderName = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;

@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { LiveState, SessionSummary } from "../../../shared/transcript";
 import { SessionApiCostGroup } from "./SessionApiCostGroup";
 
-const { BillingChip } = await import("./BillingChip");
+const { BillingChip, shortAccount } = await import("./BillingChip");
 
 test("the billing dropdown shows estimated partial API spend as a lower bound", () => {
   const html = renderToStaticMarkup(
@@ -133,4 +133,10 @@ test("a plan session without choices or plan lines stays a span when no cost is 
   const html = renderToStaticMarkup(<BillingChip runnerId="r1" session={dummySession} state={state} onSwitch={() => {}} />);
   expect(html).toContain("<span");
   expect(html).not.toContain("<button");
+});
+
+test("a chip short of room names the account by its first part, an email by its name", () => {
+  expect(shortAccount("dev@example.com · Claude Max · Example Labs")).toBe("dev");
+  expect(shortAccount("Work · Max")).toBe("Work");
+  expect(shortAccount("Personal")).toBe("Personal");
 });

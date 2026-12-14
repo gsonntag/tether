@@ -15,7 +15,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Spinner } from "@astryxdesign/core/Spinner";
-import { ArrowPathIcon, CheckCircleIcon, XMarkIcon } from "@heroicons/react/24/solid";
+import { ArrowPathIcon, CheckCircleIcon } from "@heroicons/react/24/outline";
 import type { CheckpointList } from "../../../shared/checkpoints";
 import type { GitStatus, PrLookup } from "../../../shared/gitActions";
 import { DIFF_SCOPES, isDiffScope, numberLines, type DiffScope, type GitDiff } from "../../../shared/gitDiff";
@@ -28,6 +28,7 @@ import { draftOf, putDraft } from "./Composer";
 import { CommentCard, Counts, DiffFileView, fileKey, type Sel } from "./DiffFile";
 import { FilesView } from "./FilesView";
 import { GitBar } from "./GitBar";
+import { PanelStrip, type PanelTabs } from "./PanelStrip";
 import { TurnBar } from "./TurnBar";
 import { useFitViewport } from "./useFitViewport";
 import "./ChangesPane.css";
@@ -71,6 +72,9 @@ export function ChangesPane({
   agentScope,
   onClose,
   onSent,
+  tabs,
+  want,
+  onTab,
 }: {
   runnerId: string;
   sessionId: string;
@@ -87,6 +91,12 @@ export function ChangesPane({
   onClose: () => void;
   /** Send to agent put the comments in the composer */
   onSent: () => void;
+  /** the side panel's tabs (PanelStrip.tsx): Terminal goes back to SessionView */
+  tabs?: PanelTabs;
+  /** a tab the session's header asked for (its Files button, or Changes while Files shows), each ask once; none: the tab used last */
+  want?: { tab: Tab; n: number };
+  /** the tab in front, for the header's buttons */
+  onTab?: (tab: Tab) => void;
 }) {
   const [scopePicked, setScope] = useState<DiffScope>(storedScope);
   // An older runner doesn't have This agent.
@@ -110,6 +120,10 @@ export function ChangesPane({
       localStorage.setItem(TAB_KEY, t);
     } catch {}
   };
+  useEffect(() => {
+    if (want && filesTab) pickTab(want.tab);
+  }, [want?.n]);
+  useEffect(() => onTab?.(tab), [tab]);
   const [diff, setDiff] = useState<GitDiff>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
@@ -315,20 +329,13 @@ export function ChangesPane({
 
   return (
     <aside className="t-changes" aria-label="Changes" ref={root}>
-      <div className="t-changes-head">
-        {filesTab ? (
-          <div className="t-changes-tabs" role="tablist" aria-label="View">
-            {(["changes", "files"] as const).map((t) => (
-              <button key={t} type="button" role="tab" id={`t-changes-tab-${t}`} aria-controls={`t-changes-panel-${t}`} className="t-changes-tab" aria-selected={t === tab} onClick={() => pickTab(t)}>
-                {t === "changes" ? "Changes" : "Files"}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <span className="t-changes-title">Changes</span>
-        )}
-        <div className="t-changes-actions">
-          {tab === "files" ? (
+      <PanelStrip
+        tabs={tabs && { tabs: tabs.tabs.filter((t) => t !== "files" || filesTab), onPick: (t) => (t === "terminal" ? tabs.onPick(t) : pickTab(t)) }}
+        active={tab}
+        closeLabel="Close changes"
+        onClose={onClose}
+        actions={
+          tab === "files" ? (
             filesLoading ? (
               <Spinner size="sm" label="Refreshing" />
             ) : (
@@ -338,18 +345,17 @@ export function ChangesPane({
             <Spinner size="sm" label="Refreshing" />
           ) : (
             <IconButton label="Refresh" tooltip="Refresh" size="sm" variant="ghost" icon={<Icon icon={ArrowPathIcon} />} onClick={() => (setOwed(false), void load(scope))} />
-          )}
-          <IconButton label="Close changes" tooltip="Close" size="sm" variant="ghost" icon={<Icon icon={XMarkIcon} />} onClick={onClose} />
-        </div>
-      </div>
+          )
+        }
+      />
       {git && <GitBar runnerId={runnerId} sessionId={sessionId} status={status} tick={tick} pr={git.pr} onPr={git.update} onChanged={() => (setOwed(false), void load(scope))} onStatus={onStatus} />}
       {filesTab && filesSeen && (
-        <div className="t-files-slot" role="tabpanel" id="t-changes-panel-files" aria-labelledby="t-changes-tab-files" hidden={tab !== "files"}>
+        <div className="t-files-slot" role="tabpanel" id="t-changes-panel-files" aria-labelledby="t-panel-tab-files" hidden={tab !== "files"}>
           <FilesView runnerId={runnerId} sessionId={sessionId} status={status} cover={cover} shown={tab === "files"} reload={filesReload} onLoading={setFilesLoading} />
         </div>
       )}
       {tab === "changes" && (
-        <div className="t-changes-panel" role="tabpanel" id="t-changes-panel-changes" {...(filesTab ? { "aria-labelledby": "t-changes-tab-changes" } : { "aria-label": "Changes" })}>
+        <div className="t-changes-panel" role="tabpanel" id="t-changes-panel-changes" aria-labelledby="t-panel-tab-changes">
                 <div className="t-changes-scopes" role="tablist" aria-label="Scope">
           {DIFF_SCOPES.filter((s) => s.id !== "agent" || agentScope).map((s) => (
             <button key={s.id} type="button" role="tab" className="t-changes-scope" aria-selected={s.id === scope} onClick={() => pickScope(s.id)}>
