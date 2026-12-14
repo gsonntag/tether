@@ -140,6 +140,8 @@ class AppClient extends EventEmitter {
       this.emit('runners', this.runners);
       return;
     }
+    // A runner's notification (the desktop app shows it: notices.cjs).
+    if (m.t === 'notify' && typeof m.runnerId === 'string' && m.n) return void this.emit('notify', m.runnerId, m.n);
     if (m.t === 'summary' && m.runnerId === this.o.runnerId && m.summary) {
       const s = m.summary;
       if (s.kind === 'all') this.sessions = new Map(s.sessions.map((x) => [x.id, x]));

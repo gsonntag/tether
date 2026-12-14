@@ -7,6 +7,8 @@ import type { Msg, Request, RunStatus, SessionMode, ToolPart } from "../../../sh
 export type RequestOutcome = "allowed" | "denied" | "answered" | "cancelled" | "elsewhere";
 
 export interface CoreEvents {
+  /** An agent's note for the person (the notify_person tool): the desktop app shows it as a notification. */
+  personNotice: { sessionId: string; message: string };
   /** `from`: the status before ("waiting": the turn goes on after the person answered it, not a new one) */
   turnStarted: { sessionId: string; from?: RunStatus };
   /** `stopped`: a person stopped it. `recovering`: an intermediate failure, with no final notification. */

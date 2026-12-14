@@ -81,3 +81,34 @@ describe("peer links", () => {
     expect(a.take("peer")).toEqual([{ t: "peer", from: "runner-b", m: { k: "res", rid: "r1", ok: false, error: "Sessions on other computers can be reached only through Tether on your Mac." } }]);
   });
 });
+
+describe("desktop notifications", () => {
+  const notice = { kind: "finished" as const, title: "app · Claude", body: "Finished.", sessionId: "claude:a", tag: "end-claude:a" };
+  const browser = (relay: Relay) => {
+    const s = new FakeSocket();
+    relay.addBrowser(s, { name: "owner", email: "" }, PROTOCOL_VERSION, "owner");
+    return s;
+  };
+
+  test("a runner's notice goes to the browsers (the desktop app) with its runner", () => {
+    const relay = new Relay({ appNotices: true });
+    const mac = new FakeSocket();
+    relay.addRunner(mac, "runner-local");
+    relay.onRunnerMessage(mac, { t: "hello", runner: info("runner-local") });
+    const app = browser(relay);
+    app.sent = [];
+    relay.onRunnerMessage(mac, { t: "notify", n: notice });
+    expect(app.take("notify")).toEqual([{ t: "notify", runnerId: "runner-local", n: notice }]);
+  });
+
+  test("off (the cloud app): nothing goes out", () => {
+    const relay = new Relay({});
+    const r = new FakeSocket();
+    relay.addRunner(r, "runner-a");
+    relay.onRunnerMessage(r, { t: "hello", runner: info("runner-a") });
+    const app = browser(relay);
+    app.sent = [];
+    relay.onRunnerMessage(r, { t: "notify", n: notice });
+    expect(app.take("notify")).toEqual([]);
+  });
+});

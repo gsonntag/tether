@@ -96,6 +96,12 @@ export function parseRunnerMessage(raw: string | ArrayBuffer | Uint8Array): Runn
       return isId(m.attachId) ? { t: "termEnd", attachId: m.attachId, reason: optStr(m.reason) } : null;
     case "ping":
       return { t: "ping" };
+    case "notify": {
+      const n = m.n as Record<string, any> | undefined;
+      const s = (v: unknown, max: number) => (typeof v === "string" && v.length <= max ? v : undefined);
+      if (!n || typeof n !== "object" || !["request", "finished", "failed", "message"].includes(n.kind) || s(n.title, 300) === undefined || s(n.body, 2000) === undefined) return null;
+      return { t: "notify", n: { kind: n.kind, title: n.title, body: n.body, ...(isId(n.sessionId) ? { sessionId: n.sessionId } : {}), ...(isId(n.tag) ? { tag: n.tag } : {}), ...(n.viewed === true ? { viewed: true } : {}) } };
+    }
     case "texting": {
       const hub = parseHubFrame(m.m);
       return isId(m.to) && hub ? { t: "texting", to: m.to, m: hub } : null;

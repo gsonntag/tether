@@ -2,6 +2,7 @@
 // subscribes to core events and registers ops through the narrow context it's given; the core
 // never imports a module (SPEC §2, §3).
 
+import type { AppNotice } from "../../../shared/protocol";
 import type { EventBus } from "../core/bus";
 import type { CoreEvents } from "../core/events";
 import type { OpRegistry } from "../core/ops";
@@ -166,6 +167,8 @@ export interface ModuleContext {
   sessions: SessionActions;
   /** devices looking at a session (or one of its subagents) right now */
   viewersOf(id: string): string[];
+  /** Sends a notification to the desktop app (shared/protocol.ts AppNotice); the server passes it on only in local mode. */
+  notifyApp?: (n: AppNotice) => void;
   /** the sessions whose "Session can text me" box is ticked, loaded or not (SessionPrefs.canText), with their titles, newest activity first; never archived ones */
   texters?(): { id: string; title: string }[];
   /** the app's URL (TETHER_URL, or TETHER_URL_FILE's now: index.ts makes it a getter, so read it when used) */

@@ -1,3 +1,4 @@
+import type { AppNotice } from "../../../shared/protocol";
 import { ClaudeAccounts } from "../adapters/claude/accounts";
 import { claudeSubscriptionStatus } from "../adapters/claude/credentials";
 import { HARNESS_BINS } from "../adapters/detect";
@@ -320,6 +321,7 @@ export function createRunner(o: RunnerOptions) {
           .sort((a, b) => b.at - a.at)
           .map(({ id, title }) => ({ id, title })),
       viewersOf: (id: string) => live.read.viewersOf(id),
+      notifyApp: (n: AppNotice) => void conn.send({ t: "notify", n }),
       apiCost: (id: string) => (costs.has(id) || prefs.get(id).metered ? costs.get(id) : undefined),
       hiddenFolder: (path: string) => core.hidden(path),
       hub: hubPort,

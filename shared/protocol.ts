@@ -590,6 +590,20 @@ export interface PushKeys {
 }
 
 /** What a notification carries to the service worker (web/public/sw.js). */
+/**
+ * A notification for the desktop app (Tether on the Mac shows it with the system's notifications):
+ * what a push says, plus `viewed` when a device is looking at that session right now, and kind
+ * "message" for what an agent asked to tell the person (notify_person).
+ */
+export interface AppNotice {
+  kind: "request" | "finished" | "failed" | "message";
+  title: string;
+  body: string;
+  sessionId?: string;
+  tag?: string;
+  viewed?: boolean;
+}
+
 export interface PushPayload {
   kind: "request" | "finished" | "failed" | "test";
   title: string;
@@ -673,6 +687,8 @@ export type ServerToBrowser =
   | { t: "hello"; user: User; protocol: number; push?: { publicKey: string }; build?: RunnerBuild }
   /** every connected runner, sent on connect and whenever the set changes */
   | { t: "runners"; runners: RunnerInfo[] }
+  /** a runner's notification, for the desktop app (local mode only) */
+  | { t: "notify"; runnerId: string; n: AppNotice }
   | ResultMsg
   | { t: "event"; runnerId: string; sessionId: string; seq: number; event: SessionEvent }
   | { t: "summary"; runnerId: string; summary: SummaryUpdate }
@@ -723,6 +739,8 @@ export type RunnerToServer =
   | { t: "termEnd"; attachId: string; reason?: string }
   /** keepalive; the server answers pong, so a dead connection shows up as silence */
   | { t: "ping" }
+  /** a notification for the desktop app (AppNotice); the server passes it on only in local mode */
+  | { t: "notify"; n: AppNotice }
   /** a texting hub frame for runner `to`: this runner's hub, or one of the runners it's the hub for */
   | { t: "texting"; to: string; m: HubFrame }
   /** a peer link frame for runner `to`, another of the person's (shared/peerLink.ts) */

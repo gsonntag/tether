@@ -10,6 +10,7 @@
 // At quit: the dialog in quit.cjs. Hosts' tunnels end; their runners keep working.
 
 const electron = require('electron');
+const { Notices } = require('./notices.cjs');
 const { app, BrowserWindow, ipcMain, session, shell } = electron;
 const os = require('node:os');
 const { dirname, join } = require('node:path');
@@ -152,6 +153,9 @@ async function launch() {
         log(`resumeAll failed: ${e.message}`);
       });
   });
+  // Sessions that need you, finish or fail, and agents' notes for you: the system's notifications.
+  const notices = new Notices({ Notification: electron.Notification, focused: () => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused(), open: openOn, log });
+  client.on('notify', (runnerId, n) => notices.show(runnerId, n));
   client.start();
 
   const send = (channel, payload) => {
@@ -265,6 +269,17 @@ function createWindow() {
   });
   win.loadURL(`${origin}/`).catch((e) => log(`the window didn't load: ${e.message}`));
   return win;
+}
+
+/** Shows the window, on a session when one is named (a notification's click). */
+function openOn(runnerId, sessionId) {
+  showWindow();
+  const win = mainWindow;
+  if (!sessionId || !win || win.isDestroyed()) return;
+  const hash = `#/s/${encodeURIComponent(runnerId)}/${encodeURIComponent(sessionId)}`;
+  const go = () => void win.webContents.executeJavaScript(`location.hash = ${JSON.stringify(hash)}`).catch(() => {});
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', go);
+  else go();
 }
 
 function showWindow() {

@@ -43,6 +43,8 @@ export interface RelayOptions {
    * peer frames are forwarded between runners of one person. On in the desktop app's local mode.
    */
   peerLinks?: boolean;
+  /** runners' notifications go to the browsers that see them (the desktop app shows them). On in local mode. */
+  appNotices?: boolean;
 }
 
 /** A browser socket's sign-in lasts this long from connecting, then as long as its latest ticket. */
@@ -149,9 +151,11 @@ export class Relay {
     this.tickets = opts.tickets ?? new Tickets({ now: this.now });
     this.owners = opts.owners ?? null;
     this.peerLinks = !!opts.peerLinks;
+    this.appNotices = !!opts.appNotices;
   }
 
   private readonly peerLinks: boolean;
+  private readonly appNotices: boolean;
   /** the peerRunners frame last sent to each runner, so only changes go out */
   private peersSent = new Map<string, string>();
 
@@ -479,6 +483,13 @@ export class Relay {
         const to = this.runners.get(m.to);
         if (to && (this.hubOf(from)?.info.id === to.info.id || this.hubOf(to)?.info.id === runnerId)) return this.out(to.sock, { t: "texting", from: runnerId, m: m.m });
         if (m.m.k === "req") this.out(sock, { t: "texting", from: m.to, m: { k: "res", rid: m.m.rid, ok: false, error: "That computer is offline." } });
+        return;
+      }
+      case "notify": {
+        if (!this.appNotices) return;
+        const r = this.runners.get(runnerId)!;
+        const frame = JSON.stringify({ t: "notify", runnerId, n: m.n } satisfies ServerToBrowser);
+        for (const [s, b] of this.browsers) if (this.access(b, r)) this.raw(s, frame);
         return;
       }
       case "peer": {
