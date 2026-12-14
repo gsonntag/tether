@@ -247,7 +247,7 @@ export class LiveControl {
 
   /**
    * Ends a retry chain before it recovers. A waiting chain's turn already ended as "recovering",
-   * which listeners (peers, texting) skipped: its real end is now, as a stop. A Tether
+   * which listeners (peers) skipped: its real end is now, as a stop. A Tether
    * send that replaces the chain neither holds the queue nor ends the turn: its own turn's end does.
    */
   private cancelRetrySession(s: Session, o: { tether?: boolean; due?: "stopped" } = {}) {
@@ -2357,19 +2357,6 @@ export class LiveControl {
     });
   }
 
-  /**
-   * The "Session can text me" box (SPEC §11 Texting): only a ticked session texts the person.
-   * Texting hears of it (canTextChanged): unticked, its number is dropped.
-   */
-  async setCanText(id: string, on: boolean) {
-    const s = await this.core.open(id);
-    if (s.summary.parentSessionId) throw new Error("A subagent texts as its main session.");
-    this.core.o.prefs.set(id, { canText: on || undefined });
-    this.core.o.prefs.flush();
-    s.setState({ canText: on || undefined });
-    this.core.o.bus.emit("canTextChanged", { sessionId: id, canText: on });
-  }
-
   async setRetryThrottled(id: string, on: boolean) {
     const s = await this.core.open(id);
     if (s.summary.parentSessionId || s.summary.sideOf || isSubscriptionSource(this.sourceOf(s))) {
@@ -2383,12 +2370,12 @@ export class LiveControl {
 
   /** What a session's successor on another id keeps (a fork's link back too, SPEC §16; its worktree record, SPEC §4). */
   keptPrefs(s: Session) {
-    const { canText, retryThrottled, lastKey, fallbackChain, fallbackProgress, forkedFrom, sideOf, worktree } = this.core.o.prefs.get(s.id);
+    const { retryThrottled, lastKey, fallbackChain, fallbackProgress, forkedFrom, sideOf, worktree } = this.core.o.prefs.get(s.id);
     // A side chat's successor is one too, read-only (SPEC §16a): failing closed.
     // The worktree goes on with the conversation: cleanup counts the successor as its user (the old id, moved on, no more).
     // Not a Keep: that was the person's answer on archiving the old id.
     const withoutKeep = ({ keep: _keep, ...rec }: NonNullable<typeof worktree>) => rec;
-    return { ...(canText ? { canText } : {}), ...(retryThrottled === true ? { retryThrottled } : {}), ...(lastKey ? { lastKey } : {}), ...(fallbackChain ? { fallbackChain } : {}), ...(fallbackProgress ? { fallbackProgress } : {}), ...(forkedFrom ? { forkedFrom } : {}), ...(sideOf ? { sideOf } : {}), ...(worktree ? { worktree: withoutKeep(worktree) } : {}) };
+    return { ...(retryThrottled === true ? { retryThrottled } : {}), ...(lastKey ? { lastKey } : {}), ...(fallbackChain ? { fallbackChain } : {}), ...(fallbackProgress ? { fallbackProgress } : {}), ...(forkedFrom ? { forkedFrom } : {}), ...(sideOf ? { sideOf } : {}), ...(worktree ? { worktree: withoutKeep(worktree) } : {}) };
   }
 
   private fallbackModeAllowed(s: Session, mode: string, harness = s.summary.harness): boolean {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { RunnerInfo } from "../../shared/protocol";
-import { ago, asksWorktree, canPin, loadKnown, offersCanText, mergeRunners, reconnected, saveKnown, textingDown, type KnownRunner } from "./runners";
+import { ago, asksWorktree, canPin, loadKnown, mergeRunners, reconnected, saveKnown, type KnownRunner } from "./runners";
 
 const info = (id: string, connectedAt = 1): RunnerInfo => ({ id, name: id, hostname: id, version: "0", protocol: 1, harnesses: [], connectedAt });
 
@@ -71,32 +71,4 @@ test("archiving asks about the worktree only on a runner that takes the answer, 
   expect(asksWorktree(list, "new", {})).toBe(false);
   expect(asksWorktree(list, "new", { ...s, worktreeHandMade: true })).toBe(false);
   expect(asksWorktree(list, "new", { ...s, archived: true })).toBe(false);
-});
-
-test("the \"Session can text me\" box: a runner that takes it, its owner, a main session", () => {
-  const r = (extra: object = {}) => ({ id: "a", name: "a", hostname: "h", version: "1", protocol: 2, harnesses: [], canText: true, ...extra });
-  const s: { parentSessionId?: string; sideOf?: string; projectPath: string } = { projectPath: "/p" };
-  expect(offersCanText(r(), s)).toBe(true);
-  expect(offersCanText(r({ canText: undefined }), s)).toBe(false);
-  expect(offersCanText(undefined, s)).toBe(false);
-  expect(offersCanText(r({ access: "drive" }), s)).toBe(false);
-  expect(offersCanText(r(), { ...s, parentSessionId: "claude:main" })).toBe(false);
-  expect(offersCanText(r(), { ...s, sideOf: "claude:main" })).toBe(false);
-  // An older runner's Home agent chat: no box.
-  expect(offersCanText(r({ homeFolder: "/home/agent" }), { ...s, projectPath: "/home/agent" })).toBe(false);
-});
-
-describe("texting down", () => {
-  const r = (id: string, o: Partial<KnownRunner> = {}): KnownRunner => ({ id, name: id, hostname: "h", version: "1", protocol: 2, harnesses: [], online: true, lastSeen: 1, ...o });
-  test("no hub: nothing to say; a hub that can text: nothing either", () => {
-    expect(textingDown([r("a"), r("b")])).toBeUndefined();
-    expect(textingDown([r("a"), r("dev", { textingHub: { up: true, images: false } })])).toBeUndefined();
-  });
-  test("the hub offline, or online but not connected, says so", () => {
-    expect(textingDown([r("a"), r("dev", { online: false, textingHub: { up: true, images: false } })])).toBe("Texting is unavailable: dev is offline.");
-    expect(textingDown([r("dev", { textingHub: { up: false, images: false } })])).toBe("Texting is unavailable: dev can't reach its messaging app.");
-  });
-  test("someone else's hub shared with you doesn't count", () => {
-    expect(textingDown([r("theirs", { online: false, access: "drive", textingHub: { up: true, images: false } })])).toBeUndefined();
-  });
 });

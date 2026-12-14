@@ -17,7 +17,7 @@ import { Sidebar } from "./components/Sidebar";
 import { useRoute } from "./route";
 import { isSettingsPage } from "./settings";
 import { useStore } from "./store";
-import { pausedRunners, textingDown } from "./runners";
+import { pausedRunners } from "./runners";
 import { rpc } from "./connection";
 import { AddHostDialog } from "./components/AddHostDialog";
 import { HostPage } from "./components/HostPage";
@@ -29,7 +29,6 @@ export function App() {
   const auth = useStore((s) => s.auth);
   const stale = useStore((s) => s.stale);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
-  const texting = useStore((s) => textingDown(s.runners));
   const runners = useStore((s) => s.runners);
   const paused = useMemo(() => pausedRunners(runners), [runners]);
   const route = useRoute();
@@ -41,8 +40,6 @@ export function App() {
       <Banner status="error" container="section" collapsible={false} title={navigator.onLine ? "Reconnecting…" : "Offline · reconnecting…"} />
     ) : paused.length ? (
       <PausedBanner runners={paused} />
-    ) : texting ? (
-      <Banner status="warning" container="section" collapsible={false} title={texting} />
     ) : undefined;
 
   return (

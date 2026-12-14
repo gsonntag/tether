@@ -1,7 +1,7 @@
 // The tools every agent gets for talking to other sessions, and to the person by text (SPEC §9a), as MCP describes them. The
 // stdio server (mcp.ts) lists these; the runner (index.ts) runs them.
 
-import { PEER_TOOLS, TEXT_PERSON } from "../../../../shared/peers";
+import { PEER_TOOLS } from "../../../../shared/peers";
 
 /** Longest an ask waits for its answer, and its default (minutes). */
 export const ASK_MAX_MIN = 60;
@@ -86,19 +86,6 @@ export const TOOL_DEFS = [
         status: { type: "string", enum: ["idle", "working", "waiting"], description: "Only sessions that are idle, working, or waiting on the person." },
       },
       required: ["text"],
-    },
-  },
-  {
-    name: TEXT_PERSON,
-    description:
-      "Texts the person through Tether, in the messaging app it reaches them on, marked with this session's number. Use it only when they asked to be texted (\"text me when it's done\") or you're blocked on something only they can answer. Keep it to one short sentence (it's cut at 300 characters), outcome first, with a link if there is one. Optionally send one image after it (a screenshot, a chart): its absolute path in `image` (PNG, JPEG, GIF, WebP or HEIC, at most 10 MB; other files are refused). If they reply, their reply comes to this session as a message (files they send come as attachments). Only works when the person ticked \"Session can text me\" on this session; otherwise nothing is sent and it returns an error.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        message: { type: "string", description: "The text: one short sentence." },
-        image: { type: "string", description: "Optional: the absolute path of an image file to send after the text (.png, .jpg, .gif, .webp or .heic, at most 10 MB)." },
-      },
-      required: ["message"],
     },
   },
 ];

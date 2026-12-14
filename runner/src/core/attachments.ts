@@ -355,7 +355,7 @@ function usedIn(dir: string): number {
 }
 
 /**
- * A whole file from the runner itself (one the person sent by text: modules/texting) stored as one of
+ * A whole file from the runner itself stored as one of
  * session `sessionId`'s attachments under `root` (the attachments folder), as an upload is: a safe
  * name (an image's extension made its type's), its size checked, the session's 2 GB respected,
  * read-only, never over another file. `mimeType` is taken as given (the caller checked it).

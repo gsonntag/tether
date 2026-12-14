@@ -13,8 +13,6 @@ import type { SessionCost } from "../../../shared/costs";
 import type { HarnessId, LiveState, Msg, ProjectInfo, RequestAnswer, RunStatus, SessionSummary } from "../../../shared/transcript";
 import { filesModule } from "./files";
 import { gitModule } from "./git";
-import type { PhoneLine } from "./phoneLine";
-import type { HubPort } from "../core/hubPort";
 import type { PeerPort } from "../core/peerPort";
 import type { WorktreeRecord } from "../config";
 import type { SetupRun } from "../core/shellRuns";
@@ -25,7 +23,6 @@ import { moveModule } from "./move";
 import { peersModule } from "./peers";
 import { pushModule } from "./push";
 import { sideChatsModule } from "./sideChats";
-import { textingModule } from "./texting";
 import { updatesModule } from "./updates";
 import { worktreesModule } from "./worktrees";
 import { usageModule } from "./usage";
@@ -166,8 +163,6 @@ export interface ModuleContext {
   sessions: SessionActions;
   /** devices looking at a session (or one of its subagents) right now */
   viewersOf(id: string): string[];
-  /** the sessions whose "Session can text me" box is ticked, loaded or not (SessionPrefs.canText), with their titles, newest activity first; never archived ones */
-  texters?(): { id: string; title: string }[];
   /** the app's URL (TETHER_URL, or TETHER_URL_FILE's now: index.ts makes it a getter, so read it when used) */
   readonly appUrl: string;
   /** where attachments are kept (CONFIG_DIR/attachments) */
@@ -176,12 +171,8 @@ export interface ModuleContext {
   apiCost?(sessionId: string): SessionCost | undefined;
   /** a folder the lists hide (TETHER_HIDE_PROJECTS) */
   hiddenFolder?(path: string): boolean;
-  /** texting ↔ the agents' text_person (phoneLine.ts): one for the whole runner */
-  phoneLine?: PhoneLine;
   /** short links to sessions (links/store.ts): one for the whole runner */
   links?: ShortLinks;
-  /** the texting hub's wire (core/hubPort.ts): who texts for this runner, and frames to and from it */
-  hub?: HubPort;
   /** the wire to the person's other runners (core/peerPort.ts): their sessions, for the peers module */
   peerLink?: PeerPort;
 }
@@ -193,7 +184,7 @@ export interface Module {
 }
 
 /** The modules this runner loads, in order. */
-export const MODULES: Module[] = [pushModule, textingModule, moveModule, forkModule, sideChatsModule, worktreesModule, peersModule, updatesModule, linksModule, usageModule, gitModule, filesModule];
+export const MODULES: Module[] = [pushModule, moveModule, forkModule, sideChatsModule, worktreesModule, peersModule, updatesModule, linksModule, usageModule, gitModule, filesModule];
 
 export async function startModules(modules: Module[], ctx: (m: Module) => ModuleContext): Promise<() => void> {
   const stops: (() => void)[] = [];

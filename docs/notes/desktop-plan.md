@@ -101,7 +101,7 @@ The styling today: Astryx (buttons, menus, dialogs, shell; `web/src/main.tsx` wr
 - **Composer.** One rounded card: the text area, then a bottom bar with Model, Effort, Permission, Source/billing chips and Send, and the "↵ send · ⌘↵ new line" hint under it. The queue, attachments, requests dock and slash menu restyled to match.
 - **Side panel.** Railyard's tab strip for Terminal, Changes and Files; resizable; overlays the chat on narrow windows.
 - **Home, settings, dialogs.** Restyled through the tokens and shared row and section styles; no layout overhaul.
-- **Mobile stays.** The web app is used on phones (push, texting). Every screen keeps working at phone width: the sidebar becomes a drawer, the side panel full-screen.
+- **Mobile stays.** The web app is used on phones (push). Every screen keeps working at phone width: the sidebar becomes a drawer, the side panel full-screen.
 - **Screenshots.** `scripts/fake-runner.ts` handles about 18 ops today and has no Changes, Files, Terminal, queue editing or settings data. Extend it first (canned data for those ops), then take before and after Playwright screenshots at 1280×800, 850×560 and 390×844 for: Home, a busy session with tool cards, a pending request, plan review, the queue, the composer's menus, Changes with a comment, Terminal, Files, Settings. The "before" set is taken on `main` with the extended fake runner.
 - Unit tests and type checks pass for `web` and `scripts`.
 

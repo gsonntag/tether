@@ -3,7 +3,7 @@
 // scripted streamed reply to every `send`. Dials a dev server like the real runner does.
 //   TETHER_URL=http://127.0.0.1:8791 bun scripts/fake-runner.ts [runnerId]
 // ASK=1 adds a session that needs you; NO_ARCHIVE=1 answers setSessionArchived as a runner from before it;
-// NO_PIN=1 is a runner from before pinSession (no pin buttons); NO_CANTEXT=1 one from before setCanText (no phone chip);
+// NO_PIN=1 is a runner from before pinSession (no pin buttons);
 // NO_SPAWNED=1 one from before spawnedFamily (sessions an agent started don't show under it).
 //
 // Canned screens for the redesign screenshots (scripts/redesign-shots.mjs): a busy session with tool
@@ -25,7 +25,7 @@ import type { HarnessAccount, HarnessLoginStatus } from "../shared/harnessLogin"
 import type { AutoUpdateStatus, HarnessReport } from "../shared/harnessUpdates";
 import { newestPage, partChunk } from "../shared/limits";
 import type { MoveOptions } from "../shared/move";
-import { PROTOCOL_VERSION, type MessagingStatus, type RunnerSettings, type ShellInfo, type SummaryUpdate, type TextingStatus } from "../shared/protocol";
+import { PROTOCOL_VERSION, type RunnerSettings, type ShellInfo, type SummaryUpdate } from "../shared/protocol";
 import type { Billing, HarnessCapabilities, HarnessId, LiveState, ModelList, Msg, Part, PlanUsage, QueuedMessage, Request, SessionEvent, SessionSummary, ToolPart } from "../shared/transcript";
 import { addTotals, emptyTotals, USAGE_DAYS_MAX, type UsageReport, type UsageTotals } from "../shared/usage";
 
@@ -802,36 +802,6 @@ const harnessReport = (): HarnessReport => ({
   ],
   auto,
 });
-const messaging: MessagingStatus = {
-  connectors: [
-    {
-      id: "imessage",
-      label: "iMessage",
-      enabled: true,
-      configured: true,
-      connected: true,
-      about: "Phone must be added and verified on Photon dashboard",
-      forms: [
-        { key: "phone", label: "Your phone", status: "••••1234", inputs: [{ key: "phone", placeholder: "+13105551234", type: "tel" }] },
-        { key: "project", label: "Photon project", status: "Set", inputs: [{ key: "projectId", placeholder: "Project ID" }, { key: "projectSecret", placeholder: "Project secret", secret: true }], unset: true },
-      ],
-    },
-    {
-      id: "discord",
-      label: "Discord",
-      enabled: false,
-      configured: false,
-      connected: false,
-      about: "Message your Discord bot in a DM (or in one server channel) the same as texting Tether: session numbers, y or n to a request.",
-      forms: [
-        { key: "token", label: "Bot token", status: "Not set", inputs: [{ key: "token", placeholder: "Bot token", secret: true }] },
-        { key: "owners", label: "Your Discord user IDs", status: "Not set", inputs: [{ key: "owners", placeholder: "123456789012345678" }], note: "Only these accounts can drive Tether." },
-      ],
-    },
-  ],
-  lastUsed: "imessage",
-};
-const texting: TextingStatus = { enabled: true, phoneLast4: "1234", keysSet: true, fromEnv: { phone: false, keys: false }, connected: true };
 const CHAIN: FallbackChain = { enabled: false, steps: [{ harness: "claude", source: "subscription", model: "opus", effort: "high" }, { harness: "claude", source: EXTRA_ACCOUNT, model: "opus", effort: "high" }, { harness: "claude", source: "anthropic", model: "sonnet" }] };
 let presets: FallbackPreset[] = [{ id: "p-1", name: "Plan, then work account, then key", steps: CHAIN.steps }];
 
@@ -938,7 +908,6 @@ const conn = new Connection({
     azureCopyKey: "MCowBQYDK2VuAyEAq7Zf3mPkV0x9cT2hN4sWbY1dRu8eJlGoXa6iKvLwMzQ",
     shared: [{ email: "sam@example.com", access: "drive" }, { email: "lee@example.com", access: "view" }],
     ...(process.env.NO_PIN ? {} : { pinning: true }),
-    ...(process.env.NO_CANTEXT ? {} : { canText: true }),
     ...(process.env.NO_SPAWNED ? {} : { spawnedFamily: true }),
   }),
   onDetach: (ids) => ids.forEach((a) => attaches.delete(a)),
@@ -1101,15 +1070,6 @@ async function handle(op: string, a: any): Promise<unknown> {
       if (a.pinned && s.summary.archived) throw new Error("Unarchive the session to pin it.");
       s.summary = { ...s.summary, pinned: a.pinned ? Date.now() : undefined };
       summary({ kind: "upsert", epoch, seq: ++summarySeq, sessions: [s.summary] });
-      return null;
-    }
-    case "setCanText": {
-      if (typeof a.canText !== "boolean") throw new Error("canText must be true or false.");
-      const s = get(a.sessionId);
-      if (s.summary.parentSessionId) throw new Error("A subagent texts as its main session.");
-      // A cleared field travels as null, as the real runner's setState sends it.
-      emit(s, { type: "state", state: { canText: a.canText ? true : (null as any) } });
-      if (!a.canText) delete s.state.canText;
       return null;
     }
     case "setModel":
@@ -1496,20 +1456,6 @@ async function handle(op: string, a: any): Promise<unknown> {
       throw new Error("The fake runner can't update anything.");
     case "usage":
       return usage(a);
-    case "textingStatus":
-      return texting;
-    case "setTexting":
-    case "textingTest":
-      return op === "setTexting" ? texting : null;
-    case "messagingStatus":
-    case "setConnector":
-    case "setMessagingPrefer":
-    case "setTextingHub":
-      if (op === "setMessagingPrefer") messaging.prefer = a.prefer ?? undefined;
-      if (op === "setTextingHub") messaging.hub = !!a.on;
-      return messaging;
-    case "testConnector":
-      return null;
     case "pushStatus":
       return { subscribed: false, ready: true };
     case "pushSubscribe":

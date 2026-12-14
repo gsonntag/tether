@@ -33,8 +33,6 @@ export interface CoreEvents {
   archived: { sessionId: string; archived: boolean; worktree?: ArchiveWorktree };
   /** archiving's worktree cleanup decided (worktrees module): removed, or kept and why; neither: it had none to clean up */
   worktreeCleaned: { sessionId: string; removed?: boolean; why?: string };
-  /** the "Session can text me" box changed (texting drops an unticked session's number) */
-  canTextChanged: { sessionId: string; canText: boolean };
   error: { sessionId?: string; message: string };
   /** the last browser watching these sessions went away */
   unwatched: { sessionIds: string[] };

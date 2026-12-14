@@ -14,7 +14,6 @@ import { CONFIG_DIR, displayName, loadConfig } from "./config";
 import { CredentialStore, DATA_DIR, registerSecret } from "./credentials";
 import { createRunner } from "./core/runner";
 import { MODULES, startModules } from "./modules";
-import { PhoneLine } from "./modules/phoneLine";
 import { ShortLinks } from "./modules/links/store";
 import { readBuildInfo } from "./build";
 import { TMUX_SOCKET } from "./terminal/tmux";
@@ -103,7 +102,6 @@ const runner = createRunner({
 mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
 // Private: it holds runner.json and the terminal hooks' socket.
 chmodSync(CONFIG_DIR, 0o700);
-const phoneLine = new PhoneLine();
 const links = new ShortLinks(join(CONFIG_DIR, "modules", "links", "links.json"), Date.now, undefined, (line) => console.log(`[links] ${line}`));
 // With the fake harness, no harness updates or their checks (they'd run the real binaries).
 const stopModules = await startModules(FAKE ? MODULES.filter((m) => m.name !== "updates") : MODULES, (m) => {
@@ -120,7 +118,6 @@ const stopModules = await startModules(FAKE ? MODULES.filter((m) => m.name !== "
       return appUrl;
     },
     attachmentsDir: join(CONFIG_DIR, "attachments"),
-    phoneLine,
     links,
     ...runner.look,
   };
