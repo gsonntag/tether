@@ -323,13 +323,30 @@ test('the runner\'s terminals: only its own tmux socket in its private TMUX_TMPD
   const svc = new RunnerService({ paths, home, platform: 'linux', env: {}, exec });
   assert.deepEqual(await svc.killTerminals({ path: '/opt/homebrew/bin:/usr/bin' }), { ended: true });
   assert.deepEqual(seen, [{ cmd: 'tmux', args: ['-L', 'tether-desktop', 'kill-server'], env: { HOME: home, PATH: '/opt/homebrew/bin:/usr/bin', TMUX_TMPDIR: paths.runnerTmuxDir } }]);
-  // No server there (or no tmux at all): nothing to end.
-  const none = new RunnerService({ paths, home, platform: 'linux', env: {}, exec: async () => { throw Object.assign(new Error('Command failed'), { code: 1, stderr: `no server running on ${paths.runnerTmuxDir}/tmux-1001/tether-desktop` }); } });
-  assert.deepEqual(await none.killTerminals(), { ended: false, none: true });
-  const noTmux = new RunnerService({ paths, home, platform: 'linux', env: {}, exec: async () => { throw Object.assign(new Error('spawn tmux ENOENT'), { code: 'ENOENT' }); } });
-  assert.deepEqual(await noTmux.killTerminals(), { ended: false, none: true });
-  const failing = new RunnerService({ paths, home, platform: 'linux', env: {}, exec: async () => { throw Object.assign(new Error('Command failed'), { code: 1, stderr: 'kill-server: permission denied' }); } });
-  await assert.rejects(failing.killTerminals(), /tmux kill-server failed: kill-server: permission denied/);
+  const failWith = (err) => new RunnerService({ paths, home, uid: 1001, platform: 'linux', env: {}, exec: async () => { throw err; } });
+  const cmdErr = (stderr) => Object.assign(new Error('Command failed'), { code: 1, stderr });
+  const enoent = () => Object.assign(new Error('spawn tmux ENOENT'), { code: 'ENOENT' });
+  const sockDir = join(paths.runnerTmuxDir, 'tmux-1001');
+  const sock = join(sockDir, 'tether-desktop');
+  // tmux says no server runs on the socket: nothing to end.
+  assert.deepEqual(await failWith(cmdErr(`no server running on ${sock}`)).killTerminals(), { ended: false, none: true });
+  // No tmux on this PATH and no socket file: none was ever started there.
+  assert.deepEqual(await failWith(enoent()).killTerminals(), { ended: false, none: true });
+  // Can't connect because the socket file isn't there: nothing to end.
+  assert.deepEqual(await failWith(cmdErr(`error connecting to ${sock} (No such file or directory)`)).killTerminals(), { ended: false, none: true });
+  // The socket file is there:
+  mkdirSync(sockDir, { recursive: true });
+  writeFileSync(sock, '');
+  // - no tmux on this PATH: a failure (the runner's PATH may have had one)
+  await assert.rejects(failWith(enoent()).killTerminals(), /tmux wasn't found on the runner's PATH, and its tmux socket .*tether-desktop is there/);
+  // - "No such file" from tmux, yet the file is there: not certain, a failure
+  await assert.rejects(failWith(cmdErr(`error connecting to ${sock} (No such file or directory)`)).killTerminals(), /tmux kill-server failed/);
+  // - permission and connection errors: failures
+  await assert.rejects(failWith(cmdErr(`error connecting to ${sock} (Permission denied)`)).killTerminals(), /Permission denied/);
+  await assert.rejects(failWith(cmdErr(`error connecting to ${sock} (Connection refused)`)).killTerminals(), /Connection refused/);
+  await assert.rejects(failWith(cmdErr('kill-server: permission denied')).killTerminals(), /tmux kill-server failed: kill-server: permission denied/);
+  // - tmux confirming no server is still fine
+  assert.deepEqual(await failWith(cmdErr(`no server running on ${sock}`)).killTerminals(), { ended: false, none: true });
   // A TMUX_TMPDIR outside the runner's own folder is refused.
   const odd = new RunnerService({ paths: { ...paths, runnerTmuxDir: '/tmp' }, home, platform: 'linux', env: {}, exec });
   await assert.rejects(odd.killTerminals(), /refusing TMUX_TMPDIR/);

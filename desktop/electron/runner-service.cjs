@@ -13,7 +13,7 @@
 
 const { execFile, spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { closeSync, existsSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } = require('node:fs');
+const { closeSync, existsSync, lstatSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } = require('node:fs');
 const { join } = require('node:path');
 const { promisify } = require('node:util');
 const { RUNNER_ID, TMUX_SOCKET } = require('./paths.cjs');
@@ -329,13 +329,31 @@ class RunnerService {
     const dir = this.paths.runnerTmuxDir;
     if (!dir || !dir.startsWith(this.paths.runnerHome)) throw new Error(`refusing TMUX_TMPDIR ${dir}: not the desktop runner's own`);
     const env = { HOME: this.home, PATH: path || process.env.PATH || '/usr/bin:/bin', TMUX_TMPDIR: dir };
+    // Where tmux keeps that socket: $TMUX_TMPDIR/tmux-<uid>/<name>.
+    const socketPath = join(dir, `tmux-${this.uid}`, socket);
+    /** true: it is there (or can't be looked at); false: it positively isn't. */
+    const socketThere = () => {
+      try {
+        lstatSync(socketPath);
+        return true;
+      } catch (e) {
+        return e?.code !== 'ENOENT';
+      }
+    };
     try {
       await this.exec('tmux', ['-L', socket, 'kill-server'], { env });
       return { ended: true };
     } catch (e) {
+      // "Nothing to end" only when that is certain: tmux says no server runs on the socket, or the
+      // socket file isn't there. Anything else (tmux not found on this PATH while the socket is
+      // there, permission or connection errors) may leave terminals running: a failure, said.
+      if (e?.code === 'ENOENT') {
+        if (!socketThere()) return { ended: false, none: true };
+        throw new Error(`tmux wasn't found on the runner's PATH, and its tmux socket ${socketPath} is there`);
+      }
       const text = `${e?.stderr ?? ''} ${e?.message ?? ''}`;
-      // No server on that socket (or no tmux at all, so none was started): nothing runs there.
-      if (e?.code === 'ENOENT' || /no server running|error connecting to|No such file or directory/i.test(text)) return { ended: false, none: true };
+      if (/no server running on /i.test(text)) return { ended: false, none: true };
+      if (/error connecting to .*\(No such file or directory\)/i.test(text) && !socketThere()) return { ended: false, none: true };
       throw new Error(`tmux kill-server failed: ${errText(e)}`);
     }
   }
