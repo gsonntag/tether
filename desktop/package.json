@@ -1,0 +1,24 @@
+{
+  "name": "tether-desktop",
+  "productName": "Tether",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tether for macOS: the Tether app with this computer as the orchestrator",
+  "main": "electron/main.cjs",
+  "engines": { "node": ">=22.13.0" },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/",
+    "typecheck": "tsc -p .",
+    "runtime": "node scripts/build-runtime.mjs",
+    "package": "node scripts/package.mjs",
+    "smoke": "node smoke/smoke.mjs"
+  },
+  "devDependencies": {
+    "@electron-forge/cli": "8.0.1",
+    "@playwright/test": "1.66.0",
+    "@types/node": "^22.0.0",
+    "electron": "45.7.0",
+    "typescript": "~5.9.0"
+  }
+}
