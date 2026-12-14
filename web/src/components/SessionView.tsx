@@ -1,11 +1,11 @@
 import { accessOf } from "../runners";
-import { SessionMenu, useArchive } from "./MoveDialog";
+import { SessionMenu } from "./MoveDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Spinner } from "@astryxdesign/core/Spinner";
 import { Icon } from "@astryxdesign/core/Icon";
-import { ArchiveBoxIcon, ArrowUturnLeftIcon, CommandLineIcon, DocumentTextIcon, EyeIcon, FolderIcon } from "@heroicons/react/24/outline";
+import { CommandLineIcon, DocumentTextIcon, EyeIcon, FolderIcon } from "@heroicons/react/24/outline";
 import { useNow } from "./useNow";
 import { watchingDetail, watchingLine } from "../watching";
 import { AGENT_NAMES, HARNESS_LABELS } from "../../../shared/transcript";
@@ -195,7 +195,6 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   const prs = usePr(runnerId, sessionId, { enabled: runnerGitActions && !!summary && !summary.parentSessionId && !summary.sideOf, paneOpen: changes, status: view?.state?.status ?? "idle" });
   // The watching line's next wake time stays current.
   const now = useNow();
-  const archiver = useArchive(runnerId, summary ?? ({ id: sessionId } as never), "the session header");
 
   if (!view?.window || !view.state || !summary) {
     if (view?.error)
@@ -319,14 +318,14 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     <button
       type="button"
       className="t-chip t-chip-term t-chip-changes"
-      aria-label="Changes"
+      aria-label="Diff"
       aria-pressed={changes && (!runnerFiles || changesTab === "changes")}
-      title={changes ? undefined : "This folder's git changes, beside the chat"}
+      title={changes ? undefined : "This folder's git diff, beside the chat"}
       // Closed: the pane as it was left (Changes or Files). Open on Files: to Changes. Open on Changes: closes.
       onClick={() => (!changes ? showChanges() : !runnerFiles || changesTab === "changes" ? (setAsk(null), setChanges(false)) : showChanges("changes"))}
     >
       <DocumentTextIcon aria-hidden />
-      <span>Changes</span>
+      <span>Diff</span>
     </button>
   );
   // Files: the folder's tree and a viewer, the Changes pane's other tab.
@@ -341,12 +340,6 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     >
       <FolderIcon aria-hidden />
       <span>Files</span>
-    </button>
-  );
-  const archiveChip = !summary.parentSessionId && (
-    <button type="button" className="t-chip t-chip-term t-chip-archive" aria-label={summary.archived ? "Unarchive" : "Archive"} title={summary.archived ? "Unarchive this session" : "Archive this session"} disabled={archiver.busy} onClick={() => void archiver.archive()}>
-      {summary.archived ? <ArrowUturnLeftIcon aria-hidden /> : <ArchiveBoxIcon aria-hidden />}
-      <span>{summary.archived ? "Unarchive" : "Archive"}</span>
     </button>
   );
   /** The side panel's tab strip: Terminal, Changes, Files, as this runner has them. */
@@ -433,7 +426,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     <SessionCtx.Provider value={ctx}>
       <div className={`t-session-split${panel || changes ? " with-terminal" : side ? " with-side" : ""}${cover || (side && noRoom) ? " t-term-cover" : ""}`} ref={rootRef}>
       <div className="t-session">
-        <SessionHeader runnerId={runnerId} session={summary} state={state} models={models} viewOnly={viewOnly} children={children} startedBy={startedBy} extra={<><PrChip lookup={prs.pr} />{terminalChip}{changesChip}{filesChip}{archiveChip}{!isChild && <SessionMenu runnerId={runnerId} session={summary} state={state} canMove={!!view.capabilities?.move && !summary.sideOf} canFork={canFork(summary, view.capabilities, state)} onSideChat={sides ? () => void openSide("") : undefined} />}</>} sideChats={<SideChatChips chats={sideChats} onOpen={reopenSide} />} capabilities={view.capabilities} />
+        <SessionHeader runnerId={runnerId} session={summary} state={state} models={models} viewOnly={viewOnly} children={children} startedBy={startedBy} extra={<><PrChip lookup={prs.pr} />{terminalChip}{changesChip}{filesChip}{!isChild && <SessionMenu runnerId={runnerId} session={summary} state={state} canMove={!!view.capabilities?.move && !summary.sideOf} canFork={canFork(summary, view.capabilities, state)} onSideChat={sides ? () => void openSide("") : undefined} />}</>} sideChats={<SideChatChips chats={sideChats} onOpen={reopenSide} />} capabilities={view.capabilities} />
         {ask && !panelShown && (
           <div className="t-term-ask" role="group" aria-label="Open the terminal">
             <span>{ask.text}</span>

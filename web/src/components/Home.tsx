@@ -6,7 +6,7 @@ import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { ShowSidebarButton } from "./SidebarToggle";
 import { Icon } from "@astryxdesign/core/Icon";
 import { IconButton } from "@astryxdesign/core/IconButton";
-import { CheckCircleIcon, CheckIcon, ComputerDesktopIcon, HomeIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import { CheckIcon, ComputerDesktopIcon, HomeIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { isApiBilling } from "../../../shared/labels";
 import { HARNESS_LABELS } from "../../../shared/transcript";
 import { rpc } from "../connection";
@@ -88,10 +88,7 @@ function Inbox() {
         </span>
       </div>
       {rows.length === 0 ? (
-        <div className="t-empty-card">
-          <Icon icon={CheckCircleIcon} size="sm" />
-          Nothing needs you. Finished and failed turns show here until you look at them.
-        </div>
+        <div className="t-empty-card">Finished and failed turns show here until you look at them.</div>
       ) : (
         groups.map((g) => (
           <div key={g.kind} className={`t-inbox-group ${g.kind}`}>

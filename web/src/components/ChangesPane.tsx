@@ -328,7 +328,7 @@ export function ChangesPane({
   ) : null;
 
   return (
-    <aside className="t-changes" aria-label="Changes" ref={root}>
+    <aside className="t-changes" aria-label="Diff" ref={root}>
       <PanelStrip
         tabs={tabs && { tabs: tabs.tabs.filter((t) => t !== "files" || filesTab), onPick: (t) => (t === "terminal" ? tabs.onPick(t) : pickTab(t)) }}
         active={tab}
