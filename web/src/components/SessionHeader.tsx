@@ -46,6 +46,7 @@ export function SessionHeader({
   extra,
   sideChats,
   capabilities,
+  viewOnly,
 }: {
   runnerId: string;
   session: SessionSummary;
@@ -59,6 +60,8 @@ export function SessionHeader({
   /** its side chats' chip (SPEC §16a), beside its subagents' */
   sideChats?: React.ReactNode;
   capabilities?: HarnessCapabilities;
+  /** shared with you to view only (shared/access.ts): no composer, nothing to change */
+  viewOnly?: boolean;
 }) {
   const [error, setError] = useState<string>();
   const isChild = !!session.parentSessionId;
@@ -100,11 +103,12 @@ export function SessionHeader({
   const folder = session.projectPath.replace(/\/+$/, "").split("/").pop() || session.projectPath;
   const origin = session.sideOf ? <SideOf runnerId={runnerId} parentId={session.sideOf} /> : session.forkedFrom ? <ForkedFrom runnerId={runnerId} from={session.forkedFrom} /> : undefined;
   // No composer here (a subagent, a harness Tether only reads): what it runs on, read-only, on this line.
-  const readOnly = isChild || !!capabilities?.transcriptOnly;
+  // A viewer (shared to view only) has no composer either, and can't switch the source.
+  const readOnly = isChild || !!capabilities?.transcriptOnly || !!viewOnly;
   const chips = (
     <>
-      {readOnly && <BillingChip compact runnerId={runnerId} session={session} state={state} capabilities={capabilities} onSwitch={(source) => void call(rpc(runnerId, "setSessionSource", { sessionId: session.id, source }))} />}
-      {capabilities?.transcriptOnly && !isChild && (
+      {readOnly && <BillingChip compact runnerId={runnerId} session={session} state={state} capabilities={viewOnly && capabilities ? { ...capabilities, sourceSwitch: false } : capabilities} onSwitch={(source) => void (viewOnly || call(rpc(runnerId, "setSessionSource", { sessionId: session.id, source })))} />}
+      {(capabilities?.transcriptOnly || viewOnly) && !isChild && (
         <span className="t-chip t-chip-info t-settings-chip" title="Set where this session runs">
           {[modelLabel(state.model, models?.models, state.modelResolved), state.effort && effortLabel(state.effort), state.permissionMode && permissionModeLabel(state.permissionMode)].filter(Boolean).join(" · ")}
         </span>

@@ -106,3 +106,12 @@ test("with no composer (a subagent, a read-only harness) the header line says wh
   // a main session with a composer keeps them in the composer, not here
   expect(renderToStaticMarkup(<SessionHeader runnerId="r" session={session} state={st} children={[]} />)).not.toContain("Claude plan");
 });
+
+test("a session shared to view only shows its source and settings, read-only, on the header line", () => {
+  const st = { ...state, fallbackChain: undefined, billing: { kind: "plan", label: "Claude plan" }, effort: "high", permissionMode: "default" } as unknown as LiveState;
+  const html = renderToStaticMarkup(<SessionHeader runnerId="r" session={session} state={st} children={[]} viewOnly capabilities={{ canSteer: true, terminal: "handoff", subagents: { view: true, stop: true, steer: false }, sourceSwitch: true } as any} />);
+  expect(html).toContain("Claude plan");
+  expect(html).toMatch(/t-settings-chip[^>]*>[^<]*High/);
+  // nothing to switch: the chip has no source menu
+  expect(html).not.toContain("t-source-chip");
+});
