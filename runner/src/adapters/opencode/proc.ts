@@ -9,6 +9,7 @@ import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { basename } from "node:path";
 import { childEnv } from "../../childEnv";
 import { HARNESS_BINS } from "../detect";
+import { processStart as sharedProcessStart } from "../../procStart";
 
 export interface ServerId {
   pid: number;
@@ -40,18 +41,9 @@ async function run(argv: string[]): Promise<string | undefined> {
   }
 }
 
-/** When a process started, as the system says (opaque: only compared). */
+/** When a process started, as the system says (opaque: only compared). The shared helper: ../../procStart.ts. */
 export async function processStart(pid: number): Promise<string | undefined> {
-  if (linux) {
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-      // Fields after the command name (which may hold spaces and parens): starttime is the 22nd field.
-      return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] || undefined;
-    } catch {
-      return undefined;
-    }
-  }
-  return (await run(["ps", "-o", "lstart=", "-p", String(pid)])) || undefined;
+  return sharedProcessStart(pid);
 }
 
 async function argvOf(pid: number): Promise<string[] | undefined> {
