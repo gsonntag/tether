@@ -20,6 +20,7 @@
 //    and a harness whose interrupt never answers is reported ("didn't answer the interrupt"), not
 //    waited for. A resumeAll meanwhile ends it early: every stop action checks the pause right
 //    before it acts, so none runs after the resume, and the answer says `cancelled: "resumed"`.
+//    A TUI quit already under way (terminal/control.ts quit) finishes even if a resume arrives.
 //
 // Only resumeAll clears the pause (the desktop app calls it when it launches); a send in some
 // session never does, nor does a restart. Sessions' own held queues stay held until each is resumed.
@@ -64,13 +65,17 @@ const message = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 300)
 
 const running = new WeakMap<SessionCore, Promise<StopAllResult>>();
 
-/** stopAll (see the top). Two at once share one run. */
+/**
+ * stopAll (see the top). Two at once share one run, unless a resumeAll ended the one under way
+ * (it may not have noticed yet): then a new run starts once that one is done, pausing again.
+ */
 export function stopAll(d: StopAllDeps): Promise<StopAllResult> {
-  let p = running.get(d.core);
-  if (!p) {
-    p = run(d).finally(() => running.delete(d.core));
-    running.set(d.core, p);
-  }
+  const prev = running.get(d.core);
+  if (prev && d.core.o.prefs.paused() === "stopped") return prev;
+  const p: Promise<StopAllResult> = (prev ? prev.catch(() => {}).then(() => run(d)) : run(d)).finally(() => {
+    if (running.get(d.core) === p) running.delete(d.core);
+  });
+  running.set(d.core, p);
   return p;
 }
 
@@ -118,7 +123,7 @@ async function run(d: StopAllDeps): Promise<StopAllResult> {
       if (!s.driver && s.state.terminal && adapter.interruptDetached) await step(() => adapter.interruptDetached!(s.summary.nativeId, s.summary.projectPath));
       // Only a turn (or a send) is interrupted: Stop holds the session's queue, which a session that
       // was only running background work or `!` commands keeps as it was.
-      if (s.state.status !== "idle" || s.sending) await step(() => d.live.interrupt(s.id));
+      if (s.state.status !== "idle" || s.sending) await step(() => d.live.interrupt(s.id, { whilePaused: true }));
     }
     // Background work Stop leaves running (subagents, background shells).
     await step(() => d.live.stopBackground(s.id));

@@ -1102,8 +1102,13 @@ export class LiveControl {
     };
   }
 
-  async interrupt(id: string) {
+  /**
+   * Stop. `whilePaused` (stopAll): only while the runner is still paused, checked after each await
+   * before anything is stopped, so a resumeAll meanwhile stops nothing more.
+   */
+  async interrupt(id: string, o?: { whilePaused?: boolean }) {
     const s = await this.core.open(id);
+    if (o?.whilePaused && !this.pausedAll()) return;
     if (s.retry) this.cancelRetrySession(s, { due: "stopped" });
     this.cancelFallbackTimer(id);
     const hopOwner = this.successorOf.get(s);
@@ -1116,7 +1121,8 @@ export class LiveControl {
     if (this.fallingBack.has(s) || hop) s.retrySuppressed = true;
     if (hop) {
       hop.abort("cancelled");
-      if (hop.successor && hop.successor !== s) await this.interrupt(hop.successor.id).catch(() => {});
+      if (hop.successor && hop.successor !== s) await this.interrupt(hop.successor.id, o).catch(() => {});
+      if (o?.whilePaused && !this.pausedAll()) return;
       // Stopped during provisional startup while idle: hold waiting queue items "stopped" so they
       // don't drain on the exhausted source after abort, while leaving session state otherwise untouched.
       if (s.state.status === "idle" && !s.sending && !s.summary.parentSessionId) {

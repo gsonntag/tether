@@ -341,6 +341,45 @@ describe("bounds", () => {
     s.setState({ status: "idle", terminal: undefined });
   });
 
+  test("a stopAll right after a resumeAll ended the one under way starts a new run: it pauses again and stops", async () => {
+    const { dir, project } = place();
+    const { r, fake } = runner(dir);
+    const id = await newSession(r, project);
+    void r.ops.handle("send", { sessionId: id, text: "slow" });
+    await until(() => fake.drivers.length === 1 && r.core.sessions.get(id)?.state.status === "running");
+    const d = fake.drivers[0]!;
+    // The first interrupt never answers; the next one does.
+    const real = d.interrupt.bind(d);
+    let calls = 0;
+    d.interrupt = () => (++calls === 1 ? new Promise<void>(() => {}) : real());
+    const first = op(r, "stopAll");
+    await until(() => calls === 1);
+    await op(r, "resumeAll");
+    // Before the first run has noticed the resume (it looks every 100 ms).
+    const second = op(r, "stopAll");
+    expect((await first).cancelled).toBe("resumed");
+    const res = await second;
+    expect(res.cancelled).toBeUndefined();
+    expect(res.stopped).toEqual([{ id, title: expect.any(String) }]);
+    expect(r.live.pausedAll()).toBe(true);
+    expect(calls).toBe(2);
+  });
+
+  test("interrupt whilePaused does nothing once the runner isn't paused; a plain interrupt is unchanged", async () => {
+    const { dir, project } = place();
+    const { r, fake } = runner(dir);
+    const id = await newSession(r, project);
+    void r.ops.handle("send", { sessionId: id, text: "slow" });
+    await until(() => fake.drivers.length === 1 && r.core.sessions.get(id)?.state.status === "running");
+    await op(r, "queue", { sessionId: id, text: "after" });
+    await r.live.interrupt(id, { whilePaused: true });
+    expect(fake.drivers[0]!.interrupted).toBe(0);
+    expect(r.core.sessions.get(id)!.state.queueHeld).toBeFalsy();
+    await r.live.interrupt(id);
+    expect(fake.drivers[0]!.interrupted).toBe(1);
+    expect(r.core.sessions.get(id)!.state.queueHeld).toBe(true);
+  });
+
   test("a resumeAll during stopAll ends it: nothing more is interrupted", async () => {
     const { dir, project } = place();
     const { r, fake } = runner(dir);
