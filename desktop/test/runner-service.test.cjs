@@ -7,11 +7,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
+// macOS's $TMPDIR (/var/folders/…) is too long for the Unix sockets the tests make (104 bytes).
+const shortTmp = () => (process.platform === 'darwin' ? '/tmp' : tmpdir());
 const { join } = require('node:path');
 const { desktopPaths } = require('../electron/paths.cjs');
 const { RunnerService, ensureRunner, runnerEnv, prepareRunnerHome, launchdPlist, systemdUnit, unitNameFor, checkName, sdQuote, sdExecQuote, desktopTmuxSocket, DEFAULT_LABEL } = require('../electron/runner-service.cjs');
 
-const tmp = () => mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 'tether-desktop-svc-'));
+const tmp = () => mkdtempSync(join(process.env.TEST_TMP || shortTmp(), 'tether-desktop-svc-'));
 
 function setup() {
   const dir = tmp();
@@ -180,6 +182,8 @@ test('detached: a process of its own that outlives its starter; restarted on a n
   const a = mk('rt-a');
   try {
     assert.equal(await svc.ensure(a, { PATH: '/usr/bin:/bin', TETHER_RUNNER_ID: 'runner-local' }), 'started');
+    // The first one has written its line before it is replaced (a new script's first run takes a moment on macOS).
+    for (let i = 0; i < 50 && !(existsSync(paths.runnerLog) && /started with runner-local/.test(readFileSync(paths.runnerLog, 'utf8'))); i++) await new Promise((r) => setTimeout(r, 100));
     const st = await svc.status();
     assert.equal(st.running, true);
     assert.equal(st.runtimeId, 'rt-a');

@@ -86,7 +86,7 @@ test("launcher reads its exact revision, redacts split terminal echoes and keeps
 const helper=Bun.spawnSync(['/bin/sh','-c',settings.apiKeyHelper],{env:process.env});
 const key=helper.stdout.toString();
 if (!key || process.env.TETHER_CLAUDE_API_KEY || process.env.ANTHROPIC_API_KEY || !process.stdout.isTTY) process.exit(9);
-const cmdline=await Bun.file('/proc/'+process.pid+'/cmdline').text();
+const cmdline=process.platform==='linux'?await Bun.file('/proc/'+process.pid+'/cmdline').text():Bun.spawnSync(['ps','-ww','-o','command=','-p',String(process.pid)]).stdout.toString();
 if(cmdline.includes(key)) process.exit(10);
 if(helper.exitCode!==0) process.exit(11);
 process.stdout.write(key.slice(0,8)); await Bun.sleep(20); process.stdout.write(key.slice(8));

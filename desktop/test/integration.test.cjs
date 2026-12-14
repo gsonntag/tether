@@ -7,6 +7,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
+// macOS's $TMPDIR (/var/folders/…) is too long for the Unix sockets the tests make (104 bytes).
+const shortTmp = () => (process.platform === 'darwin' ? '/tmp' : tmpdir());
 const { join } = require('node:path');
 const { desktopPaths, RUNNER_ID } = require('../electron/paths.cjs');
 const { prepareTokens, randomSecret, writeUrlFile } = require('../electron/secrets.cjs');
@@ -34,7 +36,7 @@ async function until(what, fn, ms = 20_000) {
 }
 
 test('server, runner and app client: sessions, stopAll, resumeAll, renew', { skip: !ready && 'needs bun and installed server/runner deps', timeout: 120_000 }, async () => {
-  const root = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 'tether-desktop-int-'));
+  const root = mkdtempSync(join(process.env.TEST_TMP || shortTmp(), 'tether-desktop-int-'));
   const home = join(root, 'home');
   const project = join(root, 'project');
   mkdirSync(home);
@@ -119,7 +121,7 @@ test('server, runner and app client: sessions, stopAll, resumeAll, renew', { ski
 });
 
 test('a stale server from an earlier run is ended; another program\'s pid is left alone', { skip: !ready && 'needs bun' }, async () => {
-  const root = mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 'tether-desktop-stale-'));
+  const root = mkdtempSync(join(process.env.TEST_TMP || shortTmp(), 'tether-desktop-stale-'));
   const { spawn } = require('node:child_process');
   const pidFile = join(root, 'server.pid');
   // A process whose command line runs server-host.ts (a sleeping Bun), as a crashed app would leave.

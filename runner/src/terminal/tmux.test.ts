@@ -73,7 +73,7 @@ test("the server is started on its own, stays up between sessions, and looks lik
   const t = new Tmux({ socket: tmux.socket, wrapStart: (argv) => ["env", "INVOCATION_ID=x", "JOURNAL_STREAM=1:2", ...argv] });
   await t.create({ name: "t-claude-title", cwd: dir, argv: ["sh", "-c", "sleep 30 # claude --resume x"], tags: { kind: "tui", session: "claude:x", project: dir } });
   const pid = Bun.spawnSync(t.argv("display", "-p", "#{pid}")).stdout.toString().trim();
-  const title = (await Bun.file(`/proc/${pid}/cmdline`).text()).replace(/\0/g, " ");
+  const title = process.platform === "linux" ? (await Bun.file(`/proc/${pid}/cmdline`).text()).replace(/\0/g, " ") : Bun.spawnSync(["ps", "-ww", "-o", "command=", "-p", pid]).stdout.toString().trim();
   expect(title).toContain("start-server");
   expect(title).not.toContain("claude");
   // No systemd markers for the shells and TUIs it runs.

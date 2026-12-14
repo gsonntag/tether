@@ -7,6 +7,8 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
+// macOS's $TMPDIR (/var/folders/…) is too long for the Unix sockets the tests make (104 bytes).
+const shortTmp = () => (process.platform === 'darwin' ? '/tmp' : tmpdir());
 const { join } = require('node:path');
 const { prepareTokens, ensureToken, dropToken, randomSecret } = require('../electron/secrets.cjs');
 const { validateAlias, parseKeyValues, HostError } = require('../electron/host-common.cjs');
@@ -19,7 +21,7 @@ const { HostManager, runnerIdFor, cleanName, validateHostId } = require('../elec
 const { hostTarget } = require('../electron/host-bun.cjs');
 const { checkArgs } = require('../electron/bridge-guard.cjs');
 
-const tmp = () => mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 'tether-hosts-test-'));
+const tmp = () => mkdtempSync(join(process.env.TEST_TMP || shortTmp(), 'tether-hosts-test-'));
 const mode = (p) => statSync(p).mode & 0o777;
 const FAKE_SSH = join(__dirname, 'helpers', 'fake-ssh.cjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
