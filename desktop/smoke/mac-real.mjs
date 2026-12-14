@@ -32,7 +32,8 @@ const plist = join(home, 'Library', 'LaunchAgents', 'dev.tether.desktop.runner.p
 const label = `gui/${uid}/dev.tether.desktop.runner`;
 const output = join(desktop, 'smoke', 'output', 'mac-real');
 mkdirSync(output, { recursive: true });
-const project = process.env.MAC_REAL_PROJECT || join(home, 'tether-mac', 'real-project');
+// A throwaway folder, not one of the person's projects; the sessions made in it are archived as each check ends.
+const project = process.env.MAC_REAL_PROJECT || '/tmp/tether-checks/mac-real';
 mkdirSync(project, { recursive: true });
 if (!existsSync(join(project, '.git'))) {
   writeFileSync(join(project, 'README.md'), '# A scratch project for the Mac check\n');
@@ -106,6 +107,8 @@ async function quit(button) {
   return mainLog;
 }
 const rpc = (op, args, ms) => client.rpc('runner-local', op, args, ms);
+/** A check's session goes to the archive once it has done its part: the sidebar stays the person's. */
+const archive = (sessionId) => rpc('setSessionArchived', { sessionId, archived: true }, 30_000).catch((e) => note(`couldn't archive ${sessionId}: ${e.message}`));
 
 try {
   // 1. First launch: files, the agent, This Mac.
@@ -146,6 +149,7 @@ try {
       await page.evaluate(([r, s]) => (location.hash = `#/s/${encodeURIComponent(r)}/${encodeURIComponent(s)}`), ['runner-local', sessionId]);
       await sleep(1500);
       await page.screenshot({ path: join(output, `session-${harness}.png`) });
+      await archive(sessionId);
     } catch (e) {
       results[harness] = `FAILED: ${e.message}`;
       console.log(`not ok - ${harness}: ${e.message}`);
@@ -199,6 +203,7 @@ try {
   note(`the stopped session: ${after.state.status}`);
   assert.notEqual(after.state.status, 'running');
   step(`relaunch after Stop: new agent (pid ${pid2}), the stopped session is ${after.state.status}`);
+  await archive(busy);
 
   // 7. Closing the window keeps the app (macOS); the Dock icon (activate) brings it back.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());

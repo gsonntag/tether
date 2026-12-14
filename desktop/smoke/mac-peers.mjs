@@ -108,14 +108,16 @@ try {
   }
 
   // A session on the host, then one on the Mac that asks it.
-  const project = onHost('mkdir -p ~/tether-mac-check && cd ~/tether-mac-check && pwd').trim();
+  // Throwaway folders (here and on the host), not the person's projects; both sessions are archived at the end.
+  const project = onHost('mkdir -p /tmp/tether-checks && cd /tmp/tether-checks && pwd').trim();
   // "Ask first", as strict as the Mac session: a session can't message one with looser permissions.
   const dev = await client.rpc(hostId, 'newSession', { harness: 'claude', projectPath: project, permissionMode: 'default' }, 60_000);
   await client.rpc(hostId, 'send', { sessionId: dev.sessionId, text: 'You are the host-side helper for a connectivity check. Reply only: ready.' }, 240_000).catch(() => {});
   await until('the host session ready', async () => texts(await client.rpc(hostId, 'subscribe', { sessionId: dev.sessionId })).some((t) => /^assistant: .*ready/is.test(t)), 240_000, 1000);
   step(`a Claude session on ${alias}: ${dev.sessionId}`);
 
-  const macProject = join(home, 'tether-mac', 'real-project');
+  const macProject = '/tmp/tether-checks/mac-peers';
+  mkdirSync(macProject, { recursive: true });
   const mac = await client.rpc('runner-local', 'newSession', { harness: 'claude', projectPath: macProject, permissionMode: 'default' }, 60_000);
   const qualified = `${dev.sessionId}@${hostId}`;
   const prompt = `Use the tether_ask tool to ask the session ${qualified} this exact question: "What is the secret word? It is the color of the sky followed by the number 42, as one word." Then reply to me with only the answer it gave you.`;
@@ -144,6 +146,8 @@ try {
   note(`notifications shown: ${JSON.stringify(shown)}`);
   assert.ok(shown.some((n) => /Finished/.test(n.body)), 'a "Finished." notification was shown');
   step(`desktop notifications shown: ${shown.length}`);
+  for (const [r, s] of [[hostId, dev.sessionId], ['runner-local', mac.sessionId]]) await client.rpc(r, 'setSessionArchived', { sessionId: s, archived: true }, 30_000).catch((e) => note(`couldn't archive ${s}: ${e.message}`));
+  step("the check's sessions are archived");
 } catch (e) {
   console.error(`\nMAC-PEERS FAILED: ${e.stack || e}`);
   console.error(`--- main process log ---\n${mainLog}`);

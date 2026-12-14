@@ -142,7 +142,8 @@ try {
 
   // 3. A real turn on the host.
   const rpc = (op, args, ms) => client.rpc(runnerId, op, args, ms);
-  const project = onHost('mkdir -p ~/tether-mac-check && cd ~/tether-mac-check && pwd').trim();
+  // A throwaway folder on the host; the session is archived before the host is removed.
+  const project = onHost('mkdir -p /tmp/tether-checks && cd /tmp/tether-checks && pwd').trim();
   const { sessionId } = await rpc('newSession', { harness, projectPath: project }, 60_000);
   rpc('send', { sessionId, text: 'This is a connectivity check. Reply with exactly the one word: pong. Do not run any tools.' }, 240_000).catch(() => {});
   await until(`${harness}'s reply on the host`, async () => texts(await rpc('subscribe', { sessionId })).some((t) => /^assistant: .*pong/is.test(t)), 240_000, 1000);
@@ -165,6 +166,7 @@ try {
   const snap = texts(await client.rpc(runnerId, 'subscribe', { sessionId }));
   assert.ok(snap.some((t) => /pong/i.test(t)), 'the turn is there');
   step('relaunch: the host reconnected by itself, the session is there');
+  await client.rpc(runnerId, 'setSessionArchived', { sessionId, archived: true }, 30_000).catch((e) => note(`couldn't archive ${sessionId}: ${e.message}`));
 
   // 5. Remove: the runner stops there; what the app didn't make stays.
   const id = hostsFile().find((h) => h.alias === alias)?.id;
