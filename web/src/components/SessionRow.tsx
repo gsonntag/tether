@@ -207,6 +207,9 @@ export function SessionRow({ row, now, selected, child, runnerLabel, canPin, hid
         }}
       />
       <div className="t-row-content">
+        <span className="t-row-lead">
+          {child && !row.spawned ? <span className="t-row-branch" aria-hidden="true" /> : <HarnessGlyph harness={row.harness} />}
+        </span>
         <span className="t-row-title t-row-title-editor">
           <UnknownBillingMarker billing={row.billing} />
           {editingTitle ? (
@@ -232,21 +235,25 @@ export function SessionRow({ row, now, selected, child, runnerLabel, canPin, hid
         </span>
         <span className="t-row-meta">
           {child && row.spawned ? (
-            // A session another session's agent started (SPEC §6a): its harness, and who made it.
-            <>
-              <HarnessGlyph harness={row.harness} />
-              <span className="t-spawned">started by agent</span>
-            </>
-          ) : child ? <span>{row.agentType ?? "subagent"}</span> : <HarnessGlyph harness={row.harness} />}
+            // A session another session's agent started (SPEC §6a): who made it.
+            <span className="t-spawned">started by agent</span>
+          ) : child ? <span className="t-proj">{row.agentType ?? "subagent"}</span> : null}
           {!child && !hideProject && <span className="t-proj">{folderName(projectOf(row))}</span>}
-          {wt && <span className="t-proj t-wt" title={`In the worktree ${row.projectPath}`}>{hideProject ? "" : "· "}⑂ {wt}</span>}
-          {runnerLabel && <span className="t-proj">{hideProject && !wt ? "" : "· "}{runnerLabel}</span>}
-          <span>· {shortAgo(row.updatedAt, now)}</span>
-          {archived && <span className="t-archived">· Archived</span>}
-          {row.missing && <span className="t-archived">· Not found on this computer</span>}
-          {(!!row.requests || row.status === "waiting") && <span className="t-needs">· Needs you</span>}
-          {row.unread && !row.requests && row.status !== "waiting" && !(row.unread === "finished" && (row.backgroundSubagents || row.watching)) && <span className={`t-unread ${row.unread}`}>· {row.unread === "failed" ? "Failed" : "Finished"}</span>}
-          {row.watching && row.status === "idle" && !row.requests && <span className="t-watching" title={watchingTitle(row.watching)}>· {watchingChip(row.watching, now)}</span>}
+          {wt && <span className="t-proj t-wt" title={`In the worktree ${row.projectPath}`}>⑂ {wt}</span>}
+          {runnerLabel && <span className="t-proj">{runnerLabel}</span>}
+          {archived && <span className="t-archived">Archived</span>}
+          {row.missing && <span className="t-archived">Not found on this computer</span>}
+          {(!!row.requests || row.status === "waiting") ? (
+            <span className="t-needs">Needs you</span>
+          ) : row.unread && !(row.unread === "finished" && (row.backgroundSubagents || row.watching)) ? (
+            <span className={`t-unread ${row.unread}`} title={row.unread === "failed" ? "Failed" : "Finished"}>
+              <span className="t-sr">{row.unread === "failed" ? "Failed" : "Finished"}</span>
+            </span>
+          ) : row.watching && row.status === "idle" ? (
+            <span className="t-watching" title={watchingTitle(row.watching)}>{watchingChip(row.watching, now)}</span>
+          ) : row.status === "running" ? null : (
+            <span className="t-ago">{shortAgo(row.updatedAt, now)}</span>
+          )}
           <StatusDot status={row.status} requests={row.requests} />
         </span>
         {pinnable && (

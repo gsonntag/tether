@@ -10,7 +10,7 @@ import type { LiveState, SessionSummary } from "../../../shared/transcript";
 
 const { clearAccountLabelCache, seedAccountLabelCache } = await import("../accountLabel");
 const { useStore } = await import("../store");
-const { SessionHeader } = await import("./SessionHeader");
+const { SessionControls, SessionHeader } = await import("./SessionHeader");
 
 afterEach(() => {
   clearAccountLabelCache();
@@ -21,7 +21,13 @@ const session = { id: "claude:a", harness: "claude", nativeId: "a", projectPath:
 const state = { mode: "live", status: "idle", requests: [], queue: [], model: "haiku", fallbackChain: { enabled: true, active: 1, steps: [{ harness: "claude", source: "plan", model: "opus" }, { harness: "antigravity", source: "plan", model: "m" }] } } as unknown as LiveState;
 
 function render(s: SessionSummary, st: LiveState = state) {
-  return renderToStaticMarkup(<SessionHeader runnerId="r" session={s} state={st} children={[]} />);
+  // The title row, and the settings that sit in the composer's bar.
+  return renderToStaticMarkup(
+    <>
+      <SessionHeader runnerId="r" session={s} state={st} children={[]} />
+      <SessionControls runnerId="r" session={s} state={st} />
+    </>,
+  );
 }
 
 test("the fallback chain chip sits with the scrolling choices, not beside the source chip", () => {

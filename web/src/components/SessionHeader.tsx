@@ -1,8 +1,8 @@
 import { BEDROCK_LABEL } from "../../../shared/credentials";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Icon } from "@astryxdesign/core/Icon";
-import { StopIcon } from "@heroicons/react/24/outline";
+import { FolderIcon, ServerIcon, StopIcon } from "@heroicons/react/24/outline";
 import { isApiBilling, contextDetail, contextPercent, effortLabel, findModel, modelLabel, permissionModeLabel } from "../../../shared/labels";
 import { HARNESS_LABELS, type HarnessCapabilities, type LiveState, type ModelList, type SessionSummary } from "../../../shared/transcript";
 import { useAccountLabel } from "../accountLabel";
@@ -22,6 +22,21 @@ import { StatusDot } from "./SessionRow";
 import { StartedChips, SubagentChips } from "./SubagentChips";
 import { billingForDisplay, visibleNextBilling } from "../sourceMenu";
 
+/** The runner's name, for the header's runner chip; none with only one runner to tell apart. */
+const useRunnerLabel = (runnerId: string) =>
+  useStore((s) => {
+    if (s.runners.length < 2) return undefined;
+    const r = s.runners.find((x) => x.id === runnerId);
+    return r ? r.name || r.id : runnerId;
+  });
+
+/**
+ * The session's title row (Railyard's header): the title (click to rename), its state, then the
+ * runner and folder, and `actions` (the session menu, PR, Changes, Terminal, Files, Archive). Under
+ * it, only when there's something to say: where it came from, its subagents and side chats, texting,
+ * context, and a turn that still runs with older settings. The model, effort, mode and source sit in
+ * the composer's bar (SessionControls).
+ */
 export function SessionHeader({
   runnerId,
   session,
@@ -31,7 +46,6 @@ export function SessionHeader({
   startedBy,
   extra,
   sideChats,
-  capabilities,
 }: {
   runnerId: string;
   session: SessionSummary;
@@ -46,26 +60,13 @@ export function SessionHeader({
   sideChats?: React.ReactNode;
   capabilities?: HarnessCapabilities;
 }) {
-  const [editingFallback, setEditingFallback] = useState(false);
-  const chain = state.fallbackChain;
-  const activeStep = chain?.active === undefined ? undefined : chain.steps[chain.active];
   const [error, setError] = useState<string>();
   const isChild = !!session.parentSessionId;
   const subagents = children.filter((c) => !c.spawned);
   const started = children.filter((c) => c.spawned);
   // Only where the runner takes it, for its owner, on a main session (runners.ts offersCanText).
   const textMe = useStore((s) => offersCanText(s.runners.find((r) => r.id === runnerId), session));
-  const canSetRetryThrottled = useStore((s) => accessOf(s.runners.find((r) => r.id === runnerId)) !== "view");
-  const paid = isApiBilling(billingForDisplay(state));
-  const nextBilling = visibleNextBilling(state);
-  const account = useAccountLabel(runnerId, session.harness, !isChild && !session.sideOf);
-  const billingLabelOf = (b: typeof state.nextBilling) => {
-    if (!b) return "";
-    const src = b.source ?? (b.kind === "plan" ? "subscription" : undefined);
-    return (src && account.labels?.[src]) || b.label;
-  };
-  const nextBillingLabel = nextBilling ? billingLabelOf(nextBilling) : undefined;
-  const pendingBillingLabel = state.nextBilling ? billingLabelOf(state.nextBilling) : "";
+  const runnerLabel = useRunnerLabel(runnerId);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleBusy, setTitleBusy] = useState(false);
   const titleInput = useRef<HTMLInputElement>(null);
@@ -89,134 +90,74 @@ export function SessionHeader({
       setError((e as Error).message);
     }
   };
-  const ensureModels = () => void (models ? undefined : loadModels(runnerId, session.harness, session.id));
-  // "Default" reads as what it runs: stored, the session doesn't say, the list does.
-  useEffect(() => {
-    if (state.model === "default" && !state.modelResolved) ensureModels();
-  }, [state.model, state.modelResolved, !!models]);
-  // The source the next start uses, as the runner decides it: a harness that carries a source change
-  // to a new thread (Codex) starts this thread on its confirmed source; one that switches in place
-  // starts on the new one. While a carried change waits, the Model menu picks for the new source:
-  // its models (deployments onto Azure), held for the new thread, never sent to the source being left.
-  const sourcePending = !!capabilities?.sourceCarry && !!state.nextBilling;
-  const menuBilling = state.nextBilling ?? state.billing;
-  const menuSource = menuBilling?.label === "Azure" ? "azure" : menuBilling?.label === BEDROCK_LABEL ? "bedrock" : undefined;
-  const pendingPick = sourcePending ? (menuSource ? state.nextDeployment : state.nextModel) : undefined;
-  const { choices: sources, refresh: refreshSources } = useSources(runnerId, session.harness, !!menuSource);
-  const providerModels = sources?.options.find((o) => o.source === menuSource)?.deployments?.map((d) => ({ id: d.name, label: d.model ? `${d.name} · ${d.model}` : d.name, description: undefined }));
-  const current = findModel(models?.models ?? [], state.model);
-  // A handoff TUI drives (SPEC §8): it takes no settings from Tether.
-  const locked = state.mode === "terminal" && capabilities?.terminal === "handoff" ? `${HARNESS_LABELS[session.harness]}'s terminal is driving. Change it there.` : undefined;
   // Changed during a turn on a harness where that counts from the next turn: the turn's own values.
   const turn = state.turnSettings;
-  const nextTurn = (now: string, was: string | undefined, shown?: string) => (was !== undefined && was !== shown && (turn?.who === undefined || turn.who === "turn") ? `${now} from the next turn` : now);
   const modes = models?.permissionModes ?? [];
   // Tighter: earlier in the harness's list of modes (strictest first), so this turn runs looser than shown.
   const rank = (m?: string) => modes.findIndex((x) => x.id === m);
   // The harness says (by approval policy and sandbox, for any combination); else by the list's order.
   const tighter = turn?.looser ?? (turn?.permissionMode !== undefined && rank(state.permissionMode) >= 0 && rank(turn.permissionMode) > rank(state.permissionMode));
-  // The title leaves room for the pinned buttons, however many there are (--t-pin-w).
-  const pin = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = pin.current;
-    if (!el) return;
-    const fit = () => el.parentElement?.style.setProperty("--t-pin-w", `${Math.ceil(el.offsetWidth)}px`);
-    fit();
-    const ro = new ResizeObserver(fit);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [!!extra]);
-  const efforts = current?.efforts ? (models?.efforts ?? []).filter((e) => current.efforts!.includes(e.id)) : (models?.efforts ?? []);
+  const folder = session.projectPath.replace(/\/+$/, "").split("/").pop() || session.projectPath;
+  const origin = session.sideOf ? <SideOf runnerId={runnerId} parentId={session.sideOf} /> : session.forkedFrom ? <ForkedFrom runnerId={runnerId} from={session.forkedFrom} /> : undefined;
+  const chips = (
+    <>
+      {isChild && (
+        <button type="button" className="t-chip" onClick={() => openSession(runnerId, session.parentSessionId!)}>
+          ← Main session
+        </button>
+      )}
+      {startedBy && !session.sideOf && (
+        <button type="button" className="t-chip t-chip-link" title="Open the session whose agent started this one" onClick={() => openSession(runnerId, startedBy.id)}>
+          ← Started by {startedBy.title ? `“${startedBy.title}”` : "another session"}
+        </button>
+      )}
+      {textMe && <TextMeChip on={!!state.canText} onChange={(canText) => void call(rpc(runnerId, "setCanText", { sessionId: session.id, canText }))} />}
+      <SubagentChips runnerId={runnerId} children={subagents} />
+      <StartedChips runnerId={runnerId} started={started} />
+      {sideChats}
+      {/* Last in the row: where chips scroll sideways, these go out of view first. */}
+      {!isChild && state.context && (
+        <span className="t-chip t-chip-info t-context-chip" title={contextDetail(state.context)}>
+          Context {contextPercent(state.context)}
+        </span>
+      )}
+    </>
+  );
 
   return (
     <div className="t-header">
       <div className="t-header-top">
         <ShowSidebarButton />
-        {editingTitle ? <input ref={titleInput} className="t-title-input" aria-label="Session title" defaultValue={session.title} maxLength={200} onBlur={() => finishTitle(true)} onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); finishTitle(e.key === "Enter"); }
-        }} /> : <button type="button" className="t-header-title t-title-button" title={session.title} aria-label={`Rename session: ${session.title || "Untitled"}`} disabled={titleBusy} onClick={() => { editing.current = true; setEditingTitle(true); }}>{session.title || "Untitled"}</button>}
-        <StatusDot status={shownStatus(state)} requests={state.requests.length} />
-        {isChild && state.status === "running" && (
-          <Button label="Stop" size="sm" variant="secondary" icon={<Icon icon={StopIcon} size="sm" />} onClick={() => void call(rpc(runnerId, "interrupt", { sessionId: session.id }))} />
-        )}
+        <div className="t-header-heading">
+          {editingTitle ? <input ref={titleInput} className="t-title-input" aria-label="Session title" defaultValue={session.title} maxLength={200} onBlur={() => finishTitle(true)} onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); finishTitle(e.key === "Enter"); }
+          }} /> : <button type="button" className="t-header-title t-title-button" title={session.title} aria-label={`Rename session: ${session.title || "Untitled"}`} disabled={titleBusy} onClick={() => { editing.current = true; setEditingTitle(true); }}>{session.title || "Untitled"}</button>}
+          <StatusDot status={shownStatus(state)} requests={state.requests.length} />
+          {isChild && state.status === "running" && (
+            <Button label="Stop" size="sm" variant="secondary" icon={<Icon icon={StopIcon} size="sm" />} onClick={() => void call(rpc(runnerId, "interrupt", { sessionId: session.id }))} />
+          )}
+        </div>
+        <div className="t-header-context">
+          {runnerLabel && (
+            <span className="t-header-where t-header-runner" title={`Runner ${runnerLabel}`}>
+              <Icon icon={ServerIcon} size="sm" />
+              <span>{runnerLabel}</span>
+            </span>
+          )}
+          <span className="t-header-where t-header-folder t-header-sub" title={session.projectPath}>
+            <Icon icon={FolderIcon} size="sm" />
+            <span>{isChild ? `${session.agentType ? `${session.agentType} · ` : "Subagent · "}${folder}` : folder}</span>
+          </span>
+        </div>
+        {/* The menu, Changes, Terminal: pinned outside the chips (which scroll sideways on a phone), always on screen. */}
+        {extra && <div className="t-header-pin">{extra}</div>}
       </div>
-      <div className="t-header-sub" title={session.projectPath}>
-        {isChild ? `Subagent${session.agentType ? ` · ${session.agentType}` : ""} · ${session.projectPath}` : session.projectPath}
-      </div>
-      {session.sideOf ? <SideOf runnerId={runnerId} parentId={session.sideOf} /> : session.forkedFrom && <ForkedFrom runnerId={runnerId} from={session.forkedFrom} />}
-      {startedBy && !session.sideOf && (
-        <div className="t-header-fork">
-          <button type="button" className="t-link" title="Open the session whose agent started this one" onClick={() => openSession(runnerId, startedBy.id)}>
-            ← Started by {startedBy.title ? `“${startedBy.title}”` : "another session"}
-          </button>
+      {(origin || isChild || startedBy || textMe || children.length > 0 || sideChats || (!isChild && state.context)) && (
+        <div className="t-header-meta">
+          {origin}
+          <div className="t-chips t-header-chips">{chips}</div>
         </div>
       )}
-      <div className={`t-chips${paid ? " t-paid-chips" : ""}`}>
-        <BillingChip
-          runnerId={runnerId}
-          session={session}
-          state={state}
-          capabilities={capabilities}
-          onSwitch={(source) => void call(rpc(runnerId, "setSessionSource", { sessionId: session.id, source }))}
-          onRetryThrottled={canSetRetryThrottled ? (on) => void call(rpc(runnerId, "setRetryThrottled", { sessionId: session.id, on })) : undefined}
-        />
-        {editingFallback && <FallbackChainDialog runnerId={runnerId} sessionId={session.id} onClose={() => setEditingFallback(false)} />}
-        {nextBilling && <span className={`t-chip t-chip-info t-next-source${isApiBilling(nextBilling) ? " t-next-api" : ""}`} title={`${nextBillingLabel} from the next start`}>Next: {nextBillingLabel}</span>}
-        <div className="t-chip-options">
-        {isChild ? (
-          <button type="button" className="t-chip" onClick={() => openSession(runnerId, session.parentSessionId!)}>
-            ← Main session
-          </button>
-        ) : (
-          <>
-            <ChoiceMenu
-              name="Model"
-              customLabel={session.harness === "codex" && menuSource !== "bedrock" ? "Other model or deployment…" : undefined}
-              value={sourcePending ? pendingPick ?? "" : current?.id ?? state.model}
-              // While the TUI drives, its /model is what runs: Tether shows the last it knew.
-              label={locked ? `Set in the terminal (last seen: ${modelLabel(state.model, models?.models, state.modelResolved)})` : sourcePending ? (pendingPick ? `${menuSource ? pendingPick : modelLabel(pendingPick, models?.models)} on ${pendingBillingLabel}` : `Model on ${pendingBillingLabel}`) : nextTurn(modelLabel(state.model, models?.models, state.modelResolved), turn?.model, state.model)}
-              disabled={locked}
-              choices={(menuSource ? providerModels ?? [] : models?.models ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description }))}
-              onOpen={() => { if (menuSource) refreshSources(); else ensureModels(); }}
-              // A refusal shows in the chat, from the runner.
-              onPick={(model) => void rpc(runnerId, "setModel", { sessionId: session.id, model }).catch(() => {})}
-            />
-            {state.nextDeployment && !sourcePending && <span className="t-chip t-chip-info t-next-deployment" title={`${state.nextDeployment} from the next message`}>Next: {state.nextDeployment}</span>}
-            {(efforts.length > 0 || state.effort) && (
-              <ChoiceMenu name="Effort" value={state.effort} label={locked ? `Set in the terminal (last seen: ${effortLabel(state.effort)})` : nextTurn(effortLabel(state.effort), turn?.effort, state.effort)} disabled={locked} choices={efforts} onOpen={ensureModels} onPick={(effort) => void call(rpc(runnerId, "setEffort", { sessionId: session.id, effort }))} />
-            )}
-            {session.sideOf ? (
-              <span className="t-chip t-chip-info" title="A side chat reads; it can't change anything (SPEC §16a)">Read only</span>
-            ) : <ChoiceMenu
-              name="Mode"
-              value={state.permissionMode}
-              // While Claude's TUI drives, its mode comes from its status line and hooks: the last they showed.
-              label={locked ? `Set in the terminal (last seen: ${permissionModeLabel(state.permissionMode)})` : nextTurn(permissionModeLabel(state.permissionMode), turn?.permissionMode, state.permissionMode)}
-              disabled={locked}
-              choices={models?.permissionModes ?? []}
-              onOpen={ensureModels}
-              onPick={(mode) => void call(rpc(runnerId, "setPermissionMode", { sessionId: session.id, mode }))}
-            />}
-            {/* With the choices, so on a phone it scrolls with them instead of narrowing them. */}
-            {!session.sideOf && <button type="button" className="t-chip t-fallback-chip" onClick={() => setEditingFallback(true)}>
-              Fallback chain{chain?.enabled ? activeStep && chain.active !== undefined ? ` · ${chain.active + 1}/${chain.steps.length} · ${HARNESS_LABELS[activeStep.harness]}` : " · On" : " · Off"}
-            </button>}
-          </>
-        )}
-        {textMe && <TextMeChip on={!!state.canText} onChange={(canText) => void call(rpc(runnerId, "setCanText", { sessionId: session.id, canText }))} />}
-        <SubagentChips runnerId={runnerId} children={subagents} />
-        <StartedChips runnerId={runnerId} started={started} />
-        {sideChats}
-        {/* Last in the row: where chips scroll sideways, these go out of view first. */}
-        {!isChild && state.context && (
-          <span className="t-chip t-chip-info t-context-chip" title={contextDetail(state.context)}>
-            Context {contextPercent(state.context)}
-          </span>
-        )}
-        </div>
-      </div>
-      {/* The ❯_ button, pinned outside the chips (which scroll sideways on a phone): always on screen. */}
-      {extra && <div className="t-header-pin" ref={pin}>{extra}</div>}
       {turn && !isChild && (
         <div className="t-inline-status t-turn-settings" role="status">
           <span>
@@ -246,6 +187,123 @@ export function SessionHeader({
         </div>
       )}
       {error && <div className="t-inline-status error">{error}</div>}
+    </div>
+  );
+}
+
+/**
+ * The session's settings as chips in the composer's bar (Railyard's Model and Effort pickers): the
+ * source it draws from (loud on an API key), Model, Effort, the permission mode and the fallback
+ * chain. A subagent has none (it runs as its main session says).
+ */
+export function SessionControls({
+  runnerId,
+  session,
+  state,
+  models,
+  capabilities,
+}: {
+  runnerId: string;
+  session: SessionSummary;
+  state: LiveState;
+  models?: ModelList;
+  capabilities?: HarnessCapabilities;
+}) {
+  const [editingFallback, setEditingFallback] = useState(false);
+  const chain = state.fallbackChain;
+  const activeStep = chain?.active === undefined ? undefined : chain.steps[chain.active];
+  const [error, setError] = useState<string>();
+  const isChild = !!session.parentSessionId;
+  const canSetRetryThrottled = useStore((s) => accessOf(s.runners.find((r) => r.id === runnerId)) !== "view");
+  const paid = isApiBilling(billingForDisplay(state));
+  const nextBilling = visibleNextBilling(state);
+  const account = useAccountLabel(runnerId, session.harness, !isChild && !session.sideOf);
+  const billingLabelOf = (b: typeof state.nextBilling) => {
+    if (!b) return "";
+    const src = b.source ?? (b.kind === "plan" ? "subscription" : undefined);
+    return (src && account.labels?.[src]) || b.label;
+  };
+  const nextBillingLabel = nextBilling ? billingLabelOf(nextBilling) : undefined;
+  const pendingBillingLabel = state.nextBilling ? billingLabelOf(state.nextBilling) : "";
+  const call = async (p: Promise<unknown>) => {
+    setError(undefined);
+    try {
+      await p;
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const ensureModels = () => void (models ? undefined : loadModels(runnerId, session.harness, session.id));
+  // "Default" reads as what it runs: stored, the session doesn't say, the list does.
+  useEffect(() => {
+    if (state.model === "default" && !state.modelResolved) ensureModels();
+  }, [state.model, state.modelResolved, !!models]);
+  // The source the next start uses, as the runner decides it: a harness that carries a source change
+  // to a new thread (Codex) starts this thread on its confirmed source; one that switches in place
+  // starts on the new one. While a carried change waits, the Model menu picks for the new source:
+  // its models (deployments onto Azure), held for the new thread, never sent to the source being left.
+  const sourcePending = !!capabilities?.sourceCarry && !!state.nextBilling;
+  const menuBilling = state.nextBilling ?? state.billing;
+  const menuSource = menuBilling?.label === "Azure" ? "azure" : menuBilling?.label === BEDROCK_LABEL ? "bedrock" : undefined;
+  const pendingPick = sourcePending ? (menuSource ? state.nextDeployment : state.nextModel) : undefined;
+  const { choices: sources, refresh: refreshSources } = useSources(runnerId, session.harness, !!menuSource);
+  const providerModels = sources?.options.find((o) => o.source === menuSource)?.deployments?.map((d) => ({ id: d.name, label: d.model ? `${d.name} · ${d.model}` : d.name, description: undefined }));
+  const current = findModel(models?.models ?? [], state.model);
+  // A handoff TUI drives (SPEC §8): it takes no settings from Tether.
+  const locked = state.mode === "terminal" && capabilities?.terminal === "handoff" ? `${HARNESS_LABELS[session.harness]}'s terminal is driving. Change it there.` : undefined;
+  // Changed during a turn on a harness where that counts from the next turn: the turn's own values.
+  const turn = state.turnSettings;
+  const nextTurn = (now: string, was: string | undefined, shown?: string) => (was !== undefined && was !== shown && (turn?.who === undefined || turn.who === "turn") ? `${now} from the next turn` : now);
+  const efforts = current?.efforts ? (models?.efforts ?? []).filter((e) => current.efforts!.includes(e.id)) : (models?.efforts ?? []);
+  if (isChild) return null;
+
+  return (
+    <div className={`t-chips t-controls${paid ? " t-paid-chips" : ""}`}>
+      <BillingChip
+        runnerId={runnerId}
+        session={session}
+        state={state}
+        capabilities={capabilities}
+        onSwitch={(source) => void call(rpc(runnerId, "setSessionSource", { sessionId: session.id, source }))}
+        onRetryThrottled={canSetRetryThrottled ? (on) => void call(rpc(runnerId, "setRetryThrottled", { sessionId: session.id, on })) : undefined}
+      />
+      {editingFallback && <FallbackChainDialog runnerId={runnerId} sessionId={session.id} onClose={() => setEditingFallback(false)} />}
+      {nextBilling && <span className={`t-chip t-chip-info t-next-source${isApiBilling(nextBilling) ? " t-next-api" : ""}`} title={`${nextBillingLabel} from the next start`}>Next: {nextBillingLabel}</span>}
+      <div className="t-chip-options">
+        <ChoiceMenu
+          name="Model"
+          customLabel={session.harness === "codex" && menuSource !== "bedrock" ? "Other model or deployment…" : undefined}
+          value={sourcePending ? pendingPick ?? "" : current?.id ?? state.model}
+          // While the TUI drives, its /model is what runs: Tether shows the last it knew.
+          label={locked ? `Set in the terminal (last seen: ${modelLabel(state.model, models?.models, state.modelResolved)})` : sourcePending ? (pendingPick ? `${menuSource ? pendingPick : modelLabel(pendingPick, models?.models)} on ${pendingBillingLabel}` : `Model on ${pendingBillingLabel}`) : nextTurn(modelLabel(state.model, models?.models, state.modelResolved), turn?.model, state.model)}
+          disabled={locked}
+          choices={(menuSource ? providerModels ?? [] : models?.models ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description }))}
+          onOpen={() => { if (menuSource) refreshSources(); else ensureModels(); }}
+          // A refusal shows in the chat, from the runner.
+          onPick={(model) => void rpc(runnerId, "setModel", { sessionId: session.id, model }).catch(() => {})}
+        />
+        {state.nextDeployment && !sourcePending && <span className="t-chip t-chip-info t-next-deployment" title={`${state.nextDeployment} from the next message`}>Next: {state.nextDeployment}</span>}
+        {(efforts.length > 0 || state.effort) && (
+          <ChoiceMenu name="Effort" value={state.effort} label={locked ? `Set in the terminal (last seen: ${effortLabel(state.effort)})` : nextTurn(effortLabel(state.effort), turn?.effort, state.effort)} disabled={locked} choices={efforts} onOpen={ensureModels} onPick={(effort) => void call(rpc(runnerId, "setEffort", { sessionId: session.id, effort }))} />
+        )}
+        {session.sideOf ? (
+          <span className="t-chip t-chip-info" title="A side chat reads; it can't change anything (SPEC §16a)">Read only</span>
+        ) : <ChoiceMenu
+          name="Mode"
+          value={state.permissionMode}
+          // While Claude's TUI drives, its mode comes from its status line and hooks: the last they showed.
+          label={locked ? `Set in the terminal (last seen: ${permissionModeLabel(state.permissionMode)})` : nextTurn(permissionModeLabel(state.permissionMode), turn?.permissionMode, state.permissionMode)}
+          disabled={locked}
+          choices={models?.permissionModes ?? []}
+          onOpen={ensureModels}
+          onPick={(mode) => void call(rpc(runnerId, "setPermissionMode", { sessionId: session.id, mode }))}
+        />}
+        {/* With the choices, so on a phone it scrolls with them instead of narrowing them. */}
+        {!session.sideOf && <button type="button" className="t-chip t-fallback-chip" onClick={() => setEditingFallback(true)}>
+          Fallback chain{chain?.enabled ? activeStep && chain.active !== undefined ? ` · ${chain.active + 1}/${chain.steps.length} · ${HARNESS_LABELS[activeStep.harness]}` : " · On" : " · Off"}
+        </button>}
+      </div>
+      {error && <span className="t-controls-error" role="alert" title={error}>{error}</span>}
     </div>
   );
 }

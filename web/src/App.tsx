@@ -39,7 +39,7 @@ export function App() {
       variant="section"
       banner={banner}
       sideNav={<Sidebar />}
-      mobileNav={{ isOpen: sidebarOpen, onOpenChange: (open) => useStore.setState({ sidebarOpen: open }) }}
+      mobileNav={{ isOpen: sidebarOpen, onOpenChange: (open) => useStore.setState({ sidebarOpen: open }), hasToggle: false, content: <Sidebar drawer /> }}
     >
       {auth !== "ok" ? (
         <Blocked auth={auth} />
