@@ -9,7 +9,7 @@ import { registerHarnessLogin } from "./harnessLogin";
 // index.ts adds modules and process handling; tests build one against a fake server.
 
 import { defang } from "../../../shared/fromTether";
-import { hostname } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { CredentialStore, redact } from "../credentials";
 import { AzureCredentialCopy } from "../azureCredentialCopy";
@@ -114,6 +114,8 @@ export function createRunner(o: RunnerOptions) {
     ...(currentBuild ? { build: currentBuild } : {}),
     protocol: PROTOCOL_VERSION,
     harnesses: await harnesses,
+    // "~" here: where a session started with No folder runs (newSession resolves it the same way).
+    userHome: homedir(),
     git: true,
     gitActions: true,
     agentDiff: true,

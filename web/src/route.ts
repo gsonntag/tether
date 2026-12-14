@@ -4,6 +4,7 @@
 //   #/s/<runnerId>/<sessionId>          a session (both URI-encoded): old links, and until the session's code is known; then replaced by its #/l/…
 //   #/settings/runners (owners: rename and share runners),
 //   #/host/<hostId>                    an SSH host's page (the desktop app only: desktop.ts)
+//   #/new/<runnerId>[?path=<folder>]   a new session not started yet (DraftSession.tsx); both URI-encoded
 //   #/settings/credentials, #/settings/azure, #/settings/notifications, #/settings/agents, #/settings/updates, #/settings/usage   Settings' subpages
 
 import { splitRemote } from "../../shared/peerLink";
@@ -12,9 +13,18 @@ import { HARNESS_LABELS, type HarnessId } from "../../shared/transcript";
 import { useSyncExternalStore } from "react";
 import { linkCache, type LinkCache } from "./linkCache";
 
-export type Route = { page: "home" } | { page: "accounts" } | { page: "runners" } | { page: "credentials"; runnerId?: string; harness?: HarnessId } | { page: "azure" } | { page: "bedrock" } | { page: "notifications" } | { page: "display" } | { page: "agents" } | { page: "updates" } | { page: "usage" } | { page: "session"; runnerId: string; sessionId: string; code?: string } | { page: "link"; code: string } | { page: "host"; hostId: string };
+export type Route = { page: "home" } | { page: "accounts" } | { page: "runners" } | { page: "credentials"; runnerId?: string; harness?: HarnessId } | { page: "azure" } | { page: "bedrock" } | { page: "notifications" } | { page: "display" } | { page: "agents" } | { page: "updates" } | { page: "usage" } | { page: "session"; runnerId: string; sessionId: string; code?: string } | { page: "link"; code: string } | { page: "host"; hostId: string } | { page: "new"; runnerId: string; path?: string };
 
 export function parseRoute(hash: string): Route {
+  const draft = /^#?\/?new\/([^?/]+)\/?(?:\?(.*))?$/.exec(hash);
+  if (draft) {
+    try {
+      const path = new URLSearchParams(draft[2] ?? "").get("path")?.trim();
+      return { page: "new", runnerId: decodeURIComponent(draft[1]!), ...(path ? { path } : {}) };
+    } catch {
+      return { page: "home" };
+    }
+  }
   const parts = hash.replace(/^#\/?/, "").split("/");
   if (parts[0] === "settings" && parts[1] === "accounts") return { page: "accounts" };
   if (parts[0] === "settings" && parts[1] === "runners") return { page: "runners" };
@@ -60,6 +70,7 @@ export function formatRoute(r: Route): string {
   if (r.page === "credentials" && r.runnerId && r.harness) return harnessLoginHref(r.runnerId, r.harness);
   if (r.page === "link" || (r.page === "session" && r.code)) return `#/l/${r.code}`;
   if (r.page === "host") return `#/host/${r.hostId}`;
+  if (r.page === "new") return `#/new/${encodeURIComponent(r.runnerId)}${r.path ? `?path=${encodeURIComponent(r.path)}` : ""}`;
   return r.page === "session" ? `#/s/${encodeURIComponent(r.runnerId)}/${encodeURIComponent(r.sessionId)}` : r.page === "accounts" ? "#/settings/accounts" : r.page === "runners" ? "#/settings/runners" : r.page === "credentials" ? "#/settings/credentials" : r.page === "azure" ? "#/settings/azure" : r.page === "bedrock" ? "#/settings/bedrock" : r.page === "notifications" ? "#/settings/notifications" : r.page === "display" ? "#/settings/display" : r.page === "agents" ? "#/settings/agents" : r.page === "updates" ? "#/settings/updates" : r.page === "usage" ? "#/settings/usage" : "#/";
 }
 
@@ -85,6 +96,14 @@ export const openPeer = (runnerId: string, name: string) => {
 
 export const openSession = (runnerId: string, sessionId: string) => {
   navigate(sessionRoute(runnerId, sessionId));
+};
+
+/** A new session's draft (DraftSession.tsx): `replace`, in place of the page in the history (a draft changing its runner or folder). */
+export const openDraft = (runnerId: string, path?: string, replace = false) => {
+  const h = formatRoute({ page: "new", runnerId, ...(path ? { path } : {}) });
+  if (location.hash === h) return;
+  if (replace) location.replace(h);
+  else location.hash = h;
 };
 
 /** The same, in place of the page in the history: Back doesn't land on a session that only moves on. */

@@ -1,4 +1,4 @@
-// Add project (New session dialog): browse the runner's folders for one to start in, or clone a
+// Add project (a new session's folder menu): browse the runner's folders for one to start in, or clone a
 // GitHub repo into a new one. Cloning always goes over SSH (git@github.com:org/repo.git), so the
 // machine's own SSH key is what signs in, whatever form the repo was typed in.
 

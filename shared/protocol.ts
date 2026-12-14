@@ -108,6 +108,8 @@ export interface RunnerInfo {
   connectedAt?: number;
   /** a runner from before the Home agent was removed: its Home agent's folder, whose chats browsers leave out of the lists. Remove once no runner sends it */
   homeFolder?: string;
+  /** the runner's home folder ("~" there): a session started with No folder runs in it, and lists show it as No folder. Absent: an older runner */
+  userHome?: string;
   /** it has the git module (gitDiff, the Changes pane). Absent: an older runner */
   git?: boolean;
   /** it has git actions (gitStatus, Commit, Push, Open PR, the PR chip). Absent: an older runner */
@@ -382,7 +384,7 @@ export interface Ops {
   cloneRepo: { args: { repo: string; path: string }; result: { cloneId: string } };
   /** How a clone is going (polled; kept a while after it ends). */
   cloneStatus: { args: { cloneId: string }; result: CloneStatus };
-  /** The clones still running (a New session dialog opened again picks one back up). */
+  /** The clones still running (a new session's folder menu opened again picks one back up). */
   activeClones: { args: Record<string, never>; result: { clones: ActiveClone[] } };
   /** Stops a running clone; what it wrote is removed. */
   cancelClone: { args: { cloneId: string }; result: null };

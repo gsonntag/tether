@@ -21,6 +21,7 @@ import { menuMatches, menuPick, menuQuery, type HarnessCommand } from "../../../
 import { CommandMenu } from "./CommandMenu";
 import { composerMode, isShellText, shellWhen, keyAction, primaryAction, shellCommand, toggleShell, type ComposerAction } from "../composerKeys";
 import { prepare, upload } from "../upload";
+import type { Staged } from "../newSession";
 import { withMention } from "../files";
 import { SendLater } from "./SendLater";
 
@@ -39,6 +40,8 @@ interface Pending {
   preview?: string;
   progress: number;
   attachment?: Attachment;
+  /** ready to upload once there's a session (a draft's: uploadTo without a session) */
+  staged?: Staged;
   error?: string;
 }
 
@@ -60,6 +63,11 @@ export function putMention(key: string, mention: string, focus: boolean) {
 }
 /** What's in a session's message box now (this page). */
 export const draftOf = (key: string) => drafts.get(key) ?? "";
+/** Empties a message box (its text; files stay), e.g. a draft whose text went to the session it started. */
+export function clearDraft(key: string) {
+  drafts.delete(key);
+  draftListeners.forEach((f) => f(key, "", false));
+}
 const draftFiles = new Map<string, Pending[]>();
 
 export type SendKind = "send" | "steer" | "queue" | "stopSend" | "shell" | "later";
@@ -82,15 +90,15 @@ export const Composer = forwardRef<
     steerOnly?: boolean;
     /** the harness's TUI drives: what's typed goes there */
     inTerminal?: boolean;
-    /** where attachments upload (none: no attaching) */
-    uploadTo?: { runnerId: string; sessionId: string };
+    /** where attachments upload (none: no attaching); no session yet (a draft): kept here, uploaded by onSend's `staged` */
+    uploadTo?: { runnerId: string; sessionId?: string };
     /** `!` commands run here (none: no shell mode): the folder they run in, for the hint */
     shell?: { folder: string; heldBy?: string };
     /** the session's commands and skills (none: no menu) */
     loadCommands?: () => Promise<HarnessCommand[]>;
     /** why this can't go as it is (said under the box, which keeps it), else undefined */
     refuse?: (text: string, files: number) => string | undefined;
-    onSend: (kind: Exclude<SendKind, "later">, text: string, attachments: Attachment[]) => Promise<void>;
+    onSend: (kind: Exclude<SendKind, "later">, text: string, attachments: Attachment[], staged: Staged[]) => Promise<void>;
     /** Send later: queues the message for `at` (ms). None: no Send later. */
     onSchedule?: (at: number, text: string, attachments: Attachment[]) => Promise<void>;
     /**
@@ -183,6 +191,7 @@ export const Composer = forwardRef<
         try {
           const prepared = await prepare(file);
           patch({ name: prepared.name, size: prepared.blob.size, mimeType: prepared.mimeType });
+          if (!to.sessionId) return patch({ staged: { upload: (runnerId, sessionId) => upload(runnerId, sessionId, prepared, () => {}) }, progress: 1 });
           const attachment = await upload(to.runnerId, to.sessionId, prepared, (progress) => patch({ progress }));
           patch({ attachment, progress: 1 });
         } catch (e) {
@@ -202,9 +211,10 @@ export const Composer = forwardRef<
   const shellOn = !!shell && !steerOnly && isShellText(text);
   const phone = coarse();
   const mode = steerOnly ? "steer" : composerMode({ running, canSteer, inTerminal, shell: shellOn });
-  const uploading = files.some((f) => !f.attachment && !f.error);
+  const uploading = files.some((f) => !f.attachment && !f.staged && !f.error);
   const ready = files.filter((f) => f.attachment).map((f) => f.attachment!);
-  const hasContent = !!text.trim() || ready.length > 0;
+  const staged = files.filter((f) => f.staged).map((f) => f.staged!);
+  const hasContent = !!text.trim() || ready.length > 0 || staged.length > 0;
 
   // The menu of commands: open while the box holds only "/" and a name. Read from the harness each
   // time it opens, so it's what the session has now.
@@ -251,7 +261,7 @@ export const Composer = forwardRef<
     const key = draftKey;
     const sentText = text;
     try {
-      await onSend("shell", command, []);
+      await onSend("shell", command, [], []);
       // Typed on during the send: what was sent goes, what follows it stays.
       const rest = (cur: string | undefined) => (cur === undefined ? undefined : cur.startsWith(sentText) ? cur.slice(sentText.length).replace(/^\s+/, "") : cur);
       const left = rest(drafts.get(key));
@@ -276,7 +286,7 @@ export const Composer = forwardRef<
   const go = async (kind: SendKind, at?: number) => {
     if (kind === "shell") return run();
     const t = text.trim();
-    if ((!t && !ready.length) || busy || disabled) return;
+    if ((!t && !ready.length && !staged.length) || busy || disabled) return;
     if (uploading) return setHint("Wait for the files to finish uploading.");
     if (kind === "later" && (at === undefined || !onSchedule)) return setLater(true);
     const refused = refuse?.(t, ready.length);
@@ -288,7 +298,7 @@ export const Composer = forwardRef<
     // another session's draft (the view moved on during a slow stop-and-send), stays.
     const key = draftKey;
     const sentText = text;
-    const sentFiles = new Set(files.filter((f) => f.attachment).map((f) => f.key));
+    const sentFiles = new Set(files.filter((f) => f.attachment || f.staged).map((f) => f.key));
     const clear = () => {
       // Typed on during the send: what was sent goes, what follows it stays.
       const rest = (cur: string | undefined) => (cur === undefined ? undefined : cur.startsWith(sentText) ? cur.slice(sentText.length).replace(/^\s+/, "") : cur);
@@ -312,7 +322,7 @@ export const Composer = forwardRef<
     }
     try {
       if (kind === "later") await onSchedule!(at!, t, ready);
-      else await onSend(kind, t, ready);
+      else await onSend(kind, t, ready, staged);
       clear();
       if (kind === "later") setLater(false);
     } catch (e) {
@@ -472,7 +482,7 @@ export const Composer = forwardRef<
               <span key={f.key} className={`t-file${f.error ? " error" : ""}`} title={f.error ?? `${f.name} · ${formatSize(f.size)}`}>
                 {f.preview ? <img src={f.preview} alt="" className="t-file-thumb" /> : <PaperClipIcon className="t-file-icon" aria-hidden />}
                 <span className="t-file-name">{f.name}</span>
-                <span className="t-file-meta">{f.error ? "Failed" : f.attachment ? formatSize(f.size) : `${Math.round(f.progress * 100)}%`}</span>
+                <span className="t-file-meta">{f.error ? "Failed" : f.attachment || f.staged ? formatSize(f.size) : `${Math.round(f.progress * 100)}%`}</span>
                 <button type="button" className="t-file-x" aria-label={`Remove ${f.name}`} onClick={() => removeFile(f.key)}>
                   <XMarkIcon aria-hidden />
                 </button>

@@ -4,35 +4,14 @@ import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import type { ActiveClone, CloneStatus, FolderList } from "../../../shared/protocol";
 import { defaultClonePath, parseRepo } from "../../../shared/repo";
 import { rpc } from "../connection";
-
-type Tab = "folder" | "clone";
+import { Icon } from "@astryxdesign/core/Icon";
+import { ArrowUpIcon, FolderIcon } from "@heroicons/react/24/outline";
 
 /**
- * New session's Add project: choose a folder on the runner, or clone a GitHub repo into a new one.
- * Either way the chosen folder goes back to the dialog's Folder field.
+ * A new session's Add project (the draft's folder menu, DraftSession.tsx): choose a folder on the
+ * runner, or clone a GitHub repo into a new one. Either way the chosen folder becomes the draft's.
  */
-export function AddProject({ runnerId, resume, onPick, onCancel }: { runnerId: string; resume?: ActiveClone; onPick: (path: string) => void; onCancel: () => void }) {
-  const [tab, setTab] = useState<Tab>(resume ? "clone" : "folder");
-  return (
-    <div className="t-add-proj">
-      <div className="t-seg" role="radiogroup" aria-label="Add project">
-        {(
-          [
-            ["folder", "Choose folder"],
-            ["clone", "Clone from GitHub"],
-          ] as const
-        ).map(([id, label]) => (
-          <button type="button" role="radio" aria-checked={tab === id} key={id} className={`t-seg-opt${tab === id ? " on" : ""}`} onClick={() => setTab(id)}>
-            {label}
-          </button>
-        ))}
-      </div>
-      {tab === "folder" ? <FolderBrowser runnerId={runnerId} onPick={onPick} onCancel={onCancel} /> : <CloneForm runnerId={runnerId} resume={resume} onPick={onPick} onCancel={onCancel} />}
-    </div>
-  );
-}
-
-function FolderBrowser({ runnerId, onPick, onCancel }: { runnerId: string; onPick: (path: string) => void; onCancel: () => void }) {
+export function FolderBrowser({ runnerId, onPick, onCancel }: { runnerId: string; onPick: (path: string) => void; onCancel: () => void }) {
   const [list, setList] = useState<FolderList>();
   const [error, setError] = useState<string>();
   const asked = useRef(0);
@@ -47,32 +26,35 @@ function FolderBrowser({ runnerId, onPick, onCancel }: { runnerId: string; onPic
   const into = (name: string) => list && go(list.path === "/" ? `/${name}` : `${list.path}/${name}`);
   return (
     <>
-      <div className="t-browse-head">
-        <Button label="Up" variant="secondary" size="sm" isDisabled={!list?.parent} onClick={() => list?.parent && go(list.parent)} />
-        <span className="t-path" title={list?.path}>
+      <div className="t-where-browse">
+        <button type="button" className="t-where-icon" aria-label="Up a folder" title="Up a folder" disabled={!list?.parent} onClick={() => list?.parent && go(list.parent)}>
+          <Icon icon={ArrowUpIcon} size="sm" />
+        </button>
+        <span className="t-where-path" title={list?.path}>
           {list?.path ?? "…"}
         </span>
       </div>
-      {error && <div className="t-form-error">{error}</div>}
-      <div className="t-projects" role="listbox" aria-label="Folders">
+      {error && <div className="t-where-note error">{error}</div>}
+      <div className="t-where-list" role="list" aria-label="Folders">
         {list?.folders.map((name) => (
-          <button type="button" role="option" aria-selected={false} key={name} className="t-proj-opt" onClick={() => into(name)}>
-            <span>{name}</span>
+          <button type="button" role="listitem" key={name} className="t-where-item" onClick={() => into(name)}>
+            <Icon icon={FolderIcon} size="sm" />
+            <span className="t-where-name">{name}</span>
           </button>
         ))}
-        {list && !list.folders.length && <span className="t-inline-status t-browse-empty">No folders here</span>}
-        {list?.more && <span className="t-inline-status t-browse-empty">Only the first {list.folders.length} are listed</span>}
+        {list && !list.folders.length && <div className="t-where-empty">No folders here</div>}
+        {list?.more && <div className="t-where-empty">Only the first {list.folders.length} are listed</div>}
       </div>
-      <div className="t-add-proj-actions">
-        <Button label="Cancel" variant="secondary" onClick={onCancel} />
-        <Button label="Use this folder" variant="primary" isDisabled={!list} onClick={() => list && onPick(list.path)} />
+      <div className="t-where-actions">
+        <Button label="Back" variant="ghost" size="sm" onClick={onCancel} />
+        <Button label="Use this folder" variant="primary" size="sm" isDisabled={!list} onClick={() => list && onPick(list.path)} />
       </div>
     </>
   );
 }
 
-/** `resume`: a clone already running (started before the dialog was closed), followed from where it is. */
-function CloneForm({ runnerId, resume, onPick, onCancel }: { runnerId: string; resume?: ActiveClone; onPick: (path: string) => void; onCancel: () => void }) {
+/** `resume`: a clone already running (started before the draft was left), followed from where it is. */
+export function CloneForm({ runnerId, resume, onPick, onCancel }: { runnerId: string; resume?: ActiveClone; onPick: (path: string) => void; onCancel: () => void }) {
   const [repo, setRepo] = useState(resume?.repo ?? "");
   /** what the owner typed for the folder; until then it follows the repo's name */
   const [dest, setDest] = useState<string | undefined>(resume?.status.path);
@@ -141,32 +123,30 @@ function CloneForm({ runnerId, resume, onPick, onCancel }: { runnerId: string; r
   const enter = (e: React.KeyboardEvent) => e.key === "Enter" && void clone();
   return (
     <>
-      <div>
-        <label className="t-field-label" htmlFor="t-clone-repo">
-          Repository
+      <div className="t-where-fields">
+        <label className="t-where-field">
+          <span className="t-where-label">Repository</span>
+          <input className="t-search" disabled={busy} placeholder="org/repo" value={repo} autoComplete="off" autoFocus onChange={(e) => setRepo(e.target.value)} onKeyDown={enter} />
         </label>
-        <input id="t-clone-repo" className="t-search" disabled={busy} placeholder="org/repo" value={repo} autoComplete="off" autoFocus onChange={(e) => setRepo(e.target.value)} onKeyDown={enter} />
-        {parsed && <span className="t-inline-status t-clone-url">{parsed.url}</span>}
-        {repo.trim() && !parsed && <span className="t-inline-status error">Use org/repo or a github.com URL.</span>}
-      </div>
-      <div>
-        <label className="t-field-label" htmlFor="t-clone-dest">
-          Clone to
+        {parsed && <span className="t-where-note mono">{parsed.url}</span>}
+        {repo.trim() && !parsed && <span className="t-where-note error">Use org/repo or a github.com URL.</span>}
+        <label className="t-where-field">
+          <span className="t-where-label">Clone to</span>
+          <input className="t-search" disabled={busy} placeholder="~/projects/repo" value={path} autoComplete="off" onChange={(e) => setDest(e.target.value)} onKeyDown={enter} />
         </label>
-        <input id="t-clone-dest" className="t-search" disabled={busy} placeholder="~/projects/repo" value={path} autoComplete="off" onChange={(e) => setDest(e.target.value)} onKeyDown={enter} />
+        {busy && (
+          <ProgressBar
+            label={[progress?.phase ?? "Starting", progress?.detail].filter(Boolean).join(" · ")}
+            value={progress?.percent ?? 0}
+            isIndeterminate={progress?.percent === undefined}
+            hasValueLabel={progress?.percent !== undefined}
+          />
+        )}
+        {error && <div className="t-where-note error">{error}</div>}
       </div>
-      {busy && (
-        <ProgressBar
-          label={[progress?.phase ?? "Starting", progress?.detail].filter(Boolean).join(" · ")}
-          value={progress?.percent ?? 0}
-          isIndeterminate={progress?.percent === undefined}
-          hasValueLabel={progress?.percent !== undefined}
-        />
-      )}
-      {error && <div className="t-form-error">{error}</div>}
-      <div className="t-add-proj-actions">
-        <Button label={busy ? "Stop" : "Cancel"} variant="secondary" onClick={cancel} />
-        <Button label={busy ? "Cloning…" : "Clone"} variant="primary" isDisabled={!parsed || !path.trim() || busy} onClick={() => void clone()} />
+      <div className="t-where-actions">
+        <Button label={busy ? "Stop" : "Back"} variant="ghost" size="sm" onClick={cancel} />
+        <Button label={busy ? "Cloning…" : "Clone"} variant="primary" size="sm" isDisabled={!parsed || !path.trim() || busy} onClick={() => void clone()} />
       </div>
     </>
   );

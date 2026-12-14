@@ -59,6 +59,9 @@ describe("wire", () => {
     // An older runner's Home agent folder passes when it's an absolute path (browsers hide its chats), and is dropped otherwise.
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, homeFolder: "/home/me/.config/tether/home" } })) as any).runner.homeFolder).toBe("/home/me/.config/tether/home");
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, homeFolder: "rel" } })) as any).runner.homeFolder).toBeUndefined();
+    // The runner's home folder (No folder's "~") passes when it's an absolute path.
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, userHome: "/home/me" } })) as any).runner.userHome).toBe("/home/me");
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, userHome: "~" } })) as any).runner.userHome).toBeUndefined();
     // The git module's flag is kept; anything but true is dropped.
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, git: true } })) as any).runner.git).toBe(true);
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, git: "yes" } })) as any).runner.git).toBeUndefined();
