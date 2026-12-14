@@ -18,7 +18,8 @@
 // 4. It waits until every session is idle (up to 15 s, stopping stragglers again now and then),
 //    and answers which stopped and which it couldn't confirm idle. Sessions are stopped together,
 //    and a harness whose interrupt never answers is reported ("didn't answer the interrupt"), not
-//    waited for. A resumeAll meanwhile ends it early: nothing more is interrupted.
+//    waited for. A resumeAll meanwhile ends it early: every stop action checks the pause right
+//    before it acts, so none runs after the resume, and the answer says `cancelled: "resumed"`.
 //
 // Only resumeAll clears the pause (the desktop app calls it when it launches); a send in some
 // session never does, nor does a restart. Sessions' own held queues stay held until each is resumed.
@@ -84,19 +85,21 @@ async function run(d: StopAllDeps): Promise<StopAllResult> {
   log("stopAll: the runner is paused; stopping every session");
   // 2. Sends on their way settle (each reaches the harness or meets the second check).
   const settleUntil = Math.min(deadline, t0 + (d.settleMs ?? 5_000));
+  /** resumeAll meanwhile: nothing more is stopped, from the next step on (each checks right before it acts) */
+  const stillPaused = () => d.core.o.prefs.paused() === "stopped";
   // Steers and relays already handed over settle too: interrupted after they land, not racing them.
-  while ((mains(d.core).some(onItsWay) || d.live.steersInFlight() > 0) && Date.now() < settleUntil) await Bun.sleep(poll);
+  while (stillPaused() && (mains(d.core).some(onItsWay) || d.live.steersInFlight() > 0) && Date.now() < settleUntil) await Bun.sleep(poll);
   // 3. Stop what runs: every session at once, none waited on past the deadline (a harness whose
   // interrupt never answers is reported, not waited for).
   const touched = new Map<string, Session>();
   const problems = new Map<string, string>();
   /** a stop still under way, by session: a straggler isn't asked again until its last one ends */
   const pending = new Map<string, Promise<void>>();
-  /** resumeAll meanwhile: nothing more is interrupted (what's under way finishes) */
-  const stillPaused = () => d.core.o.prefs.paused() === "stopped";
   const stopOne = async (s: Session) => {
     const errors: string[] = [];
+    // Each stop action checks the pause right before it acts: after a resumeAll none runs.
     const step = async (f: () => unknown) => {
+      if (!stillPaused()) return;
       try {
         await f();
       } catch (e) {
@@ -108,7 +111,7 @@ async function run(d: StopAllDeps): Promise<StopAllResult> {
     if (s.state.mode === "terminal") {
       // A handoff TUI drives (Claude Code, Antigravity): quit it as Back to Tether does.
       if (d.terminal) await step(() => d.terminal!.end(s.id));
-      else errors.push("its terminal can't be reached");
+      else if (stillPaused()) errors.push("its terminal can't be reached");
     } else {
       // A shared terminal's TUI may be running a turn with no driver of Tether's attached.
       const adapter = d.core.adapter(s.summary.harness);
@@ -134,9 +137,22 @@ async function run(d: StopAllDeps): Promise<StopAllResult> {
       started.push(p);
     }
     const left = deadline - Date.now();
-    if (started.length && left > 0) await Promise.race([Promise.allSettled(started), Bun.sleep(left)]);
+    if (!started.length || left <= 0) return;
+    // Whichever comes first: the stops end, the deadline, or a resumeAll. The timers are cleared so
+    // nothing lingers once it's decided.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let watch: ReturnType<typeof setInterval> | undefined;
+    await Promise.race([
+      Promise.allSettled(started),
+      new Promise<void>((res) => {
+        timer = setTimeout(res, left);
+        watch = setInterval(() => !stillPaused() && res(), poll);
+      }),
+    ]);
+    clearTimeout(timer);
+    clearInterval(watch);
   };
-  await stopEach(mains(d.core).filter(busy));
+  if (stillPaused()) await stopEach(mains(d.core).filter(busy));
   // 4. Wait until every session is idle; stop stragglers (and any that started meanwhile) again.
   let againAt = Date.now() + (d.againMs ?? 2_000);
   for (;;) {
@@ -148,13 +164,15 @@ async function run(d: StopAllDeps): Promise<StopAllResult> {
     }
     await Bun.sleep(poll);
   }
+  const resumed = !stillPaused();
   // A stop still under way at the deadline: its harness didn't answer the interrupt.
-  for (const id of pending.keys()) if (!problems.has(id)) problems.set(id, "didn't answer the interrupt");
-  const result: StopAllResult = { stopped: [], notStopped: [] };
+  if (!resumed) for (const id of pending.keys()) if (!problems.has(id)) problems.set(id, "didn't answer the interrupt");
+  const result: StopAllResult = { stopped: [], notStopped: [], ...(resumed ? { cancelled: "resumed" as const } : {}) };
   for (const s of touched.values()) {
     if (!busy(s)) result.stopped.push({ id: s.id, title: title(s) });
-    else result.notStopped.push({ id: s.id, title: title(s), why: problems.get(s.id) ?? `still working after ${Math.round((Date.now() - t0) / 1000)} s` });
+    else result.notStopped.push({ id: s.id, title: title(s), why: resumed ? "resumeAll came first; it wasn't stopped" : (problems.get(s.id) ?? `still working after ${Math.round((Date.now() - t0) / 1000)} s`) });
   }
+  if (resumed) log("stopAll: a resumeAll came first; nothing more was stopped");
   log(`stopAll: ${result.stopped.length} stopped${result.notStopped.length ? `, ${result.notStopped.length} not confirmed idle: ${result.notStopped.map((x) => x.id).join(", ")}` : ""}`);
   return result;
 }

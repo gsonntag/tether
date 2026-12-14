@@ -275,6 +275,72 @@ describe("bounds", () => {
     expect(s.state.queue.find((m) => m.text === "scheduled")?.held).toBeUndefined();
   });
 
+  test("a resumeAll while stopAll lets sends settle: it returns at once, cancelled, and stops nothing", async () => {
+    const { dir, project } = place();
+    const { r, fake } = runner(dir);
+    const id = await newSession(r, project);
+    await until(() => fake.drivers.length === 1 && !r.core.sessions.get(id)!.starting);
+    await r.look.sessions.closeDriver(id);
+    let open!: () => void;
+    fake.startGate = new Promise<void>((res) => (open = res));
+    await op(r, "queue", { sessionId: id, text: "on its way" });
+    await until(() => !!r.core.sessions.get(id)!.sending);
+    const calls: string[] = [];
+    const live = r.live as any;
+    for (const m of ["interrupt", "stopBackground"]) {
+      const f = live[m].bind(live);
+      live[m] = (...a: unknown[]) => (calls.push(m), f(...a));
+    }
+    const t0 = Date.now();
+    const stopping = op(r, "stopAll");
+    await Bun.sleep(150);
+    await op(r, "resumeAll");
+    const res = await stopping;
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(res.cancelled).toBe("resumed");
+    expect(calls).toEqual([]);
+    open();
+    // Not paused any more: the send goes on.
+    await until(() => allSent(fake).includes("on its way"));
+  });
+
+  test("a resumeAll while a session is being stopped: no stop action runs after it, and stopAll returns at once", async () => {
+    const { dir, project } = place();
+    const { r, fake } = runner(dir);
+    const id = await newSession(r, project);
+    await until(() => fake.drivers.length === 1 && !r.core.sessions.get(id)!.starting);
+    await r.look.sessions.closeDriver(id);
+    const s = r.core.sessions.get(id)!;
+    s.setState({ status: "running", terminal: { kind: "shared" } });
+    const calls: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((res) => (release = res));
+    let reached!: () => void;
+    const at = new Promise<void>((res) => (reached = res));
+    fake.interruptDetached = async () => {
+      calls.push("interruptDetached");
+      reached();
+      await gate;
+    };
+    const live = r.live as any;
+    for (const m of ["interrupt", "stopBackground"]) {
+      const f = live[m].bind(live);
+      live[m] = (...a: unknown[]) => (calls.push(m), f(...a));
+    }
+    const { stopAll } = await import("./stopAll");
+    const stopping = stopAll({ core: r.core, live: r.live, waitMs: 5000 });
+    await at;
+    await op(r, "resumeAll");
+    const t0 = Date.now();
+    const res = await stopping;
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(res).toEqual({ stopped: [], notStopped: [{ id, title: expect.any(String), why: "resumeAll came first; it wasn't stopped" }], cancelled: "resumed" });
+    release();
+    await Bun.sleep(100);
+    expect(calls).toEqual(["interruptDetached"]);
+    s.setState({ status: "idle", terminal: undefined });
+  });
+
   test("a resumeAll during stopAll ends it: nothing more is interrupted", async () => {
     const { dir, project } = place();
     const { r, fake } = runner(dir);

@@ -154,6 +154,8 @@ export interface SpawnedFamily {
 export interface StopAllResult {
   stopped: { id: string; title: string }[];
   notStopped: { id: string; title: string; why: string }[];
+  /** "resumed": a resumeAll came while it ran, so it stopped nothing more (the runner isn't paused) */
+  cancelled?: "resumed";
 }
 
 /** Runner-wide settings (the Settings page), kept in runner.json. */
