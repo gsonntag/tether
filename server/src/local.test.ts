@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startApp } from "./app";
+import { Relay } from "./relay";
 import { cookieValue, LOCAL_KEY_COOKIE, localConfigFrom, localIdentify, TokenFile } from "./local";
 import { PROTOCOL_VERSION } from "../../shared/protocol";
 
@@ -15,7 +16,7 @@ const KEY = "k".repeat(40);
 const APP = "a".repeat(40);
 const MAC = "m".repeat(40);
 
-function setup(tokens: Record<string, string> = { app: APP, "runner-mac": MAC }, extra: { socket?: boolean } = {}) {
+function setup(tokens: Record<string, string> = { app: APP, "runner-mac": MAC }, extra: { socket?: boolean; relay?: Relay; sweepMs?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tether-local-"));
   const file = join(dir, "runner-tokens.json");
   writeFileSync(file, JSON.stringify(tokens), { mode: 0o600 });
@@ -37,6 +38,8 @@ function setup(tokens: Record<string, string> = { app: APP, "runner-mac": MAC },
     identify: localIdentify({ browserKey: KEY, tokens: tokenFile, ownerName: "me" }),
     local: { staticDir: web, ...(socket ? { socket } : {}) },
     log: (l) => logs.push(l),
+    ...(extra.relay ? { relay: extra.relay } : {}),
+    ...(extra.sweepMs ? { sweepMs: extra.sweepMs } : {}),
   });
   stops.push(stop);
   const port = server.port!;
@@ -190,6 +193,21 @@ describe("the app client", () => {
     app.ws.send(JSON.stringify({ t: "rpc", id: "1", runnerId: "runner-mac", op: "stopAll", args: {} }));
     await until(() => runner.frames.some((m) => m.t === "rpc"));
     expect(runner.frames.find((m) => m.t === "rpc")).toMatchObject({ op: "stopAll" });
+  });
+});
+
+describe("the app client's sign-in", () => {
+  test("its socket is closed when it doesn't renew, and stays open when it renews through /api/ws-ticket", async () => {
+    const { base } = setup(undefined, { relay: new Relay({ reauthMs: 300 }), sweepMs: 20 });
+    const auth = { headers: { Authorization: `Bearer ${APP}` } };
+    const idle = await open(`ws://${base}/api/ws`, auth);
+    const kept = await open(`ws://${base}/api/ws`, auth);
+    const ticket = async () => (await (await fetch(`http://${base}/api/ws-ticket`, auth)).json()).ticket;
+    kept.ws.send(JSON.stringify({ t: "renew", ticket: await ticket() }));
+    await until(() => idle.closed.code !== undefined);
+    expect(idle.closed.code).toBe(4005);
+    await Bun.sleep(150);
+    expect(kept.closed.code).toBeUndefined();
   });
 });
 

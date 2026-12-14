@@ -79,8 +79,6 @@ export class Connection {
   private helloName = "";
   /** the last runner-id refusal explained in the log, so retries don't repeat it */
   private idRefusal = "";
-  /** the endpoint of the current (or last) dial */
-  private ep?: Endpoint;
   /** the last endpoint problem logged, so retries don't repeat it */
   private epProblem = "";
   private readonly log: (line: string) => void;
@@ -151,7 +149,6 @@ export class Connection {
       return this.scheduleRetry();
     }
     this.epProblem = "";
-    this.ep = ep;
     const target = dialTarget(ep);
     let opened = false;
     let sock: WebSocket;

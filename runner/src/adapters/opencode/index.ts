@@ -226,7 +226,8 @@ export const opencodeAdapter: Adapter = {
   },
 
   // stopAll, when no driver is attached: abort on the session's own server (a keyed source's host,
-  // else the shared one), as the driver's interrupt does.
+  // else the shared one), as the driver's interrupt does. A TUI that runs a turn there keeps that
+  // server up, so daemon() joins it (it starts one only when none runs, and then nothing ran).
   async interruptDetached(nativeId, projectPath) {
     const host = hostOf(nativeId);
     const c = host ? await existingHost(host.id) : await daemon();
