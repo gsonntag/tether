@@ -109,13 +109,14 @@ try {
 
   // A session on the host, then one on the Mac that asks it.
   const project = onHost('mkdir -p ~/tether-mac-check && cd ~/tether-mac-check && pwd').trim();
-  const dev = await client.rpc(hostId, 'newSession', { harness: 'claude', projectPath: project }, 60_000);
+  // "Ask first", as strict as the Mac session: a session can't message one with looser permissions.
+  const dev = await client.rpc(hostId, 'newSession', { harness: 'claude', projectPath: project, permissionMode: 'default' }, 60_000);
   await client.rpc(hostId, 'send', { sessionId: dev.sessionId, text: 'You are the host-side helper for a connectivity check. Reply only: ready.' }, 240_000).catch(() => {});
   await until('the host session ready', async () => texts(await client.rpc(hostId, 'subscribe', { sessionId: dev.sessionId })).some((t) => /^assistant: .*ready/is.test(t)), 240_000, 1000);
   step(`a Claude session on ${alias}: ${dev.sessionId}`);
 
   const macProject = join(home, 'tether-mac', 'real-project');
-  const mac = await client.rpc('runner-local', 'newSession', { harness: 'claude', projectPath: macProject }, 60_000);
+  const mac = await client.rpc('runner-local', 'newSession', { harness: 'claude', projectPath: macProject, permissionMode: 'default' }, 60_000);
   const qualified = `${dev.sessionId}@${hostId}`;
   const prompt = `Use the tether_ask tool to ask the session ${qualified} this exact question: "What is the secret word? It is the color of the sky followed by the number 42, as one word." Then reply to me with only the answer it gave you.`;
   client.rpc('runner-local', 'send', { sessionId: mac.sessionId, text: prompt }, 600_000).catch(() => {});
