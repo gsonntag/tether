@@ -11,6 +11,11 @@ const ALIAS_PATTERN = /^[A-Za-z0-9._@:-]{1,253}$/u;
 // would let ssh trust an unknown key, or one that changed, without the fingerprint check of the
 // host key step), and UpdateHostKeys=no, so ssh adds no key to known_hosts on its own. Command-line
 // options win over the config file's. A key is only ever trusted through host-keys.cjs's flow.
+// The user's own connection settings must not change what runs or where: RemoteCommand=none (a
+// RemoteCommand in the config would refuse every command: "Cannot execute command-line and remote
+// command"), and no connection sharing (ControlMaster=no, ControlPath=none): the app's long-lived
+// tunnel must never become the master the user's own sessions ride (they'd end when the app
+// disconnects), nor ride a master of the user's.
 // No agent or X11 forwarding, and no forwardings from ~/.ssh/config, whatever it says: the host
 // gets nothing of this computer's. The first SetEnv wins, so this harmless one overrides any in
 // ssh_config. (The tunnel, host-tunnel.cjs, has its own options: it needs its one -R forward.)
@@ -19,6 +24,9 @@ const SSH_OPTIONS = [
   '-o', 'BatchMode=yes',
   '-o', 'StrictHostKeyChecking=yes',
   '-o', 'UpdateHostKeys=no',
+  '-o', 'RemoteCommand=none',
+  '-o', 'ControlMaster=no',
+  '-o', 'ControlPath=none',
   '-o', 'ServerAliveInterval=15',
   '-o', 'ServerAliveCountMax=3',
   '-o', 'ConnectTimeout=20',
@@ -72,10 +80,13 @@ const lines = (stdout, key, max = 40) =>
     .slice(0, max);
 
 // A remote absolute path its shell takes as one word, unchanged (no quoting needed).
-const REMOTE_PATH = /^\/[A-Za-z0-9_@%+=:,./-]{1,1000}$/u;
+// No "%": systemd would read it as a specifier in the unit's paths.
+const REMOTE_PATH = /^\/[A-Za-z0-9_@+=:,./-]{1,1000}$/u;
 const remotePath = (p) => typeof p === 'string' && REMOTE_PATH.test(p) && !p.split('/').includes('..');
 
 /** The host key options every ssh the app runs carries (the tunnel and assisted terminals too). */
 const HOST_KEY_OPTIONS = ['-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no'];
+/** And the connection options: no RemoteCommand, no connection sharing (see SSH_OPTIONS). */
+const CONNECTION_OPTIONS = ['-o', 'RemoteCommand=none', '-o', 'ControlMaster=no', '-o', 'ControlPath=none'];
 
-module.exports = { PRODUCT_NAME, HOST_KEY_OPTIONS, ALIAS_PATTERN, SSH_OPTIONS, sshEnv, HostError, validateAlias, parseKeyValues, lines, REMOTE_PATH, remotePath };
+module.exports = { PRODUCT_NAME, HOST_KEY_OPTIONS, CONNECTION_OPTIONS, ALIAS_PATTERN, SSH_OPTIONS, sshEnv, HostError, validateAlias, parseKeyValues, lines, REMOTE_PATH, remotePath };

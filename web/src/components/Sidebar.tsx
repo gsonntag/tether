@@ -435,7 +435,7 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
               </div>
               <div className="t-tree">
                 {!online.length && !rest.length && <div className="t-empty-line">No runner connected.</div>}
-                {online.length > 0 && !showRunners && !rest.length && !tree.some((t) => t.folders.length) && <div className="t-empty-line">{pinned.length ? "No other recent sessions." : "No sessions yet."}</div>}
+                {online.length > 0 && (!showRunners || !desktopHosts) && !rest.length && !tree.some((t) => t.folders.length) && <div className="t-empty-line">{pinned.length ? "No other recent sessions." : "No sessions yet."}</div>}
                 {tree.map(({ runner, folders }) => {
                   if (!showRunners) return <Fragment key={runner.id}>{folders.map((f) => folder(runner.id, f))}</Fragment>;
                   const key = `runner:${runner.id}`;

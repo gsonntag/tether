@@ -6,8 +6,9 @@
 //   refused*      "Permission denied (publickey,password)." (exit 255)
 //   hostkey*      "Host key verification failed." (exit 255)
 //   changed*      "REMOTE HOST IDENTIFICATION HAS CHANGED" (exit 255)
-// Like a host whose key isn't trusted yet, it refuses any call without -o StrictHostKeyChecking=yes
-// and -o UpdateHostKeys=no (exit 255), so a code path that forgets them fails its test.
+// It refuses any call without -o StrictHostKeyChecking=yes, UpdateHostKeys=no, RemoteCommand=none,
+// ControlMaster=no and ControlPath=none (exit 255), so a code path that forgets them fails its test.
+// ssh -G for an alias starting with "forwards" lists a LocalForward and a DynamicForward.
 //   anything else runs the command. With -N (a tunnel) it waits until killed; drop* exits at once.
 // Service managers are shims that fail (systemctl, loginctl, launchctl, busctl), so a host here is
 // always "detached": nothing is ever started under this machine's real user manager.
@@ -28,7 +29,7 @@ const args = process.argv.slice(2);
 appendFileSync(join(root, 'calls.log'), `${JSON.stringify(args)}\n`);
 if (args.includes('-G')) {
   const alias = args.at(-1);
-  process.stdout.write(`hostname ${alias.replace(/^.*@/, '')}\nport 22\nuserknownhostsfile ${join(root, 'known_hosts')}\nidentityfile ${join(root, 'id_ed25519')}\n`);
+  process.stdout.write(`hostname ${alias.replace(/^.*@/, '')}\nport 22\nuserknownhostsfile ${join(root, 'known_hosts')}\nidentityfile ${join(root, 'id_ed25519')}\n${/^forwards/.test(alias) ? 'localforward 127.0.0.1:9999 127.0.0.1:22\ndynamicforward 1080\n' : ''}`);
   process.exit(0);
 }
 const dd = args.indexOf('--');
@@ -43,8 +44,8 @@ if (/^refused/.test(alias)) {
   process.exit(255);
 }
 const opt = (o) => args.some((a, i) => a === o && args[i - 1] === '-o');
-if (!opt('StrictHostKeyChecking=yes') || !opt('UpdateHostKeys=no')) {
-  process.stderr.write('fake ssh: called without -o StrictHostKeyChecking=yes -o UpdateHostKeys=no\n');
+if (!['StrictHostKeyChecking=yes', 'UpdateHostKeys=no', 'RemoteCommand=none', 'ControlMaster=no', 'ControlPath=none'].every(opt)) {
+  process.stderr.write('fake ssh: called without the app\'s host key and connection options\n');
   process.exit(255);
 }
 if (/^changed/.test(alias)) {

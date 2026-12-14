@@ -177,7 +177,7 @@ function StepFix({ host, action }: { host: HostView; action: HostAction }) {
       <div className="t-fix">
         {action.description && <p className="t-fix-text">{action.description}</p>}
         <div className="t-fix-actions">
-          <Button label={busy ? "Working…" : action.label} size="sm" variant="primary" isDisabled={busy || !!host.busy} onClick={() => void run(() => (action.id === "enable_linger" ? bridge.enableLinger(host.id) : bridge.check(host.id)))} />
+          <Button label={busy ? "Working…" : action.label} size="sm" variant="primary" isDisabled={busy || !!host.busy} onClick={() => void run(() => (action.id === "enable_linger" ? bridge.enableLinger(host.id) : action.id === "take_over" ? bridge.takeOver(host.id) : bridge.check(host.id)))} />
           <CheckAgain host={host} />
         </div>
         {error && <div className="t-inline-status error">{error}</div>}

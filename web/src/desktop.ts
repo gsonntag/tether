@@ -72,6 +72,8 @@ export interface HostsBridge {
   acceptHostKey(id: string, fingerprints: string[]): Promise<void>;
   rejectHostKey(id: string): Promise<void>;
   enableLinger(id: string): Promise<{ enabled: boolean }>;
+  /** A host another computer's Tether set up: this computer installs its runner there instead. */
+  takeOver(id: string): Promise<void>;
   connect(id: string): Promise<void>;
   disconnect(id: string): Promise<void>;
   setAuto(id: string, on: boolean): Promise<void>;

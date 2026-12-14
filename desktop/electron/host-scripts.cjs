@@ -32,6 +32,8 @@ const ID_PATTERN = /^[A-Za-z0-9._-]{1,80}$/u;
 const RUNNER_ID_PATTERN = /^runner-[a-z0-9-]{1,40}$/u;
 const VERSION_PATTERN = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/u;
 const SHA_PATTERN = /^[0-9a-f]{64}$/u;
+/** This app's instance id (hosts.cjs, kept in the app's data folder): which computer set a host up. */
+const INSTANCE_PATTERN = /^[0-9a-f]{16,64}$/u;
 const MODES = new Set(['systemd', 'launchd', 'detached']);
 
 // Directories ssh's non-interactive PATH often misses.
@@ -65,7 +67,7 @@ elif [ -e "$d" ]; then echo "tetherDir=other"
 else echo "tetherDir=missing"; fi
 if [ -r "$d/state" ]; then
   while IFS='=' read -r k v; do
-    case "$k" in runtime) echo "installedRuntime=$v";; bun) echo "installedBun=$v";; mode) echo "installedMode=$v";; runnerId) echo "installedRunnerId=$v";; esac
+    case "$k" in runtime) echo "installedRuntime=$v";; bun) echo "installedBun=$v";; mode) echo "installedMode=$v";; runnerId) echo "installedRunnerId=$v";; instance) echo "installedInstance=$v";; esac
   done < "$d/state"
 fi
 for r in "$d"/runtime/*/.complete; do [ -f "$r" ] && echo "runtimeReady=$(basename "$(dirname "$r")")"; done
@@ -95,6 +97,21 @@ const checkVersion = (v) => check('version', v, typeof v === 'string' && VERSION
 const checkSha = (s) => check('SHA-256', s, typeof s === 'string' && SHA_PATTERN.test(s));
 const checkMode = (m) => check('service mode', m, MODES.has(m));
 const checkBun = (p) => check('Bun path', p, remotePath(p) && p.endsWith('/bun'));
+const checkInstance = (i) => check('instance id', i, typeof i === 'string' && INSTANCE_PATTERN.test(i));
+
+/**
+ * Stops a script when another computer's Tether set this host up (the state file's instance=):
+ * result=other. Nothing of that computer's is changed until this one takes over (a new install,
+ * which writes this app's instance). A state from before instances counts as this app's. $1 = ours.
+ */
+const INSTANCE_GUARD = `inst=$(sed -n 's/^instance=//p' "$T/state" 2>/dev/null | head -n 1)
+if [ -n "$inst" ] && [ "$inst" != "$1" ]; then echo "result=other"; exit 0; fi`;
+
+/** Whether pid $pid is this app's runner: its command runs a runtime's runner under ~/.tether. Sets $ours. */
+const OURS = `ours=no
+if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+  case "$(ps -o args= -p "$pid" 2>/dev/null)" in *"$T/runtime/"*"/runner/src/index.ts"*) ours=yes;; esac
+fi`;
 
 /** The host's PATH for the runner: the login shell's entries that are plain absolute folders, then the usual extras. */
 function runnerPathFor(loginPath, home, bunDir) {
@@ -208,10 +225,12 @@ echo "result=ok"
  * (O_EXCL: never through a link), then renamed over the old one (a rename replaces a link, never
  * follows it). Atomic: the runner never reads half a file.
  */
-function endpointScript(endpoint) {
+function endpointScript(endpoint, instance) {
   const json = JSON.stringify(endpoint);
   if (/[\0-\x1f\x7f']/u.test(json)) throw new Error('invalid endpoint');
   return `${PREPARE}
+set -- ${checkInstance(instance)}
+${INSTANCE_GUARD}
 e="$T/config/endpoint.json"
 if [ -d "$e" ] && [ ! -L "$e" ]; then echo "result=unsafe"; echo "unsafeDir=~/.tether/config/endpoint.json"; exit 0; fi
 tmp=$(mktemp "$T/config/endpoint.XXXXXX") || { echo "result=failed"; exit 0; }
@@ -248,8 +267,9 @@ function runnerEnvFor({ home, runnerId, path, extra = {} }) {
  * service definition, then (re)starts the runner. Prints result=ok, or result=failed with the end
  * of its log. Every value is checked; the env values are single-quoted.
  */
-function installServiceScript({ home, runtimeId, bun, mode, runnerId, name, env }) {
+function installServiceScript({ home, runtimeId, bun, mode, runnerId, name, env, instance }) {
   checkHome(home);
+  checkInstance(instance);
   checkId(runtimeId);
   checkBun(bun);
   checkMode(mode);
@@ -282,11 +302,12 @@ done
 chmod 700 "${T}/tmux" "${T}/run"
 (umask 077; rm -f "${T}/runner.pid"; set -C; echo $$ > "${T}/runner.pid")
 cd "${T}/runtime/${runtimeId}/runner" || exit 1
-exec "${bun}" src/index.ts
+# By its absolute path, so the app knows its own runner from any other process (host-scripts.cjs OURS).
+exec "${bun}" "${T}/runtime/${runtimeId}/runner/src/index.ts"
 ${delim}
 chmod 700 "$T/runner.sh"
 [ -f "$T/config/runner.json" ] || { printf '%s\\n' ${q(runnerJson)} > "$T/config/runner.json"; chmod 600 "$T/config/runner.json"; }
-printf 'runtime=%s\\nbun=%s\\nmode=%s\\nrunnerId=%s\\n' ${q(runtimeId)} ${q(bun)} "$mode" ${q(runnerId)} > "$T/state"
+printf 'runtime=%s\\nbun=%s\\nmode=%s\\nrunnerId=%s\\ninstance=%s\\n' ${q(runtimeId)} ${q(bun)} "$mode" ${q(runnerId)} ${q(instance)} > "$T/state"
 ${stopScript()}
 log="$T/logs/runner.log"
 case "$mode" in
@@ -361,7 +382,8 @@ systemd) systemctl --user is-active --quiet ${UNIT} 2>/dev/null && running=yes;;
 launchd) launchctl print "gui/$(id -u)/${LABEL}" 2>/dev/null | grep -q 'state = running' && running=yes
   [ "$running" = yes ] || { launchctl print "user/$(id -u)/${LABEL}" 2>/dev/null | grep -q 'state = running' && running=yes; };;
 *) pid=$(cat "$T/runner.pid" 2>/dev/null)
-  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -o args= -p "$pid" 2>/dev/null | grep -q 'src/index.ts'; then running=yes; fi;;
+  ${OURS.replace(/\n/gu, '\n  ')}
+  running=$ours;;
 esac`;
 }
 
@@ -371,16 +393,22 @@ function stopScript() {
 if command -v systemctl >/dev/null 2>&1; then systemctl --user stop ${UNIT} >/dev/null 2>&1; fi
 if [ "$(uname -s)" = Darwin ]; then launchctl bootout "gui/$(id -u)/${LABEL}" >/dev/null 2>&1; launchctl bootout "user/$(id -u)/${LABEL}" >/dev/null 2>&1; fi
 pid=$(cat "$T/runner.pid" 2>/dev/null)
-if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -o args= -p "$pid" 2>/dev/null | grep -q 'src/index.ts'; then
+${OURS}
+if [ "$ours" = yes ]; then
   kill -TERM "$pid" 2>/dev/null; i=0
   while kill -0 "$pid" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.5; i=$((i+1)); done
   kill -KILL "$pid" 2>/dev/null
 fi`;
 }
 
-/** `sh -s -- [clear]`: is the runner running? Starts it when it isn't (the host rebooted, a detached runner died). With `clear`, removes a stale tunnel socket. */
+/**
+ * `sh -s -- <instance> [clear]`: is the runner running? Starts it when it isn't (the host rebooted, a
+ * detached runner died). With `clear`, removes a stale tunnel socket. Not when another computer's
+ * Tether set the host up (result=other).
+ */
 const ENSURE_SCRIPT = `${PREPARE}
 [ -r "$T/state" ] || { echo "result=missing"; exit 0; }
+${INSTANCE_GUARD}
 mode=$(sed -n 's/^mode=//p' "$T/state" | head -n 1)
 ${statusScript()}
 if [ "$running" != yes ]; then
@@ -396,21 +424,39 @@ if [ "$running" != yes ]; then
   echo "started=yes"
 fi
 echo "running=$running"
-# Only before the app starts its tunnel ($1 = clear): no tunnel of this app is up then, so a socket
+# Only before the app starts its tunnel ($2 = clear): no tunnel of this app is up then, so a socket
 # left there is stale, and sshd would refuse to bind over it. (A setup check leaves a live one alone.)
-[ "$1" = clear ] && [ -S "$T/run/app.sock" ] && rm -f "$T/run/app.sock"
+[ "$2" = clear ] && [ -S "$T/run/app.sock" ] && rm -f "$T/run/app.sock"
 echo "result=ok"
 `;
 
-/** `sh -s`: stops the runner and removes everything the app put on the host. */
+/** What the app makes in ~/.tether: these go on Remove, and nothing else there. */
+const APP_ENTRIES = [...TETHER_DIRS, 'runner.env', 'runner.sh', 'state', 'runner.pid'];
+
+/**
+ * `sh -s -- <instance>`: stops the runner and removes what the app put on the host: its service
+ * definition, its tmux server, and its own entries in ~/.tether (APP_ENTRIES), never anything else
+ * there; ~/.tether itself only if that leaves it empty. Then checks they're gone: result=ok, or
+ * result=failed with each leftover. Not when another computer's Tether set the host up (result=other).
+ */
 const REMOVE_SCRIPT = `
 T="$HOME/.tether"
+if [ -L "$T" ]; then echo "result=unsafe"; echo "unsafeDir=~/.tether"; exit 0; fi
+[ -d "$T" ] || { echo "result=ok"; exit 0; }
+${INSTANCE_GUARD}
 ${stopScript()}
 if command -v systemctl >/dev/null 2>&1; then systemctl --user disable ${UNIT} >/dev/null 2>&1; rm -f "$HOME/.config/systemd/user/${UNIT}"; systemctl --user daemon-reload >/dev/null 2>&1; fi
 rm -f "$HOME/Library/LaunchAgents/${LABEL}.plist" 2>/dev/null
 # The runner's own tmux server (its private socket), and the terminals in it.
-[ -d "$T/tmux" ] && command -v tmux >/dev/null 2>&1 && TMUX_TMPDIR="$T/tmux" tmux -L ${TMUX_SOCKET} kill-server >/dev/null 2>&1
-if [ -d "$T" ] && [ ! -L "$T" ]; then rm -rf "$T"; fi
+[ -d "$T/tmux" ] && [ ! -L "$T/tmux" ] && command -v tmux >/dev/null 2>&1 && TMUX_TMPDIR="$T/tmux" tmux -L ${TMUX_SOCKET} kill-server >/dev/null 2>&1
+# rm never follows a link it removes, nor one inside a folder it removes.
+for e in ${APP_ENTRIES.join(' ')}; do rm -rf "$T/$e" 2>/dev/null; done
+left=no
+for e in ${APP_ENTRIES.join(' ')}; do
+  if [ -e "$T/$e" ] || [ -L "$T/$e" ]; then echo "left=~/.tether/$e"; left=yes; fi
+done
+[ "$left" = yes ] && { echo "result=failed"; exit 0; }
+rmdir "$T" 2>/dev/null
 echo "result=ok"
 `;
 
@@ -507,7 +553,7 @@ function runtimeArchive(root) {
 }
 
 module.exports = {
-  UNIT, LABEL, TMUX_SOCKET, TETHER_DIRS, PROBE_SCRIPT, PREPARE, endpointScript, ENSURE_SCRIPT, REMOVE_SCRIPT, LOG_SCRIPT, LINGER_SCRIPT,
+  UNIT, LABEL, TMUX_SOCKET, TETHER_DIRS, APP_ENTRIES, INSTANCE_PATTERN, checkInstance, PROBE_SCRIPT, PREPARE, endpointScript, ENSURE_SCRIPT, REMOVE_SCRIPT, LOG_SCRIPT, LINGER_SCRIPT,
   bunUploadCommand, bunFinalizeScript, runtimeUploadCommand, runtimeFinalizeScript, installServiceScript, runnerEnvFor, runnerPathFor,
   runtimeFiles, runtimeArchive, tarHeader, leftOut, checkHome, checkId, checkRunnerId, checkVersion, checkSha, checkMode, checkBun,
   ID_PATTERN, RUNNER_ID_PATTERN, VERSION_PATTERN,

@@ -46,6 +46,9 @@ const STEPS = [
     async check(ctx) {
       const error = await probeError(ctx);
       if (error && !LATER_PROBE_CODES.has(error.code)) throw error;
+      // Forwardings in the user's ssh config apply to the app's connection too (host-tunnel.cjs).
+      const forwards = ctx.ssh.configForwards ? await ctx.ssh.configForwards().catch(() => []) : [];
+      if (forwards.length) return { note: `Your ssh config for ${ctx.alias} has ${forwards.map((f) => f.replace('forward', 'Forward').replace(/^./u, (c) => c.toUpperCase())).join(', ')}: Tether's connection sets them up too, and one that fails ends it. A Host entry without them is safer.` };
     },
   },
   {
@@ -93,7 +96,7 @@ const STEPS = [
       if (v.os !== 'Linux' && v.os !== 'Darwin') throw new HostError(`${ctx.alias} is not a Linux or macOS machine. ${PRODUCT_NAME}'s runner supports only those.`, 'unsupported_os');
       if (!hostTarget(v.os, v.arch)) throw new HostError(`${ctx.alias} has a ${v.arch || 'unknown'} CPU. ${PRODUCT_NAME}'s runner needs x86-64 or ARM64.`, 'unsupported_cpu');
       if (v.libc === 'musl') throw new HostError(`${ctx.alias} uses musl (Alpine Linux, for example). ${PRODUCT_NAME}'s runner needs glibc there.`, 'unsupported_libc');
-      if (!/^\/[A-Za-z0-9_@%+=:,./-]{1,200}$/u.test(v.home || '') || v.home === '/') throw new HostError(`${ctx.alias}'s home folder (${v.home || 'none'}) has characters ${PRODUCT_NAME} can't use safely in a path.`, 'home_path');
+      if (!/^\/[A-Za-z0-9_@+=:,./-]{1,200}$/u.test(v.home || '') || v.home === '/') throw new HostError(`${ctx.alias}'s home folder (${v.home || 'none'}) has characters ${PRODUCT_NAME} can't use safely in a path.`, 'home_path');
       ctx.record({ home: v.home.replace(/\/+$/u, ''), os: v.os, arch: v.arch, osVersion: v.osVersion, hostname: v.hostname });
       return { note: `${v.osVersion || v.os} (${v.arch})` };
     },
@@ -106,6 +109,20 @@ const STEPS = [
       const v = await ctx.probe();
       if (!v.git) throw new HostError(`git was not found on ${ctx.alias}. The runner uses it for changes, worktrees and commits. Install it there, then check again.`, 'git_missing');
       return { note: v.git.replace(/^git version /u, 'git ') };
+    },
+  },
+  {
+    // Two computers on one host would undo each other (tokens, the socket, restarts): the state file
+    // says which computer's Tether set it up (its instance id), and another one's is left alone
+    // until the person takes over.
+    id: 'owner',
+    label: 'Set up from this computer',
+    action: (alias) => ({ id: 'take_over', kind: 'one-click', label: 'Take over', description: `This computer's Tether installs its own runner on ${alias} and uses it from now on. Tether on the other computer can no longer connect to ${alias}, and its sessions there stop being reachable from it.` }),
+    async check(ctx) {
+      const v = await ctx.probe();
+      if (!v.installedInstance || v.installedInstance === ctx.instance) return undefined;
+      if (ctx.takeOver) return { note: 'Taken over from Tether on another computer' };
+      throw new HostError(`Set up by Tether on another computer. ${ctx.alias} was set up by Tether on another computer, which still uses it. Nothing there is changed from here until you take over.`, 'other_instance');
     },
   },
   {
@@ -194,17 +211,20 @@ const STEPS = [
       const mode = serviceMode(v);
       const runtime = ctx.useRuntime;
       if (!runtime) throw new HostError(`The runner isn't installed on ${ctx.alias}.`, 'not_installed');
-      await ctx.ssh.writeEndpoint(ctx.endpoint());
-      const same = v.installedRuntime === runtime && v.installedMode === mode && v.installedBun === ctx.bun && v.installedRunnerId === ctx.host.runnerId;
+      // The runner checked as it is when it's this computer's and unchanged; else (re)installed, which
+      // stamps this computer's instance id, and only then given this computer's endpoint.
+      const same = v.installedInstance === ctx.instance && v.installedRuntime === runtime && v.installedMode === mode && v.installedBun === ctx.bun && v.installedRunnerId === ctx.host.runnerId;
       if (same) {
-        const { running } = await ctx.ssh.ensureRunning();
+        await ctx.ssh.writeEndpoint(ctx.endpoint(), ctx.instance);
+        const { running } = await ctx.ssh.ensureRunning(ctx.instance);
         if (running) {
           ctx.record({ mode, bun: ctx.bun, runtimeId: runtime });
           return { note: describeMode(mode) };
         }
       }
       ctx.note('Starting the runner…');
-      await ctx.ssh.installService({ home: ctx.host.home, runtimeId: runtime, bun: ctx.bun, mode, runnerId: ctx.host.runnerId, name: ctx.host.name, env: ctx.runnerEnv(v) });
+      await ctx.ssh.installService({ home: ctx.host.home, runtimeId: runtime, bun: ctx.bun, mode, runnerId: ctx.host.runnerId, name: ctx.host.name, env: ctx.runnerEnv(v), instance: ctx.instance });
+      await ctx.ssh.writeEndpoint(ctx.endpoint(), ctx.instance);
       ctx.record({ mode, bun: ctx.bun, runtimeId: runtime });
       return { note: describeMode(mode) };
     },

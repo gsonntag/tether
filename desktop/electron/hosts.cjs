@@ -19,6 +19,19 @@ const { bunRelease, pinnedBun } = require('./host-bun.cjs');
 const { dropToken, ensureToken, readJson, writePrivateJson } = require('./secrets.cjs');
 
 const HOST_ID = /^h_[a-f0-9]{8,32}$/u;
+
+/**
+ * This app's instance id: random, made once and kept in the app's data folder (instance.json,
+ * mode 600). A host's ~/.tether/state records which instance set it up, so two computers' Tethers
+ * never undo each other there (host-setup.cjs "owner" step).
+ */
+function appInstance(file) {
+  const saved = readJson(file);
+  if (saved && scripts.INSTANCE_PATTERN.test(saved.instance ?? '')) return saved.instance;
+  const instance = randomBytes(16).toString('hex');
+  writePrivateJson(file, { instance });
+  return instance;
+}
 const HARNESS_NAMES = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' };
 const NAME_MAX = 60;
 /** How long Connect waits for the host's runner to show up at the local server. */
@@ -60,6 +73,7 @@ class HostManager extends EventEmitter {
     this.o = o;
     this.env = o.env ?? process.env;
     this.log = o.log ?? (() => {});
+    this.instance = o.instance ?? appInstance(`${dirname(o.file)}/instance.json`);
     const saved = readJson(o.file);
     /** @type {any[]} */
     this.hosts = Array.isArray(saved?.hosts) ? saved.hosts.filter((h) => h && HOST_ID.test(h.id) && typeof h.alias === 'string') : [];
@@ -235,6 +249,8 @@ class HostManager extends EventEmitter {
         alias: h.alias,
         host: h,
         update,
+        instance: this.instance,
+        takeOver: !!l.takeOver,
         checksOnly: false,
         log: this.log,
         bunVersion: this.bunVersion(),
@@ -281,6 +297,7 @@ class HostManager extends EventEmitter {
       if (result.ok) {
         this.patch(h, { setupDone: true, connect: true });
         l.lingerCommand = undefined;
+        l.takeOver = false;
         this.log(`host ${h.alias}: ready`);
       } else if (!this.runnerOf(h) && h.connect === false) {
         this.stopTunnel(h);
@@ -337,6 +354,13 @@ class HostManager extends EventEmitter {
     this.changed();
   }
 
+  /** Take over: this computer's Tether installs its runner on a host another computer's set up. */
+  takeOver(id) {
+    this.host(id);
+    this.liveOf(id).takeOver = true;
+    return this.setup(id);
+  }
+
   /** loginctl enable-linger without sudo; refused: the checklist offers the sudo command in a terminal. */
   async enableLinger(id) {
     const h = this.host(id);
@@ -381,8 +405,29 @@ class HostManager extends EventEmitter {
       ...(this.o.sshPath ? { sshPath: this.o.sshPath } : {}),
       ...(this.o.tunnelBackoff ? { backoff: this.o.tunnelBackoff } : {}),
       log: this.log,
-      // Before each start: the runner runs there (started again after a reboot) and no stale socket is in the way.
-      beforeStart: () => ssh.ensureRunning({ clearSocket: true }),
+      // Before each start: the runner runs there (started again after a reboot) and no stale socket
+      // is in the way. Under the host's lock (so it never runs while Remove or an update does),
+      // except during a setup, which holds the lock itself and starts the tunnel in its connect step.
+      // Another computer's install stops the tunnel: nothing of its is touched.
+      beforeStart: async () => {
+        const ensure = async () => {
+          try {
+            return await ssh.ensureRunning(this.instance, { clearSocket: true });
+          } catch (e) {
+            if (e?.code === 'other_instance') {
+              tunnel.stop();
+              l.error = e.message;
+              this.changed();
+            }
+            throw e;
+          }
+        };
+        if (l.busy === 'setup' || l.busy === 'update') return ensure();
+        return this.withLock(h.id, async () => {
+          if (!tunnel.wanted || !this.hosts.includes(h) || this.closed) throw new HostError('Cancelled.', 'cancelled');
+          return ensure();
+        });
+      },
     });
     tunnel.on('state', (state, detail) => {
       l.tunnelState = state;
@@ -515,7 +560,7 @@ class HostManager extends EventEmitter {
       this.changed();
       try {
         this.stopTunnel(h);
-        if (!forget && h.home) await this.ssh(h).removeAll();
+        if (!forget && h.home) await this.ssh(h).removeAll(this.instance);
       } catch (e) {
         l.busy = undefined;
         l.error = e?.message ?? String(e);
@@ -532,4 +577,4 @@ class HostManager extends EventEmitter {
   }
 }
 
-module.exports = { HostManager, validateHostId, runnerIdFor, cleanName, HOST_ID };
+module.exports = { appInstance, HostManager, validateHostId, runnerIdFor, cleanName, HOST_ID };

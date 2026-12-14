@@ -7,10 +7,21 @@
 // while the app is closed no other user there can listen where the runner dials. The forward
 // always targets the server's Unix socket (TETHER_LOCAL_SOCKET), never its TCP port: over TCP the
 // runner's ws+unix dial would arrive with `Host: localhost` and fail the server's Host check.
+//
+// StreamLocalBindUnlink=yes is the plan's, but on the client it only affects local (-L) socket
+// forwards: for -R, sshd's own StreamLocalBindUnlink decides (default no), so a socket left by a
+// dropped connection would block the bind. The check before each start (ssh-host.cjs ensureRunning,
+// `clear`) removes it, while no tunnel of this app is up.
+//
+// The user's ssh config still applies to the tunnel's connection (host name, user, keys, proxy),
+// but not its RemoteCommand or connection sharing (host-common.cjs CONNECTION_OPTIONS). Its
+// LocalForward/RemoteForward/DynamicForward for the alias can't be dropped: ClearAllForwardings=yes
+// would clear this -R too (checked with OpenSSH 9.6). The setup's first step warns when the alias
+// has some (ssh -G), and a forward that fails says so here.
 
 const { spawn } = require('node:child_process');
 const { EventEmitter } = require('node:events');
-const { HOST_KEY_OPTIONS, remotePath, sshEnv, validateAlias } = require('./host-common.cjs');
+const { CONNECTION_OPTIONS, HOST_KEY_OPTIONS, remotePath, sshEnv, validateAlias } = require('./host-common.cjs');
 
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15_000, 30_000];
 /** A tunnel that stayed up this long counts as having worked: the next failure starts the backoff over. */
@@ -25,6 +36,7 @@ function tunnelArgs({ alias, remoteSocket, localSocket, configFile }) {
     '-T',
     '-o', 'BatchMode=yes',
     ...HOST_KEY_OPTIONS,
+    ...CONNECTION_OPTIONS,
     '-o', 'ExitOnForwardFailure=yes',
     '-o', 'StreamLocalBindUnlink=yes',
     '-o', 'ServerAliveInterval=15',
@@ -111,8 +123,10 @@ class HostTunnel extends EventEmitter {
       this.child = undefined;
       if (!this.wanted) return this.set('stopped');
       if (Date.now() - started > STABLE_MS) this.attempt = 0;
-      const why = /remote port forwarding failed|forwarding failed/iu.test(stderr)
-        ? 'The host refused the forward (an old socket may be in the way); trying again.'
+      const why = /remote port forwarding failed/iu.test(stderr)
+        ? "The host refused the connection's socket forward: an old socket may still be in the way (Tether clears it before the next try), or sshd there doesn't allow it (AllowStreamLocalForwarding or DisableForwarding in its sshd_config). Trying again."
+        : /local forwarding|port forwarding failed|cannot listen to port|Address already in use/iu.test(stderr)
+          ? `Your ssh config forwards ports for ${this.alias} (LocalForward, RemoteForward or DynamicForward), and one of them failed, which ends the connection. Give Tether a Host entry without them. Trying again.`
         : /Permission denied/iu.test(stderr)
           ? 'The host did not accept the SSH sign-in.'
           : /HOST IDENTIFICATION HAS CHANGED|Host key for .{1,300} has changed/iu.test(stderr)

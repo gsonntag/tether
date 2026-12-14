@@ -319,13 +319,18 @@ async function main() {
   step('a swapped host key is refused (CHANGED warning, no connection, known_hosts unchanged); the original key connects again');
 
   // 4. Remove.
+  // Something of the person's own in ~/.tether: Remove leaves it.
+  asTester('mkdir -p ~/.tether/leader && echo mine > ~/.tether/leader/notes');
   await page.getByRole('button', { name: 'Remove host' }).click();
   await page.getByRole('button', { name: 'Remove', exact: true }).click();
   await until('the host gone from the list', async () => JSON.parse(readFileSync(join(userData, 'hosts.json'), 'utf8')).hosts.length === 0, 90_000, 500);
-  assert.equal(asTester('test -e ~/.tether && echo there || echo gone').trim(), 'gone');
+  assert.equal(asTester('ls -A ~/.tether').trim(), 'leader', "only the app's own entries went");
+  assert.equal(asTester('cat ~/.tether/leader/notes').trim(), 'mine');
+  await until('the host runner gone from the server', async () => !client.runners.has('runner-devbox'), 30_000);
+  assert.equal(asTester('pgrep -u tester -f "[/][.]tether/runtime/" || true').trim(), '', 'no runner process left');
   assert.equal(asTester('systemctl --user is-active tether-desktop-runner.service || true').trim(), 'inactive');
   assert.ok(!('runner-devbox' in JSON.parse(readFileSync(join(userData, 'runner-tokens.json'), 'utf8'))), 'its token is gone');
-  step('Remove host: the runner stopped there, ~/.tether and the token are gone');
+  step("Remove host: the runner stopped and disconnected, the app's entries in ~/.tether and the token are gone, the person's own folder stays");
   await quit();
 }
 

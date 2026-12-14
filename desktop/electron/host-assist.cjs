@@ -12,7 +12,7 @@
 // output goes only to the window, and the app is told only the exit code.
 
 const { isAbsolute } = require('node:path');
-const { HOST_KEY_OPTIONS, HostError, PRODUCT_NAME, SSH_OPTIONS, validateAlias } = require('./host-common.cjs');
+const { CONNECTION_OPTIONS, HOST_KEY_OPTIONS, HostError, PRODUCT_NAME, SSH_OPTIONS, validateAlias } = require('./host-common.cjs');
 
 /** The fixes a window can ask for, by id. Each is one command below. */
 const ASSIST_FIXES = new Set(['copy_ssh_key', 'add_ssh_key', 'create_ssh_key', 'remove_host_key', 'sudo_linger', 'install_git']);
@@ -86,7 +86,7 @@ function assistedCommand(fix, values) {
     // never accept another one.
     case 'copy_ssh_key':
       file = 'ssh-copy-id';
-      args = [...HOST_KEY_OPTIONS, ...(values.configFile ? ['-F', localPath(values.configFile, 'SSH configuration file')] : []), validateAlias(values.alias)];
+      args = [...HOST_KEY_OPTIONS, ...CONNECTION_OPTIONS, ...(values.configFile ? ['-F', localPath(values.configFile, 'SSH configuration file')] : []), validateAlias(values.alias)];
       break;
     // Loads this computer's keys into the SSH agent; asks for each key's passphrase.
     case 'add_ssh_key':

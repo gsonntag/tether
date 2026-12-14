@@ -211,6 +211,7 @@ function registerHostHandlers() {
   handle('hosts:accept-key', ['string', 'string[]'], (h, fps) => hosts.acceptHostKey(id(h), fps));
   handle('hosts:reject-key', ['string'], (h) => hosts.rejectHostKey(id(h)));
   handle('hosts:enable-linger', ['string'], (h) => hosts.enableLinger(id(h)));
+  handle('hosts:take-over', ['string'], (h) => void hosts.takeOver(id(h)).catch(() => {}));
   handle('hosts:connect', ['string'], (h) => void hosts.connect(id(h)));
   handle('hosts:disconnect', ['string'], (h) => hosts.disconnect(id(h)));
   handle('hosts:set-auto', ['string', 'boolean'], (h, on) => hosts.setAuto(id(h), on));

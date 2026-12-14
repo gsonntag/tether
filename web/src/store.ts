@@ -10,7 +10,7 @@ import { connect, on, onAuth, onLinkState, rpc, type AuthState, type LinkState }
 import { linkCache } from "./linkCache";
 import { startPresence, tellPresence } from "./presence";
 import { openSession, parseRoute, shortenHash, startShortUrls } from "./route";
-import { registerWorker, syncPush } from "./push";
+import { registerWorker, syncPush, unregisterWorker } from "./push";
 import { loadKnown, mergeRunners, reconnected, saveKnown, sortRunners, type KnownRunner } from "./runners";
 import { setHomeFolders } from "./sessionList";
 import { SessionModel, type SessionView, type Verdict } from "./sessionModel";
@@ -160,12 +160,13 @@ export function start() {
       if (r.page === "session") openSession(r.runnerId, r.sessionId);
       else location.hash = url.slice(at);
     });
-  if (get().local) void fetchLocal().then((local) => set({ local: local ?? true }));
-  else
-    void fetchLocal().then((local) => {
-      if (local) set({ local });
-      else worker();
-    });
+  // The cloud registers it at once, as before; if /api/me then says local mode, it goes again.
+  if (!get().local) worker();
+  void fetchLocal().then((local) => {
+    if (local === undefined) return;
+    if (local !== get().local) set({ local });
+    if (local) void unregisterWorker();
+  });
   // The desktop app's SSH hosts (desktop.ts); nothing in a browser.
   startHosts();
   on("hello", (m) => {

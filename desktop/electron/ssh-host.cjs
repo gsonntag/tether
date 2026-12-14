@@ -37,6 +37,10 @@ function sshFailure(alias, stderr) {
   return new HostError(`${PRODUCT_NAME} could not reach ${alias}. Check the host name and your network, and that "ssh ${alias}" works in a terminal, then check again.`, 'unreachable');
 }
 
+/** Another computer's Tether set this host up: nothing of its is changed until this one takes over. */
+const otherInstance = (alias) =>
+  new HostError(`${alias} was set up by Tether on another computer, which still uses it. Nothing there is changed from here until you take over: then this computer installs its runner there and the other one can no longer connect.`, 'other_instance');
+
 /** Bun's version as [major, minor, patch], or null. */
 const bunVersion = (v) => {
   const m = /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})$/u.exec(String(v).trim());
@@ -194,6 +198,13 @@ class SshHost {
     return config;
   }
 
+  /** The forwardings the user's ssh config sets up for this alias (ssh -G): the tunnel can't drop them (host-tunnel.cjs). */
+  async configForwards() {
+    const { code, stdout } = await this.runLocal(this.sshPath, ['-G', ...(this.configFile ? ['-F', this.configFile] : []), '--', this.alias]);
+    if (code !== 0) return [];
+    return [...new Set(String(stdout).split('\n').map((l) => /^(localforward|remoteforward|dynamicforward) /u.exec(l.trim())?.[1]).filter(Boolean))];
+  }
+
   /** 'trusted' (sign-in may still fail), 'unknown' or 'changed'. Throws when the host can't be reached. */
   async hostKeyState() {
     const { code, stderr } = await this.sshOnce([]);
@@ -290,6 +301,7 @@ class SshHost {
     const dir = /^~\/\.tether[A-Za-z0-9._/-]{0,80}$/u.test(r.unsafeDir ?? '') ? r.unsafeDir : '~/.tether';
     if (r.result === 'unsafe') return new HostError(`${dir} on ${this.alias} is a link or a file, not a folder, so ${PRODUCT_NAME} won't use it or change anything through it. Move it out of the way there (it may have been put there to redirect ${PRODUCT_NAME}'s files), then check again.`, 'tether_not_folder');
     if (r.result === 'foreign') return new HostError(`${dir} on ${this.alias} belongs to another user, which can mean someone tampered with it, so ${PRODUCT_NAME} won't change it. Check who owns it (ls -ld ${dir}) and have it removed, then check again.`, 'foreign_folder');
+    if (r.result === 'other') return otherInstance(this.alias);
     if (r.result === 'failed' && r.unsafeDir) return new HostError(`${PRODUCT_NAME} could not make ${dir} on ${this.alias}. Check that your home folder there is writable, then check again.`, 'tether_folder');
     return null;
   }
@@ -338,8 +350,8 @@ class SshHost {
   }
 
   /** Writes the runner's endpoint file (its token): the token travels in the script on stdin only. */
-  async writeEndpoint(endpoint) {
-    const r = await this.checkedScript(scripts.endpointScript(endpoint));
+  async writeEndpoint(endpoint, instance) {
+    const r = await this.checkedScript(scripts.endpointScript(endpoint, instance));
     if (r.result !== 'ok') throw new HostError(`${PRODUCT_NAME} could not write the runner's settings on ${this.alias}. Check that your home folder there is writable, then check again.`, 'endpoint');
   }
 
@@ -354,8 +366,8 @@ class SshHost {
   }
 
   /** Starts the runner when it isn't running: { running, started }. `clearSocket`: before a tunnel starts, remove a stale socket. */
-  async ensureRunning({ clearSocket = false } = {}) {
-    const r = await this.checkedScript(scripts.ENSURE_SCRIPT, clearSocket ? ['clear'] : [], 60_000);
+  async ensureRunning(instance, { clearSocket = false } = {}) {
+    const r = await this.checkedScript(scripts.ENSURE_SCRIPT, [scripts.checkInstance(instance), ...(clearSocket ? ['clear'] : [])], 60_000);
     if (r.result === 'missing') throw new HostError(`The runner isn't installed on ${this.alias} any more. Check again to set it up.`, 'not_installed');
     return { running: r.running === 'yes', started: r.started === 'yes' };
   }
@@ -366,9 +378,16 @@ class SshHost {
   }
 
   /** Stops the runner and removes ~/.tether and the service definition. */
-  async removeAll() {
-    const r = await this.script(scripts.REMOVE_SCRIPT, [], 90_000);
-    if (r.result !== 'ok') throw new HostError(`${PRODUCT_NAME} could not remove its files from ${this.alias}. Check again, or remove ~/.tether there yourself.`, 'remove');
+  /**
+   * Stops the runner and removes the app's own entries in ~/.tether (nothing else there) and its
+   * service definition. Throws, naming what's left, when they aren't all gone.
+   */
+  async removeAll(instance) {
+    const r = await this.checkedScript(scripts.REMOVE_SCRIPT, [scripts.checkInstance(instance)], 90_000);
+    if (r.result !== 'ok') {
+      const left = lines(r._stdout, 'left', 12);
+      throw new HostError(`${PRODUCT_NAME} could not remove its files from ${this.alias}${left.length ? ` (${left.join(', ')} are still there)` : ''}. The host stays in the list: check again, or remove them there yourself, then remove the host again.`, 'remove');
+    }
   }
 
   /** Asks logind to keep processes after logout, without sudo: { enabled } or { enabled: false, user, command }. */

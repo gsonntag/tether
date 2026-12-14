@@ -29,6 +29,8 @@ const hosts = Object.freeze({
   acceptHostKey: (id, fingerprints) => invoke('hosts:accept-key', id, fingerprints),
   rejectHostKey: (id) => invoke('hosts:reject-key', id),
   enableLinger: (id) => invoke('hosts:enable-linger', id),
+  /** A host another computer's Tether set up: this computer installs its runner there instead. */
+  takeOver: (id) => invoke('hosts:take-over', id),
   connect: (id) => invoke('hosts:connect', id),
   disconnect: (id) => invoke('hosts:disconnect', id),
   setAuto: (id, on) => invoke('hosts:set-auto', id, on),
