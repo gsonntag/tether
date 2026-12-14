@@ -22,7 +22,7 @@ export function PanelStrip({ tabs, active, actions, onClose, closeLabel, closeTi
     <div className="t-panel-strip">
       <div className="t-panel-tabs" role="tablist" aria-label="Side panel">
         {list.map((t) => (
-          <button key={t} type="button" role="tab" id={`t-panel-tab-${t}`} aria-selected={t === active} className="t-panel-tab" onClick={() => t !== active && tabs?.onPick(t)}>
+          <button key={t} type="button" role="tab" id={`t-panel-tab-${t}`} aria-label={LABELS[t]} title={LABELS[t]} aria-selected={t === active} className="t-panel-tab" onClick={() => t !== active && tabs?.onPick(t)}>
             <Icon icon={ICONS[t]} size="sm" />
             <span>{LABELS[t]}</span>
           </button>

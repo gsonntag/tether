@@ -42,11 +42,9 @@
 .t-changes-scopes {
   flex: none;
   display: flex;
-  gap: 2px;
-  margin: 10px 12px 2px;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--t-soft);
+  gap: 3px;
+  margin: 8px 10px 2px;
+  padding: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -94,21 +92,23 @@
 .t-changes-scope {
   all: unset;
   box-sizing: border-box;
-  flex: 1 0 auto;
-  font-size: 13px;
-  padding: 4px 10px;
-  border-radius: 7px;
+  flex: 0 0 auto;
+  font-size: 12px;
+  padding: 4px 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
   text-align: center;
   white-space: nowrap;
   cursor: pointer;
   color: var(--t-muted);
   touch-action: manipulation;
 }
+.t-changes-scope:hover { background: #222429; color: var(--t-text); }
 .t-changes-scope[aria-selected="true"] {
-  background: var(--t-card);
-  color: var(--color-text-primary);
-  font-weight: var(--font-weight-semibold, 600);
-  box-shadow: 0 0 0 1px var(--t-border);
+  border-color: #3a3d44;
+  background: #26282d;
+  color: var(--t-text);
+  font-weight: 600;
 }
 .t-changes-scope:focus-visible {
   outline: 2px solid var(--color-accent);

@@ -160,11 +160,8 @@
     display: none;
   }
 }
-/* A phone: the drawer is the nav; the shell's own top bar (brand and hamburger) gives its room to
-   the page, whose header has the menu button (SidebarToggle.tsx). */
-.astryx-app-shell-header:has([aria-label="Mobile navigation"]) {
-  display: none;
-}
+/* A phone: the drawer is the nav (App.tsx: no shell top bar, mobileNav hasToggle false); each
+   page's header has the menu button (SidebarToggle.tsx). */
 /* The phone's drawer (App.tsx MobileNav): the rail edge to edge; its own close is in the brand row. */
 .astryx-mobile-nav { background: var(--t-rail); padding: 0; }
 .astryx-mobile-nav > div { background: var(--t-rail); padding: 0; border-radius: 0; }
@@ -2015,6 +2012,10 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-panel-icon svg { width: 15px; height: 15px; }
 .t-panel-icon:hover { background: #2a2c31; color: var(--t-text); }
 .t-panel-icon:focus-visible { outline: 2px solid var(--t-accent); outline-offset: -2px; }
+@media (max-width: 480px) {
+  /* A phone: the tabs are their icons (named for screen readers), so all three and the actions fit. */
+  .t-panel-tab > span { display: none; }
+}
 @media (pointer: coarse) {
   .t-panel-tab { height: 38px; padding: 0 12px; }
   .t-panel-icon { width: 40px; height: 40px; }
