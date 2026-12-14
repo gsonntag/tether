@@ -330,3 +330,16 @@ test("the store's settings are the last real answer's, ignoring its own errors a
   appendFileSync(file, line("e", "claude-haiku-5-5"));
   expect((await readStore(file)).settings).toEqual({ model: "claude-haiku-5-5" });
 });
+
+test("the store's mode is the last permission-mode line Claude Code wrote, kept across answers", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tether-mode-"));
+  const file = join(dir, "s.jsonl");
+  const mode = (m: string) => JSON.stringify({ type: "permission-mode", permissionMode: m, sessionId: "s" }) + "\n";
+  const line = (uuid: string) => JSON.stringify({ type: "assistant", uuid, parentUuid: null, message: { id: uuid, role: "assistant", model: "claude-opus-5-5", content: [] } }) + "\n";
+  writeFileSync(file, mode("default") + line("a") + mode("auto"));
+  expect((await readStore(file)).settings).toEqual({ model: "claude-opus-5-5", permissionMode: "auto" });
+  appendFileSync(file, line("b"));
+  expect((await readStore(file)).settings).toEqual({ model: "claude-opus-5-5", permissionMode: "auto" });
+  appendFileSync(file, mode("plan") + JSON.stringify({ type: "permission-mode", permissionMode: "not a mode!" }) + "\n");
+  expect((await readStore(file)).settings.permissionMode).toBe("plan");
+});

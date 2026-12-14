@@ -267,12 +267,16 @@ export const claudeAdapter: Adapter = {
 
   unset: CLAUDE_UNSET,
 
-  // The model and effort the session's store shows it ran with. Claude's own settings files are only
-  // defaults, not what a session has: the mode comes from them, a model or effort doesn't (`unset`).
+  // The model, effort and mode the session's store shows it ran with. Claude's own settings files are
+  // only defaults, not what a session has: a mode the store doesn't show comes from them, a model or
+  // effort doesn't (`unset`). Bypass is never carried over from the store: resumed from Tether, such
+  // a session runs on the settings' mode until the person picks Bypass again.
   async defaults(projectPath, nativeId): Promise<StartOpts> {
     const r: any = await resolveSettings({ cwd: projectPath, settingSources: ["user", "project", "local"] }).catch(() => undefined);
     const mode = r?.effective?.permissions?.defaultMode;
-    return { ...(nativeId ? await storedSettings(nativeId, projectPath).catch(() => ({})) : {}), ...(typeof mode === "string" ? { permissionMode: mode } : {}) };
+    const stored: StartOpts = nativeId ? await storedSettings(nativeId, projectPath).catch(() => ({})) : {};
+    if (stored.permissionMode === "bypassPermissions") delete stored.permissionMode;
+    return { ...(typeof mode === "string" ? { permissionMode: mode } : {}), ...stored };
   },
 
   toolServer: (server) => claudeTools.set(server),
