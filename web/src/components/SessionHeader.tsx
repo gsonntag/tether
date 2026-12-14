@@ -2,7 +2,7 @@ import { BEDROCK_LABEL } from "../../../shared/credentials";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Icon } from "@astryxdesign/core/Icon";
-import { FolderIcon, ServerIcon, StopIcon } from "@heroicons/react/24/outline";
+import { ArrowsRightLeftIcon, DevicePhoneMobileIcon, FolderIcon, ServerIcon, StopIcon } from "@heroicons/react/24/outline";
 import { isApiBilling, contextDetail, contextPercent, effortLabel, findModel, modelLabel, permissionModeLabel } from "../../../shared/labels";
 import { HARNESS_LABELS, type HarnessCapabilities, type LiveState, type ModelList, type SessionSummary } from "../../../shared/transcript";
 import { useAccountLabel } from "../accountLabel";
@@ -15,7 +15,6 @@ import { ShowSidebarButton } from "./SidebarToggle";
 import { BillingChip, useSources } from "./BillingChip";
 import { FallbackChainDialog } from "./FallbackChainDialog";
 import { ChoiceMenu } from "./ChoiceMenu";
-import { TextMeChip } from "./TextMeChip";
 import { accessOf, offersCanText } from "../runners";
 import { shownStatus } from "../sessionList";
 import { StatusDot } from "./SessionRow";
@@ -111,7 +110,13 @@ export function SessionHeader({
           ← Started by {startedBy.title ? `“${startedBy.title}”` : "another session"}
         </button>
       )}
-      {textMe && <TextMeChip on={!!state.canText} onChange={(canText) => void call(rpc(runnerId, "setCanText", { sessionId: session.id, canText }))} />}
+      {/* Texting is in the session menu; the line says so only while it's on. */}
+      {textMe && state.canText && (
+        <span className="t-chip t-chip-info t-text-me-chip t-text-me-on" title="This session can text you. Change it in the session menu (⋯).">
+          <DevicePhoneMobileIcon aria-hidden />
+          <span>Texts you</span>
+        </span>
+      )}
       <SubagentChips runnerId={runnerId} children={subagents} />
       <StartedChips runnerId={runnerId} started={started} />
       {sideChats}
@@ -152,7 +157,7 @@ export function SessionHeader({
         {/* The menu, Changes, Terminal: pinned outside the chips (which scroll sideways on a phone), always on screen. */}
         {extra && <div className="t-header-pin">{extra}</div>}
       </div>
-      {(origin || isChild || startedBy || textMe || children.length > 0 || sideChats || (!isChild && state.context)) && (
+      {(origin || isChild || startedBy || (textMe && state.canText) || children.length > 0 || sideChats || (!isChild && state.context)) && (
         <div className="t-header-meta">
           {origin}
           <div className="t-chips t-header-chips">{chips}</div>
@@ -255,11 +260,13 @@ export function SessionControls({
   const turn = state.turnSettings;
   const nextTurn = (now: string, was: string | undefined, shown?: string) => (was !== undefined && was !== shown && (turn?.who === undefined || turn.who === "turn") ? `${now} from the next turn` : now);
   const efforts = current?.efforts ? (models?.efforts ?? []).filter((e) => current.efforts!.includes(e.id)) : (models?.efforts ?? []);
+  const fallbackLabel = `Fallback chain${chain?.enabled ? (activeStep && chain.active !== undefined ? ` · ${chain.active + 1}/${chain.steps.length} · ${HARNESS_LABELS[activeStep.harness]}` : " · On") : " · Off"}`;
   if (isChild) return null;
 
   return (
     <div className={`t-chips t-controls${paid ? " t-paid-chips" : ""}`}>
       <BillingChip
+        compact
         runnerId={runnerId}
         session={session}
         state={state}
@@ -299,9 +306,13 @@ export function SessionControls({
           onPick={(mode) => void call(rpc(runnerId, "setPermissionMode", { sessionId: session.id, mode }))}
         />}
         {/* With the choices, so on a phone it scrolls with them instead of narrowing them. */}
-        {!session.sideOf && <button type="button" className="t-chip t-fallback-chip" onClick={() => setEditingFallback(true)}>
-          Fallback chain{chain?.enabled ? activeStep && chain.active !== undefined ? ` · ${chain.active + 1}/${chain.steps.length} · ${HARNESS_LABELS[activeStep.harness]}` : " · On" : " · Off"}
-        </button>}
+        {!session.sideOf && (
+          // Off, it's a quiet icon (its name says it); on, the step it's on.
+          <button type="button" className={`t-chip t-fallback-chip${chain?.enabled ? " on" : ""}`} aria-label={fallbackLabel} title={chain?.enabled ? fallbackLabel : `${fallbackLabel}: another model or source when this one hits a limit`} onClick={() => setEditingFallback(true)}>
+            <ArrowsRightLeftIcon aria-hidden />
+            {chain?.enabled && <span>{activeStep && chain.active !== undefined ? `${chain.active + 1}/${chain.steps.length} · ${HARNESS_LABELS[activeStep.harness]}` : "On"}</span>}
+          </button>
+        )}
       </div>
       {error && <span className="t-controls-error" role="alert" title={error}>{error}</span>}
     </div>

@@ -293,7 +293,13 @@ for (const vp of VIEWPORTS) {
     const file = `${OUT}/${name}-${size}.png`;
     await step("screenshot", () => page.screenshot({ path: file }));
     shots++;
-    for (const e of errors) console.log(`  (page error on ${name} @ ${size}: ${e})`);
+    // A runtime error on the page fails the screen, whatever the shot shows.
+    for (const e of errors) {
+      ok = false;
+      const msg = `${name} @ ${size}: page error: ${e}`;
+      failures.push(msg);
+      console.log(`  !! ${msg}`);
+    }
     console.log(`${ok ? "ok" : "FAILED"}  ${name} @ ${size} -> ${file}`);
     await page.close();
   }

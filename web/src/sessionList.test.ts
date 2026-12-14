@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { SessionSummary } from "../../shared/transcript";
-import { archivedSessions, childrenOf, folderTree, foldWorktrees, folderName, groupByProject, inProject, mergeRows, recentGroups, pinMenuLabel, recentSessions, setHomeFolders, splitPinned, waitingOn , inbox } from "./sessionList";
+import { archivedSessions, childrenOf, folderTree, nodeOpen, revealIn, foldWorktrees, folderName, groupByProject, inProject, mergeRows, recentGroups, pinMenuLabel, recentSessions, setHomeFolders, splitPinned, waitingOn , inbox } from "./sessionList";
 
 const s = (id: string, updatedAt: number, extra: Partial<SessionSummary> = {}): SessionSummary => ({ id, harness: "claude", nativeId: id, projectPath: "/p/web", title: `T ${id}`, mode: "stored", status: "idle", updatedAt, ...extra });
 const summaries = {
@@ -182,4 +182,24 @@ test("archived sessions the lists still carry, newest first, without subagents",
   const sum = { a: { epoch: "e", seq: 1, sessions: { x: s("x", 3, { archived: true }), y: s("y", 5), z: s("z", 6, { archived: true }), c: s("c", 9, { archived: true, parentSessionId: "x" }) } } };
   expect(archivedSessions(sum).map((r) => r.id)).toEqual(["z", "x"]);
   expect(archivedSessions(sum, "b")).toEqual([]);
+});
+
+test("a folder holding the open session can be closed; opening a session in a closed folder opens it once", () => {
+  const key = "a\u0000/p/web";
+  // default: open; an empty folder never opens
+  expect(nodeOpen(undefined)).toBe(true);
+  expect(nodeOpen(undefined, true)).toBe(false);
+  // the person closes the folder that holds the open session: it stays closed
+  let stored: Record<string, boolean> = { [key]: false };
+  expect(nodeOpen(stored[key])).toBe(false);
+  // nothing to reveal for a session elsewhere, or a folder already open
+  expect(revealIn(stored, ["a\u0000/p/api", "runner:a"])).toBeUndefined();
+  expect(revealIn({ [key]: true }, [key])).toBeUndefined();
+  // opening a session in it opens it (and its runner)
+  stored = revealIn({ ...stored, "runner:a": false }, [key, "runner:a"])!;
+  expect(nodeOpen(stored[key])).toBe(true);
+  expect(stored["runner:a"]).toBe(true);
+  // then closing it again sticks
+  stored = { ...stored, [key]: false };
+  expect(nodeOpen(stored[key])).toBe(false);
 });

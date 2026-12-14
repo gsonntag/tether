@@ -405,6 +405,39 @@ export const Composer = forwardRef<
               ? [["↵", "queue"], [`${mod}↵`, "stop and send"], ["esc", "stop"]]
               : [["↵", "send"], ["⇧↵", "new line"], ...(onSchedule ? ([["⌥↵", "send later"]] as [string, string][]) : [])];
 
+  // Send (or Steer, Queue, Run, Stop) and its menu: at the end of the bar; on a phone beside the box,
+  // so the settings have the bar to themselves.
+  const sendGroup = (
+      <div className="t-send-group">
+        {busyTurn && !hasContent && !shellOn ? (
+          <button type="button" className="t-send t-send-stop" aria-label="Stop" title="Stop (Esc)" onClick={() => void stop()}>
+            <StopIcon aria-hidden />
+            <span>Stop</span>
+          </button>
+        ) : (
+          <button type="button" className="t-send" aria-label={label} title={tip} disabled={shellOn ? busy || !!disabled : !hasContent || busy || !!disabled || uploading} onClick={() => void go(primary)}>
+            <span>{label}</span>
+            {primary === "shell" ? <CommandLineIcon aria-hidden /> : primary === "queue" ? <ClockIcon aria-hidden /> : <ArrowUpIcon aria-hidden />}
+          </button>
+        )}
+        {(sendMenu || canLater) && !phone && (
+          <DropdownMenu
+            alignment="end"
+            renderTrigger={(p) => (
+              <button type="button" className="t-more-send" aria-label="More ways to send" title="More ways to send" {...p}>
+                <ChevronDownIcon aria-hidden />
+              </button>
+            )}
+          >
+            {sendMenu && primary !== "queue" && <DropdownMenuItem label="Queue for after this turn" description="Tab" onClick={() => void go("queue")} />}
+            {sendMenu && <DropdownMenuItem label="Stop and send now" description="⌘/Ctrl+Enter" onClick={() => void go("stopSend")} />}
+            {sendMenu && <DropdownMenuItem label="Stop" description="Esc on an empty box" onClick={() => void stop()} />}
+            {canLater && <DropdownMenuItem label="Send later…" description="Alt+Enter" onClick={() => setLater(true)} />}
+          </DropdownMenu>
+        )}
+      </div>
+  );
+
   return (
     <div
       className={`t-composer${drag ? " dragging" : ""}${shellOn ? " shell" : ""}`}
@@ -449,6 +482,7 @@ export const Composer = forwardRef<
         )}
         <div className="t-composer-field">
           <textarea ref={box} className="t-input" rows={1} value={text} placeholder={placeholderText} spellCheck={!shellOn} autoCapitalize={shellOn ? "off" : undefined} autoCorrect={shellOn ? "off" : undefined} aria-label="Message" aria-controls={menuOpen ? "t-command-menu" : undefined} aria-activedescendant={menuOpen && current ? `t-command-${current.name}` : undefined} onChange={(e) => change(e.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />
+          {phone && sendGroup}
         </div>
         <div className="t-composer-row t-composer-bar">
           {uploadTo && (
@@ -507,34 +541,7 @@ export const Composer = forwardRef<
             </>
           )}
           <div className="t-composer-controls">{controls}</div>
-          <div className="t-send-group">
-            {busyTurn && !hasContent && !shellOn ? (
-              <button type="button" className="t-send t-send-stop" aria-label="Stop" title="Stop (Esc)" onClick={() => void stop()}>
-                <StopIcon aria-hidden />
-                <span>Stop</span>
-              </button>
-            ) : (
-              <button type="button" className="t-send" aria-label={label} title={tip} disabled={shellOn ? busy || !!disabled : !hasContent || busy || !!disabled || uploading} onClick={() => void go(primary)}>
-                <span>{label}</span>
-                {primary === "shell" ? <CommandLineIcon aria-hidden /> : primary === "queue" ? <ClockIcon aria-hidden /> : <ArrowUpIcon aria-hidden />}
-              </button>
-            )}
-            {(sendMenu || canLater) && !phone && (
-              <DropdownMenu
-                alignment="end"
-                renderTrigger={(p) => (
-                  <button type="button" className="t-more-send" aria-label="More ways to send" title="More ways to send" {...p}>
-                    <ChevronDownIcon aria-hidden />
-                  </button>
-                )}
-              >
-                {sendMenu && primary !== "queue" && <DropdownMenuItem label="Queue for after this turn" description="Tab" onClick={() => void go("queue")} />}
-                {sendMenu && <DropdownMenuItem label="Stop and send now" description="⌘/Ctrl+Enter" onClick={() => void go("stopSend")} />}
-                {sendMenu && <DropdownMenuItem label="Stop" description="Esc on an empty box" onClick={() => void stop()} />}
-                {canLater && <DropdownMenuItem label="Send later…" description="Alt+Enter" onClick={() => setLater(true)} />}
-              </DropdownMenu>
-            )}
-          </div>
+          {!phone && sendGroup}
         </div>
       </div>
       {!phone && !disabled && (

@@ -5,7 +5,7 @@ import { useAppShellMobile } from "@astryxdesign/core/AppShell";
 import { BarsArrowDownIcon, CheckIcon, ChevronRightIcon, Cog6ToothIcon, FolderIcon, HomeIcon, LinkIcon, MagnifyingGlassIcon, PlusIcon, ServerIcon, UserCircleIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { rpc } from "../connection";
 import { navigate, useRoute } from "../route";
-import { archivedSessions, folderTree, foldWorktrees, folderName, inProject, isHomeChat, listed, mergeRows, recentSessions, splitPinned, waitingOn, type FolderNode, type Row, type TreeSort } from "../sessionList";
+import { archivedSessions, folderTree, nodeOpen, projectOf, revealIn, foldWorktrees, folderName, inProject, isHomeChat, listed, mergeRows, recentSessions, splitPinned, waitingOn, type FolderNode, type Row, type TreeSort } from "../sessionList";
 import { activeRunnerFilter, aggregateProjects } from "../runnerFilter";
 import { avatarSrc } from "../avatar";
 import { canPin } from "../runners";
@@ -167,6 +167,18 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
   }, [rest, treeRunners, projectsBy, summaries, sort]);
 
   const selected = route.page === "session" ? route : undefined;
+  // Opening a session opens the folder (and runner) it's in, once: closing them afterwards sticks.
+  const openKey = selected ? `${selected.runnerId}\u0000${selected.sessionId}` : "";
+  const openRow = selected ? rest.find((r) => r.runnerId === selected.runnerId && (r.id === selected.sessionId || summaries[r.runnerId]?.sessions[selected.sessionId]?.parentSessionId === r.id)) : undefined;
+  useEffect(() => {
+    if (!openRow) return;
+    setOpenState((o) => {
+      const next = revealIn(o, [`${openRow.runnerId}\u0000${projectOf(openRow)}`, `runner:${openRow.runnerId}`]);
+      if (!next) return o;
+      writeJson(TREE_KEY, next);
+      return next;
+    });
+  }, [openKey, !!openRow]);
   // An open subagent shows under its parent, so the parent's row is the one expanded.
   const selParent = useStore((s) => (selected ? (s.summaries[selected.runnerId]?.sessions[selected.sessionId]?.parentSessionId ?? s.views[`${selected.runnerId}\u0000${selected.sessionId}`]?.session?.parentSessionId) : undefined));
   const expanded = selected && { runnerId: selected.runnerId, sessionId: selParent ?? selected.sessionId };
@@ -250,10 +262,9 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
   };
   const folder = (runnerId: string, f: FolderNode) => {
     const key = `${runnerId}\u0000${f.path}`;
-    const holdsOpen = !!expanded && expanded.runnerId === runnerId && f.rows.some((r) => r.id === expanded.sessionId);
     // A folder with no recent sessions: a click opens its whole list, as a project's list.
     const empty = f.rows.length === 0;
-    const isOpen = !empty && (holdsOpen || (open[key] ?? true));
+    const isOpen = nodeOpen(open[key], empty);
     const total = Math.max(f.sessions ?? 0, f.rows.length);
     let few = f.rows.slice(0, FOLDER_ROWS);
     const sel = expanded && f.rows.find((r) => r.runnerId === expanded.runnerId && r.id === expanded.sessionId);
@@ -409,7 +420,7 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
                 {tree.map(({ runner, folders }) => {
                   if (!showRunners) return <Fragment key={runner.id}>{folders.map((f) => folder(runner.id, f))}</Fragment>;
                   const key = `runner:${runner.id}`;
-                  const isOpen = open[key] ?? true;
+                  const isOpen = nodeOpen(open[key]);
                   const st = runnerStatus(runner, linkOpen, now);
                   const needs = needsYou(runner.id);
                   return (

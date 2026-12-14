@@ -942,10 +942,8 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 @media (max-width: 767px) {
   .t-header-top { padding: 0 8px 0 12px; gap: 6px; min-height: 52px; }
   .t-header-meta, .t-turn-settings { padding-left: 12px; padding-right: 12px; }
-  .t-header-meta { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  .t-header-meta::-webkit-scrollbar { display: none; }
-  .t-header-chips { flex-wrap: nowrap; }
-  .t-header-chips > * { flex: none; }
+  /* Wrapped, never scrolled out of view; the chips shorten their titles first. */
+  .t-header-chips > * { max-width: 100%; }
   .t-header-pin { border-left: 0; padding-left: 0; }
 }
 
@@ -1428,7 +1426,9 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   margin: 0;
   padding: 9px 12px 0;
 }
-.t-composer-field { display: flex; min-width: 0; }
+.t-composer-field { display: flex; align-items: flex-end; min-width: 0; }
+/* A phone: Send beside the box. */
+.t-composer-field > .t-send-group { margin: 0 6px 4px 0; }
 .t-composer-row { display: flex; align-items: center; gap: 4px; }
 .t-input {
   flex: 1;
@@ -1467,26 +1467,22 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   min-height: 40px;
   padding: 2px 8px 8px;
 }
+/* The settings: one line where there's room; short of it, they drop their names ("Model"), then
+   wrap to a second line. Never clipped. */
 .t-composer-controls {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
-  overflow: hidden;
 }
 .t-composer-controls > .t-chips { flex-wrap: wrap; row-gap: 4px; min-width: 0; }
-@media (pointer: coarse), (max-width: 767px) {
-  .t-composer-controls > .t-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); padding-right: 14px; }
+@container t-composer (max-width: 600px) {
+  .t-composer-controls .t-chip .t-chip-key { display: none; }
 }
 @media (max-height: 625px) {
   .t-composer-field > .t-input { min-height: 44px; padding-top: 10px; }
   .t-composer-keys { min-height: 22px; }
 }
-@container t-composer (max-width: 520px) {
-  .t-composer-controls > .t-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent); padding-right: 14px; }
-  .t-composer-controls > .t-chips::-webkit-scrollbar { display: none; }
-}
-.t-composer-controls > .t-chips::-webkit-scrollbar { display: none; }
 .t-composer-controls .t-chip {
   flex: none;
   min-height: 27px;
@@ -1503,9 +1499,11 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-composer-controls .t-chip .t-chip-key { color: var(--t-muted); font-size: 10px; font-weight: 400; margin-right: 2px; }
 .t-composer-controls .t-chip.t-chip-info { background: transparent; color: var(--t-quiet); font-weight: 400; }
 .t-composer-controls .t-chip.t-usage-chip,
-.t-composer-controls .t-chip.t-source-chip { max-width: 190px; }
+.t-composer-controls .t-chip.t-source-chip { max-width: 260px; }
 .t-composer-controls .t-chip.t-usage-chip > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.t-composer-controls .t-chip.t-fallback-chip { background: transparent; color: var(--t-quiet); font-weight: 400; }
+.t-composer-controls .t-chip.t-fallback-chip { background: transparent; color: var(--t-quiet); font-weight: 400; min-width: 27px; justify-content: center; }
+.t-composer-controls .t-chip.t-fallback-chip > svg { width: 13px; height: 13px; }
+.t-composer-controls .t-chip.t-fallback-chip.on { background: #292b31; color: var(--t-text); }
 .t-composer-controls .t-chip.t-fallback-chip:hover { background: #292b31; color: var(--t-text); }
 .t-controls-error {
   flex: none;
@@ -3018,7 +3016,6 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   .t-chips .t-chip.t-chip-info::before { inset: 0; }
   .t-composer-controls .t-chips .t-chip.t-chip-info::before,
   .t-composer-controls .t-chips .t-chip.t-fallback-chip::before { background: none; }
-  .t-header-chips { flex-wrap: nowrap; }
   .t-header-meta { padding-bottom: 2px; margin-top: -8px; }
   .t-plus {
     all: unset;

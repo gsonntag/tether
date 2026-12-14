@@ -90,6 +90,7 @@ test("an owner's chip keeps the account name beside plan limits (G8)", () => {
     plan: { fiveHour: { percent: 40, resetsAt: now + 3_600_000 } } } as unknown as LiveState;
   const html = render(session, st);
   expect(html).toContain("40%");
-  expect(html).toContain(`t-chip-account">Work · Max`);
+  // In the composer's bar the account goes by its short name; the whole one is its tooltip and label.
+  expect(html).toContain(`t-chip-account">Work<`);
   expect(html).toContain("Work · Max");
 });

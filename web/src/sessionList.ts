@@ -168,6 +168,25 @@ export function folderTree(list: Row[], projects: Pick<ProjectInfo, "path" | "se
   return folders.sort(sort === "name" ? (a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }) || a.path.localeCompare(b.path) : (a, b) => b.updatedAt - a.updatedAt || a.path.localeCompare(b.path));
 }
 
+/**
+ * Whether a tree node (a folder, a runner) is open: as the person last left it on this device, else
+ * open. A folder with no sessions the lists know never opens (a click shows its whole list).
+ */
+export const nodeOpen = (stored: boolean | undefined, empty = false) => !empty && (stored ?? true);
+
+/**
+ * The tree's stored state once a session is opened: the nodes on its way (its runner, its folder)
+ * open again if they were closed, so the open session shows. Only on opening: closing a folder that
+ * holds the open session afterwards sticks. Undefined: nothing to change.
+ */
+export function revealIn(stored: Record<string, boolean>, keys: string[]): Record<string, boolean> | undefined {
+  const closed = keys.filter((k) => stored[k] === false);
+  if (!closed.length) return undefined;
+  const next = { ...stored };
+  for (const k of closed) next[k] = true;
+  return next;
+}
+
 /** Archived main sessions the lists still carry (they work, need you, or are open somewhere), newest first. */
 export function archivedSessions(summaries: Record<string, SummaryState>, runnerId?: string): Row[] {
   return rows(summaries, runnerId)
