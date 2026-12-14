@@ -938,6 +938,19 @@ Later, a Claude `PreToolUse` hook can route terminal approvals through the same 
     send does; it shows on Home as working). A held one is a paused queue (Needs you). A
     message for later doesn't block a source change, a move or an automatic update; a source
     change or a move takes the queue with it to the new session.
+- **Stopping a whole runner** (`stopAll`, the desktop app's "Stop sessions and quit"; owners
+  only). The runner is paused first (`paused: "stopped"` in runner.json, in its hello as
+  `RunnerInfo.paused`), and every path that starts a turn checks it: a send before it claims the
+  session and again right before the harness gets the message, steers and relays to subagents,
+  fallback hops, the queue, rate limit retries and continuing after a restart. What is sent while
+  paused waits in the queue (nothing is lost, nothing is an error); a steer is refused. Then sends
+  already on their way settle, every working session is stopped (Stop, which holds its queue, plus
+  its background work and `!` commands; a handoff TUI is quit as Back to Tether quits it; a shared
+  terminal's session with no driver is interrupted on its own server), and it answers once all are
+  idle or after 15 s, naming the ones it couldn't confirm idle. Only `resumeAll` ends the pause
+  (the desktop app calls it at launch), never a send or a restart; each session's own held queue
+  then still waits for its Resume, and scheduled messages that came due while paused wait for you
+  (`held: "stopped"`).
 - **Shell commands** (P5b): text starting with `!` is a shell command (below).
 - **Attachments** (images and files, by paste, drop, picker or camera) are in the core because phone
   screenshots are a main use. Chunks go over RPC and are stored under

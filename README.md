@@ -187,11 +187,15 @@ Runner (`runner.env` in production, or the shell in dev):
 | `TETHER_URL` | required | the app's base URL |
 | `TETHER_TOKEN` | required | the runner's service token |
 | `TETHER_DEV` | | `1`: fall back to `http://localhost:8790` and token `dev` when the two above are unset |
+| `TETHER_URL_FILE` | | instead of the two above (the desktop app): a JSON file read before every dial, `{"url": "http://127.0.0.1:<port>", "token": "…"}` or `{"socket": "/abs/path/app.sock", "token": "…"}`. Missing or broken: the runner keeps retrying, never exits |
+| `TETHER_RUNNER_ID` | | fixes the runner's id (written to `runner.json`), e.g. to match a `runner-<name>` token |
 | `TETHER_CONFIG_DIR` | `~/.config/tether` | where `runner.json` (mode 600), prefs, notices and module data live |
 | `TETHER_DATA_DIR` | `TETHER_CONFIG_DIR` | stored keys and private Codex hosts (keep the path short: it holds a Unix socket) |
 | `CLAUDE_BIN`, `CODEX_BIN`, `AGY_BIN` | `claude`, `codex`, `agy` | harness binaries, if not on `PATH` |
 | `AGY_HOME` | `~/.gemini/antigravity-cli` | Antigravity's store, if elsewhere |
 | `TETHER_TMUX_SOCKET` | `tether` | the tmux socket terminals use (`tmux -L <socket>`). Give a dev runner its own |
+| `TMUX_TMPDIR` | `/tmp` | tmux's own: where the socket's folder is. A second runner on one machine gets a private one too, so it never adopts the other's terminals |
+| `TETHER_FAKE_HARNESS` | | `1`: a scripted harness under Claude Code's id instead of real ones (tests, the desktop app's smoke test); its sessions are kept under `TETHER_DATA_DIR`. A message saying "slow" works for `TETHER_FAKE_SLOW_MS` (60 s) |
 | `TETHER_HIDE_PROJECTS` | | folders to leave out of the session lists |
 | `TETHER_PEERS` | | `0` turns off session-to-session messaging |
 | `TETHER_MAX_LIVE_SESSIONS` | no limit | the most sessions kept live at once; one more is refused with a clear error. Subagents and restart rejoins don't count. For shared hosts |
@@ -213,6 +217,7 @@ Server:
 | `TETHER_ALLOWED_ORIGINS` | comma-separated extra origins allowed to open browser sockets. By default only the app's own host can |
 | `TETHER_DEV_RUNNER_TOKEN` | dev mode: the runner token (default `dev`) |
 | `TETHER_DEV_PICTURE` | dev mode: a profile picture URL for the fake owner (default none), to try the account avatar |
+| `TETHER_LOCAL` | `1`: local mode, the desktop app's server (no Foliation, never dev mode). Needs `PORT` (fixed), `TETHER_LOCAL_KEY` (the per-launch browser key, sent as the `tether_local_key` cookie) and `TETHER_LOCAL_TOKENS` (`runner-tokens.json`, mode 600: `{"app": "…", "runner-<name>": "…"}`, read again when it changes). Answers only `127.0.0.1:<port>`/`localhost:<port>` with exactly that Origin, and serves `TETHER_WEB_DIR` (default `web/dist`). `TETHER_LOCAL_SOCKET`: also a Unix socket for runners only (SSH tunnels) |
 | `TETHER_RUNNER_OWNERS` | several tenants on one app: JSON `{"runner-<name>": ["email or user id", …]}`. Each person sees and drives only the runners of tokens listing them, and listed people may sign in with any app role. Unset: every app owner sees every runner. See [docs/multi-tenant-test-plan.md](docs/multi-tenant-test-plan.md) |
 
 ## Development
