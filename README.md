@@ -188,7 +188,7 @@ Runner (`runner.env` in production, or the shell in dev):
 | `TETHER_TOKEN` | required | the runner's service token |
 | `TETHER_DEV` | | `1`: fall back to `http://localhost:8790` and token `dev` when the two above are unset |
 | `TETHER_URL_FILE` | | instead of the two above (the desktop app): a JSON file read before every dial, `{"url": "http://127.0.0.1:<port>", "token": "…"}` or `{"socket": "/abs/path/app.sock", "token": "…"}`. Missing or broken: the runner keeps retrying, never exits |
-| `TETHER_DESKTOP_RUNNER` | | `1` (implied by `TETHER_URL_FILE`): a runner the desktop app starts. It refuses to start unless it has its own `TETHER_CONFIG_DIR` and `TETHER_DATA_DIR` (not `~/.config/tether`), its own `TETHER_TMUX_SOCKET` (not `tether`) and a private `TMUX_TMPDIR` (owned by you, mode 0700, made when missing; not `/tmp`) |
+| `TETHER_DESKTOP_RUNNER` | | `1` (implied by `TETHER_URL_FILE`): a runner the desktop app starts. It refuses to start unless it has its own `TETHER_CONFIG_DIR` and `TETHER_DATA_DIR` (not `~/.config/tether`), its own `TETHER_TMUX_SOCKET` (not `tether`), a private `TMUX_TMPDIR` (owned by you, mode 0700, made when missing; not `/tmp`) and `TETHER_RUNNER_ID`. Codex's daemon (`CODEX_DAEMON_SOCKET`, by default `~/.codex`'s) stays shared with other runners on purpose |
 | `TETHER_RUNNER_ID` | | fixes the runner's id (written to `runner.json`), e.g. to match a `runner-<name>` token |
 | `TETHER_CONFIG_DIR` | `~/.config/tether` | where `runner.json` (mode 600), prefs, notices and module data live |
 | `TETHER_DATA_DIR` | `TETHER_CONFIG_DIR` | stored keys and private Codex hosts (keep the path short: it holds a Unix socket) |

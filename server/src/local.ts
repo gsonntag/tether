@@ -19,7 +19,7 @@
 // hostile hostname that resolves to 127.0.0.1 (DNS rebinding) out too.
 
 import { statSync, readFileSync } from "node:fs";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { userInfo } from "node:os";
 import { join, normalize, sep } from "node:path";
 import type { Viewer } from "./identity";
@@ -106,6 +106,38 @@ export class TokenFile {
     return this.tokens;
   }
 
+  /** A token's key: its name and a hash of it (never the token), for tokenValid. */
+  static keyOf(name: string, token: string): string {
+    return `${name}:${createHash("sha256").update(token).digest("hex").slice(0, 32)}`;
+  }
+
+  /** Whether the file still has this token (by keyOf): a socket opened with one it lost is closed. */
+  tokenValid(key: string): boolean {
+    const name = key.slice(0, key.lastIndexOf(":"));
+    const token = this.current().get(name);
+    return token !== undefined && TokenFile.keyOf(name, token) === key;
+  }
+
+  /**
+   * Looks at the file every `ms` and calls `changed` when what it says changed (tokens added,
+   * removed or rotated), so open sockets can be checked against it. Returns the stop.
+   */
+  watch(ms: number, changed: () => void): () => void {
+    let last = this.fingerprint();
+    const t = setInterval(() => {
+      const now = this.fingerprint();
+      if (now === last) return;
+      last = now;
+      changed();
+    }, ms);
+    (t as { unref?: () => void }).unref?.();
+    return () => clearInterval(t);
+  }
+
+  private fingerprint(): string {
+    return [...this.current()].map(([n, t]) => TokenFile.keyOf(n, t)).sort().join(",");
+  }
+
   /** The name of the token presented, or undefined when it matches none. */
   nameOf(token: string): string | undefined {
     let found: string | undefined;
@@ -146,8 +178,9 @@ export function localIdentify(auth: LocalAuth): (req: Request) => Promise<Viewer
       const m = /^Bearer (\S+)$/.exec(header);
       const name = m ? auth.tokens.nameOf(m[1]!) : undefined;
       if (!name) return null;
-      if (name === APP_TOKEN_NAME) return { ...owner, id: "local:app", name: "Tether app" };
-      return { id: `svc:local:${name}`, email: "", name, role: "editor", service: true, picture: "" };
+      const tokenKey = TokenFile.keyOf(name, m![1]!);
+      if (name === APP_TOKEN_NAME) return { ...owner, id: "local:app", name: "Tether app", tokenKey };
+      return { id: `svc:local:${name}`, email: "", name, role: "editor", service: true, picture: "", tokenKey };
     }
     const key = cookieValue(req.headers.get("cookie"), LOCAL_KEY_COOKIE);
     return key && sameSecret(key, auth.browserKey) ? owner : null;

@@ -668,7 +668,8 @@ export class LiveControl {
       ? { hopId: Symbol("fallback carry"), abort: () => { cancelled = true; } } : undefined;
     if (hop) s.provisionalHop = hop;
     const chain = s.state.fallbackChain;
-    const stopped = () => cancelled || !!hop && (s.retrySuppressed || this.stopping || s.state.fallbackChain !== chain);
+    // Paused (stopAll) stops any carry: the new thread must not answer while nothing may be sent.
+    const stopped = () => cancelled || this.pausedAll() || !!hop && (s.retrySuppressed || this.stopping || s.state.fallbackChain !== chain);
     // R6b'': the step's permission is checked again up to the replacement; lowered meanwhile, the step backs off.
     const permitted = () => {
       const mode = this.core.o.prefs.get(s.id).nextFallbackSettings?.permissionMode;
@@ -687,6 +688,7 @@ export class LiveControl {
       if (nextFallbackSettings?.permissionMode && !this.fallbackModeAllowed(s, nextFallbackSettings.permissionMode)) {
         throw new Error("The fallback step exceeds this session's current permissions.");
       }
+      if (this.pausedAll()) throw new SendCancelled();
       const id = await this.carrier(s.id, source, nextModel, nextFallbackSettings);
       n = await this.core.open(id);
       if (hop) {
@@ -701,13 +703,14 @@ export class LiveControl {
         let refused: "stopped" | "permission" | undefined;
         try {
           // Checked again in the same step as the hand-over (O5): a Stop, a chain edit or a lower
-          // permission during the load or the start means nothing goes out.
+          // permission during the load or the start means nothing goes out. A pause too.
+          if (stopped()) throw new SendCancelled();
           await this.send(id, text, attachments, {
             tether: true,
-            ...(hop ? { beforeEnqueue: () => {
+            beforeEnqueue: () => {
               refused = stopped() ? "stopped" : !permitted() ? "permission" : undefined;
               return !refused;
-            } } : {}),
+            },
           });
         } catch (e) {
           if (refused === "permission") allowed();
@@ -743,6 +746,14 @@ export class LiveControl {
         }
       } else await this.replaceWith(s, n);
     } catch (e) {
+      // Paused (stopAll) before the new thread answered: it was dropped above, and the message
+      // waits in this session's queue (the queue's own stays where it was), so nothing completes
+      // the source change without an answer.
+      if (e instanceof SendCancelled && this.pausedAll() && !s.fallbackCarrySnapshot) {
+        if (o.queued) throw new QueueDeferred();
+        await this.queue.add(s.id, text, attachments);
+        return;
+      }
       const snap = s.fallbackCarrySnapshot;
       if (snap) {
         s.fallbackCarrySnapshot = undefined;

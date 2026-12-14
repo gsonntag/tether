@@ -198,6 +198,31 @@ describe("stopAll", () => {
     expect(order).toEqual(["steer x", "landed", "interrupt"]);
   });
 
+  test("a source change (carry) a pause lands in doesn't complete without an answer: the message waits in the session's queue", async () => {
+    const { dir, project } = place();
+    const { r, fake } = runner(dir);
+    const id = await newSession(r, project);
+    await until(() => fake.drivers.length === 1 && !r.core.sessions.get(id)!.starting);
+    r.core.o.prefs.set(id, { nextSource: "anthropic" });
+    let release!: () => void;
+    const gate = new Promise<void>((res) => (release = res));
+    let carried: string | undefined;
+    r.live.carrier = async () => {
+      await gate;
+      carried = await r.look.sessions.create({ harness: "claude", projectPath: project, source: "subscription" });
+      return carried;
+    };
+    const sending = r.ops.handle("send", { sessionId: id, text: "to the new source" });
+    await until(() => !!r.core.sessions.get(id)!.carrying);
+    await op(r, "stopAll");
+    release();
+    expect(await sending).toEqual({ ok: true, data: null });
+    expect(carried).toBeTruthy();
+    expect(allSent(fake)).toEqual([]);
+    expect(r.core.sessions.get(id)!.state.queue.map((m) => m.text)).toEqual(["to the new source"]);
+    expect(r.core.sessions.get(id)!.carrying).toBeFalsy();
+  });
+
   test("a queue drain that reached the harness first is interrupted", async () => {
     const { dir, project } = place();
     const { r, fake } = runner(dir);
@@ -207,6 +232,67 @@ describe("stopAll", () => {
     const res = await op(r, "stopAll");
     expect(res.stopped).toEqual([{ id, title: "slow from the queue" }]);
     expect(fake.drivers[0]!.interrupted).toBe(1);
+  });
+});
+
+describe("bounds", () => {
+  test("a harness whose interrupt never answers doesn't hold stopAll past its wait; it is named", async () => {
+    const { dir, project } = place();
+    const { r, fake } = runner(dir);
+    const a = await newSession(r, project);
+    const b = await newSession(r, project);
+    void r.ops.handle("send", { sessionId: a, text: "slow a" });
+    void r.ops.handle("send", { sessionId: b, text: "slow b" });
+    await until(() => fake.drivers.length === 2 && [a, b].every((id) => r.core.sessions.get(id)?.state.status === "running"));
+    const hung = fake.drivers.find((d) => d.nativeId === r.core.sessions.get(a)!.summary.nativeId)!;
+    hung.interrupt = () => new Promise<void>(() => {});
+    const { stopAll } = await import("./stopAll");
+    const t0 = Date.now();
+    const res = await stopAll({ core: r.core, live: r.live, waitMs: 800, againMs: 5000 });
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(res.notStopped).toEqual([{ id: a, title: expect.any(String), why: "didn't answer the interrupt" }]);
+    // The other session was stopped at the same time, not after the hung one.
+    expect(res.stopped.map((x) => x.id)).toEqual([b]);
+    hung.closed = true;
+  });
+
+  test("a session running only background work or `!` commands keeps its queue as it was (no Stop hold)", async () => {
+    const { dir, project } = place();
+    const { r, fake } = runner(dir);
+    const id = await newSession(r, project);
+    await until(() => fake.drivers.length === 1 && !r.core.sessions.get(id)!.starting);
+    const d = fake.drivers[0]! as FakeDriver & { stopBackground?: () => Promise<void> };
+    d.isBusy = true;
+    d.stopBackground = async () => void (d.isBusy = false);
+    await op(r, "queue", { sessionId: id, text: "scheduled", at: Date.now() + 60_000 });
+    await op(r, "queue", { sessionId: id, text: "later" });
+    const s = r.core.sessions.get(id)!;
+    const res = await op(r, "stopAll");
+    expect(res.stopped).toEqual([{ id, title: expect.any(String) }]);
+    // Not Stopped (no turn ran): its queue isn't held, its scheduled message isn't marked.
+    expect(d.interrupted).toBe(0);
+    expect(s.state.queueHeld).toBeFalsy();
+    expect(s.state.queue.find((m) => m.text === "scheduled")?.held).toBeUndefined();
+  });
+
+  test("a resumeAll during stopAll ends it: nothing more is interrupted", async () => {
+    const { dir, project } = place();
+    const { r, fake } = runner(dir);
+    const id = await newSession(r, project);
+    void r.ops.handle("send", { sessionId: id, text: "slow" });
+    await until(() => fake.drivers.length === 1 && r.core.sessions.get(id)?.state.status === "running");
+    const d = fake.drivers[0]!;
+    d.interrupt = async () => {};
+    const { stopAll } = await import("./stopAll");
+    const stopping = stopAll({ core: r.core, live: r.live, waitMs: 5000, againMs: 100 });
+    await until(() => d.interrupted === 0 && r.live.pausedAll());
+    await Bun.sleep(150);
+    await op(r, "resumeAll");
+    const t0 = Date.now();
+    const res = await stopping;
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(res.notStopped.map((x) => x.id)).toEqual([id]);
+    d.closed = true;
   });
 });
 

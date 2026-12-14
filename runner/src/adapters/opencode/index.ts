@@ -12,7 +12,7 @@ import type { Msg, ProjectInfo, SessionSummary } from "../../../../shared/transc
 import type { Adapter, QuitStep, StartOpts } from "../../core/adapter";
 import { HARNESS_BINS } from "../detect";
 import { childrenOf, contextWindow, fileStamp, getSession, listRoots, quiet, readMsgs, sessionChangedAt, sessionRevision, sessionStamp, storedContext, type OcSession } from "./db";
-import { daemon, knownEndpoint } from "./daemon";
+import { daemon, existingDaemon, knownEndpoint } from "./daemon";
 import { listCommands, OcDriver, OWN_CONFIG } from "./driver";
 import { MODE_CHOICES, modeOf, modeRules, readOnlyRules } from "./modes";
 import { fetchModels, modelList } from "./models";
@@ -226,11 +226,11 @@ export const opencodeAdapter: Adapter = {
   },
 
   // stopAll, when no driver is attached: abort on the session's own server (a keyed source's host,
-  // else the shared one), as the driver's interrupt does. A TUI that runs a turn there keeps that
-  // server up, so daemon() joins it (it starts one only when none runs, and then nothing ran).
+  // else the shared one), as the driver's interrupt does. Only a server already running: none
+  // running means no turn there, and nothing is started for it.
   async interruptDetached(nativeId, projectPath) {
     const host = hostOf(nativeId);
-    const c = host ? await existingHost(host.id) : await daemon();
+    const c = host ? await existingHost(host.id) : await existingDaemon();
     if (!c) return;
     await c.req("POST", `/session/${nativeId}/abort`, { directory: projectPath, timeoutMs: 10_000 });
   },

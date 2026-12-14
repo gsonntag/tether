@@ -2,7 +2,7 @@
 // and runners (an app service token), then hands every parsed frame to the relay.
 
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
-import { PROTOCOL_VERSION, type PushKeys, type RunnerBuild } from "../../shared/protocol";
+import { CLOSE_REAUTH, PROTOCOL_VERSION, type PushKeys, type RunnerBuild } from "../../shared/protocol";
 import { malformedId, parseBrowserMessage, parseRunnerMessage } from "../../shared/wire";
 import { browserUser, DEV, isOwner, isRunner, isSharedPerson, viewerFrom, type Viewer } from "./identity";
 import { Relay } from "./relay";
@@ -41,6 +41,12 @@ export interface AppOptions {
 export interface LocalOptions {
   /** the web build (web/dist) to serve, with an SPA fallback to index.html */
   staticDir?: string;
+  /**
+   * The token file (local.ts TokenFile): sockets opened with a token it no longer has (removed or
+   * rotated) are closed when it changes, looked at every `tokenCheckMs` (2 s).
+   */
+  tokens?: { tokenValid(key: string): boolean; watch(ms: number, changed: () => void): () => void };
+  tokenCheckMs?: number;
   /** also listen on this Unix socket, for runners only (SSH tunnels); no Host check there */
   socket?: string;
 }
@@ -93,6 +99,8 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
   const local = opts.local;
   // Local mode can never fall through to dev mode (every browser the owner) or to Foliation's identity.
   if (local && !opts.identify) throw new Error("local mode needs its own identify (local.ts)");
+  // Local mode is the desktop app's own server: loopback only, whatever a caller passes.
+  if (local && opts.hostname !== "127.0.0.1") throw new Error("local mode listens on 127.0.0.1 only");
   const dev = local ? false : (opts.dev ?? DEV);
   const identify = opts.identify ?? viewerFrom;
   const owners = opts.owners ?? null;
@@ -115,6 +123,8 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
     }
   };
 
+  /** Local mode: open sockets authenticated with a token from the token file (runners, the app client). */
+  const tokenSockets = new Set<ServerWebSocket<Conn>>();
   const websocket: WebSocketHandler<Conn> = {
     idleTimeout: 120,
     sendPings: true,
@@ -122,6 +132,7 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
     closeOnBackpressureLimit: true,
     maxPayloadLength: 16 * 1024 * 1024,
     open(ws) {
+      if (local && ws.data.viewer.tokenKey) tokenSockets.add(ws);
       if (ws.data.kind === "browser") guard("browser open", () => relay.addBrowser(ws, browserUser(ws.data.viewer), PROTOCOL_VERSION, ws.data.viewer.id, ws.data.viewer.role));
       // Its token's name limits which runner ids its hellos may claim (runnerIds.ts).
       else guard("runner open", () => relay.addRunner(ws, ws.data.viewer.name));
@@ -140,6 +151,7 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
       }
     },
     close(ws) {
+      tokenSockets.delete(ws);
       guard("close", () => (ws.data.kind === "runner" ? relay.removeRunner(ws) : relay.removeBrowser(ws)));
     },
   };
@@ -220,6 +232,15 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
     });
     chmodSync(path, 0o600);
   }
+  // Local mode: a token removed from the file (or rotated) ends the sockets opened with it at once.
+  const stopTokenWatch = local?.tokens?.watch(local.tokenCheckMs ?? 2_000, () => {
+    for (const ws of [...tokenSockets]) {
+      if (local.tokens!.tokenValid(ws.data.viewer.tokenKey!)) continue;
+      tokenSockets.delete(ws);
+      log(`closed a ${ws.data.kind === "runner" ? "runner" : "app client"} socket: its token was removed or changed`);
+      ws.close(CLOSE_REAUTH, "token revoked");
+    }
+  });
   // Closes browser sockets whose sign-in ran out; unref'd so it never keeps the process alive.
   const sweep = setInterval(() => {
     try {
@@ -231,6 +252,7 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
   (sweep as { unref?: () => void }).unref?.();
   const stop = () => {
     clearInterval(sweep);
+    stopTokenWatch?.();
     server.stop(true);
     if (socketServer) {
       socketServer.stop(true);

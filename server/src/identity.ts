@@ -29,6 +29,11 @@ export interface Viewer {
    * as them with their current role. Runner sharing applies to it exactly as to their browser.
    */
   token?: boolean;
+  /**
+   * Local mode (local.ts): which token from the token file this is, by name and a hash of the
+   * token, so a socket opened with it is closed once the file no longer has that token.
+   */
+  tokenKey?: string;
 }
 
 const env = process.env;

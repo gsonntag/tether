@@ -9,13 +9,16 @@
 // 2. Sends already past the first check settle: each either reaches the harness (and is
 //    interrupted next) or meets the second check and doesn't go. Steers and relays are checked in
 //    the same step as they are handed to the harness (live.ts steerOut); ones handed over settle.
-// 3. Every working session is interrupted (live.interrupt: it holds the session's queue and
-//    clears `running`, so a restart continues nothing), its background work stopped (Stop leaves
-//    background subagents and shells running on purpose), and its `!` commands stopped. A handoff
-//    TUI (Claude Code, Antigravity) is quit with terminal mode's own quit sequence. A shared
-//    terminal's session with no driver attached (Codex, OpenCode) is interrupted on its own server.
+// 3. Every session running a turn is interrupted (live.interrupt: it holds the session's queue
+//    and clears `running`, so a restart continues nothing). Every working session has its
+//    background work stopped (Stop leaves background subagents and shells running on purpose) and
+//    its `!` commands stopped. A handoff TUI (Claude Code, Antigravity) is quit with terminal mode's
+//    own quit sequence. A shared terminal's session with no driver attached (Codex, OpenCode) is
+//    interrupted on its own server.
 // 4. It waits until every session is idle (up to 15 s, stopping stragglers again now and then),
-//    and answers which stopped and which it couldn't confirm idle.
+//    and answers which stopped and which it couldn't confirm idle. Sessions are stopped together,
+//    and a harness whose interrupt never answers is reported ("didn't answer the interrupt"), not
+//    waited for. A resumeAll meanwhile ends it early: nothing more is interrupted.
 //
 // Only resumeAll clears the pause (the desktop app calls it when it launches); a send in some
 // session never does, nor does a restart. Sessions' own held queues stay held until each is resumed.
@@ -83,48 +86,70 @@ async function run(d: StopAllDeps): Promise<StopAllResult> {
   const settleUntil = Math.min(deadline, t0 + (d.settleMs ?? 5_000));
   // Steers and relays already handed over settle too: interrupted after they land, not racing them.
   while ((mains(d.core).some(onItsWay) || d.live.steersInFlight() > 0) && Date.now() < settleUntil) await Bun.sleep(poll);
-  // 3. Interrupt what runs.
+  // 3. Stop what runs: every session at once, none waited on past the deadline (a harness whose
+  // interrupt never answers is reported, not waited for).
   const touched = new Map<string, Session>();
   const problems = new Map<string, string>();
+  /** a stop still under way, by session: a straggler isn't asked again until its last one ends */
+  const pending = new Map<string, Promise<void>>();
+  /** resumeAll meanwhile: nothing more is interrupted (what's under way finishes) */
+  const stillPaused = () => d.core.o.prefs.paused() === "stopped";
   const stopOne = async (s: Session) => {
-    try {
-      // A handoff TUI drives (Claude Code, Antigravity): quit it as Back to Tether does.
-      if (s.state.mode === "terminal") {
-        if (d.terminal) await d.terminal.end(s.id);
-        else problems.set(s.id, "its terminal can't be reached");
-        return;
+    const errors: string[] = [];
+    const step = async (f: () => unknown) => {
+      try {
+        await f();
+      } catch (e) {
+        errors.push(message(e));
       }
+    };
+    // Its `!` commands, whatever else it is doing.
+    await step(() => d.shellRuns?.stopSession(s.id));
+    if (s.state.mode === "terminal") {
+      // A handoff TUI drives (Claude Code, Antigravity): quit it as Back to Tether does.
+      if (d.terminal) await step(() => d.terminal!.end(s.id));
+      else errors.push("its terminal can't be reached");
+    } else {
       // A shared terminal's TUI may be running a turn with no driver of Tether's attached.
       const adapter = d.core.adapter(s.summary.harness);
-      if (!s.driver && s.state.terminal && adapter.interruptDetached) await adapter.interruptDetached(s.summary.nativeId, s.summary.projectPath);
-      await d.live.interrupt(s.id);
-      await d.live.stopBackground(s.id);
-      d.shellRuns?.stopSession(s.id);
-      problems.delete(s.id);
-    } catch (e) {
-      problems.set(s.id, message(e));
+      if (!s.driver && s.state.terminal && adapter.interruptDetached) await step(() => adapter.interruptDetached!(s.summary.nativeId, s.summary.projectPath));
+      // Only a turn (or a send) is interrupted: Stop holds the session's queue, which a session that
+      // was only running background work or `!` commands keeps as it was.
+      if (s.state.status !== "idle" || s.sending) await step(() => d.live.interrupt(s.id));
     }
+    // Background work Stop leaves running (subagents, background shells).
+    await step(() => d.live.stopBackground(s.id));
+    if (errors.length) problems.set(s.id, errors.join("; "));
+    else problems.delete(s.id);
   };
   const busy = (s: Session) => working(s) || (s.state.mode === "terminal" && s.state.status !== "idle");
-  for (const s of mains(d.core)) {
-    if (!busy(s)) continue;
-    touched.set(s.id, s);
-    await stopOne(s);
-  }
+  /** Stops these sessions together; resolves by the deadline even if a stop never does. */
+  const stopEach = async (list: Session[]) => {
+    const started: Promise<void>[] = [];
+    for (const s of list) {
+      touched.set(s.id, s);
+      if (pending.has(s.id) || !stillPaused()) continue;
+      const p = stopOne(s).finally(() => pending.delete(s.id));
+      pending.set(s.id, p);
+      started.push(p);
+    }
+    const left = deadline - Date.now();
+    if (started.length && left > 0) await Promise.race([Promise.allSettled(started), Bun.sleep(left)]);
+  };
+  await stopEach(mains(d.core).filter(busy));
   // 4. Wait until every session is idle; stop stragglers (and any that started meanwhile) again.
   let againAt = Date.now() + (d.againMs ?? 2_000);
   for (;;) {
     const left = mains(d.core).filter(busy);
-    if (!left.length || Date.now() >= deadline) break;
+    if (!left.length || Date.now() >= deadline || !stillPaused()) break;
     if (Date.now() >= againAt) {
-      for (const s of left) {
-        touched.set(s.id, s);
-        await stopOne(s);
-      }
+      await stopEach(left);
       againAt = Date.now() + (d.againMs ?? 2_000);
     }
     await Bun.sleep(poll);
   }
+  // A stop still under way at the deadline: its harness didn't answer the interrupt.
+  for (const id of pending.keys()) if (!problems.has(id)) problems.set(id, "didn't answer the interrupt");
   const result: StopAllResult = { stopped: [], notStopped: [] };
   for (const s of touched.values()) {
     if (!busy(s)) result.stopped.push({ id: s.id, title: title(s) });
@@ -143,6 +168,7 @@ export async function resumeAll(d: Pick<StopAllDeps, "core" | "live" | "onPause"
   d.core.o.prefs.setPaused(undefined);
   d.onPause?.();
   if (!was) return { paused: false };
+  // A stopAll still running sees this and interrupts nothing more.
   d.log?.("resumeAll: the runner isn't paused any more");
   const ids = new Set([...d.core.o.prefs.queued(), ...[...d.core.sessions.values()].filter((s) => s.state.queue.length).map((s) => s.id)]);
   for (const id of ids) {

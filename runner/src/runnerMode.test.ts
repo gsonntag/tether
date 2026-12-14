@@ -7,7 +7,7 @@ import { runnerMode } from "./runnerMode";
 const home = "/home/someone";
 function desktop(over: Record<string, string | undefined> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tether-mode-"));
-  return { dir, env: { TETHER_DESKTOP_RUNNER: "1", TETHER_CONFIG_DIR: join(dir, "config"), TETHER_DATA_DIR: join(dir, "data"), TETHER_TMUX_SOCKET: "tether-desktop", TMUX_TMPDIR: join(dir, "tmux"), ...over } };
+  return { dir, env: { TETHER_DESKTOP_RUNNER: "1", TETHER_CONFIG_DIR: join(dir, "config"), TETHER_DATA_DIR: join(dir, "data"), TETHER_TMUX_SOCKET: "tether-desktop", TMUX_TMPDIR: join(dir, "tmux"), TETHER_RUNNER_ID: "runner-desk", ...over } };
 }
 const error = (r: ReturnType<typeof runnerMode>) => ("error" in r ? r.error : "");
 
@@ -32,6 +32,7 @@ test("a desktop runner refuses defaults and anything missing", () => {
     [{ TMUX_TMPDIR: undefined }, "set TMUX_TMPDIR"],
     [{ TMUX_TMPDIR: "/tmp" }, "shared /tmp"],
     [{ TMUX_TMPDIR: "/tmp/" }, "shared /tmp"],
+    [{ TETHER_RUNNER_ID: undefined }, "set TETHER_RUNNER_ID"],
   ];
   for (const [over, want] of cases) expect(error(runnerMode(desktop(over).env, home))).toContain(want);
 });

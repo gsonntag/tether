@@ -11,7 +11,12 @@ import { join } from "node:path";
 
 const build = await readBuildInfo(join(import.meta.dir, ".."));
 
-// Local mode is decided first, on its own: it never falls through to dev mode or Foliation.
+// Local mode is decided first, on its own: it never falls through to dev mode or Foliation. Any
+// other value of TETHER_LOCAL ("true", "yes", "") is a mistake, never dev mode.
+if (process.env.TETHER_LOCAL !== undefined && process.env.TETHER_LOCAL !== "1") {
+  console.error(`TETHER_LOCAL must be "1" for local mode (or unset). Refusing to start.`);
+  process.exit(1);
+}
 if (process.env.TETHER_LOCAL === "1") {
   const cfg = localConfigFrom(process.env, join(import.meta.dir, ".."));
   if ("error" in cfg) {
@@ -26,7 +31,7 @@ if (process.env.TETHER_LOCAL === "1") {
     hostname: "127.0.0.1",
     dev: false,
     identify: localIdentify({ browserKey: cfg.browserKey, tokens }),
-    local: { staticDir: cfg.staticDir, ...(cfg.socket ? { socket: cfg.socket } : {}) },
+    local: { staticDir: cfg.staticDir, tokens, ...(cfg.socket ? { socket: cfg.socket } : {}) },
     build,
     log,
   });

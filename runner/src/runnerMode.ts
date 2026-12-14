@@ -8,6 +8,12 @@
 // - its own TETHER_TMUX_SOCKET, never the default `tether` (readopt adopts every TUI on its socket);
 // - a private TMUX_TMPDIR: a real folder owned by this user with mode 0700 (made so when missing),
 //   never /tmp, so even a socket name another runner uses can't be the same socket.
+// - a fixed TETHER_RUNNER_ID, matching its token's name (runner-<name>).
+//
+// Codex's shared app-server daemon (CODEX_DAEMON_SOCKET, by default the one in ~/.codex) stays
+// shared on purpose: it is the person's own Codex, which every runner here may drive, as the plan
+// says (driving one session from two runners at once isn't supported). Private Codex and OpenCode
+// hosts and OpenCode's server live under TETHER_DATA_DIR, so they are already the runner's own.
 //
 // The fake harness (TETHER_FAKE_HARNESS=1) is for tests: it is refused unless the runner is a dev
 // runner (TETHER_DEV=1) or a desktop runner, so a production runner can never come up with it.
@@ -55,5 +61,7 @@ function desktopProblem(env: Record<string, string | undefined>, home: string, u
   if (st.isSymbolicLink() || !st.isDirectory()) return `TMUX_TMPDIR ${tmp} isn't a folder (or is a link).`;
   if (uid !== undefined && st.uid !== uid) return `TMUX_TMPDIR ${tmp} isn't owned by this user.`;
   if ((st.mode & 0o777) !== 0o700) return `TMUX_TMPDIR ${tmp} has mode ${(st.mode & 0o777).toString(8)}; it must be 700.`;
+  // Its id must be one its token allows (runner-<name>), never a generated one.
+  if (!env.TETHER_RUNNER_ID) return "set TETHER_RUNNER_ID to the id its token allows (runner-<name>, or runner-<name>:<anything>).";
   return undefined;
 }

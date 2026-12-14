@@ -125,9 +125,12 @@ export class PersistentFakeAdapter extends FakeAdapter {
         sink.event({ type: "msg", msg: { id, role: "assistant", ts: Date.now(), parts: [{ type: "text", text: "Working slowly." }] } });
         const until = Date.now() + this.slowMs;
         let n = 0;
+        let next = Date.now() + 1000;
         while (Date.now() < until && !stopped()) {
-          await Bun.sleep(Math.min(1000, Math.max(0, until - Date.now())));
-          if (stopped()) break;
+          // A Stop is seen within 50 ms; a line goes out each second.
+          await Bun.sleep(Math.min(50, Math.max(0, until - Date.now())));
+          if (stopped() || Date.now() < next) continue;
+          next += 1000;
           sink.event({ type: "msg", msg: { id, role: "assistant", ts: Date.now(), parts: [{ type: "text", text: `Working slowly.${" Still working.".repeat(++n)}` }] } });
         }
         if (stopped()) return;

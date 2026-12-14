@@ -160,6 +160,21 @@ export function daemon(kind: DaemonKind = "main"): Promise<OcClient> {
   return s;
 }
 
+/**
+ * The running server's client, never starting, replacing or stopping one (stopAll): the joined one,
+ * else the written-down one when it is still the process Tether started (proc.ts) and answers.
+ */
+export async function existingDaemon(kind: DaemonKind = "main"): Promise<OcClient | undefined> {
+  if (override) return new OcClient(override);
+  const c = current.get(kind);
+  if (c && !c.closed) return c;
+  const known = readInfo(kind);
+  const id = known && serverOf(known);
+  if (!known || !id || !(await isServer(id))) return undefined;
+  const fresh = new OcClient(known);
+  return (await fresh.healthy(3000)) ? fresh : undefined;
+}
+
 /** Forgets the client (the server stopped): the next call joins or starts it again. */
 export function dropDaemon(c: OcClient) {
   for (const [kind, had] of current)

@@ -36,7 +36,7 @@ function setup(tokens: Record<string, string> = { app: APP, "runner-mac": MAC },
     port: 0,
     hostname: "127.0.0.1",
     identify: localIdentify({ browserKey: KEY, tokens: tokenFile, ownerName: "me" }),
-    local: { staticDir: web, ...(socket ? { socket } : {}) },
+    local: { staticDir: web, tokens: tokenFile, tokenCheckMs: 30, ...(socket ? { socket } : {}) },
     log: (l) => logs.push(l),
     ...(extra.relay ? { relay: extra.relay } : {}),
     ...(extra.sweepMs ? { sweepMs: extra.sweepMs } : {}),
@@ -163,6 +163,24 @@ describe("runner tokens", () => {
     await open(`ws://${base}/api/runner`, { headers: { Authorization: `Bearer ${MAC}` } });
   });
 
+  test("a token removed from the file, or rotated, closes the sockets opened with it; others stay", async () => {
+    const OTHER = "o".repeat(40);
+    const { base, file, logs } = setup({ app: APP, "runner-mac": MAC, "runner-other": OTHER });
+    const mac = await open(`ws://${base}/api/runner`, { headers: { Authorization: `Bearer ${MAC}` } });
+    const other = await open(`ws://${base}/api/runner`, { headers: { Authorization: `Bearer ${OTHER}` } });
+    const app = await open(`ws://${base}/api/ws`, { headers: { Authorization: `Bearer ${APP}` } });
+    const browser = await open(`ws://${base}/api/ws`, { headers: cookie() });
+    // runner-mac removed, the app's token rotated, runner-other unchanged.
+    writeFileSync(file, JSON.stringify({ app: "n".repeat(40), "runner-other": OTHER }));
+    await until(() => mac.closed.code !== undefined && app.closed.code !== undefined);
+    expect(mac.closed).toEqual({ code: 4005, reason: "token revoked" });
+    expect(app.closed).toEqual({ code: 4005, reason: "token revoked" });
+    await Bun.sleep(100);
+    expect(other.closed.code).toBeUndefined();
+    expect(browser.closed.code).toBeUndefined();
+    expect(logs.some((l) => l.includes("its token was removed or changed"))).toBe(true);
+  });
+
   test("the token file's names map to their tokens", () => {
     const dir = mkdtempSync(join(tmpdir(), "tether-tok-"));
     const f = join(dir, "t.json");
@@ -264,8 +282,20 @@ describe("configuration", () => {
       expect(localConfigFrom({ ...env, ...bad }, "/srv/server")).toHaveProperty("error");
   });
 
-  test("local mode without its own identify refuses to start", () => {
+  test("local mode without its own identify, or on any address but 127.0.0.1, refuses to start", () => {
     expect(() => startApp({ port: 0, hostname: "127.0.0.1", local: {} })).toThrow();
+    const identify = async () => null;
+    for (const hostname of ["0.0.0.0", "localhost", "::1"]) expect(() => startApp({ port: 0, hostname, identify, local: {} })).toThrow("127.0.0.1 only");
+  });
+
+  test("TETHER_LOCAL set to anything but 1 refuses to start (never dev mode)", async () => {
+    const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("TETHER_") && !k.startsWith("FOLIATION_")));
+    for (const v of ["true", "yes", "0", ""]) {
+      const proc = Bun.spawn(["bun", "src/index.ts"], { cwd: `${import.meta.dir}/..`, env: { ...clean, TETHER_LOCAL: v, PORT: "0" }, stdout: "pipe", stderr: "pipe" });
+      stops.push(() => proc.kill());
+      expect(await proc.exited).toBe(1);
+      expect(await new Response(proc.stderr).text()).toContain('TETHER_LOCAL must be "1"');
+    }
   });
 
   test("the server started with TETHER_LOCAL=1 refuses dev mode's runner token and answers 401 signed out", async () => {
