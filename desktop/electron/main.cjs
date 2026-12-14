@@ -336,7 +336,9 @@ async function decideQuit() {
       });
       return CHOICES[res.response] ?? 'cancel';
     },
-    stopAll: () => client.rpc(RUNNER_ID, 'stopAll', {}, 40_000),
+    // A runner that just failed to list its sessions (frozen, or not connected) isn't waited on long:
+    // "Stopping sessions…" would otherwise sit there for the full 40 s before the runner is stopped.
+    stopAll: ({ quick } = {}) => client.rpc(RUNNER_ID, 'stopAll', {}, quick ? 8_000 : 40_000),
     progress: (on) => (on ? showProgress() : hideProgress()),
     reportNotStopped: async (list) => {
       log(`not stopped: ${list.map((s) => s.title).join(', ')}`);

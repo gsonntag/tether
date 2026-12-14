@@ -31,14 +31,17 @@ test('the dialog\'s list and buttons', () => {
 
 function deps(o = {}) {
   const calls = [];
+  const stopAllOpts = [];
   return {
     calls,
+    stopAllOpts,
     d: {
       listBusy: async () => (calls.push('list'), o.state ?? { known: true, busy: o.busy ?? [] }),
       ask: async (busy) => (calls.push(`ask:${busy.length}`), o.answer ?? 'cancel'),
       askUnknown: async (why) => (calls.push(`askUnknown:${why}`), o.answer ?? 'cancel'),
-      stopAll: async () => {
+      stopAll: async (opts) => {
         calls.push('stopAll');
+        stopAllOpts.push(opts);
         if (o.stopAllError) throw new Error(o.stopAllError);
         return o.stopResult ?? { stopped: [], notStopped: [] };
       },
@@ -87,9 +90,11 @@ test('unknown (runner not connected, list failed): it asks, never quits silently
 });
 
 test('unknown, then "Stop the runner and quit": stopAll is tried, its failure said, the runner stopped', async () => {
-  const { d, calls } = deps({ state: { known: false, why: 'x' }, answer: 'stop', stopAllError: 'Not connected to the local server.' });
+  const { d, calls, stopAllOpts } = deps({ state: { known: false, why: 'x' }, answer: 'stop', stopAllError: 'Not connected to the local server.' });
   assert.equal(await quitFlow(d), 'quit');
   assert.deepEqual(calls.filter((c) => !c.startsWith('progress')), ['list', 'askUnknown:x', 'stopAll', "report:This Mac's sessions", 'stopRunner', 'killTerminals']);
+  // The runner didn't answer the list: it isn't waited on long for stopAll either.
+  assert.deepEqual(stopAllOpts, [{ quick: true }]);
 });
 
 test('Cancel: nothing happens', async () => {
@@ -105,9 +110,10 @@ test('Keep running: quit the app only', async () => {
 });
 
 test('Stop: stopAll with progress, then the runner stops', async () => {
-  const { d, calls } = deps({ busy: running, answer: 'stop' });
+  const { d, calls, stopAllOpts } = deps({ busy: running, answer: 'stop' });
   assert.equal(await quitFlow(d), 'quit');
   assert.deepEqual(calls, ['list', 'ask:1', 'progress:true', 'stopAll', 'progress:false', 'progress:true', 'stopRunner', 'progress:false']);
+  assert.deepEqual(stopAllOpts, [{ quick: false }]);
 });
 
 test('Stop: sessions that didn\'t stop are reported before the runner stops', async () => {
