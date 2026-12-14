@@ -13,7 +13,7 @@
 
 const { execFile, spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { closeSync, existsSync, rmSync, writeFileSync, mkdirSync } = require('node:fs');
+const { closeSync, existsSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } = require('node:fs');
 const { join } = require('node:path');
 const { promisify } = require('node:util');
 const { RUNNER_ID, TMUX_SOCKET } = require('./paths.cjs');
@@ -107,7 +107,9 @@ ${vars}
 }
 
 /** A value for systemd's Environment= and ExecStart=: quoted, with its specifiers and variables escaped. */
-const sdQuote = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%').replace(/\$/g, '$$$$')}"`;
+const sdQuote = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
+/** ExecStart= also expands $VAR, so `$` is doubled there (Environment= gives it no meaning). */
+const sdExecQuote = (s) => sdQuote(String(s).replace(/\$/g, '$$$$'));
 
 /** A path setting (WorkingDirectory=, append:): taken as the rest of the line, unquoted; only specifiers escaped. */
 const sdPath = (p) => String(p).replace(/%/g, '%%');
@@ -123,7 +125,7 @@ WorkingDirectory=${sdPath(runtime.runner)}
 ${Object.entries(env)
   .map(([k, v]) => `Environment=${sdQuote(`${k}=${v}`)}`)
   .join('\n')}
-ExecStart=${sdQuote(runtime.bun)} ${sdQuote(entryOf(runtime))}
+ExecStart=${sdExecQuote(runtime.bun)} ${sdExecQuote(entryOf(runtime))}
 Restart=on-failure
 RestartSec=3
 KillMode=mixed
@@ -157,7 +159,7 @@ class RunnerService {
     this.mode = o.mode ?? RunnerService.defaultMode(this.platform, env);
     this.label = checkName(env.TETHER_DESKTOP_LAUNCHD_LABEL || DEFAULT_LABEL);
     this.unit = checkName(env.TETHER_DESKTOP_SYSTEMD_UNIT || unitNameFor(this.paths.runnerHome));
-    this.exec = o.exec ?? ((cmd, args) => execFileP(cmd, args, { encoding: 'utf8', timeout: 30_000 }));
+    this.exec = o.exec ?? ((cmd, args, opts = {}) => execFileP(cmd, args, { encoding: 'utf8', timeout: 30_000, ...opts }));
     this.log = o.log ?? (() => {});
   }
 
@@ -235,6 +237,9 @@ class RunnerService {
   async startProcess(runtime, env) {
     privateDir(this.paths.runnerLogsDir);
     const log = this.paths.runnerLog;
+    // launchd and systemd append to the log for as long as the runner runs: it is turned over at
+    // each start (the previous one kept as runner.log.1), as the detached mode's openLog does.
+    rotateLog(log);
     if (this.mode === 'detached') {
       const fd = openLog(log);
       const child = spawn(runtime.bun, [entryOf(runtime)], { cwd: runtime.runner, env, detached: true, stdio: ['ignore', fd, fd] });
@@ -313,6 +318,29 @@ class RunnerService {
   }
 
   /**
+   * Ends the desktop runner's own tmux server (its TUIs and shells), after the runner is stopped
+   * without stopAll's confirmation. Only its socket (tether-desktop) in its private TMUX_TMPDIR:
+   * never the cloud runner's "tether" socket or the shared /tmp. `path`: where tmux is (the
+   * runner's PATH). Resolves { ended } or { ended: false, none: true } when no server was running;
+   * throws when one may still be running.
+   */
+  async killTerminals({ path } = {}) {
+    const socket = desktopTmuxSocket();
+    const dir = this.paths.runnerTmuxDir;
+    if (!dir || !dir.startsWith(this.paths.runnerHome)) throw new Error(`refusing TMUX_TMPDIR ${dir}: not the desktop runner's own`);
+    const env = { HOME: this.home, PATH: path || process.env.PATH || '/usr/bin:/bin', TMUX_TMPDIR: dir };
+    try {
+      await this.exec('tmux', ['-L', socket, 'kill-server'], { env });
+      return { ended: true };
+    } catch (e) {
+      const text = `${e?.stderr ?? ''} ${e?.message ?? ''}`;
+      // No server on that socket (or no tmux at all, so none was started): nothing runs there.
+      if (e?.code === 'ENOENT' || /no server running|error connecting to|No such file or directory/i.test(text)) return { ended: false, none: true };
+      throw new Error(`tmux kill-server failed: ${errText(e)}`);
+    }
+  }
+
+  /**
    * "Stop sessions and quit": the runner ends and isn't started again, not even at the next login
    * (the plist or unit is removed; the app writes it again when it next opens). Throws, keeping the
    * plist or unit and the record, when it couldn't be stopped.
@@ -328,8 +356,37 @@ class RunnerService {
   }
 }
 
+/** The log moved to <log>.1 once it passes `max` bytes. */
+function rotateLog(path, max = 10 * 1024 * 1024) {
+  try {
+    if (statSync(path).size > max) renameSync(path, `${path}.1`);
+  } catch {}
+}
+
+/** The desktop runner's own tmux socket name, checked: never the cloud runner's "tether". */
+function desktopTmuxSocket(name = TMUX_SOCKET) {
+  if (name === 'tether' || !/^tether-desktop[A-Za-z0-9_-]*$/.test(name)) throw new Error(`refusing tmux socket ${JSON.stringify(name)}: only the desktop runner's own (tether-desktop…) may be ended`);
+  return name;
+}
+
+/**
+ * Starts This Mac's runner without ever stopping the app: { ok: true, did } or { ok: false,
+ * message } with what to tell the person (on macOS, a background item turned off in System
+ * Settings makes `launchctl bootstrap` fail every time).
+ */
+async function ensureRunner(svc, runtime, env, log = () => {}) {
+  try {
+    return { ok: true, did: await svc.ensure(runtime, env) };
+  } catch (e) {
+    const reason = errText(e);
+    log(`the runner didn't start (${svc.mode}): ${reason}`);
+    const hint = svc.mode === 'launchd' ? ' Check System Settings › General › Login Items: Tether must be allowed in the background.' : '';
+    return { ok: false, reason, message: `${svc.platform === 'darwin' ? 'This Mac' : 'This computer'}'s runner couldn't start: ${reason}.${hint}` };
+  }
+}
+
 /** launchctl's "not loaded": exit 113 / "Could not find service" (print), 3 / "No such process" (bootout). */
 const notLoaded = (e) => e?.code === 113 || /Could not find service|No such process|not find/i.test(`${e?.stderr ?? ''} ${e?.message ?? ''}`);
 const errText = (e) => String(e?.stderr || e?.message || e).trim().split('\n')[0];
 
-module.exports = { RunnerService, runnerEnv, prepareRunnerHome, launchdPlist, systemdUnit, unitNameFor, checkName, sdQuote, BUNDLE_ID, DEFAULT_LABEL };
+module.exports = { RunnerService, ensureRunner, runnerEnv, prepareRunnerHome, launchdPlist, systemdUnit, unitNameFor, checkName, sdQuote, sdExecQuote, desktopTmuxSocket, rotateLog, BUNDLE_ID, DEFAULT_LABEL };

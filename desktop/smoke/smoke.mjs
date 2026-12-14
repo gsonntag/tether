@@ -279,6 +279,9 @@ try {
   step('the slow turn finished while the app was closed');
   ({ page, info } = await launch('launch 2'));
   assert.equal(runnerPid(), firstPid, 'the same runner (not restarted)');
+  // Not paused (it was "Keep running"): no resumeAll at this launch.
+  await sleep(1000);
+  assert.doesNotMatch(mainLog, /resumeAll/, 'no resumeAll for a runner that is not paused');
   const snap2 = texts(await rpc('subscribe', { sessionId }));
   assert.ok(snap2.includes('assistant: Done, slowly.'), `the result is there: ${JSON.stringify(snap2)}`);
   await page.evaluate(([r, s]) => (location.hash = `#/s/${encodeURIComponent(r)}/${encodeURIComponent(s)}`), ['runner-local', sessionId]);

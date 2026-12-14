@@ -14,12 +14,18 @@ const { privateDir } = require('./secrets.cjs');
 
 const COMPLETE = '.complete';
 /** What This Mac's runner needs from the runtime. */
-const RUNNER_PARTS = ['runtime.json', 'bun', 'runner', 'shared'];
+const RUNNER_PARTS = ['bun', 'runner', 'shared'];
 
 function readRuntime(root) {
   const meta = JSON.parse(readFileSync(join(root, 'runtime.json'), 'utf8'));
-  if (typeof meta.id !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(meta.id)) throw new Error(`${root}/runtime.json has no usable id`);
-  return layout(root, meta.id, join(root, 'bun', 'bun'));
+  const ok = (v) => typeof v === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(v);
+  if (!ok(meta.id)) throw new Error(`${root}/runtime.json has no usable id`);
+  const rt = layout(root, meta.id, join(root, 'bun', 'bun'));
+  // What This Mac's runner runs (Bun, runner/, shared/): its own id, so an update that changes only
+  // the server or the web app doesn't restart the runner.
+  rt.runnerId = ok(meta.runnerId) ? meta.runnerId : meta.id;
+  rt.meta = meta;
+  return rt;
 }
 
 function layout(root, id, bun) {
@@ -40,6 +46,7 @@ function findRuntime({ isPackaged, resourcesPath, desktopDir, env = process.env,
   const rt = layout(repo, 'dev', env.TETHER_DESKTOP_BUN || which('bun', env.PATH) || 'bun');
   rt.serverHost = join(desktopDir, 'runtime', 'server-host.ts');
   rt.dev = true;
+  rt.runnerId = 'dev';
   return rt;
 }
 
@@ -52,7 +59,7 @@ function findRuntime({ isPackaged, resourcesPath, desktopDir, env = process.env,
 function installRunnerRuntime(runtime, runtimesDir, { platform = process.platform, keep = [] } = {}) {
   if (runtime.dev) return runtime;
   privateDir(runtimesDir);
-  const dest = join(runtimesDir, runtime.id);
+  const dest = join(runtimesDir, runtime.runnerId);
   if (!existsSync(join(dest, COMPLETE))) {
     const tmp = `${dest}.tmp-${process.pid}`;
     rmSync(tmp, { recursive: true, force: true });
@@ -65,11 +72,13 @@ function installRunnerRuntime(runtime, runtimesDir, { platform = process.platfor
         execFileSync('xattr', ['-dr', 'com.apple.quarantine', tmp], { stdio: 'ignore' });
       } catch {}
     }
+    // The copy's id is the runner's: the service compares it to decide on a restart.
+    writeFileSync(join(tmp, 'runtime.json'), `${JSON.stringify({ ...runtime.meta, id: runtime.runnerId, runnerId: runtime.runnerId, app: runtime.id }, null, 2)}\n`);
     writeFileSync(join(tmp, COMPLETE), `${new Date().toISOString()}\n`);
     rmSync(dest, { recursive: true, force: true });
     renameSync(tmp, dest);
   }
-  prune(runtimesDir, [runtime.id, ...keep]);
+  prune(runtimesDir, [runtime.runnerId, ...keep]);
   return readRuntime(dest);
 }
 

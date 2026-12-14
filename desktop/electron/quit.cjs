@@ -28,6 +28,31 @@ function describeBusy(busy, max = 6) {
   return lines.join('\n');
 }
 
+/**
+ * What runs on This Mac, for the quit dialog: the runner's own list, fetched now. Without it (the
+ * runner isn't connected, or the list didn't come) it is unknown, unless the runner's service is
+ * positively known not to be running (then there is nothing to stop).
+ *   client: { runner(), refreshSessions(ms) }   status(): RunnerService.status()
+ */
+async function busyState({ client, status }) {
+  if (client?.runner()) {
+    try {
+      return { known: true, busy: busySessions(await client.refreshSessions(5000)) };
+    } catch (e) {
+      return { known: false, why: `its session list didn't come (${e.message})` };
+    }
+  }
+  let st;
+  try {
+    st = await status();
+  } catch (e) {
+    st = { running: false, unknown: e.message };
+  }
+  if (st.unknown) return { known: false, why: `its runner isn't connected, and its service couldn't be checked (${st.unknown})` };
+  if (!st.running && !st.loaded) return { known: true, busy: [] };
+  return { known: false, why: "its runner is running but isn't connected to Tether" };
+}
+
 const CHOICES = ['stop', 'keep', 'cancel'];
 const BUTTONS = ['Stop sessions and quit', 'Keep running in background', 'Cancel'];
 /** When Tether can't tell what runs on This Mac (its runner isn't connected, or the list didn't come). */
@@ -47,6 +72,10 @@ const UNKNOWN_BUTTONS = ['Stop the runner and quit', 'Keep running in background
  *   reportCancelled(l)    stopAll was cut short by a resumeAll: nothing more was stopped
  *   stopRunner()          ends This Mac's runner service; throws when it couldn't
  *   askStopFailed(err)    the runner couldn't be stopped: "quit" (anyway) | "cancel"
+ *   killTerminals()       ends the desktop runner's own tmux server (its TUIs and shells); called
+ *                         once the runner is stopped when stopAll didn't confirm every session
+ *                         stopped. Throws when it couldn't.
+ *   reportTerminals(err)  tells the person terminals on This Mac may keep running
  * Resolves "quit" or "cancel" (back to the window).
  */
 async function quitFlow(d) {
@@ -66,9 +95,11 @@ async function quitFlow(d) {
   progress(true);
   try {
     let notStopped = [];
+    let confirmed = false;
     try {
       const res = await d.stopAll();
       notStopped = Array.isArray(res?.notStopped) ? res.notStopped : [];
+      confirmed = Array.isArray(res?.notStopped) && !notStopped.length && !res.cancelled;
       if (res?.cancelled === 'resumed') {
         // Someone resumed This Mac's runner while it was stopping: what it hadn't stopped still
         // runs. Not a Stop: back to the window, the runner left as it is.
@@ -91,10 +122,21 @@ async function quitFlow(d) {
       progress(false);
       return (await d.askStopFailed(e)) === 'quit' ? 'quit' : 'cancel';
     }
+    // Not every session confirmed stopped: what still runs in the runner's own tmux (TUIs, shells)
+    // is ended with it. When that fails, the person is told terminals may keep running.
+    if (!confirmed && d.killTerminals) {
+      try {
+        await d.killTerminals();
+      } catch (e) {
+        log(`ending the runner's terminals failed: ${e.message}`);
+        progress(false);
+        await (d.reportTerminals ?? (async () => {}))(e);
+      }
+    }
   } finally {
     progress(false);
   }
   return 'quit';
 }
 
-module.exports = { isBusy, busySessions, describeBusy, quitFlow, CHOICES, BUTTONS, UNKNOWN_BUTTONS };
+module.exports = { isBusy, busySessions, busyState, describeBusy, quitFlow, CHOICES, BUTTONS, UNKNOWN_BUTTONS };

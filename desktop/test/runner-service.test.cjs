@@ -9,7 +9,7 @@ const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, w
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { desktopPaths } = require('../electron/paths.cjs');
-const { RunnerService, runnerEnv, prepareRunnerHome, launchdPlist, systemdUnit, unitNameFor, checkName, sdQuote, DEFAULT_LABEL } = require('../electron/runner-service.cjs');
+const { RunnerService, ensureRunner, runnerEnv, prepareRunnerHome, launchdPlist, systemdUnit, unitNameFor, checkName, sdQuote, sdExecQuote, desktopTmuxSocket, DEFAULT_LABEL } = require('../electron/runner-service.cjs');
 
 const tmp = () => mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 'tether-desktop-svc-'));
 
@@ -69,7 +69,12 @@ test('the launchd plist: label, Bun and the runner, PATH, kept alive on failure,
 });
 
 test('the systemd unit: quoted and escaped values, restart on failure', () => {
-  assert.equal(sdQuote('a "b" \\ 100% $HOME'), '"a \\"b\\" \\\\ 100%% $$HOME"');
+  // Environment=: no variable expansion there, so `$` stays; ExecStart=: `$` doubled.
+  assert.equal(sdQuote('a "b" \\ 100% $HOME'), '"a \\"b\\" \\\\ 100%% $HOME"');
+  assert.equal(sdExecQuote('/x/$HOME/bun'), '"/x/$$HOME/bun"');
+  const withDollar = systemdUnit({ runtime: { bun: '/r$/bun', runner: '/r/runner' }, env: { PS: 'a$b' }, log: '/l' });
+  assert.match(withDollar, /^Environment="PS=a\$b"$/m);
+  assert.match(withDollar, /^ExecStart="\/r\$\$\/bun" /m);
   const u = systemdUnit({ runtime: { bun: '/r/bun/bun', runner: '/r/runner' }, env: { PATH: '/usr/bin', TETHER_RUNNER_ID: 'runner-local' }, log: '/h/.tether-desktop/logs/runner.log' });
   assert.match(u, /^Environment="PATH=\/usr\/bin"$/m);
   assert.match(u, /^ExecStart="\/r\/bun\/bun" "\/r\/runner\/src\/index\.ts"$/m);
@@ -280,4 +285,65 @@ test('detached: a runner that survives SIGTERM and SIGKILL is a failure (here: o
   const cmd = require('../electron/local-server.cjs').commandOf(1) ?? '';
   writeFileSync(paths.serviceFile, JSON.stringify({ mode: 'detached', runtimeId: 'x', pid: 1, entry: cmd.split(' ')[0] || '/sbin/init' }));
   await assert.rejects(svc.stopProcess({ timeoutMs: 200 }), /pid 1\) is still running/);
+});
+
+test('a runner that can\'t start never stops the app: launchd refusing bootstrap gives a message to show', async () => {
+  const { paths, home } = setup();
+  const { exec } = fakeExec({
+    'launchctl print': notFound,
+    'launchctl bootstrap': () => Object.assign(new Error('Command failed: launchctl bootstrap'), { code: 5, stderr: 'Bootstrap failed: 5: Input/output error' }),
+  });
+  const svc = new RunnerService({ paths, home, uid: 501, platform: 'darwin', env: {}, exec });
+  const logs = [];
+  const r = await ensureRunner(svc, runtime, { PATH: '/usr/bin' }, (l) => logs.push(l));
+  assert.equal(r.ok, false);
+  assert.equal(r.message, "This Mac's runner couldn't start: Bootstrap failed: 5: Input/output error. Check System Settings › General › Login Items: Tether must be allowed in the background.");
+  assert.match(logs[0], /didn't start \(launchd\)/);
+  const ok = new RunnerService({ paths, home, uid: 501, platform: 'darwin', env: {}, exec: fakeExec({ 'launchctl print': notFound }).exec });
+  assert.deepEqual(await ensureRunner(ok, runtime, { PATH: '/usr/bin' }), { ok: true, did: 'started' });
+});
+
+test('the runner\'s log is turned over at each start under launchd/systemd', async () => {
+  const { paths, home } = setup();
+  mkdirSync(paths.runnerLogsDir, { recursive: true });
+  writeFileSync(paths.runnerLog, 'x'.repeat(11 * 1024 * 1024));
+  const svc = new RunnerService({ paths, home, uid: 501, platform: 'darwin', env: {}, exec: fakeExec({ 'launchctl print': notFound }).exec });
+  await svc.startProcess(runtime, { PATH: '/usr/bin' });
+  assert.ok(existsSync(`${paths.runnerLog}.1`));
+  assert.ok(!existsSync(paths.runnerLog) || statSync(paths.runnerLog).size === 0);
+});
+
+test('the runner\'s terminals: only its own tmux socket in its private TMUX_TMPDIR is ended', async () => {
+  assert.throws(() => desktopTmuxSocket('tether'), /refusing/);
+  assert.throws(() => desktopTmuxSocket('default'), /refusing/);
+  assert.equal(desktopTmuxSocket(), 'tether-desktop');
+  const { paths, home } = setup();
+  const seen = [];
+  const exec = async (cmd, args, opts) => (seen.push({ cmd, args, env: opts?.env }), { stdout: '' });
+  const svc = new RunnerService({ paths, home, platform: 'linux', env: {}, exec });
+  assert.deepEqual(await svc.killTerminals({ path: '/opt/homebrew/bin:/usr/bin' }), { ended: true });
+  assert.deepEqual(seen, [{ cmd: 'tmux', args: ['-L', 'tether-desktop', 'kill-server'], env: { HOME: home, PATH: '/opt/homebrew/bin:/usr/bin', TMUX_TMPDIR: paths.runnerTmuxDir } }]);
+  // No server there (or no tmux at all): nothing to end.
+  const none = new RunnerService({ paths, home, platform: 'linux', env: {}, exec: async () => { throw Object.assign(new Error('Command failed'), { code: 1, stderr: `no server running on ${paths.runnerTmuxDir}/tmux-1001/tether-desktop` }); } });
+  assert.deepEqual(await none.killTerminals(), { ended: false, none: true });
+  const noTmux = new RunnerService({ paths, home, platform: 'linux', env: {}, exec: async () => { throw Object.assign(new Error('spawn tmux ENOENT'), { code: 'ENOENT' }); } });
+  assert.deepEqual(await noTmux.killTerminals(), { ended: false, none: true });
+  const failing = new RunnerService({ paths, home, platform: 'linux', env: {}, exec: async () => { throw Object.assign(new Error('Command failed'), { code: 1, stderr: 'kill-server: permission denied' }); } });
+  await assert.rejects(failing.killTerminals(), /tmux kill-server failed: kill-server: permission denied/);
+  // A TMUX_TMPDIR outside the runner's own folder is refused.
+  const odd = new RunnerService({ paths: { ...paths, runnerTmuxDir: '/tmp' }, home, platform: 'linux', env: {}, exec });
+  await assert.rejects(odd.killTerminals(), /refusing TMUX_TMPDIR/);
+});
+
+test('the runner\'s terminals, for real: a tmux server on the private socket is ended; the default socket is untouched', { skip: !require('../electron/runtime.cjs').which('tmux', process.env.PATH) && 'no tmux' }, async () => {
+  const { paths, home } = setup();
+  prepareRunnerHome(paths, 'This computer');
+  const { execFileSync } = require('node:child_process');
+  const env = { HOME: home, PATH: process.env.PATH, TMUX_TMPDIR: paths.runnerTmuxDir };
+  execFileSync('tmux', ['-L', 'tether-desktop', 'new-session', '-d', 'sleep 300'], { env });
+  execFileSync('tmux', ['-L', 'tether-desktop', 'has-session'], { env });
+  const svc = new RunnerService({ paths, home, platform: 'linux', env: {} });
+  assert.deepEqual(await svc.killTerminals({ path: process.env.PATH }), { ended: true });
+  assert.throws(() => execFileSync('tmux', ['-L', 'tether-desktop', 'has-session'], { env, stdio: 'ignore' }));
+  assert.deepEqual(await svc.killTerminals({ path: process.env.PATH }), { ended: false, none: true });
 });

@@ -84,7 +84,7 @@ test('the port: chosen once, then kept; a busy one is skipped when choosing', as
 function fakeRuntime(dir, id) {
   const root = join(dir, `rt-${id}`);
   for (const d of ['bun', 'runner/src', 'shared', 'server/src', 'web/dist']) mkdirSync(join(root, d), { recursive: true });
-  writeFileSync(join(root, 'runtime.json'), JSON.stringify({ id, version: '0.1.0' }));
+  writeFileSync(join(root, 'runtime.json'), JSON.stringify({ id, runnerId: `runner-${id}`, version: '0.1.0' }));
   writeFileSync(join(root, 'bun', 'bun'), '#!/bin/sh\n');
   chmodSync(join(root, 'bun', 'bun'), 0o755);
   writeFileSync(join(root, 'runner', 'src', 'index.ts'), '');
@@ -105,7 +105,14 @@ test('the runtime: found by env, packaged, built or dev; copied out for the runn
   assert.throws(() => findRuntime({ isPackaged: true, resourcesPath: join(dir, 'none'), desktopDir: dir, env: {} }));
   const runtimes = join(dir, 'runtimes');
   const copy = installRunnerRuntime(rt, runtimes, { platform: 'linux' });
-  assert.equal(copy.root, join(runtimes, '0.1.0-aaa'));
+  // The copy is named and identified by the runner's own id: a server- or web-only update keeps it.
+  assert.equal(rt.runnerId, 'runner-0.1.0-aaa');
+  assert.equal(copy.root, join(runtimes, 'runner-0.1.0-aaa'));
+  assert.equal(copy.id, 'runner-0.1.0-aaa');
+  assert.equal(JSON.parse(readFileSync(join(copy.root, 'runtime.json'), 'utf8')).app, '0.1.0-aaa');
+  const webOnly = fakeRuntime(dir, '0.1.1-bbb');
+  writeFileSync(join(webOnly, 'runtime.json'), JSON.stringify({ id: '0.1.1-bbb', runnerId: 'runner-0.1.0-aaa', version: '0.1.1' }));
+  assert.equal(installRunnerRuntime(findRuntime({ desktopDir: dir, env: { TETHER_DESKTOP_RUNTIME: webOnly } }), runtimes, { platform: 'linux' }).id, copy.id);
   assert.ok(existsSync(join(copy.root, '.complete')));
   assert.ok(existsSync(join(copy.root, 'runner', 'src', 'index.ts')));
   assert.ok(existsSync(join(copy.root, 'shared', 'protocol.ts')));
@@ -117,14 +124,14 @@ test('the runtime: found by env, packaged, built or dev; copied out for the runn
   for (const id of ['0.0.0-old', '0.0.1-old', '0.0.2-old', '0.0.3-old']) mkdirSync(join(runtimes, id, 'runner'), { recursive: true });
   const t = Date.now() / 1000;
   utimesSync(join(runtimes, '0.0.0-old'), t - 500, t - 500);
-  utimesSync(join(runtimes, '0.1.0-aaa'), t - 400, t - 400);
+  utimesSync(join(runtimes, 'runner-0.1.0-aaa'), t - 400, t - 400);
   utimesSync(join(runtimes, '0.0.1-old'), t - 300, t - 300);
   utimesSync(join(runtimes, '0.0.2-old'), t - 200, t - 200);
   utimesSync(join(runtimes, '0.0.3-old'), t - 100, t - 100);
   mkdirSync(join(runtimes, '0.0.9-x.tmp-123'));
   installRunnerRuntime(rt, runtimes, { platform: 'linux', keep: ['0.0.1-old'] });
   // Kept: this one, the one in use (0.0.1), the newest two (0.0.3, 0.0.2). Gone: 0.0.0 and a half copy.
-  assert.deepEqual(require('node:fs').readdirSync(runtimes).sort(), ['0.0.1-old', '0.0.2-old', '0.0.3-old', '0.1.0-aaa']);
+  assert.deepEqual(require('node:fs').readdirSync(runtimes).sort(), ['0.0.1-old', '0.0.2-old', '0.0.3-old', 'runner-0.1.0-aaa']);
   // A dev runtime isn't copied.
   assert.equal(installRunnerRuntime(dev, runtimes), dev);
 });

@@ -114,6 +114,11 @@ export async function buildRuntime(target) {
   hashTree(h, out);
   const version = JSON.parse(readFileSync(join(desktop, 'package.json'), 'utf8')).version;
   const id = `${version}-${h.digest('hex').slice(0, 12)}`;
+  // This Mac's runner's part alone (Bun, runner/, shared/): a server- or web-only update keeps it running.
+  const r = createHash('sha256');
+  r.update(`${platform}-${arch}\0${bun.sha256}\0`);
+  for (const part of ['runner', 'shared']) hashTree(r, join(out, part), out);
+  const runnerId = `runner-${r.digest('hex').slice(0, 12)}`;
   // node_modules for the target (the host's Bun installs; --os/--cpu pick the target's optional packages).
   for (const pkg of ['server', 'runner']) {
     console.log(`bun install for ${pkg} (${platform}-${arch})`);
@@ -127,8 +132,8 @@ export async function buildRuntime(target) {
       for (const name of existsSync(scope) ? readdirSync(scope) : []) if (name.endsWith('-musl')) rmSync(join(scope, name), { recursive: true, force: true });
     }
   }
-  writeFileSync(join(out, 'runtime.json'), `${JSON.stringify({ id, version, bun: bun.version, target: `${platform}-${arch}` }, null, 2)}\n`);
-  console.log(`runtime ${id} in ${out} (${size(out)})`);
+  writeFileSync(join(out, 'runtime.json'), `${JSON.stringify({ id, runnerId, version, bun: bun.version, target: `${platform}-${arch}` }, null, 2)}\n`);
+  console.log(`runtime ${id} (runner ${runnerId}) in ${out} (${size(out)})`);
   return { out, id };
 }
 

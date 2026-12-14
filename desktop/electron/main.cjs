@@ -18,9 +18,10 @@ const { isPortFree, loadOrChoosePort, pickPort, savePort } = require('./port.cjs
 const { LocalServer, endStaleServer } = require('./local-server.cjs');
 const { findRuntime, installRunnerRuntime } = require('./runtime.cjs');
 const { resolveShellEnv, runnerPath, userShell } = require('./shell-env.cjs');
-const { RunnerService, prepareRunnerHome, runnerEnv } = require('./runner-service.cjs');
+const { RunnerService, ensureRunner, prepareRunnerHome, runnerEnv } = require('./runner-service.cjs');
 const { AppClient } = require('./app-client.cjs');
-const { busySessions, describeBusy, quitFlow, BUTTONS, CHOICES, UNKNOWN_BUTTONS } = require('./quit.cjs');
+const { busyState, describeBusy, quitFlow, BUTTONS, CHOICES, UNKNOWN_BUTTONS } = require('./quit.cjs');
+const { crashLimiter, messageBox, quitsWhenAllClosed, shouldResume } = require('./lifecycle.cjs');
 const { appOrigin, guardContents, secureSession, webPreferences } = require('./security.cjs');
 const { assertAppFrame } = require('./bridge-guard.cjs');
 
@@ -53,14 +54,24 @@ let origin;
 let quitConfirmed = false;
 let quitting;
 let progressWindow;
+/** The runner's PATH (the login shell's): where tmux is when its server must be ended. */
+let runnerPathVar;
 
 if (!app.requestSingleInstanceLock()) {
   // Another Tether owns the port and the runner: show its window instead.
   app.quit();
 } else {
   app.on('second-instance', () => showWindow());
+  // The Dock icon (macOS) opens the window again once it was closed.
+  app.on('activate', () => showWindow());
   app.whenReady().then(launch).catch(fail);
 }
+
+// Closing the last window: macOS keeps the app (Dock icon, menu bar), elsewhere it quits through the
+// quit dialog. Without this handler Electron would quit on macOS too.
+app.on('window-all-closed', () => {
+  if (quitsWhenAllClosed(process.platform)) app.quit();
+});
 
 async function launch() {
   paths = desktopPaths({ userData: app.getPath('userData'), home: app.getPath('home') });
@@ -92,8 +103,11 @@ async function launch() {
   if (env.status !== 'ok') log(`the login shell's PATH wasn't read (${env.reason}); using the usual places`);
   const user = safeUser();
   const rEnv = runnerEnv({ paths, home: app.getPath('home'), user, shell: userShell(), lang: env.env?.LANG, path: runnerPath({ shellEnv: env, home: app.getPath('home'), bunDir: dirname(runnerRuntime.bun) }) });
-  const did = await runnerService.ensure(runnerRuntime, rEnv);
-  log(`runner (${runnerService.mode}): ${did}`);
+  runnerPathVar = rEnv.PATH;
+  // A runner that can't start (on macOS: Tether's background item turned off in System Settings)
+  // never stops the app: the window opens, and says why This Mac isn't there.
+  const started = await ensureRunner(runnerService, runnerRuntime, rEnv, log);
+  if (started.ok) log(`runner (${runnerService.mode}): ${started.did}`);
 
   const ses = session.fromPartition(PARTITION);
   secureSession(ses, port);
@@ -110,27 +124,31 @@ async function launch() {
   });
 
   client = new AppClient({ url: origin, token: tokens.app, runnerId: RUNNER_ID, log });
-  let resumed = false;
+  /** whether this launch has looked at the runner's pause (its first connection) */
+  let checked = false;
   client.on('runner', (info) => {
     if (!info) return log('runner disconnected');
     log(`runner connected${info.paused ? ` (paused: ${info.paused})` : ''}`);
-    // Opening the app is the person coming back: stopAll's pause ends (once per launch). Sessions'
-    // own held queues stay held until each is resumed.
-    if (!resumed && info.stopAll) {
-      resumed = true;
-      client
-        .rpc(RUNNER_ID, 'resumeAll', {}, 15_000)
-        .then(() => log('resumeAll done'))
-        .catch((e) => {
-          resumed = false;
-          log(`resumeAll failed: ${e.message}`);
-        });
-    }
+    if (checked) return;
+    checked = true;
+    // Opening the app is the person coming back: a pause left by "Stop sessions and quit" ends, at
+    // the first connection of the launch only (a later pause is the person's). Sessions' own held
+    // queues stay held until each is resumed.
+    if (!shouldResume(info)) return;
+    client
+      .rpc(RUNNER_ID, 'resumeAll', {}, 15_000)
+      .then(() => log('resumeAll done'))
+      .catch((e) => {
+        checked = false;
+        log(`resumeAll failed: ${e.message}`);
+      });
   });
   client.start();
 
   createWindow();
-  app.on('activate', () => showWindow());
+  if (!started.ok) {
+    messageBox(electron.dialog, () => mainWindow, { type: 'warning', message: `${THIS_COMPUTER}'s runner couldn't start.`, detail: started.message, buttons: ['OK'] }).catch(() => {});
+  }
 }
 
 function createWindow() {
@@ -149,8 +167,13 @@ function createWindow() {
   win.once('ready-to-show', () => win.show());
   // The page sets its own title; the window keeps the app's name.
   win.on('page-title-updated', (e) => e.preventDefault());
-  win.webContents.on('render-process-gone', () => {
-    if (!win.isDestroyed()) win.loadURL(`${origin}/`).catch(() => {});
+  // A crashed page is reloaded, at most 3 times a minute; then the window says so instead.
+  const crashed = crashLimiter();
+  win.webContents.on('render-process-gone', (_e, details) => {
+    if (win.isDestroyed()) return;
+    log(`the window's page crashed (${details?.reason ?? 'unknown'})`);
+    if (crashed() === 'reload') return void win.loadURL(`${origin}/`).catch(() => {});
+    messageBox(electron.dialog, () => win, { type: 'error', message: "Tether's window keeps crashing.", detail: `It crashed more than 3 times in a minute (${details?.reason ?? 'unknown reason'}), so it isn't reloaded again. Close the window and open it again, or quit Tether. Logs: ${paths.logsDir}`, buttons: ['OK'] }).catch(() => {});
   });
   // Closing the last window quits on Linux and Windows, through the quit dialog; the window closes
   // only once quitting is decided (Cancel keeps it). On macOS the app stays, as usual.
@@ -205,35 +228,18 @@ app.on('before-quit', (event) => {
   quitting ??= decideQuit().finally(() => (quitting = undefined));
 });
 
-/**
- * What runs on This Mac, for the quit dialog: the runner's own list, fetched now. Without it (the
- * runner isn't connected, or the list didn't come) it is unknown, and the dialog asks, unless the
- * runner's service is positively known not to be running (then there is nothing to stop).
- */
-async function busyNow() {
-  if (client?.runner()) {
-    try {
-      return { known: true, busy: busySessions(await client.refreshSessions(5000)) };
-    } catch (e) {
-      return { known: false, why: `its session list didn't come (${e.message})` };
-    }
-  }
-  const st = await runnerService.status().catch((e) => ({ running: false, unknown: e.message }));
-  if (st.unknown) return { known: false, why: `its runner isn't connected, and its service couldn't be checked (${st.unknown})` };
-  if (!st.running && !st.loaded) return { known: true, busy: [] };
-  return { known: false, why: "its runner is running but isn't connected to Tether" };
-}
-
 const parentWindow = () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined);
+/** A message box over the window, or on its own when the window is closed (macOS). */
+const box = (options) => messageBox(electron.dialog, parentWindow, options);
 
 async function decideQuit() {
   const answer = await quitFlow({
-    listBusy: busyNow,
+    listBusy: () => busyState({ client, status: () => runnerService.status() }),
     askUnknown: async (why) => {
-      const res = await electron.dialog.showMessageBox(parentWindow(), {
+      const res = await box({
         type: 'question',
         message: `Tether can't tell whether sessions on ${THIS_COMPUTER} are running.`,
-        detail: `${why[0].toUpperCase()}${why.slice(1)}.\n\nStop its runner (sessions are stopped first if it answers), or keep it running in the background. Sessions on other computers keep running either way.`,
+        detail: `${why[0].toUpperCase()}${why.slice(1)}.\n\nStop its runner (sessions are stopped first if it answers; if they can't be confirmed stopped, its terminals are closed too), or keep it running in the background. Sessions on other computers keep running either way.`,
         buttons: UNKNOWN_BUTTONS,
         defaultId: 1,
         cancelId: 2,
@@ -242,7 +248,7 @@ async function decideQuit() {
       return CHOICES[res.response] ?? 'cancel';
     },
     ask: async (busy) => {
-      const res = await electron.dialog.showMessageBox(parentWindow(), {
+      const res = await box({
         type: 'question',
         message: `Sessions are still running on ${THIS_COMPUTER}.`,
         detail: `${describeBusy(busy)}\n\nStop them, or keep them running in the background: reopen Tether to see how they went. Sessions on other computers keep running either way.`,
@@ -257,15 +263,15 @@ async function decideQuit() {
     progress: (on) => (on ? showProgress() : hideProgress()),
     reportNotStopped: async (list) => {
       log(`not stopped: ${list.map((s) => s.title).join(', ')}`);
-      await electron.dialog.showMessageBox(parentWindow(), {
+      await box({
         type: 'warning',
         message: list.length === 1 ? "A session didn't stop." : `${list.length} sessions didn't stop.`,
-        detail: `${list.map((s) => `• ${s.title || s.id}: ${s.why}`).join('\n')}\n\nTether stops ${THIS_COMPUTER}'s runner next.`,
+        detail: `${list.map((s) => `• ${s.title || s.id}: ${s.why}`).join('\n')}\n\nTether stops ${THIS_COMPUTER}'s runner next, and closes its terminals.`,
         buttons: ['Continue'],
       });
     },
     reportCancelled: async (list) => {
-      await electron.dialog.showMessageBox(parentWindow(), {
+      await box({
         type: 'warning',
         message: `Stopping was cancelled: ${THIS_COMPUTER}'s runner was resumed while it stopped sessions.`,
         detail: `${list.length ? `Not stopped:\n${list.map((s) => `• ${s.title || s.id}`).join('\n')}\n\n` : ''}Tether didn't quit. Quit again to choose.`,
@@ -276,8 +282,15 @@ async function decideQuit() {
       await runnerService.stop();
       log('runner stopped');
     },
+    killTerminals: async () => {
+      const r = await runnerService.killTerminals({ path: runnerPathVar });
+      log(r.ended ? "ended the runner's own tmux server (its TUIs and shells)" : 'no runner tmux server to end');
+    },
+    reportTerminals: async (err) => {
+      await box({ type: 'warning', message: `Terminals on ${THIS_COMPUTER} may keep running.`, detail: `Tether stopped its runner but couldn't end the runner's terminals (${err.message}). Programs started in them may still be running.`, buttons: ['Quit'] });
+    },
     askStopFailed: async (err) => {
-      const res = await electron.dialog.showMessageBox(parentWindow(), {
+      const res = await box({
         type: 'warning',
         message: `Tether couldn't stop ${THIS_COMPUTER}'s runner.`,
         detail: `${err.message}.\n\nIt may still be running. Quit anyway, or cancel and try again.`,
@@ -308,8 +321,8 @@ function showProgress() {
   if (progressWindow && !progressWindow.isDestroyed()) return;
   mainWindow?.setProgressBar?.(2);
   progressWindow = new BrowserWindow({
-    parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
-    modal: !!mainWindow,
+    parent: parentWindow(),
+    modal: !!parentWindow(),
     width: 340,
     height: 96,
     resizable: false,
