@@ -52,6 +52,10 @@ describe("wire", () => {
     const runner = { id: "u1", name: "box", hostname: "box.local", version: "0.2.0", protocol: 1, harnesses: [{ id: "claude", version: "2.1" }, { id: "pi", version: "1" }, { id: "toString", version: "1" }] };
     expect(parseRunnerMessage(JSON.stringify({ t: "hello", runner }))).toEqual({ t: "hello", runner: { ...runner, harnesses: [{ id: "claude", version: "2.1" }] } });
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, name: undefined } })) as any).runner.name).toBe("box.local");
+    // stopAll's flags (the desktop app): only their one shape passes.
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, stopAll: true, paused: "stopped" } })) as any).runner).toMatchObject({ stopAll: true, paused: "stopped" });
+    const odd = (parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, stopAll: "yes", paused: "maybe" } })) as any).runner;
+    expect([odd.stopAll, odd.paused]).toEqual([undefined, undefined]);
     // An older runner's Home agent folder passes when it's an absolute path (browsers hide its chats), and is dropped otherwise.
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, homeFolder: "/home/me/.config/tether/home" } })) as any).runner.homeFolder).toBe("/home/me/.config/tether/home");
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, homeFolder: "rel" } })) as any).runner.homeFolder).toBeUndefined();

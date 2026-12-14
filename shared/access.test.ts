@@ -85,3 +85,13 @@ describe("access control", () => {
     expect(grantedAccess(grants, "ed@x.com", "none")).toBeNull();
   });
 });
+
+test("stopAll and resumeAll (the desktop app's quit dialog) are for the runner's owners only", () => {
+  for (const op of ["stopAll", "resumeAll"] as OpName[]) {
+    expect(MANAGE_OPS.has(op)).toBe(true);
+    expect(VIEW_OPS.has(op)).toBe(false);
+    expect(accessAllows("manage", op)).toBe(true);
+    expect(accessAllows("drive", op)).toBe(false);
+    expect(accessAllows("view", op)).toBe(false);
+  }
+});

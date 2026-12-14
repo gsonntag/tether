@@ -66,6 +66,9 @@ export const MANAGE_OPS: ReadonlySet<OpName> = new Set<OpName>([
   "harnessUpdate",
   "harnessVersions",
   "usage",
+  // The desktop app's quit dialog: stop (and later resume) every session on the runner.
+  "stopAll",
+  "resumeAll",
 ]);
 
 /**

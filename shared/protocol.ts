@@ -134,6 +134,10 @@ export interface RunnerInfo {
   textingHub?: TextingHubState;
   /** set by the server for each browser: what you may do on it. Absent: you own it (shared/access.ts) */
   access?: "drive" | "view";
+  /** it takes `stopAll` and `resumeAll`. Absent: an older runner */
+  stopAll?: boolean;
+  /** "stopped": stopAll paused it, so nothing is sent until resumeAll. Absent: not paused */
+  paused?: "stopped";
 }
 
 /**
@@ -144,6 +148,12 @@ export interface RunnerInfo {
 export interface SpawnedFamily {
   parent?: { id: string; title: string };
   children: SessionSummary[];
+}
+
+/** What stopAll did: the sessions it stopped, and the ones it couldn't confirm idle (by name, with why). */
+export interface StopAllResult {
+  stopped: { id: string; title: string }[];
+  notStopped: { id: string; title: string; why: string }[];
 }
 
 /** Runner-wide settings (the Settings page), kept in runner.json. */
@@ -221,6 +231,16 @@ export interface Ops {
   setRunnerName: { args: { name: string }; result: { name: string } };
   /** who else may use the runner and how, replacing the list (kept in runner.json; owners only, shared/access.ts) */
   setRunnerAccess: { args: { people: RunnerGrant[] }; result: { people: RunnerGrant[] } };
+  /**
+   * Stops every session on the runner (the desktop app's "Stop sessions and quit"; owners only,
+   * RunnerInfo.stopAll). First the whole runner is paused (RunnerInfo.paused, kept in runner.json
+   * across restarts): nothing is sent until `resumeAll`, what is sent meanwhile waits in its queue.
+   * Then what runs is interrupted, background work stopped and handoff TUIs quit; it answers once
+   * every session is idle or after 15 s, with the ones it couldn't confirm idle.
+   */
+  stopAll: { args: Record<string, never>; result: StopAllResult };
+  /** Ends stopAll's pause (the desktop app calls it at launch). Sessions' own held queues stay held until each is resumed. Owners only */
+  resumeAll: { args: Record<string, never>; result: { paused: false } };
   /** Each harness's installed and newest version and how it was installed (cached a few minutes; `refresh` looks again). Updates in progress show on their rows */
   harnessVersions: { args: { refresh?: boolean }; result: HarnessReport };
   /** "Update all harnesses when all agents idle": `on` turns it on or off (kept on the runner, default off); none just answers */

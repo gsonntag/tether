@@ -80,6 +80,8 @@ export const IDLE_CLOSE_MS = 5 * 60_000;
 /** What the quiet wait after a restart shows (SPEC §4). */
 export const waitingText = (harness: HarnessId): string => `Waiting for ${AGENT_NAMES[harness]} from before the restart to finish…`;
 const SETUP_TEXT = "The worktree's setup is still running.";
+/** stopAll's runner-wide pause (RunnerConfig.paused): what is sent meanwhile waits in the queue. */
+export const PAUSED_TEXT = "Tether was stopped from the desktop app. Nothing is sent until it is resumed.";
 const SETUP_FAILED_TEXT = "The worktree's setup failed.";
 const notice = (text: string, level: Msg["level"] = "info"): Msg => ({ id: `n-${randomUUID()}`, role: "notice", level, ts: Date.now(), parts: [{ type: "text", text }] });
 
@@ -190,7 +192,7 @@ export class LiveControl {
       extended: (s) => s.state.retryThrottled === true && !isSubscriptionSource(this.sourceOf(s)),
       revision: (s) => core.adapter(s.summary.harness).storeRevision?.(s.summary.nativeId, s.summary.projectPath),
       blocked: (s) => s.state.mode === "terminal" || !!s.state.terminal || !!s.state.requests.length || !!this.terminal?.blocked(s) || !!core.o.prefs.get(s.id).nextSource || this.restartWaits.has(s.id),
-      held: (s) => !!this.heldWhy(s.id),
+      held: (s) => !!this.heldWhy(s.id) || this.pausedAll(),
       send: (s, r) => this.send(s.id, r.text, r.attachments, { tether: r.tether, retryId: r.id }),
       exhausted: (s, r, error) => {
         if (!this.canAdvanceFallback(s)) return false;
@@ -209,7 +211,7 @@ export class LiveControl {
       waiting: (id) => this.restartWaits.has(id),
       paused: (id) => {
         const s = core.sessions.get(id);
-        return !!this.heldWhy(id) || (!!s && (this.fallingBack.has(s) || s.provisional || s.handoffGate));
+        return this.pausedAll() || !!this.heldWhy(id) || (!!s && (this.fallingBack.has(s) || s.provisional || s.handoffGate));
       },
       settingUp: (id) => core.sessions.get(id)?.state.setup === "running",
       handoffWait: (id) => this.handoffWaits.get(id)?.promise,
@@ -415,6 +417,23 @@ export class LiveControl {
     await this.queue.add(id, text, attachments);
   }
 
+  /** The runner-wide pause (stopAll): kept in runner.json until resumeAll. */
+  pausedAll(): boolean {
+    return this.core.o.prefs.paused() === "stopped";
+  }
+
+  /**
+   * A send while the runner is paused (stopAll). The queue's own message stays in the queue where
+   * it was (QueueDeferred); a fallback hop's, a retry's or a restart's continuation is cancelled
+   * (each is gated on the pause too); anything else (yours, an agent's, a request's answer, a
+   * relay) waits in the queue for resumeAll.
+   */
+  private async whilePaused(id: string, text: string, attachments: Attachment[], o: SendOpts): Promise<void> {
+    if (o.queued) throw new QueueDeferred();
+    if (o.retryId || o.fallback || o.hopId || o.continuedFallback || o.provisional || o.continued) throw new SendCancelled();
+    await this.queue.add(id, text, attachments);
+  }
+
   private async sendNow(id: string, text: string, attachments: Attachment[] = [], o: SendOpts = {}) {
     if (!text?.trim() && !attachments.length) throw new Error("Type a message first.");
     if (text.length > MESSAGE_TEXT_MAX) throw new Error("That message is too long.");
@@ -461,6 +480,9 @@ export class LiveControl {
       if (o.queued) throw new Error(held);
       return void (await this.queue.add(id, text, attachments));
     }
+    // The whole runner is paused (stopAll): nothing starts a turn. What is sent waits in the queue
+    // (the queue's own message stays where it was); nothing is thrown away and it isn't an error.
+    if (this.pausedAll()) return this.whilePaused(id, text, attachments, o);
     // A new worktree's setup runs, or failed (SPEC §4): nothing goes before it's done, or you say
     // Send anyway (Resume); what you send waits, held.
     if (!o.continued && s.state.setup) {
@@ -520,6 +542,7 @@ export class LiveControl {
     // Running from now: starting Claude can take seconds, and Stop works meanwhile (cancelSend).
     s.setState({ error: undefined });
     this.status(s, "running");
+    let pausedLate = false;
     try {
       this.applyNextDeployment(s);
       await this.core.load(s);
@@ -542,6 +565,12 @@ export class LiveControl {
       if (d.turnRunning?.()) {
         s.sending = undefined;
         throw new Error(`${AGENT_NAMES[s.summary.harness]} is still working on a turn started elsewhere. Stop it first, or wait for it to finish.`);
+      }
+      // Paused (stopAll) while this send was on its way: it doesn't go (whilePaused, below). Nothing
+      // is awaited from here to the harness, so a pause can't slip in after this check.
+      if (this.pausedAll()) {
+        pausedLate = true;
+        throw new SendCancelled();
       }
       this.core.touch(s, { updatedAt: this.core.now() });
       // Handed to the harness from here: its turn starts (a change now is against that turn).
@@ -585,6 +614,7 @@ export class LiveControl {
         if (s.retry?.phase === "waiting") return;
       }
       if (s.sending === me && !s.retry) s.lastSend = undefined;
+      if (pausedLate) return this.whilePaused(id, text, attachments, o);
       throw e;
     } finally {
       if (s.sending === me) s.sending = undefined;
@@ -855,6 +885,8 @@ export class LiveControl {
   async steer(id: string, text: string, attachments: Attachment[] = []) {
     if (!text?.trim() && !attachments.length) throw new Error("Type a message first.");
     if (text.length > MESSAGE_TEXT_MAX) throw new Error("That message is too long.");
+    // Paused (stopAll): nothing reaches a harness, a subagent or a relay. A steer has no queue of its own.
+    if (this.pausedAll()) throw new Error(PAUSED_TEXT);
     this.sideCommand(id, text);
     const s = await this.core.open(id);
     const parentId = s.summary.parentSessionId;
@@ -1244,6 +1276,16 @@ export class LiveControl {
         if (s.state.queueHeldBy === "restart") this.queue.release(s);
         this.core.log(`${id}: the cut-off turn had finished or was stopped; not continued`);
         return this.queue.later(id);
+      }
+      // Paused (stopAll): not continued, as if you had pressed Stop. What waits stays held.
+      if (this.pausedAll()) {
+        this.endWait(s);
+        this.core.o.prefs.set(id, { running: undefined, continues: undefined, liveSubagents: undefined });
+        this.core.o.prefs.flush();
+        this.queue.hold(s, "stopped");
+        s.apply({ type: "msg", msg: notice("The cut-off turn wasn't continued: Tether was stopped from the desktop app.") });
+        this.core.log(`${id}: paused (stopAll); the cut-off turn isn't continued`);
+        return;
       }
       this.core.o.prefs.set(id, { liveSubagents: undefined });
       if (lost.length) this.core.log(`${id}: the restart stopped ${lost.length} subagent(s); asking for them again`);
@@ -2355,7 +2397,7 @@ export class LiveControl {
     let gateReason: "cancelled" | "permission" | "stale" | undefined;
 
     const checkGate = (): "cancelled" | "permission" | undefined => {
-      if (aborted === "cancelled" || origin.retrySuppressed || this.stopping || origin.state.fallbackChain !== chain || origin.provisionalHop?.hopId !== hopId) {
+      if (aborted === "cancelled" || origin.retrySuppressed || this.stopping || this.pausedAll() || origin.state.fallbackChain !== chain || origin.provisionalHop?.hopId !== hopId) {
         return "cancelled";
       }
       if (aborted === "permission" || !settings.permissionMode || !this.fallbackModeAllowed(origin, settings.permissionMode, step.harness)) {
@@ -2608,7 +2650,7 @@ export class LiveControl {
     let committed = false;
 
     const checkGate = (): "cancelled" | "permission" | undefined => {
-      if (aborted === "cancelled" || origin.retrySuppressed || this.stopping || origin.state.fallbackChain !== chain || origin.provisionalHop?.hopId !== hopId) {
+      if (aborted === "cancelled" || origin.retrySuppressed || this.stopping || this.pausedAll() || origin.state.fallbackChain !== chain || origin.provisionalHop?.hopId !== hopId) {
         return "cancelled";
       }
       if (aborted === "permission" || !settings.permissionMode || !this.fallbackModeAllowed(origin, settings.permissionMode, step.harness)) {
@@ -2890,7 +2932,7 @@ export class LiveControl {
 
   private canAdvanceFallback(s: Session, hit?: { resetsAt?: number }) {
     const prefs = this.core.o.prefs.get(s.id);
-    return !!s.state.fallbackChain?.enabled && (!!s.capabilities.sourceSwitch || !!this.fallbackMover && !!s.capabilities.move) && !prefs.nextSource && !s.summary.parentSessionId &&
+    return !this.pausedAll() && !!s.state.fallbackChain?.enabled && (!!s.capabilities.sourceSwitch || !!this.fallbackMover && !!s.capabilities.move) && !prefs.nextSource && !s.summary.parentSessionId &&
       !prefs.sideOf && !this.fallingBack.has(s) && (!hit || isSubscriptionSource(this.sourceOf(s)));
   }
 

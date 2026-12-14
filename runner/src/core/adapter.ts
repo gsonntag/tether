@@ -385,6 +385,12 @@ export interface Adapter {
   noStore?(nativeId: string): Promise<boolean>;
   // terminal mode (SPEC §8): how to run the harness's own TUI on a session, in tmux
   terminalCommand(nativeId: string, projectPath: string, opts: TerminalOpts): TerminalLaunch;
+  /**
+   * Stops a turn on a session no driver is attached to, where another client (a shared terminal's
+   * TUI) may be running one: stopAll. Resolves once the harness was asked (or nothing ran); throws
+   * when it couldn't be asked. Harnesses whose TUIs are handoffs don't need it (the TUI is quit).
+   */
+  interruptDetached?(nativeId: string, projectPath: string): Promise<void>;
   /** Async, read-only source preflight, only when a TUI is actually about to start. */
   prepareTerminal?(nativeId: string, projectPath: string, opts: TerminalOpts): Promise<Billing>;
   /** moving sessions to and from this harness (SPEC §15); with `capabilities.move` */

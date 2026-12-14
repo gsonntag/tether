@@ -364,6 +364,14 @@ export class MessageQueue {
     }
   }
 
+  /**
+   * After resumeAll: scheduled messages that came due while the runner was paused (stopAll) wait for
+   * you, as ones due at a Stop do, rather than all going at once. Ones due later go at their time.
+   */
+  holdDueAfterPause(s: Session) {
+    this.holdDue(s, "stopped");
+  }
+
   /** Due scheduled messages wait for you (`held`), but not the one going out. */
   private holdDue(s: Session, why: NonNullable<QueuedMessage["held"]>, which: (m: QueuedMessage) => boolean = () => true) {
     const now = this.core.now();

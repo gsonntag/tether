@@ -26,6 +26,7 @@ import type { Adapter, StartOpts } from "./adapter";
 import { RequestBroker, type PolicyStep } from "./broker";
 import { EventBus } from "./bus";
 import { Connection, type ConnectionOptions } from "./connection";
+import type { Endpoint } from "./endpoint";
 import { HubPort } from "./hubPort";
 import type { CoreEvents } from "./events";
 import { LiveControl } from "./live";
@@ -36,6 +37,7 @@ import { readRunnerSettingsFrom } from "./runnerSettings";
 import { cleanRunnerName, type WorktreeRecord } from "../config";
 import { registerSessionOps } from "./sessionOps";
 import { registerShellOps, ShellRuns, type SetupRun } from "./shellRuns";
+import { resumeAll, stopAll } from "./stopAll";
 import type { Session } from "./session";
 import { chosenOf, SessionCore } from "./sessions";
 import type { SpawnPty } from "../terminal/attach";
@@ -48,8 +50,11 @@ export interface RunnerOptions {
   /** Offer the Claude accounts the owner set up with cswap, when it's installed (SPEC §credentials). */
   cswap?: boolean;
   credentials?: CredentialStore;
-  url: string;
-  token: string;
+  /** the app's base URL and this runner's token, fixed; or `endpoint` */
+  url?: string;
+  token?: string;
+  /** where to dial, read again before every dial (TETHER_URL_FILE, endpoint.ts) */
+  endpoint?: () => Endpoint;
   runnerId: string;
   name: string;
   /** the name a blank rename goes back to (the hostname, or a friendly one); `name` when absent */
@@ -118,6 +123,8 @@ export function createRunner(o: RunnerOptions) {
     existingWorktrees: true,
     archiveWorktree: true,
     canText: true,
+    stopAll: true,
+    ...(prefs.paused() ? { paused: prefs.paused() } : {}),
     ...(azureCopy ? { azureCopyKey: azureCopy.publicKey } : {}),
     // The relay shows the runner to these people (shared/access.ts) and only its owners see the list.
     ...(prefs.shared().length ? { shared: prefs.shared() } : {}),
@@ -125,8 +132,7 @@ export function createRunner(o: RunnerOptions) {
   });
 
   const conn = new Connection({
-    url: o.url,
-    token: o.token,
+    ...(o.endpoint ? { endpoint: o.endpoint } : { url: o.url, token: o.token }),
     log: o.log,
     hello: helloInfo,
     onRpc: (op, args, loginOwner) => ops.handle(op, args, loginOwner),
@@ -237,6 +243,10 @@ export function createRunner(o: RunnerOptions) {
         })
       : undefined;
   registerTerminalOps(ops, terminal);
+  // The desktop app's quit dialog (stopAll.ts); owners only (shared/access.ts MANAGE_OPS).
+  const helloAgain = () => void helloInfo().then((runner) => conn.send({ t: "hello", runner }));
+  ops.register("stopAll", () => stopAll({ core, live, shellRuns, terminal, onPause: helloAgain, log: o.log }));
+  ops.register("resumeAll", () => resumeAll({ core, live, onPause: helloAgain, log: o.log }));
 
   /** how to fork (modules/index.ts ForkOptions) */
   type ForkOptions = { messageId?: string; permissionMode?: string; title?: string; sideOf?: string };
