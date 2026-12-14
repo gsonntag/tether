@@ -893,6 +893,7 @@ const conn = new Connection({
     name: runnerName,
     hostname: "fakehost",
     version: "0.0.0",
+    userHome: "/home/me",
     protocol: PROTOCOL_VERSION,
     harnesses: [
       { id: "claude", version: "2.1.312" },
@@ -1037,7 +1038,7 @@ async function handle(op: string, a: any): Promise<unknown> {
       return a.harness === "codex" ? MODELS_CODEX : MODELS;
     case "newSession": {
       if (!String(a.projectPath).startsWith("/") && !String(a.projectPath).startsWith("~")) throw new Error(`No such folder: ${a.projectPath}`);
-      const s = add({ id: `claude:${crypto.randomUUID()}`, title: "New session", projectPath: a.projectPath, updatedAt: Date.now() }, [], { mode: "live", model: a.model ?? "default", permissionMode: a.permissionMode ?? "default" });
+      const s = add({ id: `claude:${crypto.randomUUID()}`, title: "New session", projectPath: String(a.projectPath).replace(/^~/, "/home/me"), updatedAt: Date.now() }, [], { mode: "live", model: a.model ?? "default", permissionMode: a.permissionMode ?? "default" });
       upsert(s);
       return { sessionId: s.summary.id };
     }

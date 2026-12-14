@@ -5,12 +5,12 @@ import { useAppShellMobile } from "@astryxdesign/core/AppShell";
 import { BarsArrowDownIcon, CheckIcon, ChevronRightIcon, Cog6ToothIcon, FolderIcon, HomeIcon, MagnifyingGlassIcon, PlusIcon, ServerIcon, UserCircleIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { rpc } from "../connection";
 import { navigate, useRoute } from "../route";
-import { archivedSessions, folderTree, nodeOpen, projectOf, revealIn, foldWorktrees, folderName, inProject, isHomeChat, listed, mergeRows, recentSessions, splitPinned, waitingOn, type FolderNode, type Row, type TreeSort } from "../sessionList";
+import { archivedSessions, folderChain, folderRows, folderTree, nodeOpen, projectOf, revealIn, foldWorktrees, folderName, inProject, isHomeChat, listed, mergeRows, recentSessions, splitPinned, waitingOn, type FolderNode, type Row, type TreeSort } from "../sessionList";
 import { activeRunnerFilter, aggregateProjects } from "../runnerFilter";
 import { avatarSrc } from "../avatar";
 import { canPin } from "../runners";
 import { defaultSettingsPage, isSettingsPage } from "../settings";
-import { setRunnerFilter, useStore } from "../store";
+import { newSessionDraft, setRunnerFilter, useStore } from "../store";
 import { runnerStatus } from "./RunnerStatus";
 import { SessionRow, StatusDot } from "./SessionRow";
 import { useChildren } from "./useChildren";
@@ -99,10 +99,9 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
   const onlineKey = online.map((r) => r.id).join(",");
   const activeRunner = activeRunnerFilter(runnerFilter, online);
   const runnerName = (id: string) => runners.find((r) => r.id === id)?.name ?? id;
+  // A draft at once (DraftSession.tsx): where the page is, else where the last one started.
   const newSession = () => {
-    if (!online.length) return;
-    close();
-    useStore.setState({ newSessionOpen: true });
+    if (online.length) newSessionDraft();
   };
 
   useEffect(() => {
@@ -174,18 +173,23 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
     return treeRunners.map((r) => ({
       runner: r,
       // A worktree folder a session is in shows under its main checkout, as the lists group it.
-      folders: folderTree(rowsBy.get(r.id) ?? [], foldWorktrees(aggregateProjects(projectsBy, r.id), all).slice(0, 30), sort),
+      folders: folderTree(rowsBy.get(r.id) ?? [], foldWorktrees(aggregateProjects(projectsBy, r.id), all).slice(0, 30), sort, r.userHome),
     }));
   }, [rest, treeRunners, projectsBy, summaries, sort]);
 
   const selected = route.page === "session" ? route : undefined;
+  /** the folders on the way to the open session's, its own last (nested folders: their parents first) */
+  const chainOf = (runnerId: string, path: string) => {
+    const chain = folderChain(tree.find((t) => t.runner.id === runnerId)?.folders ?? [], path);
+    return (chain.length ? chain : [path]).map((p) => `${runnerId}\u0000${p}`);
+  };
   // Opening a session opens the folder (and runner) it's in, once: closing them afterwards sticks.
   const openKey = selected ? `${selected.runnerId}\u0000${selected.sessionId}` : "";
   const openRow = selected ? rest.find((r) => r.runnerId === selected.runnerId && (r.id === selected.sessionId || summaries[r.runnerId]?.sessions[selected.sessionId]?.parentSessionId === r.id)) : undefined;
   useEffect(() => {
     if (!openRow) return;
     setOpenState((o) => {
-      const next = revealIn(o, [`${openRow.runnerId}\u0000${projectOf(openRow)}`, `runner:${openRow.runnerId}`]);
+      const next = revealIn(o, [...chainOf(openRow.runnerId, projectOf(openRow)), `runner:${openRow.runnerId}`]);
       if (!next) return o;
       writeJson(TREE_KEY, next);
       return next;
@@ -272,34 +276,39 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
     useStore.setState({ projectFilter: path });
     setShown(PAGE);
   };
-  const folder = (runnerId: string, f: FolderNode) => {
+  const folder = (runnerId: string, f: FolderNode, online: boolean) => {
     const key = `${runnerId}\u0000${f.path}`;
-    // A folder with no recent sessions: a click opens its whole list, as a project's list.
-    const empty = f.rows.length === 0;
+    // A folder with no recent sessions (nor subfolders): a click opens its whole list, as a project's list.
+    const empty = f.rows.length === 0 && !f.children?.length;
     const isOpen = nodeOpen(open[key], empty);
     const total = Math.max(f.sessions ?? 0, f.rows.length);
     let few = f.rows.slice(0, FOLDER_ROWS);
     const sel = expanded && f.rows.find((r) => r.runnerId === expanded.runnerId && r.id === expanded.sessionId);
     if (sel && !few.includes(sel)) few = [...few, sel];
-    const waiting = f.rows.some((r) => !!r.requests || r.status === "waiting");
-    const working = f.rows.some((r) => r.status === "running");
+    // Closed, it says what its subfolders' sessions do too.
+    const all = folderRows(f);
+    const waiting = all.some((r) => !!r.requests || r.status === "waiting");
+    const working = all.some((r) => r.status === "running");
     return (
       <div className="t-tree-folder" key={key}>
-        <button
-          type="button"
-          className={`t-tree-row t-folder-row${empty ? " t-folder-quiet" : ""}`}
-          title={f.path}
-          aria-expanded={empty ? undefined : isOpen}
-          aria-label={empty ? `Project ${f.label}: show all its sessions` : `Folder ${f.label}`}
-          onClick={() => (empty ? openFolder(f.path) : setOpen(key, !isOpen))}
-        >
-          <span className={`t-tree-chev${isOpen ? " open" : ""}`} aria-hidden="true">
-            <Icon icon={ChevronRightIcon} size="sm" />
-          </span>
-          <Icon icon={FolderIcon} size="sm" />
-          <span className="t-tree-label">{f.label}</span>
-          {!isOpen && waiting ? <StatusDot status="waiting" /> : !isOpen && working ? <StatusDot status="running" /> : empty && total > 0 ? <span className="t-tree-count">{total}</span> : null}
-        </button>
+        <div className={`t-tree-line${online ? " t-has-add" : ""}`}>
+          <button
+            type="button"
+            className={`t-tree-row t-folder-row${empty ? " t-folder-quiet" : ""}`}
+            title={f.path}
+            aria-expanded={empty ? undefined : isOpen}
+            aria-label={empty ? `Project ${f.label}: show all its sessions` : `Folder ${f.label}`}
+            onClick={() => (empty ? openFolder(f.path) : setOpen(key, !isOpen))}
+          >
+            <span className={`t-tree-chev${isOpen ? " open" : ""}`} aria-hidden="true">
+              <Icon icon={ChevronRightIcon} size="sm" />
+            </span>
+            <Icon icon={f.noFolder ? HomeIcon : FolderIcon} size="sm" />
+            <span className="t-tree-label">{f.label}</span>
+            {!isOpen && waiting ? <StatusDot status="waiting" /> : !isOpen && working ? <StatusDot status="running" /> : empty && total > 0 ? <span className="t-tree-count">{total}</span> : null}
+          </button>
+          {online && <AddButton label={f.noFolder ? "New session with no folder" : `New session in ${f.label}`} onClick={() => newSessionDraft({ runnerId, path: f.noFolder ? "~" : f.path })} />}
+        </div>
         {isOpen && (
           <div className="t-tree-children">
             {few.map((r) => sessionRow(r, true))}
@@ -308,6 +317,7 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
                 All {total} sessions
               </button>
             )}
+            {f.children?.map((c) => folder(runnerId, c, online))}
           </div>
         )}
       </div>
@@ -436,7 +446,7 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
                 {!online.length && !rest.length && <div className="t-empty-line">No runner connected.</div>}
                 {online.length > 0 && (!showRunners || !desktopHosts) && !rest.length && !tree.some((t) => t.folders.length) && <div className="t-empty-line">{pinned.length ? "No other recent sessions." : "No sessions yet."}</div>}
                 {tree.map(({ runner, folders }) => {
-                  if (!showRunners) return <Fragment key={runner.id}>{folders.map((f) => folder(runner.id, f))}</Fragment>;
+                  if (!showRunners) return <Fragment key={runner.id}>{folders.map((f) => folder(runner.id, f, !!runner.online))}</Fragment>;
                   const key = `runner:${runner.id}`;
                   const isOpen = nodeOpen(open[key]);
                   const st = runnerStatus(runner, linkOpen, now);
@@ -446,23 +456,26 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
                     // An SSH host's runner: the name opens the host's page, the arrow folds its sessions.
                     return (
                       <div className="t-tree-runner" key={runner.id}>
-                        <HostRow host={host} open={isOpen} onToggle={() => setOpen(key, !isOpen)} needs={needs} selected={route.page === "host" && route.hostId === host.id} onOpen={() => (setOpen(key, true), close())} />
-                        {isOpen && <div className="t-tree-children t-runner-children">{folders.length ? folders.map((f) => folder(runner.id, f)) : <div className="t-empty-line">{runner.online ? "No sessions yet." : "Offline."}</div>}</div>}
+                        <HostRow host={host} open={isOpen} onToggle={() => setOpen(key, !isOpen)} needs={needs} selected={route.page === "host" && route.hostId === host.id} onOpen={() => (setOpen(key, true), close())} onNew={runner.online ? () => newSessionDraft({ runnerId: runner.id }) : undefined} />
+                        {isOpen && <div className="t-tree-children t-runner-children">{folders.length ? folders.map((f) => folder(runner.id, f, !!runner.online)) : <div className="t-empty-line">{runner.online ? "No sessions yet." : "Offline."}</div>}</div>}
                       </div>
                     );
                   }
                   return (
                     <div className="t-tree-runner" key={runner.id}>
-                      <button type="button" className="t-tree-row t-runner-row" aria-expanded={isOpen} title={st.label} onClick={() => setOpen(key, !isOpen)}>
-                        <span className={`t-tree-chev${isOpen ? " open" : ""}`} aria-hidden="true">
-                          <Icon icon={ChevronRightIcon} size="sm" />
-                        </span>
-                        <Icon icon={ServerIcon} size="sm" />
-                        <span className="t-tree-label">{runner.name || runner.id}</span>
-                        {needs > 0 && <span className="t-needs">{needs} need you</span>}
-                        <span className={`t-host-dot${st.variant === "success" ? " on" : ""}`} role="img" aria-label={st.label} />
-                      </button>
-                      {isOpen && <div className="t-tree-children t-runner-children">{folders.length ? folders.map((f) => folder(runner.id, f)) : <div className="t-empty-line">{runner.online ? "No sessions yet." : "Offline."}</div>}</div>}
+                      <div className={`t-tree-line${runner.online ? " t-has-add" : ""}`}>
+                        <button type="button" className="t-tree-row t-runner-row" aria-expanded={isOpen} title={st.label} onClick={() => setOpen(key, !isOpen)}>
+                          <span className={`t-tree-chev${isOpen ? " open" : ""}`} aria-hidden="true">
+                            <Icon icon={ChevronRightIcon} size="sm" />
+                          </span>
+                          <Icon icon={ServerIcon} size="sm" />
+                          <span className="t-tree-label">{runner.name || runner.id}</span>
+                          {needs > 0 && <span className="t-needs">{needs} need you</span>}
+                          <span className={`t-host-dot${st.variant === "success" ? " on" : ""}`} role="img" aria-label={st.label} />
+                        </button>
+                        {runner.online && <AddButton label={`New session on ${runner.name || runner.id}`} onClick={() => newSessionDraft({ runnerId: runner.id })} />}
+                      </div>
+                      {isOpen && <div className="t-tree-children t-runner-children">{folders.length ? folders.map((f) => folder(runner.id, f, !!runner.online)) : <div className="t-empty-line">{runner.online ? "No sessions yet." : "Offline."}</div>}</div>}
                     </div>
                   );
                 })}
@@ -549,11 +562,11 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
  * An SSH host in the runner tree (the desktop app): its name opens the host's page, with a dot for
  * how it is (connected, setting up, needs attention); the arrow, when it has sessions, folds them.
  */
-function HostRow({ host, open, onToggle, needs = 0, selected, onOpen }: { host: HostView; open?: boolean; onToggle?: () => void; needs?: number; selected: boolean; onOpen: () => void }) {
+function HostRow({ host, open, onToggle, needs = 0, selected, onOpen, onNew }: { host: HostView; open?: boolean; onToggle?: () => void; needs?: number; selected: boolean; onOpen: () => void; onNew?: () => void }) {
   const dot = hostDot(host.state);
   const label = HOST_STATE_LABEL[host.state];
   return (
-    <div className="t-tree-row t-runner-row t-host-row" aria-current={selected ? "page" : undefined}>
+    <div className={`t-tree-row t-runner-row t-host-row${onNew ? " t-has-add" : ""}`} aria-current={selected ? "page" : undefined}>
       {onToggle ? (
         <button type="button" className="t-host-chev" aria-expanded={!!open} aria-label={`${open ? "Fold" : "Show"} ${host.name}'s sessions`} onClick={onToggle}>
           <span className={`t-tree-chev${open ? " open" : ""}`} aria-hidden="true">
@@ -578,7 +591,20 @@ function HostRow({ host, open, onToggle, needs = 0, selected, onOpen }: { host: 
         {needs > 0 && <span className="t-needs">{needs} need you</span>}
         <span className={`t-host-dot ${dot}`} role="img" aria-label={label} />
       </button>
+      {onNew && <AddButton label={`New session on ${host.name}`} onClick={onNew} />}
     </div>
+  );
+}
+
+/**
+ * A runner's or folder's + (a new session there, DraftSession.tsx): over the row's end, shown on
+ * hover and focus with a mouse, always on touch; the row keeps room for it, so nothing moves.
+ */
+function AddButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button type="button" className="t-tree-add" aria-label={label} title={label} onClick={onClick}>
+      <Icon icon={PlusIcon} size="sm" />
+    </button>
   );
 }
 

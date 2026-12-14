@@ -122,9 +122,11 @@ claim any id not starting with `runner-` (`CLOSE_RUNNER_ID` otherwise; server/sr
   queued messages stays listed, and a hidden session opens by id as usual. Unset, nothing is hidden
   but the removed Home agent's old folder (`<config>/modules/homeAgent/workspace`), always hidden, so
   its old chats stay out of the lists as they always were.
-  New session can make a folder: the dialog asks the runner (`checkFolder`), warns when it doesn't
-  exist yet, and only a confirmed `createFolder` on `newSession` makes it, parents too. Only a path
-  starting with `/` or `~/` is made.
+  New session can make a folder: the draft's folder menu asks the runner (`checkFolder`), offers
+  "Create this folder" when it doesn't exist yet, and only a confirmed `createFolder` on `newSession`
+  makes it, parents too. Only a path starting with `/` or `~/` is made. **No folder** starts in the
+  runner's home folder (`projectPath: "~"`, no check, no worktree); the runner says where that is
+  (`RunnerInfo.userHome`), and lists and headers call sessions there "No folder".
 - **A worktree per session** (`modules/worktrees`). For a folder in git with a commit
   (`workspaceInfo`), New session offers **Workspace**: *This folder* (default) or *New worktree*,
   with a branch (shown, and sent, as `tether/<slug>`: a slug of the session's title or brief, a
@@ -1259,8 +1261,16 @@ event (with the message's text) and the queued message's id from `SessionActions
   runner that doesn't send `worktreeBranch`); Projects folds a worktree folder a session is known to be
   in (any the browser knows, whatever the search) into its main checkout; `listSessions` for a main
   checkout also lists the sessions in each worktree runner.json records with it as `repo`, of any age.
-  Search results and a project's list stay flat. New session (pick a project,
-  harness, model). Archive and pin (Archiving, Pinning below).
+  Search results and a project's list stay flat. A folder inside another listed folder of the same
+  runner (path containment, not a name prefix) sits under it, labelled by the path from it; the
+  runner's home folder holds none. New session (the sidebar's button, ⌘N, a host page, or the "+" on
+  a runner or folder row) opens a draft at once, `#/new/<runner>?path=<folder>`: it looks like an
+  empty session, with the runner and folder in its header (the folder's menu: projects, a typed path,
+  No folder, Add project, Workspace) and Agent (the runner's harnesses), Source, Model, Effort and
+  Mode as chips in the composer's bar; the "⋯" menu starts it in its terminal. The first message
+  creates the session (`newSession`, or `newWorktreeSession`) and goes with the normal send; the
+  session takes the draft's place in the history. The runner, each runner's folder, the agent and each
+  agent's mode, model and effort are remembered per device. Archive and pin (Archiving, Pinning below).
 - **Session view:** the transcript (markdown, thinking folded, tool cards rendered by `kind` with
   diffs and shell output), the requests dock, the queue, the composer, and a header with model, effort,
   permission mode, the context chip ("Context 42%", tooltip "84k of 200k context"), the usage chip (what it

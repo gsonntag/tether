@@ -64,10 +64,11 @@ function parseRunnerInfo(v: unknown): Omit<RunnerInfo, "connectedAt"> | null {
   const name = typeof v.name === "string" && v.name.trim() ? v.name : v.hostname || v.id;
   // An older runner's Home agent folder (its chats stay out of the lists): remove once no runner sends it.
   const homeFolder = typeof v.homeFolder === "string" && v.homeFolder.startsWith("/") && v.homeFolder.length <= 4096 ? v.homeFolder : undefined;
+  const userHome = typeof v.userHome === "string" && v.userHome.startsWith("/") && v.userHome.length <= 4096 ? v.userHome : undefined;
   const shared = cleanGrants(v.shared);
   const build = parseRunnerBuild(v.build);
   const azureCopyKey = typeof v.azureCopyKey === "string" && AZURE_COPY_PUBLIC_KEY.test(v.azureCopyKey) ? v.azureCopyKey : undefined;
-  return { id: v.id, name, hostname: v.hostname, version: v.version, protocol: v.protocol, harnesses, ...(homeFolder ? { homeFolder } : {}), ...(v.git === true ? { git: true } : {}), ...(v.gitActions === true ? { gitActions: true } : {}), ...(v.agentDiff === true ? { agentDiff: true } : {}), ...(v.files === true ? { files: true } : {}), ...(v.pinning === true ? { pinning: true } : {}), ...(v.spawnedFamily === true ? { spawnedFamily: true } : {}), ...(v.existingWorktrees === true ? { existingWorktrees: true } : {}), ...(v.archiveWorktree === true ? { archiveWorktree: true } : {}), ...(azureCopyKey ? { azureCopyKey } : {}), ...(shared.length ? { shared } : {}), ...(build ? { build } : {}), ...(v.stopAll === true ? { stopAll: true } : {}), ...(v.paused === "stopped" ? { paused: "stopped" as const } : {}) };
+  return { id: v.id, name, hostname: v.hostname, version: v.version, protocol: v.protocol, harnesses, ...(homeFolder ? { homeFolder } : {}), ...(userHome ? { userHome } : {}), ...(v.git === true ? { git: true } : {}), ...(v.gitActions === true ? { gitActions: true } : {}), ...(v.agentDiff === true ? { agentDiff: true } : {}), ...(v.files === true ? { files: true } : {}), ...(v.pinning === true ? { pinning: true } : {}), ...(v.spawnedFamily === true ? { spawnedFamily: true } : {}), ...(v.existingWorktrees === true ? { existingWorktrees: true } : {}), ...(v.archiveWorktree === true ? { archiveWorktree: true } : {}), ...(azureCopyKey ? { azureCopyKey } : {}), ...(shared.length ? { shared } : {}), ...(build ? { build } : {}), ...(v.stopAll === true ? { stopAll: true } : {}), ...(v.paused === "stopped" ? { paused: "stopped" as const } : {}) };
 }
 
 /** A runner frame, or null when it isn't one the server understands. Rebuilt like browser frames. */

@@ -11,6 +11,7 @@ import { openSession } from "../route";
 import type { Row } from "../sessionList";
 import { loadModels, useStore } from "../store";
 import { forkedFromTitle } from "../fork";
+import { isNoFolder } from "../newSession";
 import { ShowSidebarButton } from "./SidebarToggle";
 import { BillingChip, useSources } from "./BillingChip";
 import { FallbackChainDialog } from "./FallbackChainDialog";
@@ -98,7 +99,9 @@ export function SessionHeader({
   const rank = (m?: string) => modes.findIndex((x) => x.id === m);
   // The harness says (by approval policy and sandbox, for any combination); else by the list's order.
   const tighter = turn?.looser ?? (turn?.permissionMode !== undefined && rank(state.permissionMode) >= 0 && rank(turn.permissionMode) > rank(state.permissionMode));
-  const folder = session.projectPath.replace(/\/+$/, "").split("/").pop() || session.projectPath;
+  const userHome = useStore((s) => s.runners.find((r) => r.id === runnerId)?.userHome);
+  // Started with No folder: the runner's home folder, by that name.
+  const folder = isNoFolder(session.projectPath, userHome) ? "No folder" : session.projectPath.replace(/\/+$/, "").split("/").pop() || session.projectPath;
   const origin = session.sideOf ? <SideOf runnerId={runnerId} parentId={session.sideOf} /> : session.forkedFrom ? <ForkedFrom runnerId={runnerId} from={session.forkedFrom} /> : undefined;
   // No composer here (a subagent, a harness Tether only reads): what it runs on, read-only, on this line.
   // A viewer (shared to view only) has no composer either, and can't switch the source.

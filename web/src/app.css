@@ -618,6 +618,44 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 }
 /* busy: after the reveal rules, so they don't override it */
 .t-row .t-row-archive:disabled { cursor: default; opacity: 0.5; }
+/* A runner's or folder's + (a new session there): over the row's end like a session row's archive;
+   with a mouse only on hover or focus (what it covers hides meanwhile), on touch always, the row
+   keeping room for it. Nothing moves either way. */
+.t-tree-line { position: relative; }
+.t-tree-add {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  right: 3px;
+  width: 22px;
+  height: 22px;
+  transform: translateY(-50%);
+  border-radius: 4px;
+  color: var(--t-quiet);
+  background: #23252a;
+  cursor: pointer;
+}
+.t-tree-add:hover, .t-tree-add:focus-visible { background: #33363d; color: var(--t-text); }
+.t-tree-add:focus-visible { outline: 2px solid var(--t-accent); }
+.t-tree-add svg, .t-tree-add .astryx-icon { width: 13px; height: 13px; }
+@media (hover: hover) and (pointer: fine) {
+  .t-tree-add { opacity: 0; pointer-events: none; }
+  .t-has-add:hover .t-tree-add, .t-has-add:focus-within .t-tree-add { opacity: 1; pointer-events: auto; }
+  .t-has-add:hover > .t-tree-row > :is(.t-host-dot, .t-needs, .t-tree-count, .t-dot),
+  .t-has-add:focus-within > .t-tree-row > :is(.t-host-dot, .t-needs, .t-tree-count, .t-dot),
+  .t-host-row.t-has-add:hover .t-host-open > :is(.t-host-dot, .t-needs),
+  .t-host-row.t-has-add:focus-within .t-host-open > :is(.t-host-dot, .t-needs) { visibility: hidden; }
+}
+@media (hover: none), (pointer: coarse) {
+  .t-tree-add { width: 30px; height: 30px; background: transparent; color: var(--t-faint); }
+  .t-has-add > .t-tree-row, .t-host-row.t-has-add .t-host-open { padding-right: 34px; }
+}
+
 .t-archived { font-size: 10px; }
 .t-row-archive-error,
 .t-row-rename-error {
@@ -944,6 +982,159 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   /* Wrapped, never scrolled out of view; the chips shorten their titles first. */
   .t-header-chips > * { max-width: 100%; }
   .t-header-pin { border-left: 0; padding-left: 0; }
+}
+
+/* A new session's draft (DraftSession.tsx): an empty session whose header's runner and folder
+   open their menus (the folder's: projects, a typed path, Add project, the Workspace). */
+.t-where-chip {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 6px;
+  color: var(--t-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.t-where-chip:hover,
+.t-where-chip[aria-expanded="true"] { background: #292b30; color: var(--t-text); }
+.t-where-chip:focus-visible { outline: 2px solid var(--t-accent); outline-offset: -1px; }
+.t-header-where > svg.t-where-caret { width: 12px; height: 12px; color: var(--t-faint); }
+.t-draft .t-header-context { gap: 2px; }
+.t-draft .t-header-runner + .t-header-folder::before { display: none; }
+.t-draft .t-header-runner + .t-header-folder,
+.t-draft .t-header-runner + span > .t-header-folder { margin-left: 0; }
+.t-draft-runner-one { padding: 0 7px; }
+.t-draft-off { color: var(--t-failed); font-size: 11px; }
+/* Narrow: the runner is its icon; on a phone the header still says where it starts. */
+@container (max-width: 640px) {
+  .t-draft .t-header-runner { display: inline-flex; }
+  .t-draft .t-header-runner > span:not(.t-draft-off) { display: none; }
+}
+@container (max-width: 480px) {
+  .t-draft .t-header-context { display: flex; flex: 0 1 auto; }
+  .t-draft .t-header-heading { min-width: 0; }
+  .t-draft .t-header-folder > span { max-width: 110px; }
+}
+@media (pointer: coarse) {
+  .t-where-chip { height: 38px; }
+}
+.t-where-pop {
+  display: flex;
+  flex-direction: column;
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 0 8px;
+  font-size: 13px;
+}
+.t-where-head {
+  padding: 9px 12px 4px;
+  color: var(--t-quiet);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.t-search.t-where-search { width: auto; margin: 4px 8px 6px; }
+.t-where-list {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  max-height: 248px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.t-where-item {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 12px;
+  color: var(--color-text-primary, var(--t-text));
+  cursor: pointer;
+}
+.t-where-item:hover { background: var(--color-overlay-hover, var(--t-hover)); }
+.t-where-item:focus-visible { outline: 2px solid var(--t-accent); outline-offset: -2px; }
+.t-where-item:disabled { opacity: 0.6; cursor: default; }
+.t-where-item:disabled:hover { background: none; }
+.t-where-item > svg,
+.t-where-item > .astryx-icon { width: 14px; height: 14px; flex: none; color: var(--t-quiet); }
+.t-where-item[aria-selected="true"] { background: var(--color-overlay-pressed, var(--t-press)); }
+.t-where-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.t-where-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-where-text > .t-where-name { flex: none; }
+.t-where-sub { overflow: hidden; color: var(--t-muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.t-where-sub.error,
+.t-where-note.error { color: var(--t-failed); }
+.t-where-empty { padding: 8px 12px; color: var(--t-muted); font-size: 12.5px; }
+.t-where-sep { flex: none; height: 1px; margin: 6px 0; background: var(--t-line); }
+.t-where-radio { box-sizing: border-box; flex: none; width: 13px; height: 13px; border: 1px solid #5a5d66; border-radius: 50%; }
+.t-where-radio[data-on] { border: 4px solid var(--t-accent); }
+.t-where-fields { display: flex; flex-direction: column; gap: 8px; padding: 6px 12px 2px; }
+.t-where-field { display: flex; flex-direction: column; gap: 4px; }
+.t-where-label { color: var(--t-muted); font-size: 11.5px; }
+.t-where-note { color: var(--t-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.t-where-note.mono,
+.t-where-note code { color: var(--t-body); font-family: var(--t-mono); font-size: 11.5px; }
+.t-where-pop > .t-where-note { padding: 2px 12px; }
+.t-where-setup summary { color: var(--t-muted); font-size: 12px; cursor: pointer; }
+.t-where-setup pre {
+  max-height: 160px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--t-sunk);
+  font-family: var(--t-mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+}
+.t-where-actions { display: flex; justify-content: flex-end; gap: 6px; padding: 10px 12px 2px; }
+/* The menu's Done stays in reach when the Workspace makes it scroll. */
+.t-where-pop > .t-where-actions { position: sticky; bottom: -8px; margin-top: auto; padding-bottom: 8px; background: var(--color-background-popover, var(--t-raised)); }
+.t-where-browse { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 2px 8px 6px; }
+.t-where-icon {
+  all: unset;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  color: var(--t-muted);
+  cursor: pointer;
+}
+.t-where-icon:hover:not(:disabled) { background: var(--color-overlay-hover, var(--t-hover)); color: var(--t-text); }
+.t-where-icon:focus-visible { outline: 2px solid var(--t-accent); }
+.t-where-icon:disabled { opacity: 0.4; cursor: default; }
+.t-where-icon svg { width: 14px; height: 14px; }
+.t-where-path { min-width: 0; overflow: hidden; color: var(--t-body); font-family: var(--t-mono); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+@media (pointer: coarse) {
+  .t-where-item { min-height: 42px; }
+}
+.t-empty-session p.t-draft-note { margin-top: 10px; }
+.t-empty-session p.t-draft-note.error { color: var(--t-failed); }
+.t-draft-error {
+  flex: none;
+  box-sizing: border-box;
+  width: min(var(--t-column), calc(100cqw - var(--t-gutter) * 2));
+  margin: 0 auto 6px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--t-failed) 40%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--t-failed) 10%, transparent);
+  color: var(--t-failed);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 /* Chips: the settings in the composer's bar and the header's meta line. */
@@ -1637,38 +1828,8 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   .t-retry-status { align-items: flex-start; flex-direction: column; gap: 8px; }
 }
 
-/* ---------- new session ---------- */
+/* ---------- forms (dialogs) ---------- */
 
-.t-projects {
-  max-height: 240px;
-  overflow-y: auto;
-  border: 1px solid var(--t-border);
-  border-radius: var(--radius-element, 8px);
-  display: flex;
-  flex-direction: column;
-}
-.t-proj-opt {
-  all: unset;
-  box-sizing: border-box;
-  padding: 7px 10px;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.t-proj-opt:hover {
-  background: var(--color-overlay-hover);
-}
-.t-proj-opt[aria-selected="true"] {
-  background: var(--color-overlay-pressed, var(--color-overlay-hover));
-}
-.t-proj-opt .t-path {
-  color: var(--t-muted);
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .t-form {
   max-height: calc(100dvh - 120px);
   box-sizing: border-box;
@@ -2215,81 +2376,7 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   align-items: center;
   font-size: 14px;
 }
-/* New session: the Folder label with Add project beside it. */
-.t-field-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 4px;
-}
-.t-field-row .t-field-label {
-  margin-bottom: 0;
-}
-.t-add-proj {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 10px;
-  border: 1px solid var(--t-border);
-  border-radius: var(--radius-element, 8px);
-}
-.t-add-proj-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-.t-browse-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.t-browse-head .t-path {
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.t-browse-empty {
-  padding: 7px 10px;
-}
-.t-clone-url {
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 12px;
-  padding-top: 4px;
-}
-.t-folder-missing {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-  align-items: center;
-}
-/* New session's Workspace: this folder, or a new worktree (SPEC §4). */
-.t-workspace {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.t-ws-setup summary {
-  font-size: 13px;
-  color: var(--t-muted);
-  cursor: pointer;
-}
-.t-ws-setup pre {
-  max-height: 160px;
-  overflow: auto;
-  margin-top: 6px;
-}
-.t-ws-note {
-  font-size: 13px;
-  color: var(--t-muted);
-  overflow-wrap: anywhere;
-}
-
-
-/* A segmented choice (the new session's agent). */
+/* A segmented choice. */
 .t-seg {
   display: flex;
   border: 1px solid var(--t-border);

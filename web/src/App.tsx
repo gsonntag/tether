@@ -9,7 +9,7 @@ import { MobileNav } from "@astryxdesign/core/MobileNav";
 import { Settings } from "./components/Credentials";
 import { Home } from "./components/Home";
 import { ArchiveWorktreeDialog } from "./components/ArchiveWorktreeDialog";
-import { NewSessionDialog } from "./components/NewSessionDialog";
+import { DraftSession } from "./components/DraftSession";
 import { SessionView } from "./components/SessionView";
 import { ShortLink } from "./components/ShortLink";
 import { PageFrame } from "./components/PageFrame";
@@ -57,12 +57,14 @@ export function App() {
         <ShortLink key={route.code} code={route.code} />
       ) : route.page === "host" ? (
         <HostPage key={route.hostId} hostId={route.hostId} />
+      ) : route.page === "new" ? (
+        // No key: the agent and settings picked stay while the runner or folder changes.
+        <DraftSession runnerId={route.runnerId} path={route.path} />
       ) : route.page === "session" ? (
         <SessionView key={`${route.runnerId}\u0000${route.sessionId}`} runnerId={route.runnerId} sessionId={route.sessionId} />
       ) : (
         <Home />
       )}
-      <NewSessionDialog />
       <ArchiveWorktreeDialog />
       <AddHostDialog />
     </AppShell>
