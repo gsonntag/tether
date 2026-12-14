@@ -13,7 +13,7 @@
 
 const { execFile, spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { closeSync, existsSync, lstatSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } = require('node:fs');
+const { closeSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } = require('node:fs');
 const { join } = require('node:path');
 const { promisify } = require('node:util');
 const { RUNNER_ID, TMUX_SOCKET } = require('./paths.cjs');
@@ -56,10 +56,17 @@ function runnerEnv({ paths, path, env = process.env, home, user, shell, lang }) 
 }
 
 /** The runner's folders, private, and its runner.json with its fixed id and name on first use. */
+/** Names the app gave this runner before; one of these (never a name the person chose) becomes today's. */
+const OLD_DEFAULT_NAMES = ['This Mac', 'This computer'];
+
 function prepareRunnerHome(paths, name) {
   for (const d of [paths.runnerHome, paths.runnerConfigDir, paths.runnerDataDir, paths.runnerTmuxDir, paths.runnerLogsDir]) privateDir(d);
   const cfg = join(paths.runnerConfigDir, 'runner.json');
-  if (!existsSync(cfg)) writePrivateJson(cfg, { runnerId: RUNNER_ID, name });
+  if (!existsSync(cfg)) return writePrivateJson(cfg, { runnerId: RUNNER_ID, name });
+  try {
+    const now = JSON.parse(readFileSync(cfg, 'utf8'));
+    if (OLD_DEFAULT_NAMES.includes(now?.name) && now.name !== name) writePrivateJson(cfg, { ...now, name });
+  } catch {}
 }
 
 const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -75,6 +82,10 @@ function launchdPlist({ label, runtime, env, log }) {
 <dict>
 \t<key>Label</key>
 \t<string>${xml(label)}</string>
+\t<key>AssociatedBundleIdentifiers</key>
+\t<array>
+\t\t<string>${xml(BUNDLE_ID)}</string>
+\t</array>
 \t<key>ProgramArguments</key>
 \t<array>
 \t\t<string>${xml(runtime.bun)}</string>

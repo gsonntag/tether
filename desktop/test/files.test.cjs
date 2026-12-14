@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const net = require('node:net');
 const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
+// macOS's $TMPDIR (/var/folders/…) is too long for the Unix sockets the tests make (104 bytes).
+const shortTmp = () => (process.platform === 'darwin' ? '/tmp' : tmpdir());
 const { join } = require('node:path');
 const { desktopPaths, RUNNER_ID } = require('../electron/paths.cjs');
 const { prepareTokens, randomSecret, writeUrlFile } = require('../electron/secrets.cjs');
@@ -12,7 +14,7 @@ const { isPortFree, loadOrChoosePort, pickPort, savedPort } = require('../electr
 const { findRuntime, installRunnerRuntime } = require('../electron/runtime.cjs');
 const { parseDump, resolveShellEnv, runnerPath } = require('../electron/shell-env.cjs');
 
-const tmp = () => mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 'tether-desktop-test-'));
+const tmp = () => mkdtempSync(join(process.env.TEST_TMP || shortTmp(), 'tether-desktop-test-'));
 const mode = (p) => statSync(p).mode & 0o777;
 
 test('paths: the runner\'s folder is short and its own', () => {

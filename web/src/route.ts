@@ -4,22 +4,32 @@
 //   #/s/<runnerId>/<sessionId>          a session (both URI-encoded): old links, and until the session's code is known; then replaced by its #/l/…
 //   #/settings/runners (owners: rename and share runners),
 //   #/host/<hostId>                    an SSH host's page (the desktop app only: desktop.ts)
-//   #/settings/credentials, #/settings/azure, #/settings/texting, #/settings/notifications, #/settings/agents, #/settings/updates, #/settings/usage   Settings' subpages
+//   #/new/<runnerId>[?path=<folder>]   a new session not started yet (DraftSession.tsx); both URI-encoded
+//   #/settings/credentials, #/settings/azure, #/settings/notifications, #/settings/agents, #/settings/updates, #/settings/usage   Settings' subpages
 
+import { splitRemote } from "../../shared/peerLink";
 import { harnessLoginHref } from "../../shared/harnessLogin";
 import { HARNESS_LABELS, type HarnessId } from "../../shared/transcript";
 import { useSyncExternalStore } from "react";
 import { linkCache, type LinkCache } from "./linkCache";
 
-export type Route = { page: "home" } | { page: "accounts" } | { page: "runners" } | { page: "credentials"; runnerId?: string; harness?: HarnessId } | { page: "azure" } | { page: "bedrock" } | { page: "texting" } | { page: "notifications" } | { page: "display" } | { page: "agents" } | { page: "updates" } | { page: "usage" } | { page: "session"; runnerId: string; sessionId: string; code?: string } | { page: "link"; code: string } | { page: "host"; hostId: string };
+export type Route = { page: "home" } | { page: "accounts" } | { page: "runners" } | { page: "credentials"; runnerId?: string; harness?: HarnessId } | { page: "azure" } | { page: "bedrock" } | { page: "notifications" } | { page: "display" } | { page: "agents" } | { page: "updates" } | { page: "usage" } | { page: "session"; runnerId: string; sessionId: string; code?: string } | { page: "link"; code: string } | { page: "host"; hostId: string } | { page: "new"; runnerId: string; path?: string };
 
 export function parseRoute(hash: string): Route {
+  const draft = /^#?\/?new\/([^?/]+)\/?(?:\?(.*))?$/.exec(hash);
+  if (draft) {
+    try {
+      const path = new URLSearchParams(draft[2] ?? "").get("path")?.trim();
+      return { page: "new", runnerId: decodeURIComponent(draft[1]!), ...(path ? { path } : {}) };
+    } catch {
+      return { page: "home" };
+    }
+  }
   const parts = hash.replace(/^#\/?/, "").split("/");
   if (parts[0] === "settings" && parts[1] === "accounts") return { page: "accounts" };
   if (parts[0] === "settings" && parts[1] === "runners") return { page: "runners" };
   if (parts[0] === "settings" && parts[1] === "bedrock") return { page: "bedrock" };
   if (parts[0] === "settings" && parts[1] === "azure") return { page: "azure" };
-  if (parts[0] === "settings" && parts[1] === "texting") return { page: "texting" };
   if (parts[0] === "settings" && parts[1] === "notifications") return { page: "notifications" };
   if (parts[0] === "settings" && (parts[1] === "display" || parts[1] === "appearance")) return { page: "display" };
   if (parts[0] === "settings" && parts[1] === "agents") return { page: "agents" };
@@ -60,7 +70,8 @@ export function formatRoute(r: Route): string {
   if (r.page === "credentials" && r.runnerId && r.harness) return harnessLoginHref(r.runnerId, r.harness);
   if (r.page === "link" || (r.page === "session" && r.code)) return `#/l/${r.code}`;
   if (r.page === "host") return `#/host/${r.hostId}`;
-  return r.page === "session" ? `#/s/${encodeURIComponent(r.runnerId)}/${encodeURIComponent(r.sessionId)}` : r.page === "accounts" ? "#/settings/accounts" : r.page === "runners" ? "#/settings/runners" : r.page === "credentials" ? "#/settings/credentials" : r.page === "azure" ? "#/settings/azure" : r.page === "bedrock" ? "#/settings/bedrock" : r.page === "texting" ? "#/settings/texting" : r.page === "notifications" ? "#/settings/notifications" : r.page === "display" ? "#/settings/display" : r.page === "agents" ? "#/settings/agents" : r.page === "updates" ? "#/settings/updates" : r.page === "usage" ? "#/settings/usage" : "#/";
+  if (r.page === "new") return `#/new/${encodeURIComponent(r.runnerId)}${r.path ? `?path=${encodeURIComponent(r.path)}` : ""}`;
+  return r.page === "session" ? `#/s/${encodeURIComponent(r.runnerId)}/${encodeURIComponent(r.sessionId)}` : r.page === "accounts" ? "#/settings/accounts" : r.page === "runners" ? "#/settings/runners" : r.page === "credentials" ? "#/settings/credentials" : r.page === "azure" ? "#/settings/azure" : r.page === "bedrock" ? "#/settings/bedrock" : r.page === "notifications" ? "#/settings/notifications" : r.page === "display" ? "#/settings/display" : r.page === "agents" ? "#/settings/agents" : r.page === "updates" ? "#/settings/updates" : r.page === "usage" ? "#/settings/usage" : "#/";
 }
 
 export function navigate(r: Route) {
@@ -74,8 +85,25 @@ export function sessionRoute(runnerId: string, sessionId: string, cache: Pick<Li
   return { page: "session", runnerId, sessionId, ...(code ? { code } : {}) };
 }
 
+/**
+ * Opens a session another session named: its own id (on `runnerId`), or one on another of the
+ * person's computers, `<id>@<runner>` (shared/peerLink.ts).
+ */
+export const openPeer = (runnerId: string, name: string) => {
+  const at = splitRemote(name);
+  openSession(at.runner ?? runnerId, at.sessionId);
+};
+
 export const openSession = (runnerId: string, sessionId: string) => {
   navigate(sessionRoute(runnerId, sessionId));
+};
+
+/** A new session's draft (DraftSession.tsx): `replace`, in place of the page in the history (a draft changing its runner or folder). */
+export const openDraft = (runnerId: string, path?: string, replace = false) => {
+  const h = formatRoute({ page: "new", runnerId, ...(path ? { path } : {}) });
+  if (location.hash === h) return;
+  if (replace) location.replace(h);
+  else location.hash = h;
 };
 
 /** The same, in place of the page in the history: Back doesn't land on a session that only moves on. */

@@ -833,8 +833,6 @@ export class TerminalControl {
       const billingSource = this.o.live.sourceOf(old);
       core.o.prefs.set(n.id, { source: billingSource, ...kept });
       if (!isSubscriptionSource(billingSource)) n.setState({ retryThrottled: !!kept.retryThrottled });
-      // Its "Session can text me" box as saved: texting reads it from the state.
-      if (kept.canText) n.setState({ canText: true });
     }
     core.pin(n);
     try {

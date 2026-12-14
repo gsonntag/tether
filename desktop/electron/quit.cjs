@@ -65,8 +65,9 @@ const UNKNOWN_BUTTONS = ['Stop the runner and quit', 'Keep running in background
  *                         positively known not to run may say { known: true, busy: [] } without a list.
  *   ask(busy)             the dialog's answer: "stop" | "keep" | "cancel"
  *   askUnknown(why)       the same, when it can't tell
- *   stopAll()             the runner's stopAll result ({ stopped, notStopped, cancelled? }); it
- *                         throws when the runner can't be reached
+ *   stopAll({ quick })    the runner's stopAll result ({ stopped, notStopped, cancelled? }); it
+ *                         throws when the runner can't be reached. `quick` when the list just
+ *                         failed (a runner that didn't answer it gets little time to answer this)
  *   progress(on)          shows or hides "Stopping sessions…"
  *   reportNotStopped(l)   tells the person which sessions didn't stop (or why stopAll failed)
  *   reportCancelled(l)    stopAll was cut short by a resumeAll: nothing more was stopped
@@ -97,7 +98,7 @@ async function quitFlow(d) {
     let notStopped = [];
     let confirmed = false;
     try {
-      const res = await d.stopAll();
+      const res = await d.stopAll({ quick: !state.known });
       notStopped = Array.isArray(res?.notStopped) ? res.notStopped : [];
       confirmed = Array.isArray(res?.notStopped) && !notStopped.length && !res.cancelled;
       if (res?.cancelled === 'resumed') {
@@ -110,7 +111,7 @@ async function quitFlow(d) {
       }
     } catch (e) {
       log(`stopAll failed: ${e.message}`);
-      notStopped = [{ id: '', title: "This Mac's sessions", why: `Tether couldn't confirm they stopped (${e.message}). Its runner is stopped next.` }];
+      notStopped = [{ id: '', title: 'Local sessions', why: `Tether couldn't confirm they stopped (${e.message}). Its runner is stopped next.` }];
     }
     progress(false);
     if (notStopped.length) await d.reportNotStopped(notStopped);

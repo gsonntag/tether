@@ -121,8 +121,6 @@ export interface SessionPrefs {
   fallbackChain?: FallbackChain;
   fallbackProgress?: FallbackProgress;
   fallbackResumeAt?: number;
-  /** "Session can text me", ticked by you: it may text the person, and gets plain texts (SPEC §11 Texting). Kept whatever its age */
-  canText?: boolean;
   retryThrottled?: boolean;
   /** the key this session last used or had picked */
   lastKey?: BillingSource;

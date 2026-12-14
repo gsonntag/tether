@@ -32,7 +32,6 @@ test("shared person with only drive or view runners sees only Notifications in m
   expect(html).not.toContain('href="#/settings/credentials"');
   expect(html).not.toContain('href="#/settings/runners"');
   expect(html).not.toContain('href="#/settings/azure"');
-  expect(html).not.toContain('href="#/settings/texting"');
   expect(html).not.toContain('href="#/settings/agents"');
   expect(html).not.toContain('href="#/settings/updates"');
   expect(html).not.toContain('href="#/settings/usage"');
@@ -56,7 +55,6 @@ test("owner with managed runner sees full settings menu", () => {
   expect(html).toContain('href="#/settings/runners"');
   expect(html).toContain('href="#/settings/credentials"');
   expect(html).toContain('href="#/settings/azure"');
-  expect(html).toContain('href="#/settings/texting"');
   expect(html).toContain('href="#/settings/notifications"');
   expect(html).toContain('href="#/settings/agents"');
   expect(html).toContain('href="#/settings/updates"');

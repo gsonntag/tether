@@ -16,7 +16,6 @@ describe("settings access filtering", () => {
     const list = [managed, driven, viewed];
     expect(runnersForPage(list, "credentials").map((r) => r.id)).toEqual(["box-managed"]);
     expect(runnersForPage(list, "azure").map((r) => r.id)).toEqual(["box-managed"]);
-    expect(runnersForPage(list, "texting").map((r) => r.id)).toEqual(["box-managed"]);
     expect(runnersForPage(list, "agents").map((r) => r.id)).toEqual(["box-managed"]);
     expect(runnersForPage(list, "updates").map((r) => r.id)).toEqual(["box-managed"]);
     expect(runnersForPage(list, "usage").map((r) => r.id)).toEqual(["box-managed"]);
@@ -33,7 +32,6 @@ describe("settings access filtering", () => {
     const sharedOnly = [driven, viewed];
     expect(isPageVisible(sharedOnly, "credentials")).toBe(false);
     expect(isPageVisible(sharedOnly, "azure")).toBe(false);
-    expect(isPageVisible(sharedOnly, "texting")).toBe(false);
     expect(isPageVisible(sharedOnly, "agents")).toBe(false);
     expect(isPageVisible(sharedOnly, "updates")).toBe(false);
     expect(isPageVisible(sharedOnly, "usage")).toBe(false);
@@ -65,7 +63,6 @@ describe("settings access filtering", () => {
       "accounts",
       "azure",
       "bedrock",
-      "texting",
       "notifications",
       "display",
       "agents",
@@ -90,7 +87,6 @@ describe("settings access filtering", () => {
     expect(isSettingsPage("runners")).toBe(true);
     expect(isSettingsPage("credentials")).toBe(true);
     expect(isSettingsPage("azure")).toBe(true);
-    expect(isSettingsPage("texting")).toBe(true);
     expect(isSettingsPage("notifications")).toBe(true);
     expect(isSettingsPage("agents")).toBe(true);
     expect(isSettingsPage("updates")).toBe(true);

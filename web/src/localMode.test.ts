@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { fetchLocal, localFrom, localOwnerName, signedOutCopy } from "./localMode";
+import { fetchLocal, localFrom, signedOutCopy } from "./localMode";
 import { isPageVisible, visibleSettingsPages, defaultSettingsPage, resolveSettingsPage, SETTINGS_PAGES } from "./settings";
 import { formatRoute, parseRoute } from "./route";
 import { pausedRunners } from "./runners";
@@ -18,11 +18,7 @@ test("local comes only from /api/me's local: true", async () => {
   expect(await fetchLocal((async () => Promise.reject(new Error("offline"))) as unknown as typeof fetch)).toBeUndefined();
 });
 
-test("the local owner's name, and the 401 wording: the cloud's is unchanged", () => {
-  expect(localOwnerName("gavin")).toBe("gavin");
-  expect(localOwnerName("")).toBe("You");
-  expect(localOwnerName("unknown")).toBe("You");
-  expect(localOwnerName(undefined)).toBe("You");
+test("the 401 wording: the cloud's is unchanged", () => {
   expect(signedOutCopy(false)).toEqual({ title: "Sign in to use Tether", description: "Your Foliation session has ended. Reload to sign in again." });
   const local = signedOutCopy(true);
   expect(local.title).not.toContain("Sign in");

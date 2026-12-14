@@ -11,7 +11,7 @@ import { saveConfig } from "../../config";
 import { FakeAdapter, idle, say } from "../../core/fakeAdapter";
 import { createRunner } from "../../core/runner";
 import { busyWhy, Worktrees } from ".";
-import { addWorktree, branchNameOk, defaultBase, fetchBase, findSetup, freeBranch, ignoredFiles, lockWorktree, outsideUsers, precious, IGNORED_MAX, removeOwnWorktree, removeWorktree, repoOf, worktreeKeeps, runGit, setupAt, taken, undoAdd, worktreesDir, type Git } from "./git";
+import { addWorktree, branchNameOk, defaultBase, fetchBase, findSetup, freeBranch, ignoredFiles, lockWorktree, outsideUsers, outsideUsersLsof, precious, IGNORED_MAX, removeOwnWorktree, removeWorktree, repoOf, worktreeKeeps, runGit, setupAt, taken, undoAdd, worktreesDir, type Git } from "./git";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((f) => f()));
@@ -550,6 +550,8 @@ describe("New worktree", () => {
     const r = withSetup("#!/bin/sh\nif [ -e .ran ]; then echo second; exit 0; fi\ntouch .ran\nsleep 30\n");
     const made = await first.w.create({ harness: "claude", projectPath: r.dir, branch: "tether/cut" });
     expect(first.runner.core.o.prefs.get(made.sessionId).setup).toBe("running");
+    // Mid-setup: the script has really begun (macOS checks a new script before its first run, which takes a moment).
+    await until(() => existsSync(join(made.path, ".ran")));
     // The runner "crashes": a new one on the same runner.json.
     first.runner.core.o.prefs.flush();
     const t = runnerFor({ dir: first.dir });
@@ -1316,7 +1318,8 @@ describe("Cleanup on archive", () => {
     writeFileSync(join(d, ".git"), "gitdir: x\n");
     expect(outsideUsers(d)).toBe(0);
     // Detached, as a tmux server is: once its shell exits it's no longer this process's descendant.
-    const p = Bun.spawn(["sh", "-c", "setsid sleep 30 </dev/null >/dev/null 2>&1 & echo $!"], { cwd: d, stdout: "pipe" });
+    // (macOS has no setsid: a background job whose shell exits is reparented all the same.)
+    const p = Bun.spawn(["sh", "-c", `${process.platform === "linux" ? "setsid " : ""}sleep 30 </dev/null >/dev/null 2>&1 & echo $!`], { cwd: d, stdout: "pipe" });
     const pid = Number((await new Response(p.stdout).text()).trim());
     await p.exited;
     cleanups.push(() => {
@@ -1330,5 +1333,18 @@ describe("Cleanup on archive", () => {
     cleanups.push(() => own.kill());
     await Bun.sleep(50);
     expect(outsideUsers(d)).toBe(2);
+  });
+
+  test("outsideUsersLsof (macOS): this user's processes in the folder or below it, by real path, but not this one", () => {
+    const d = scratch();
+    const real = realpathSync(d);
+    let asked: string[] = [];
+    const lsof = (out: string | undefined) => (args: string[]) => ((asked = args), out);
+    const out = [`p1`, `fcwd`, `n/`, `p${process.pid}`, `fcwd`, `n${real}`, `p201`, `fcwd`, `n${real}`, `p202`, `fcwd`, `n${real}/sub/dir`, `p203`, `fcwd`, `n${real}-other`, ``].join("\n");
+    expect(outsideUsersLsof(d, lsof(out))).toBe(2);
+    expect(asked).toEqual(expect.arrayContaining(["-d", "cwd", "-u", String(process.getuid!()), "-F", "pn"]));
+    // lsof failed, or said nothing at all: Tether can't tell.
+    expect(outsideUsersLsof(d, lsof(undefined))).toBeUndefined();
+    expect(outsideUsersLsof(d, lsof(""))).toBeUndefined();
   });
 });

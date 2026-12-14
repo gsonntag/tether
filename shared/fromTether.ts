@@ -14,9 +14,8 @@ export const fromTether = (text: string): string | undefined =>
   text.startsWith(FROM_TETHER) ? text.slice(FROM_TETHER.length) : text.startsWith(FROM_TETHER_CHECKIN) ? text.slice(FROM_TETHER_CHECKIN.length) : undefined;
 
 /**
- * The messaging apps the person can reach Tether by (runner/src/modules/texting/connectors.ts, one
- * connector each), by the origin kind their messages show as. A new connector is a line here: its
- * marker, the chat's "via …" label and the origin kind all come from it.
+ * The messaging apps the person could once reach Tether by (texting was removed), by the origin
+ * kind their messages show as. Kept only so older history still reads right.
  */
 export const MESSAGING_APPS = { imessage: "iMessage", discord: "Discord" } as const;
 export type TextedKind = keyof typeof MESSAGING_APPS;

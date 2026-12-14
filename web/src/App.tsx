@@ -9,7 +9,7 @@ import { MobileNav } from "@astryxdesign/core/MobileNav";
 import { Settings } from "./components/Credentials";
 import { Home } from "./components/Home";
 import { ArchiveWorktreeDialog } from "./components/ArchiveWorktreeDialog";
-import { NewSessionDialog } from "./components/NewSessionDialog";
+import { DraftSession } from "./components/DraftSession";
 import { SessionView } from "./components/SessionView";
 import { ShortLink } from "./components/ShortLink";
 import { PageFrame } from "./components/PageFrame";
@@ -17,7 +17,7 @@ import { Sidebar } from "./components/Sidebar";
 import { useRoute } from "./route";
 import { isSettingsPage } from "./settings";
 import { useStore } from "./store";
-import { pausedRunners, textingDown } from "./runners";
+import { pausedRunners } from "./runners";
 import { rpc } from "./connection";
 import { AddHostDialog } from "./components/AddHostDialog";
 import { HostPage } from "./components/HostPage";
@@ -29,7 +29,6 @@ export function App() {
   const auth = useStore((s) => s.auth);
   const stale = useStore((s) => s.stale);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
-  const texting = useStore((s) => textingDown(s.runners));
   const runners = useStore((s) => s.runners);
   const paused = useMemo(() => pausedRunners(runners), [runners]);
   const route = useRoute();
@@ -41,8 +40,6 @@ export function App() {
       <Banner status="error" container="section" collapsible={false} title={navigator.onLine ? "Reconnecting…" : "Offline · reconnecting…"} />
     ) : paused.length ? (
       <PausedBanner runners={paused} />
-    ) : texting ? (
-      <Banner status="warning" container="section" collapsible={false} title={texting} />
     ) : undefined;
 
   return (
@@ -60,12 +57,14 @@ export function App() {
         <ShortLink key={route.code} code={route.code} />
       ) : route.page === "host" ? (
         <HostPage key={route.hostId} hostId={route.hostId} />
+      ) : route.page === "new" ? (
+        // No key: the agent and settings picked stay while the runner or folder changes.
+        <DraftSession runnerId={route.runnerId} path={route.path} />
       ) : route.page === "session" ? (
         <SessionView key={`${route.runnerId}\u0000${route.sessionId}`} runnerId={route.runnerId} sessionId={route.sessionId} />
       ) : (
         <Home />
       )}
-      <NewSessionDialog />
       <ArchiveWorktreeDialog />
       <AddHostDialog />
     </AppShell>

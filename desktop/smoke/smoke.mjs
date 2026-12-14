@@ -33,8 +33,12 @@ assert.ok(existsSync(executablePath), `no packaged app at ${executablePath}: run
 
 const PORT = Number(process.env.SMOKE_PORT || 18911);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
+/** The local runner's name, and this machine as the quit dialogs say it (main.cjs). */
+const NAME = 'Local';
+const HERE = platform === 'darwin' ? 'this Mac' : 'this computer';
 const SLOW_MS = 8000;
-const tmpBase = process.env.SMOKE_TMP || '/tmp/claude-1001';
+// Short on purpose: the runner's tmux and Codex sockets must fit in 104 bytes (macOS's sun_path).
+const tmpBase = process.env.SMOKE_TMP || (platform === 'darwin' ? '/tmp/tether-smoke' : '/tmp/claude-1001');
 mkdirSync(tmpBase, { recursive: true });
 const root = mkdtempSync(join(tmpBase, 'pr3-smoke-'));
 const home = join(root, 'home');
@@ -43,7 +47,9 @@ mkdirSync(home);
 mkdirSync(project);
 const output = join(desktop, 'smoke', 'output');
 mkdirSync(output, { recursive: true });
-const userData = join(home, '.config', 'Tether');
+// Electron's userData. On macOS it comes from the account's home, not $HOME, so it is passed
+// with --user-data-dir to keep the test out of the real ~/Library/Application Support/Tether.
+const userData = platform === 'darwin' ? join(home, 'Library', 'Application Support', 'Tether') : join(home, '.config', 'Tether');
 const runnerHome = join(home, '.tether-desktop');
 const serviceFile = join(runnerHome, 'service.json');
 const fakeStore = join(runnerHome, 'data', 'fake-harness', 'claude.json');
@@ -58,6 +64,8 @@ const env = {
   SHELL: '/bin/bash',
   LANG: 'C.UTF-8',
   TETHER_DESKTOP_PORT: String(PORT),
+  // On macOS the app's home is the account's, not $HOME: the runner's folder is set outright.
+  TETHER_DESKTOP_HOME: runnerHome,
   TETHER_DESKTOP_RUNNER_MODE: 'detached',
   TETHER_FAKE_HARNESS: '1',
   TETHER_FAKE_SLOW_MS: String(SLOW_MS),
@@ -104,7 +112,7 @@ const pageLog = [];
 
 async function launch(label) {
   mainLog = '';
-  app = await electron.launch({ executablePath, args: platform === 'linux' ? ['--no-sandbox'] : [], env, timeout: 60_000 });
+  app = await electron.launch({ executablePath, args: platform === 'linux' ? ['--no-sandbox'] : [`--user-data-dir=${userData}`], env, timeout: 60_000 });
   app.process().stdout.on('data', (c) => (mainLog += c));
   app.process().stderr.on('data', (c) => (mainLog += c));
   const page = await app.firstWindow();
@@ -265,7 +273,7 @@ try {
   // 1. Launch.
   let { page, info } = await launch('launch 1');
   assert.equal(info.id, 'runner-local');
-  assert.equal(info.name, 'This computer');
+  assert.equal(info.name, NAME);
   assert.ok(info.stopAll, 'the runner takes stopAll');
   const firstPid = runnerPid();
   assert.ok(firstPid && alive(firstPid), 'the runner runs, detached');
@@ -286,7 +294,7 @@ try {
   background(rpc('send', { sessionId, text: 'please be slow' }, 60_000));
   await until('the slow turn running', async () => (await rpc('subscribe', { sessionId })).state.status === 'running');
   let log = await quit(1);
-  assert.match(log, /\[smoke\] dialog: Sessions are still running on This computer\. \| Stop sessions and quit \/ Keep running in background \/ Cancel/);
+  assert.match(log, new RegExp(`\\[smoke\\] dialog: Sessions are still running on ${HERE}\\. \\| Stop sessions and quit / Keep running in background / Cancel`));
   assert.match(log, /\[desktop\] quit: quit/);
   assert.ok(!(await serverUp()), 'the local server ended with the app');
   assert.ok(alive(firstPid), 'the runner kept running');
@@ -321,7 +329,7 @@ try {
   });
   const before = storeText();
   log = await quit(0);
-  assert.match(log, /\[smoke\] dialog: Sessions are still running on This computer\./);
+  assert.match(log, new RegExp(`\\[smoke\\] dialog: Sessions are still running on ${HERE}\\.`));
   assert.match(log, /\[desktop\] runner stopped/);
   assert.doesNotMatch(log, /not stopped:/);
   assert.ok(!alive(firstPid), 'the runner was stopped');

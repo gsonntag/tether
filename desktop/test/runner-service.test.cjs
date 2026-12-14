@@ -7,11 +7,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
+// macOS's $TMPDIR (/var/folders/…) is too long for the Unix sockets the tests make (104 bytes).
+const shortTmp = () => (process.platform === 'darwin' ? '/tmp' : tmpdir());
 const { join } = require('node:path');
 const { desktopPaths } = require('../electron/paths.cjs');
 const { RunnerService, ensureRunner, runnerEnv, prepareRunnerHome, launchdPlist, systemdUnit, unitNameFor, checkName, sdQuote, sdExecQuote, desktopTmuxSocket, DEFAULT_LABEL } = require('../electron/runner-service.cjs');
 
-const tmp = () => mkdtempSync(join(process.env.TEST_TMP || tmpdir(), 'tether-desktop-svc-'));
+const tmp = () => mkdtempSync(join(process.env.TEST_TMP || shortTmp(), 'tether-desktop-svc-'));
 
 function setup() {
   const dir = tmp();
@@ -59,6 +61,8 @@ const runtime = { id: '0.1.0-abc', bun: '/Users/me/Library/Application Support/T
 test('the launchd plist: label, Bun and the runner, PATH, kept alive on failure, logs; XML escaped', () => {
   const p = launchdPlist({ label: DEFAULT_LABEL, runtime, env: { PATH: '/a&b:/usr/bin', TETHER_RUNNER_ID: 'runner-local', X: '<"q">' }, log: '/Users/me/.tether-desktop/logs/runner.log' });
   assert.match(p, /<key>Label<\/key>\n\t<string>dev\.tether\.desktop\.runner<\/string>/);
+  // macOS's Login Items list it under Tether, not under Bun's signer.
+  assert.match(p, /<key>AssociatedBundleIdentifiers<\/key>\n\t<array>\n\t\t<string>dev\.tether\.desktop<\/string>/);
   assert.match(p, /<string>\/Users\/me\/Library\/Application Support\/Tether\/runtime\/0\.1\.0-abc\/bun\/bun<\/string>\n\t\t<string>\/Users\/me\/Library\/Application Support\/Tether\/runtime\/0\.1\.0-abc\/runner\/src\/index\.ts<\/string>/);
   assert.match(p, /<key>PATH<\/key>\n\t\t<string>\/a&amp;b:\/usr\/bin<\/string>/);
   assert.match(p, /<string>&lt;&quot;q&quot;&gt;<\/string>/);
@@ -180,6 +184,8 @@ test('detached: a process of its own that outlives its starter; restarted on a n
   const a = mk('rt-a');
   try {
     assert.equal(await svc.ensure(a, { PATH: '/usr/bin:/bin', TETHER_RUNNER_ID: 'runner-local' }), 'started');
+    // The first one has written its line before it is replaced (a new script's first run takes a moment on macOS).
+    for (let i = 0; i < 50 && !(existsSync(paths.runnerLog) && /started with runner-local/.test(readFileSync(paths.runnerLog, 'utf8'))); i++) await new Promise((r) => setTimeout(r, 100));
     const st = await svc.status();
     assert.equal(st.running, true);
     assert.equal(st.runtimeId, 'rt-a');

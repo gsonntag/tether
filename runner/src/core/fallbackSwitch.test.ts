@@ -208,7 +208,7 @@ describe("the fallback chain", () => {
     const s = await settled(t, () => true);
     await Bun.sleep(20);
     expect(notices(s)[0]).toContain("Used every available source.");
-    // One turn end (texting and peers report it once); push tells the exhaustion itself.
+    // One turn end (peers report it once); push tells the exhaustion itself.
     expect(ends).toEqual([{ sessionId: "claude:one", error: "You've hit your session limit", fallbackPending: true }]);
     expect(statuses).toEqual(["exhausted"]);
 

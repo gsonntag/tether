@@ -15,15 +15,12 @@ export async function fetchLocal(fetchImpl: typeof fetch = fetch): Promise<boole
 
 export const localFrom = (body: unknown): boolean => !!body && typeof body === "object" && (body as { local?: unknown }).local === true;
 
-/** The local owner's name as the footer shows it: their account name on this computer, else "You". */
-export function localOwnerName(name: string | undefined): string {
-  const n = (name ?? "").trim();
-  return !n || n === "unknown" || n === "local:owner" ? "You" : n;
-}
-
 /** What a 401 means, in the desktop app or on the web. */
 export function signedOutCopy(local: boolean): { title: string; description: string } {
   return local
     ? { title: "This window isn't signed in to Tether", description: "Tether's local server didn't recognise this window's key (it changes every time Tether opens). Reload; if that doesn't help, quit Tether and open it again." }
     : { title: "Sign in to use Tether", description: "Your Foliation session has ended. Reload to sign in again." };
 }
+
+/** The desktop app's own runner on this computer (desktop/electron/paths.cjs RUNNER_ID). */
+export const LOCAL_RUNNER_ID = "runner-local";

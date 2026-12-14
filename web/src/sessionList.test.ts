@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { SessionSummary } from "../../shared/transcript";
-import { archivedSessions, childrenOf, folderTree, nodeOpen, revealIn, foldWorktrees, folderName, groupByProject, inProject, mergeRows, recentGroups, pinMenuLabel, recentSessions, setHomeFolders, splitPinned, waitingOn , inbox } from "./sessionList";
+import { archivedSessions, childrenOf, folderChain, folderRows, folderTree, nodeOpen, revealIn, foldWorktrees, folderName, groupByProject, inProject, mergeRows, recentGroups, pinMenuLabel, recentSessions, setHomeFolders, splitPinned, waitingOn , inbox } from "./sessionList";
 
 const s = (id: string, updatedAt: number, extra: Partial<SessionSummary> = {}): SessionSummary => ({ id, harness: "claude", nativeId: id, projectPath: "/p/web", title: `T ${id}`, mode: "stored", status: "idle", updatedAt, ...extra });
 const summaries = {
@@ -202,4 +202,53 @@ test("a folder holding the open session can be closed; opening a session in a cl
   // then closing it again sticks
   stored = { ...stored, [key]: false };
   expect(nodeOpen(stored[key])).toBe(false);
+});
+
+test("the sidebar's tree: a folder inside another listed folder sits under it, by path containment", () => {
+  const row = (id: string, at: number, path: string) => ({ ...s(id, at, { projectPath: path }), runnerId: "a" });
+  const rows = [
+    row("t1", 5, "/Users/g/tether"),
+    row("pe", 9, "/Users/g/tether/.tether-checks/peers"),
+    row("deep", 3, "/Users/g/tether/.tether-checks/peers/x/y"),
+    row("mac", 7, "/Users/g/tether-mac-check"),
+    row("lone", 2, "/srv/other/sub"),
+    row("home", 1, "/Users/g"),
+  ];
+  const projects = [{ path: "/Users/g/tether/web", sessions: 4, updatedAt: 1 }];
+  const tree = folderTree(rows, projects, "recent");
+  // a name prefix (tether-mac-check) stays its own folder; a parent that isn't listed (/srv/other) too;
+  // a home folder holds nothing; the parent is as recent as its newest subfolder
+  expect(tree.map((f) => [f.path, f.label, f.updatedAt])).toEqual([
+    ["/Users/g/tether", "tether", 9],
+    ["/Users/g/tether-mac-check", "tether-mac-check", 7],
+    ["/srv/other/sub", "sub", 2],
+    ["/Users/g", "g", 1],
+  ]);
+  const tether = tree[0]!;
+  expect(tether.rows.map((r) => r.id)).toEqual(["t1"]);
+  expect(tether.children!.map((f) => [f.label, f.rows.map((r) => r.id), f.sessions])).toEqual([
+    [".tether-checks/peers", ["pe"], undefined],
+    ["web", [], 4],
+  ]);
+  // two levels deep: under the nearest listed folder, labelled from it
+  const peers = tether.children![0]!;
+  expect(peers.children!.map((f) => [f.path, f.label, f.rows.map((r) => r.id)])).toEqual([["/Users/g/tether/.tether-checks/peers/x/y", "x/y", ["deep"]]]);
+  expect(folderRows(tether).map((r) => r.id)).toEqual(["t1", "pe", "deep"]);
+  expect(folderChain(tree, "/Users/g/tether/.tether-checks/peers/x/y")).toEqual(["/Users/g/tether", "/Users/g/tether/.tether-checks/peers", "/Users/g/tether/.tether-checks/peers/x/y"]);
+  expect(folderChain(tree, "/nowhere")).toEqual([]);
+  // by name, subfolders are sorted by name too
+  expect(folderTree(rows, projects, "name")[2]!.children!.map((f) => f.label)).toEqual([".tether-checks/peers", "web"]);
+});
+
+test("the sidebar's tree: the runner's home folder is No folder, and holds no other folder", () => {
+  const row = (id: string, at: number, path: string) => ({ ...s(id, at, { projectPath: path }), runnerId: "a" });
+  const rows = [row("h", 9, "/srv/me"), row("p", 5, "/srv/me/app"), row("q", 3, "/srv/me/app/sub")];
+  const tree = folderTree(rows, [], "recent", "/srv/me/");
+  expect(tree.map((f) => [f.path, f.label, !!f.noFolder, f.rows.map((r) => r.id)])).toEqual([
+    ["/srv/me", "No folder", true, ["h"]],
+    ["/srv/me/app", "app", false, ["p"]],
+  ]);
+  expect(tree[1]!.children!.map((f) => f.label)).toEqual(["sub"]);
+  // without it (an older runner), the home folder is a folder like any other, named after it
+  expect(folderTree(rows, [], "recent").map((f) => f.label)).toEqual(["me"]);
 });

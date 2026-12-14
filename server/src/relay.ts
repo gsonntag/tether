@@ -38,6 +38,13 @@ export interface RelayOptions {
   tickets?: Tickets;
   /** several tenants on one app (tenancy.ts): who may use which runner token's runners; absent: everyone */
   owners?: RunnerOwners | null;
+  /**
+   * Sessions on one runner may reach sessions on the person's other runners (shared/peerLink.ts):
+   * peer frames are forwarded between runners of one person. On in the desktop app's local mode.
+   */
+  peerLinks?: boolean;
+  /** runners' notifications go to the browsers that see them (the desktop app shows them). On in local mode. */
+  appNotices?: boolean;
 }
 
 /** A browser socket's sign-in lasts this long from connecting, then as long as its latest ticket. */
@@ -128,8 +135,6 @@ export class Relay {
   readonly tickets: Tickets;
   /** the viewers frame last sent to each runner, so only changes go out */
   private viewersSent = new Map<string, string>();
-  /** the textHub frame last sent to each runner, so only changes go out */
-  private hubSent = new Map<string, string>();
   private readonly owners: RunnerOwners | null;
 
   constructor(opts: RelayOptions = {}) {
@@ -143,6 +148,25 @@ export class Relay {
     this.reauthMs = opts.reauthMs ?? REAUTH_MS;
     this.tickets = opts.tickets ?? new Tickets({ now: this.now });
     this.owners = opts.owners ?? null;
+    this.peerLinks = !!opts.peerLinks;
+    this.appNotices = !!opts.appNotices;
+  }
+
+  private readonly peerLinks: boolean;
+  private readonly appNotices: boolean;
+  /** the peerRunners frame last sent to each runner, so only changes go out */
+  private peersSent = new Map<string, string>();
+
+  /** Tells each runner which of the person's other runners it can reach sessions on, when that changed. */
+  private sendPeerRunners() {
+    if (!this.peerLinks) return;
+    for (const [id, r] of this.runners) {
+      const others = [...this.runners.values()].filter((o) => o.info.id !== id && this.sameTenant(r, o)).map((o) => ({ id: o.info.id, name: o.info.name }));
+      const frame = JSON.stringify({ t: "peerRunners", runners: others } satisfies ServerToRunner);
+      if (this.peersSent.get(id) === frame) continue;
+      this.peersSent.set(id, frame);
+      this.raw(r.sock, frame);
+    }
   }
 
   /** Every runner, or with a browser, the ones it may see, as that person sees them. */
@@ -451,12 +475,19 @@ export class Relay {
         this.out(at.browser, { t: "termEnd", attachId: m.attachId, reason: m.reason });
         return;
       }
-      case "texting": {
-        // Only between a runner and its texting hub, either way; anything else answers like an offline runner.
+      case "notify": {
+        if (!this.appNotices) return;
+        const r = this.runners.get(runnerId)!;
+        const frame = JSON.stringify({ t: "notify", runnerId, n: m.n } satisfies ServerToBrowser);
+        for (const [s, b] of this.browsers) if (this.access(b, r)) this.raw(s, frame);
+        return;
+      }
+      case "peer": {
+        // Only between runners of one person, and only where peer links are on; anything else answers like an offline runner.
         const from = this.runners.get(runnerId)!;
         const to = this.runners.get(m.to);
-        if (to && (this.hubOf(from)?.info.id === to.info.id || this.hubOf(to)?.info.id === runnerId)) return this.out(to.sock, { t: "texting", from: runnerId, m: m.m });
-        if (m.m.k === "req") this.out(sock, { t: "texting", from: m.to, m: { k: "res", rid: m.m.rid, ok: false, error: "That computer is offline." } });
+        if (this.peerLinks && to && to !== from && this.sameTenant(from, to)) return this.out(to.sock, { t: "peer", from: runnerId, m: m.m });
+        if (m.m.k === "req") this.out(sock, { t: "peer", from: m.to, m: { k: "res", rid: m.m.rid, ok: false, error: this.peerLinks ? "That computer isn't connected." : "Sessions on other computers can be reached only through Tether on your Mac." } });
         return;
       }
     }
@@ -468,34 +499,6 @@ export class Relay {
     const x = this.owners.get(a.token);
     const y = this.owners.get(b.token);
     return !!x && !!y && x.size === y.size && [...x].every((p) => y.has(p));
-  }
-
-  /**
-   * The runner that texts for this one (SPEC §11 Texting): a connected texting hub of the same
-   * person's, one that can text now first, then the longest connected. None for a hub itself.
-   */
-  private hubOf(r: RunnerConn): RunnerConn | undefined {
-    if (r.info.textingHub) return undefined;
-    let best: RunnerConn | undefined;
-    for (const h of this.runners.values()) {
-      if (h === r || !h.info.textingHub || !this.sameTenant(r, h)) continue;
-      const better = !best || (h.info.textingHub.up !== best.info.textingHub!.up ? h.info.textingHub.up : (h.info.connectedAt ?? 0) !== (best.info.connectedAt ?? 0) ? (h.info.connectedAt ?? 0) < (best.info.connectedAt ?? 0) : h.info.id < best.info.id);
-      if (better) best = h;
-    }
-    return best;
-  }
-
-  /** Tells each runner its texting hub, when that changed (a hub came, went, or can text now or not). */
-  private sendHubs() {
-    for (const [id, r] of this.runners) {
-      const h = this.hubOf(r);
-      // A new connection starts with no hub (the runner forgets it on disconnect): nothing to say yet.
-      if (!h && !this.hubSent.has(id)) continue;
-      const frame = JSON.stringify({ t: "textHub", hub: h ? { id: h.info.id, name: h.info.name, up: h.info.textingHub!.up, images: h.info.textingHub!.images } : null } satisfies ServerToRunner);
-      if (this.hubSent.get(id) === frame) continue;
-      this.hubSent.set(id, frame);
-      this.raw(r.sock, frame);
-    }
   }
 
   /** A result frame from this runner that didn't parse: its rpc fails now rather than timing out. */
@@ -516,11 +519,11 @@ export class Relay {
     if (!id || this.runners.get(id)?.sock !== sock) return;
     this.runners.delete(id);
     this.viewersSent.delete(id);
-    this.hubSent.delete(id);
+    this.peersSent.delete(id);
     this.forgetRunner(id, "The runner disconnected.");
     this.log(`runner ${logValue(id)} disconnected`);
     this.broadcastRunners();
-    this.sendHubs();
+    this.sendPeerRunners();
   }
 
   private hello(sock: Socket, info: Omit<RunnerInfo, "connectedAt">) {
@@ -561,7 +564,7 @@ export class Relay {
     const was = this.runnerOf.get(sock);
     if (was && was !== id && this.runners.get(was)?.sock === sock) {
       this.runners.delete(was);
-      this.hubSent.delete(was);
+      this.peersSent.delete(was);
       this.forgetRunner(was, "The runner changed its id.");
     }
     this.runnerOf.set(sock, id);
@@ -573,10 +576,10 @@ export class Relay {
     const now = this.runners.get(id)!;
     for (const [s, b] of [...this.browsers]) this.reconcile(s, b, now);
     this.out(sock, { t: "welcome", ...(this.push ? { push: this.push } : {}) });
-    // A new connection starts with no viewers and no hub: tell it all of them.
-    if (prev?.sock !== sock) (this.viewersSent.delete(id), this.hubSent.delete(id));
+    // A new connection starts with no viewers and no peers: tell it all of them.
+    if (prev?.sock !== sock) (this.viewersSent.delete(id), this.peersSent.delete(id));
     this.sendViewers(id);
-    this.sendHubs();
+    this.sendPeerRunners();
     if (prev?.sock !== sock)
       this.log(`runner ${logValue(id)} (${logValue(info.name)}) connected from ${logValue(info.hostname)}; ${info.harnesses.map((h) => `${h.id} ${logValue(h.version, 40)}`).join(", ") || "no harnesses"}`);
     this.broadcastRunners();

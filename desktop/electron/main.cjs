@@ -10,6 +10,7 @@
 // At quit: the dialog in quit.cjs. Hosts' tunnels end; their runners keep working.
 
 const electron = require('electron');
+const { Notices } = require('./notices.cjs');
 const { app, BrowserWindow, ipcMain, session, shell } = electron;
 const os = require('node:os');
 const { dirname, join } = require('node:path');
@@ -35,7 +36,10 @@ const PRODUCT_NAME = 'Tether';
 const PARTITION = 'persist:tether';
 /** The cookie the local server reads (server/src/local.ts LOCAL_KEY_COOKIE). */
 const LOCAL_KEY_COOKIE = 'tether_local_key';
-const THIS_COMPUTER = process.platform === 'darwin' ? 'This Mac' : 'This computer';
+/** The local runner's name, as the sidebar, Home and other computers' sessions show it. */
+const RUNNER_NAME = 'Local';
+/** This machine, mid-sentence in the app's own dialogs. */
+const THIS_COMPUTER = process.platform === 'darwin' ? 'this Mac' : 'this computer';
 
 app.setName(PRODUCT_NAME);
 /** The main process's log: stdout (tests, a terminal) and, once the data folder is known, logs/main.log. */
@@ -107,7 +111,7 @@ async function launch() {
   runnerService = new RunnerService({ paths, home: app.getPath('home'), log });
   const saved = runnerService.saved();
   const runnerRuntime = installRunnerRuntime(runtime, paths.runtimesDir, { keep: [saved.runtimeId] });
-  prepareRunnerHome(paths, THIS_COMPUTER);
+  prepareRunnerHome(paths, RUNNER_NAME);
   const env = await shellEnv;
   if (env.status !== 'ok') log(`the login shell's PATH wasn't read (${env.reason}); using the usual places`);
   const user = safeUser();
@@ -152,6 +156,9 @@ async function launch() {
         log(`resumeAll failed: ${e.message}`);
       });
   });
+  // Sessions that need you, finish or fail, and agents' notes for you: the system's notifications.
+  const notices = new Notices({ Notification: electron.Notification, focused: () => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused(), open: openOn, log });
+  client.on('notify', (runnerId, n) => notices.show(runnerId, n));
   client.start();
 
   const send = (channel, payload) => {
@@ -181,7 +188,7 @@ async function launch() {
 
   createWindow();
   if (!started.ok) {
-    messageBox(electron.dialog, () => mainWindow, { type: 'warning', message: `${THIS_COMPUTER}'s runner couldn't start.`, detail: started.message, buttons: ['OK'] }).catch(() => {});
+    messageBox(electron.dialog, () => mainWindow, { type: 'warning', message: "The local runner couldn't start.", detail: started.message, buttons: ['OK'] }).catch(() => {});
   }
 }
 
@@ -267,6 +274,17 @@ function createWindow() {
   return win;
 }
 
+/** Shows the window, on a session when one is named (a notification's click). */
+function openOn(runnerId, sessionId) {
+  showWindow();
+  const win = mainWindow;
+  if (!sessionId || !win || win.isDestroyed()) return;
+  const hash = `#/s/${encodeURIComponent(runnerId)}/${encodeURIComponent(sessionId)}`;
+  const go = () => void win.webContents.executeJavaScript(`location.hash = ${JSON.stringify(hash)}`).catch(() => {});
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', go);
+  else go();
+}
+
 function showWindow() {
   if (!origin) return;
   const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createWindow();
@@ -336,21 +354,23 @@ async function decideQuit() {
       });
       return CHOICES[res.response] ?? 'cancel';
     },
-    stopAll: () => client.rpc(RUNNER_ID, 'stopAll', {}, 40_000),
+    // A runner that just failed to list its sessions (frozen, or not connected) isn't waited on long:
+    // "Stopping sessions…" would otherwise sit there for the full 40 s before the runner is stopped.
+    stopAll: ({ quick } = {}) => client.rpc(RUNNER_ID, 'stopAll', {}, quick ? 8_000 : 40_000),
     progress: (on) => (on ? showProgress() : hideProgress()),
     reportNotStopped: async (list) => {
       log(`not stopped: ${list.map((s) => s.title).join(', ')}`);
       await box({
         type: 'warning',
         message: list.length === 1 ? "A session didn't stop." : `${list.length} sessions didn't stop.`,
-        detail: `${list.map((s) => `• ${s.title || s.id}: ${s.why}`).join('\n')}\n\nTether stops ${THIS_COMPUTER}'s runner next, and closes its terminals.`,
+        detail: `${list.map((s) => `• ${s.title || s.id}: ${s.why}`).join('\n')}\n\nTether stops the local runner next, and closes its terminals.`,
         buttons: ['Continue'],
       });
     },
     reportCancelled: async (list) => {
       await box({
         type: 'warning',
-        message: `Stopping was cancelled: ${THIS_COMPUTER}'s runner was resumed while it stopped sessions.`,
+        message: 'Stopping was cancelled: the local runner was resumed while it stopped sessions.',
         detail: `${list.length ? `Not stopped:\n${list.map((s) => `• ${s.title || s.id}`).join('\n')}\n\n` : ''}Tether didn't quit. Quit again to choose.`,
         buttons: ['OK'],
       });
@@ -369,7 +389,7 @@ async function decideQuit() {
     askStopFailed: async (err) => {
       const res = await box({
         type: 'warning',
-        message: `Tether couldn't stop ${THIS_COMPUTER}'s runner.`,
+        message: "Tether couldn't stop the local runner.",
         detail: `${err.message}.\n\nIt may still be running. Quit anyway, or cancel and try again.`,
         buttons: ['Quit Anyway', 'Cancel'],
         defaultId: 1,

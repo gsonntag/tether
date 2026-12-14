@@ -1,10 +1,10 @@
 // Parsing what comes off a socket. Browsers and runners are authenticated, but a malformed
 // frame must still never throw inside the relay or reach a handler half-formed.
 
+import { parsePeerFrame } from "./peerLink";
 import { cleanGrants } from "./access";
 import { AZURE_COPY_PUBLIC_KEY } from "./credentials";
 import type { BrowserToServer, HarnessInfo, OpName, RunnerBuild, RunnerInfo, RunnerToServer, SummaryUpdate } from "./protocol";
-import { parseHubFrame, parseHubState } from "./textingHub";
 import { HARNESS_LABELS, type HarnessId, type SessionEvent } from "./transcript";
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -64,11 +64,11 @@ function parseRunnerInfo(v: unknown): Omit<RunnerInfo, "connectedAt"> | null {
   const name = typeof v.name === "string" && v.name.trim() ? v.name : v.hostname || v.id;
   // An older runner's Home agent folder (its chats stay out of the lists): remove once no runner sends it.
   const homeFolder = typeof v.homeFolder === "string" && v.homeFolder.startsWith("/") && v.homeFolder.length <= 4096 ? v.homeFolder : undefined;
+  const userHome = typeof v.userHome === "string" && v.userHome.startsWith("/") && v.userHome.length <= 4096 ? v.userHome : undefined;
   const shared = cleanGrants(v.shared);
-  const textingHub = parseHubState(v.textingHub);
   const build = parseRunnerBuild(v.build);
   const azureCopyKey = typeof v.azureCopyKey === "string" && AZURE_COPY_PUBLIC_KEY.test(v.azureCopyKey) ? v.azureCopyKey : undefined;
-  return { id: v.id, name, hostname: v.hostname, version: v.version, protocol: v.protocol, harnesses, ...(homeFolder ? { homeFolder } : {}), ...(v.git === true ? { git: true } : {}), ...(v.gitActions === true ? { gitActions: true } : {}), ...(v.agentDiff === true ? { agentDiff: true } : {}), ...(v.files === true ? { files: true } : {}), ...(v.pinning === true ? { pinning: true } : {}), ...(v.spawnedFamily === true ? { spawnedFamily: true } : {}), ...(v.existingWorktrees === true ? { existingWorktrees: true } : {}), ...(v.archiveWorktree === true ? { archiveWorktree: true } : {}), ...(v.canText === true ? { canText: true } : {}), ...(azureCopyKey ? { azureCopyKey } : {}), ...(shared.length ? { shared } : {}), ...(textingHub ? { textingHub } : {}), ...(build ? { build } : {}), ...(v.stopAll === true ? { stopAll: true } : {}), ...(v.paused === "stopped" ? { paused: "stopped" as const } : {}) };
+  return { id: v.id, name, hostname: v.hostname, version: v.version, protocol: v.protocol, harnesses, ...(homeFolder ? { homeFolder } : {}), ...(userHome ? { userHome } : {}), ...(v.git === true ? { git: true } : {}), ...(v.gitActions === true ? { gitActions: true } : {}), ...(v.agentDiff === true ? { agentDiff: true } : {}), ...(v.files === true ? { files: true } : {}), ...(v.pinning === true ? { pinning: true } : {}), ...(v.spawnedFamily === true ? { spawnedFamily: true } : {}), ...(v.existingWorktrees === true ? { existingWorktrees: true } : {}), ...(v.archiveWorktree === true ? { archiveWorktree: true } : {}), ...(azureCopyKey ? { azureCopyKey } : {}), ...(shared.length ? { shared } : {}), ...(build ? { build } : {}), ...(v.stopAll === true ? { stopAll: true } : {}), ...(v.paused === "stopped" ? { paused: "stopped" as const } : {}) };
 }
 
 /** A runner frame, or null when it isn't one the server understands. Rebuilt like browser frames. */
@@ -95,9 +95,15 @@ export function parseRunnerMessage(raw: string | ArrayBuffer | Uint8Array): Runn
       return isId(m.attachId) ? { t: "termEnd", attachId: m.attachId, reason: optStr(m.reason) } : null;
     case "ping":
       return { t: "ping" };
-    case "texting": {
-      const hub = parseHubFrame(m.m);
-      return isId(m.to) && hub ? { t: "texting", to: m.to, m: hub } : null;
+    case "notify": {
+      const n = m.n as Record<string, any> | undefined;
+      const s = (v: unknown, max: number) => (typeof v === "string" && v.length <= max ? v : undefined);
+      if (!n || typeof n !== "object" || !["request", "finished", "failed", "message"].includes(n.kind) || s(n.title, 300) === undefined || s(n.body, 2000) === undefined) return null;
+      return { t: "notify", n: { kind: n.kind, title: n.title, body: n.body, ...(isId(n.sessionId) ? { sessionId: n.sessionId } : {}), ...(isId(n.tag) ? { tag: n.tag } : {}), ...(n.viewed === true ? { viewed: true } : {}) } };
+    }
+    case "peer": {
+      const f = parsePeerFrame(m.m);
+      return isId(m.to) && f ? { t: "peer", to: m.to, m: f } : null;
     }
   }
   return null;

@@ -2,7 +2,7 @@ import { BEDROCK_LABEL } from "../../../shared/credentials";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Icon } from "@astryxdesign/core/Icon";
-import { ArrowsRightLeftIcon, DevicePhoneMobileIcon, FolderIcon, ServerIcon, StopIcon } from "@heroicons/react/24/outline";
+import { ArrowsRightLeftIcon, FolderIcon, ServerIcon, StopIcon } from "@heroicons/react/24/outline";
 import { isApiBilling, contextDetail, contextPercent, effortLabel, findModel, modelLabel, permissionModeLabel } from "../../../shared/labels";
 import { HARNESS_LABELS, type HarnessCapabilities, type LiveState, type ModelList, type SessionSummary } from "../../../shared/transcript";
 import { useAccountLabel } from "../accountLabel";
@@ -11,11 +11,12 @@ import { openSession } from "../route";
 import type { Row } from "../sessionList";
 import { loadModels, useStore } from "../store";
 import { forkedFromTitle } from "../fork";
+import { isNoFolder } from "../newSession";
 import { ShowSidebarButton } from "./SidebarToggle";
 import { BillingChip, useSources } from "./BillingChip";
 import { FallbackChainDialog } from "./FallbackChainDialog";
 import { ChoiceMenu } from "./ChoiceMenu";
-import { accessOf, offersCanText } from "../runners";
+import { accessOf } from "../runners";
 import { shownStatus } from "../sessionList";
 import { StatusDot } from "./SessionRow";
 import { StartedChips, SubagentChips } from "./SubagentChips";
@@ -32,7 +33,7 @@ const useRunnerLabel = (runnerId: string) =>
 /**
  * The session's title row (Railyard's header): the title (click to rename), its state, then the
  * runner and folder, and `actions` (the session menu, PR, Changes, Terminal, Files, Archive). Under
- * it, only when there's something to say: where it came from, its subagents and side chats, texting,
+ * it, only when there's something to say: where it came from, its subagents and side chats,
  * context, and a turn that still runs with older settings. The model, effort, mode and source sit in
  * the composer's bar (SessionControls).
  */
@@ -67,8 +68,6 @@ export function SessionHeader({
   const isChild = !!session.parentSessionId;
   const subagents = children.filter((c) => !c.spawned);
   const started = children.filter((c) => c.spawned);
-  // Only where the runner takes it, for its owner, on a main session (runners.ts offersCanText).
-  const textMe = useStore((s) => offersCanText(s.runners.find((r) => r.id === runnerId), session));
   const runnerLabel = useRunnerLabel(runnerId);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleBusy, setTitleBusy] = useState(false);
@@ -100,7 +99,9 @@ export function SessionHeader({
   const rank = (m?: string) => modes.findIndex((x) => x.id === m);
   // The harness says (by approval policy and sandbox, for any combination); else by the list's order.
   const tighter = turn?.looser ?? (turn?.permissionMode !== undefined && rank(state.permissionMode) >= 0 && rank(turn.permissionMode) > rank(state.permissionMode));
-  const folder = session.projectPath.replace(/\/+$/, "").split("/").pop() || session.projectPath;
+  const userHome = useStore((s) => s.runners.find((r) => r.id === runnerId)?.userHome);
+  // Started with No folder: the runner's home folder, by that name.
+  const folder = isNoFolder(session.projectPath, userHome) ? "No folder" : session.projectPath.replace(/\/+$/, "").split("/").pop() || session.projectPath;
   const origin = session.sideOf ? <SideOf runnerId={runnerId} parentId={session.sideOf} /> : session.forkedFrom ? <ForkedFrom runnerId={runnerId} from={session.forkedFrom} /> : undefined;
   // No composer here (a subagent, a harness Tether only reads): what it runs on, read-only, on this line.
   // A viewer (shared to view only) has no composer either, and can't switch the source.
@@ -122,13 +123,6 @@ export function SessionHeader({
         <button type="button" className="t-chip t-chip-link" title="Open the session whose agent started this one" onClick={() => openSession(runnerId, startedBy.id)}>
           ← Started by {startedBy.title ? `“${startedBy.title}”` : "another session"}
         </button>
-      )}
-      {/* Texting is in the session menu; the line says so only while it's on. */}
-      {textMe && state.canText && (
-        <span className="t-chip t-chip-info t-text-me-chip t-text-me-on" title="This session can text you. Change it in the session menu (⋯).">
-          <DevicePhoneMobileIcon aria-hidden />
-          <span>Texts you</span>
-        </span>
       )}
       <SubagentChips runnerId={runnerId} children={subagents} />
       <StartedChips runnerId={runnerId} started={started} />
@@ -170,7 +164,7 @@ export function SessionHeader({
         {/* The menu, Changes, Terminal: pinned outside the chips (which scroll sideways on a phone), always on screen. */}
         {extra && <div className="t-header-pin">{extra}</div>}
       </div>
-      {(origin || readOnly || startedBy || (textMe && state.canText) || children.length > 0 || sideChats || (!isChild && state.context)) && (
+      {(origin || readOnly || startedBy || children.length > 0 || sideChats || (!isChild && state.context)) && (
         <div className="t-header-meta">
           {origin}
           <div className="t-chips t-header-chips">{chips}</div>

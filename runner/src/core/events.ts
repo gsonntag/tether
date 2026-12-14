@@ -7,6 +7,8 @@ import type { Msg, Request, RunStatus, SessionMode, ToolPart } from "../../../sh
 export type RequestOutcome = "allowed" | "denied" | "answered" | "cancelled" | "elsewhere";
 
 export interface CoreEvents {
+  /** An agent's note for the person (the notify_person tool): the desktop app shows it as a notification. */
+  personNotice: { sessionId: string; message: string };
   /** `from`: the status before ("waiting": the turn goes on after the person answered it, not a new one) */
   turnStarted: { sessionId: string; from?: RunStatus };
   /** `stopped`: a person stopped it. `recovering`: an intermediate failure, with no final notification. */
@@ -33,8 +35,6 @@ export interface CoreEvents {
   archived: { sessionId: string; archived: boolean; worktree?: ArchiveWorktree };
   /** archiving's worktree cleanup decided (worktrees module): removed, or kept and why; neither: it had none to clean up */
   worktreeCleaned: { sessionId: string; removed?: boolean; why?: string };
-  /** the "Session can text me" box changed (texting drops an unticked session's number) */
-  canTextChanged: { sessionId: string; canText: boolean };
   error: { sessionId?: string; message: string };
   /** the last browser watching these sessions went away */
   unwatched: { sessionIds: string[] };

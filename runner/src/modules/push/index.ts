@@ -7,7 +7,7 @@
 // connect (server/src/push.ts), so one subscription per device works for every runner.
 
 import { join } from "node:path";
-import type { PushPayload } from "../../../../shared/protocol";
+import type { AppNotice, PushPayload } from "../../../../shared/protocol";
 import { AGENT_NAMES, type Request } from "../../../../shared/transcript";
 import { parseSessionId } from "../../../../shared/ids";
 import type { Module, ModuleContext } from "..";
@@ -98,18 +98,21 @@ export function requestStillOpen(look: { requests: string[] } | undefined, reque
 
 export class Notifier {
   constructor(
-    private ctx: Pick<ModuleContext, "session" | "viewersOf" | "runnerId" | "log">,
+    private ctx: Pick<ModuleContext, "session" | "viewersOf" | "runnerId" | "log" | "notifyApp">,
     private store: SubscriptionStore,
     private sender: Sender,
   ) {}
 
   /** Sends to every device but those looking at the session (or at `also`). */
-  async notify(p: Omit<PushPayload, "runnerId" | "ts">, also: string[] = []) {
-    if (!this.sender.ready()) return;
+  async notify(p: Omit<PushPayload, "runnerId" | "ts" | "kind"> & { kind: AppNotice["kind"] }, also: string[] = []) {
     // A side chat (SPEC §16a) is seen in its session's panel: nothing of it is pushed.
     if (p.sessionId && this.ctx.session(p.sessionId)?.summary.sideOf) return;
     const skip = new Set(p.sessionId ? [p.sessionId, ...also].flatMap((id) => this.ctx.viewersOf(id)) : []);
-    const payload: PushPayload = { ...p, runnerId: this.ctx.runnerId, ts: Date.now() };
+    // The desktop app hears every one (it shows it unless its window is looking at that session).
+    this.ctx.notifyApp?.({ kind: p.kind, title: p.title, body: p.body, ...(p.sessionId ? { sessionId: p.sessionId } : {}), ...(p.tag ? { tag: p.tag } : {}), ...(skip.size ? { viewed: true } : {}) });
+    // Web Push carries only what it always did.
+    if (!this.sender.ready() || p.kind === "message") return;
+    const payload: PushPayload = { ...p, kind: p.kind, runnerId: this.ctx.runnerId, ts: Date.now() };
     await Promise.all(
       this.store
         .list()
@@ -134,6 +137,11 @@ export class Notifier {
     if (!look || !requestStillOpen(look, r.id)) return;
     const root = look.summary.parentSessionId;
     await this.notify({ kind: "request", sessionId: r.sessionId, title: this.title(r.sessionId), body: requestBody(r, agentOf(r.sessionId), parseSessionId(r.sessionId)?.harness), tag: `req-${r.id}` }, root ? [root] : []);
+  }
+
+  /** An agent's note for the person (notify_person): its own words, cut short; only the desktop app shows it. */
+  async personNotice(sessionId: string, message: string) {
+    await this.notify({ kind: "message", sessionId, title: this.title(sessionId), body: short(message.replace(/\s+/g, " ").trim(), 240), tag: `msg-${sessionId}` });
   }
 
   async attention(sessionId: string, _message?: string) {
@@ -173,6 +181,7 @@ export const pushModule: Module = {
         ? later(FINISH_DELAY_MS, () => n.turnEnded(sessionId, error))
         : later(0, () => n.fallbackStatus(sessionId, status)))),
       ctx.bus.on("attention", ({ sessionId, message }) => void later(0, () => n.attention(sessionId, message))),
+      ctx.bus.on("personNotice", ({ sessionId, message }) => void later(0, () => n.personNotice(sessionId, message))),
       ctx.bus.on("turnEnded", ({ sessionId, error, stopped, recovering, fallbackPending }) => void (!stopped && !recovering && !fallbackPending && later(FINISH_DELAY_MS, () => n.turnEnded(sessionId, error)))),
       ctx.bus.on("error", ({ sessionId, message }) => void (!sessionId && later(0, () => n.notify({ kind: "failed", title: "Tether", body: message, tag: "runner-error" })))),
     ];

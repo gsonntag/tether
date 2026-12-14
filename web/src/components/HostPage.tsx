@@ -15,7 +15,7 @@ import { rpc } from "../connection";
 import { bridgeError, HOST_STATE_LABEL, hostDot, hostsBridge, splitSteps, useHosts, type HostAction, type HostStep, type HostView } from "../desktop";
 import { navigate, openSession } from "../route";
 import { folderName, recentSessions } from "../sessionList";
-import { useStore } from "../store";
+import { newSessionDraft, useStore } from "../store";
 import { FixTerminal } from "./FixTerminal";
 import { PageFrame } from "./PageFrame";
 import { HarnessGlyph, shortAgo } from "./SessionRow";
@@ -37,7 +37,7 @@ export function HostPage({ hostId }: { hostId: string }) {
         <span className={`t-host-dot ${hostDot(host.state)}`} role="img" aria-label={HOST_STATE_LABEL[host.state]} title={HOST_STATE_LABEL[host.state]} />
         <span className="t-grow" />
         {runner && (
-          <button type="button" className="t-head-button" onClick={() => useStore.setState({ newSessionOpen: true, newSessionRunner: runner.id })}>
+          <button type="button" className="t-head-button" onClick={() => newSessionDraft({ runnerId: runner.id })}>
             <Icon icon={PlusIcon} size="sm" />
             <span>New session on {host.name}</span>
           </button>

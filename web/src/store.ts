@@ -9,7 +9,8 @@ import type { HarnessId, ModelList, ProjectInfo, SessionSummary } from "../../sh
 import { connect, on, onAuth, onLinkState, rpc, type AuthState, type LinkState } from "./connection";
 import { linkCache } from "./linkCache";
 import { startPresence, tellPresence } from "./presence";
-import { openSession, parseRoute, shortenHash, startShortUrls } from "./route";
+import { openDraft, openSession, parseRoute, resolveRoute, shortenHash, startShortUrls } from "./route";
+import { draftTarget, runnerFolder, type DraftWorld } from "./newSession";
 import { registerWorker, syncPush, unregisterWorker } from "./push";
 import { loadKnown, mergeRunners, reconnected, saveKnown, sortRunners, type KnownRunner } from "./runners";
 import { setHomeFolders } from "./sessionList";
@@ -64,10 +65,6 @@ interface State {
   views: Record<string, SessionView>;
   /** messages sent from this page whose own message hasn't come yet (pendingSends.ts), by runner and session */
   pending: Record<string, PendingSend[]>;
-  /** the new-session dialog */
-  newSessionOpen: boolean;
-  /** the runner it opens on (a host page's "New session on …"); cleared when it closes */
-  newSessionRunner?: string;
   /** the sidebar shows only this folder's sessions */
   projectFilter?: string;
   /** the sidebar shows only this runner's sessions */
@@ -108,7 +105,6 @@ export const useStore = create<State>(() => ({
   modelLists: {},
   views: {},
   pending: {},
-  newSessionOpen: false,
   runnerFilter: loadRunnerFilter(),
 }));
 
@@ -415,6 +411,33 @@ export async function setArchived(runnerId: string, sessionId: string, archived:
 export async function setPinned(runnerId: string, sessionId: string, pinned: boolean, archived?: boolean) {
   await rpc(runnerId, "pinSession", { sessionId, pinned });
   if (pinned && archived) set({ archiveEdit: { runnerId, sessionId, archived: false } });
+}
+
+/** What New session decides from: the runners, their projects, and the sessions this page knows. */
+export function draftWorld(): DraftWorld {
+  const s = get();
+  return {
+    runners: s.runners,
+    projects: s.projects,
+    sessionFolder: (runnerId, sessionId) => {
+      const sum = s.summaries[runnerId]?.sessions[sessionId] ?? s.views[key(runnerId, sessionId)]?.session;
+      return sum ? (sum.worktreeOf ?? sum.projectPath) : undefined;
+    },
+  };
+}
+
+/**
+ * New session (the sidebar's button, ⌘N, a host page, a runner's or folder's +): a draft at once
+ * (DraftSession.tsx). `at`: on that runner (in that folder; else its last or most recent one); none:
+ * where the page is (newSession.ts draftTarget). False when there's no runner to start on.
+ */
+export function newSessionDraft(at?: { runnerId: string; path?: string }): boolean {
+  const w = draftWorld();
+  const t = at ? { runnerId: at.runnerId, path: at.path ?? runnerFolder(at.runnerId, w) } : draftTarget(resolveRoute(parseRoute(location.hash)), w);
+  if (!t) return false;
+  set({ sidebarOpen: false });
+  openDraft(t.runnerId, t.path);
+  return true;
 }
 
 /** Drops a disconnected runner from this browser's list. */

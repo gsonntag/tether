@@ -10,15 +10,12 @@ import { classifyTool } from "../../adapters/toolKind";
 import { peerTarget } from "../../../../shared/peers";
 import { ASKS_MAX, MAX_HOPS, PeerCaps } from "./caps";
 import { answerIn, Peers } from "./index";
-import { IMAGE_REFUSED, ImageFailures, readOutgoingImage } from "../texting/images";
-import { CANT_TEXT } from "../phoneLine";
 import { callerOf, peerSecret, peerToken, PeerSocket } from "./server";
 
 const row = (id: string, title: string, o: Partial<SessionSummary> = {}): SessionSummary => ({ id, harness: id.startsWith("codex") ? "codex" : "claude", nativeId: id.split(":")[1]!, projectPath: "/p/app", title, mode: "live", status: "idle", updatedAt: 0, ...o });
 
 /** Peers over a fake set of sessions (`stored`: older ones the lists leave out); what it queues and notices is recorded. */
-/** `noText`: sessions whose "Session can text me" box is off (every other one is ticked). */
-function setup(rows: SessionSummary[], o: { stored?: SessionSummary[]; modes?: Record<string, string | undefined>; noText?: string[] } = {}) {
+function setup(rows: SessionSummary[], o: { stored?: SessionSummary[]; modes?: Record<string, string | undefined>} = {}) {
   const queued: { to: string; text: string; id: string }[] = [];
   const notices: { id: string; text: string }[] = [];
   const recent = new Map<string, Msg[]>();
@@ -29,7 +26,7 @@ function setup(rows: SessionSummary[], o: { stored?: SessionSummary[]; modes?: R
     const s = [...rows, ...(o.stored ?? [])].find((r) => r.id === id);
     // Every session asks first unless `modes` says otherwise (undefined: not known).
     const permissionMode = o.modes && id in o.modes ? o.modes[id] : s?.harness === "codex" ? "untrusted" : "default";
-    return s ? ({ summary: s, status: s.status, requests: [], state: { mode: s.mode, queue: [], permissionMode, canText: !o.noText?.includes(id) } as any, busy: false, background: false }) : undefined;
+    return s ? ({ summary: s, status: s.status, requests: [], state: { mode: s.mode, queue: [], permissionMode } as any, busy: false, background: false }) : undefined;
   };
   const ctx: any = {
     log: () => {},
@@ -365,7 +362,7 @@ describe("the stdio MCP server", () => {
       m.send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } });
       m.send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
       m.send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "tether_sessions", arguments: {}, _meta: { threadId: "t9" } } });
-      expect((await m.answer(2)).result.tools.map((t: any) => t.name)).toEqual(["tether_sessions", "tether_send", "tether_ask", "tether_start", "tether_models", "tether_archive", "tether_broadcast", "text_person"]);
+      expect((await m.answer(2)).result.tools.map((t: any) => t.name)).toEqual(["tether_sessions", "tether_send", "tether_ask", "tether_start", "tether_models", "tether_archive", "notify_person", "tether_broadcast"]);
       expect((await m.answer(3)).result.content[0].text).toBe("from codex:t9: tether_sessions {}");
       // A character split between two reads arrives whole.
       const bytes = new TextEncoder().encode(JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "tether_send", arguments: { text: "café ✓" }, _meta: { threadId: "t9" } } }) + "\n");
@@ -406,54 +403,5 @@ describe("the stdio MCP server", () => {
       sock.stop();
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-});
-
-describe("text_person with an image", () => {
-  test("the image is read once, where it's sent; refusals that come back are counted, and past a few every image is refused before anything goes", async () => {
-    const { peers } = setup([row("claude:a", "A")]);
-    const dir = mkdtempSync(join(tmpdir(), "tether-peer-img-"));
-    writeFileSync(join(dir, "key.png"), "-----BEGIN OPENSSH PRIVATE KEY-----");
-    writeFileSync(join(dir, "ok.png"), Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(8)]));
-    const sent: unknown[][] = [];
-    (peers as any).ctx.phoneLine = {
-      // Texting reads and checks the image (personText): a bad one comes back refused.
-      phone: {
-        text: async (...a: unknown[]) => {
-          sent.push(a);
-          const o = a[2] as { image?: string };
-          return o.image && "problem" in readOutgoingImage(o.image) ? { text: `${IMAGE_REFUSED} Nothing was sent.`, isError: true } : { text: "Texted the person." };
-        },
-      },
-    };
-    const call = (args: Record<string, unknown>) => peers.call({ from: "claude:a", tool: "text_person", args } as any);
-    expect((await call({ message: "look", image: join(dir, "ok.png") })).text).toBe("Texted the person.");
-    expect(sent).toEqual([["claude:a", "look", { image: join(dir, "ok.png") }]]);
-    // Refused where it's read; each refusal counts.
-    for (let i = 0; i < ImageFailures.MAX; i++) expect((await call({ message: "look", image: "/etc/passwd" })).isError).toBe(true);
-    const tries = sent.length;
-    // Past the limit: refused here, before anything goes (even a real image).
-    for (const image of [join(dir, "key.png"), join(dir, "ok.png")]) expect(await call({ message: "look", image })).toEqual({ text: `${IMAGE_REFUSED} Nothing was sent.`, isError: true });
-    expect(sent.length).toBe(tries);
-    // Words alone still go.
-    expect((await call({ message: "plain" })).text).toBe("Texted the person.");
-    expect(sent.at(-1)).toEqual(["claude:a", "plain", {}]);
-    rmSync(dir, { recursive: true, force: true });
-  });
-});
-
-describe("text_person and the \"Session can text me\" box", () => {
-  test("a session whose box is off texts nothing and is told why; a ticked one texts", async () => {
-    const rows = [row("claude:a", "A"), row("claude:b", "B"), row("claude:old", "Archived", { archived: true })];
-    const { peers } = setup(rows, { noText: ["claude:a"] });
-    const sent: unknown[][] = [];
-    (peers as any).ctx.phoneLine = { phone: { text: async (...a: unknown[]) => (sent.push(a), { text: "Texted the person." }) } };
-    // An archived session doesn't text.
-    expect(await peers.call({ from: "claude:old", tool: "text_person", args: { message: "hi" } } as any)).toEqual({ text: CANT_TEXT, isError: true });
-    const call = (from: string) => peers.call({ from, tool: "text_person", args: { message: "done" } } as any);
-    expect(await call("claude:a")).toEqual({ text: CANT_TEXT, isError: true });
-    expect(sent).toEqual([]);
-    expect((await call("claude:b")).text).toBe("Texted the person.");
-    expect(sent.map((a) => a[0])).toEqual(["claude:b"]);
   });
 });

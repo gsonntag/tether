@@ -7,7 +7,7 @@ import { CommandLineIcon, DocumentTextIcon, FolderIcon, XMarkIcon } from "@heroi
 
 export type SideTab = "terminal" | "changes" | "files";
 
-const LABELS: Record<SideTab, string> = { terminal: "Terminal", changes: "Changes", files: "Files" };
+const LABELS: Record<SideTab, string> = { terminal: "Terminal", changes: "Diff", files: "Files" };
 const ICONS: Record<SideTab, typeof CommandLineIcon> = { terminal: CommandLineIcon, changes: DocumentTextIcon, files: FolderIcon };
 
 export interface PanelTabs {
