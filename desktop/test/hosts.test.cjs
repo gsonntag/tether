@@ -829,3 +829,65 @@ test('Update runner leaves the tunnel up (it restarts the runner only after owne
   assert.deepEqual(calls, ['prepareFolder', 'installRuntime', 'installService', 'writeEndpoint']);
   hm.shutdown();
 });
+
+test('Always connect: only those hosts connect at launch; older hosts keep how they connected; Disconnect holds until Connect', async () => {
+  const dir = tmp();
+  const tokensFile = join(dir, 'runner-tokens.json');
+  prepareTokens(tokensFile);
+  const file = join(dir, 'hosts.json');
+  const base = { runnerId: 'runner-x', home: '/home/t', setupDone: true };
+  writeFileSync(
+    file,
+    JSON.stringify({
+      hosts: [
+        // Saved before Always connect: connected at last close with Reconnect automatically → always.
+        { id: 'h_00000000000000a1', alias: 'old-on', name: 'old on', ...base, auto: true, connect: true },
+        { id: 'h_00000000000000a2', alias: 'old-off', name: 'old off', ...base, auto: false, connect: true },
+        { id: 'h_00000000000000a3', alias: 'old-disc', name: 'old disc', ...base, auto: true, connect: false },
+        { id: 'h_00000000000000a4', alias: 'new-on', name: 'new on', ...base, always: true, connect: false },
+        { id: 'h_00000000000000a5', alias: 'new-off', name: 'new off', ...base, always: false, connect: true },
+      ],
+    }),
+  );
+  const { EventEmitter } = require('node:events');
+  const client = Object.assign(new EventEmitter(), { runners: new Map() });
+  const hm = new HostManager({ file, tokensFile, localSocket: '/tmp/x.sock', client, runtime: { root: dir, dev: true }, cacheDirs: [], instance: INSTANCE });
+  const started = [];
+  const stopped = [];
+  hm.tunnelFor = (h) => {
+    const l = hm.liveOf(h.id);
+    return (l.tunnel ??= {
+      start: () => (started.push(h.alias), (l.tunnelState = 'connecting')),
+      stop: () => (stopped.push(h.alias), (l.tunnelState = 'stopped')),
+    });
+  };
+  assert.deepEqual(hm.list().map((v) => [v.alias, v.always]), [['old-on', true], ['old-off', false], ['old-disc', false], ['new-on', true], ['new-off', false]]);
+  hm.startAll();
+  assert.deepEqual(started, ['old-on', 'new-on'], 'only Always connect hosts connect at launch');
+  assert.equal(hm.list().find((v) => v.alias === 'new-off').state, 'disconnected');
+
+  // Disconnect stops the tunnel and nothing starts it again by itself.
+  const on = hm.hosts.find((h) => h.alias === 'old-on');
+  hm.disconnect(on.id);
+  assert.deepEqual(stopped, ['old-on']);
+  assert.equal(on.connect, false);
+  assert.equal(on.always, true, 'Disconnect keeps Always connect (the next launch connects)');
+  // Connect starts it.
+  await hm.connect(on.id);
+  assert.deepEqual(started, ['old-on', 'new-on', 'old-on']);
+
+  // Turning Always connect on connects a host that isn't; off leaves a connected one connected.
+  const off = hm.hosts.find((h) => h.alias === 'new-off');
+  hm.setAlways(off.id, true);
+  await sleep(10);
+  assert.deepEqual(started.at(-1), 'new-off');
+  hm.setAlways(off.id, false);
+  assert.equal(stopped.length, 1);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).hosts.find((h) => h.alias === 'new-off').always, false, 'saved');
+
+  // A new host doesn't connect at launch unless set to (its setup, stubbed here, connects it now).
+  hm.setup = async () => {};
+  const added = hm.add('fresh-box', '');
+  assert.equal(added.always, false);
+  hm.shutdown();
+});

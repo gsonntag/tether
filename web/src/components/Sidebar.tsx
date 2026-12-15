@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
+import { ContextMenu } from "@astryxdesign/core/ContextMenu";
 import { DropdownMenu, DropdownMenuDivider, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { Icon } from "@astryxdesign/core/Icon";
 import { useAppShellMobile } from "@astryxdesign/core/AppShell";
@@ -19,7 +20,7 @@ import { childrenOpen, childrenToggle, fewChildren, loadChildrenOpen, moreLabel,
 import { useNow } from "./useNow";
 import { SidebarHandle } from "./WidthHandle";
 import { HideSidebarButton } from "./SidebarToggle";
-import { HOST_STATE_LABEL, hostDot, hostOfRunner, hostsBridge, useHosts, type HostView } from "../desktop";
+import { HOST_STATE_LABEL, hostConnection, hostDot, hostOfRunner, hostsBridge, useHosts, type HostView } from "../desktop";
 
 /** Subagent rows shown under a session before "N more". */
 const CHILD_ROWS = 5;
@@ -457,7 +458,7 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
                     return (
                       <div className="t-tree-runner" key={runner.id}>
                         <HostRow host={host} open={isOpen} onToggle={() => setOpen(key, !isOpen)} needs={needs} selected={route.page === "host" && route.hostId === host.id} onOpen={() => (setOpen(key, true), close())} onNew={runner.online ? () => newSessionDraft({ runnerId: runner.id }) : undefined} />
-                        {isOpen && <div className="t-tree-children t-runner-children">{folders.length ? folders.map((f) => folder(runner.id, f, !!runner.online)) : <div className="t-empty-line">{runner.online ? "No sessions yet." : "Offline."}</div>}</div>}
+                        {isOpen && <div className="t-tree-children t-runner-children">{folders.length ? folders.map((f) => folder(runner.id, f, !!runner.online)) : <div className="t-empty-line">{runner.online ? "No sessions yet." : "Not connected."}</div>}</div>}
                       </div>
                     );
                   }
@@ -560,12 +561,33 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
 
 /**
  * An SSH host in the runner tree (the desktop app): its name opens the host's page, with a dot for
- * how it is (connected, setting up, needs attention); the arrow, when it has sessions, folds them.
+ * how it is (connected, setting up, needs attention; gray: not connected, with Connect beside it);
+ * the arrow, when it has sessions, folds them. Right-click: Connect or Disconnect, and its page.
  */
 function HostRow({ host, open, onToggle, needs = 0, selected, onOpen, onNew }: { host: HostView; open?: boolean; onToggle?: () => void; needs?: number; selected: boolean; onOpen: () => void; onNew?: () => void }) {
   const dot = hostDot(host.state);
   const label = HOST_STATE_LABEL[host.state];
+  const conn = hostConnection(host);
+  const bridge = hostsBridge();
+  const openPage = () => {
+    navigate({ page: "host", hostId: host.id });
+    onOpen();
+  };
   return (
+    <ContextMenu
+      label={`${host.name} menu`}
+      menuWidth={200}
+      size="sm"
+      isDisabled={!bridge}
+      items={[
+        conn === "disconnect"
+          ? { label: "Disconnect", onClick: () => void bridge?.disconnect(host.id) }
+          : { label: "Connect", isDisabled: !conn, onClick: () => void bridge?.connect(host.id) },
+        ...(onNew ? [{ label: `New session on ${host.name}`, onClick: onNew }] : []),
+        { type: "divider" as const },
+        { label: `Open ${host.name}`, onClick: openPage },
+      ]}
+    >
     <div className={`t-tree-row t-runner-row t-host-row${onNew ? " t-has-add" : ""}`} aria-current={selected ? "page" : undefined}>
       {onToggle ? (
         <button type="button" className="t-host-chev" aria-expanded={!!open} aria-label={`${open ? "Fold" : "Show"} ${host.name}'s sessions`} onClick={onToggle}>
@@ -581,18 +603,21 @@ function HostRow({ host, open, onToggle, needs = 0, selected, onOpen, onNew }: {
         className="t-host-open"
         title={`${host.name} (${host.alias}): ${label}`}
         aria-label={`Host ${host.name}: ${label}`}
-        onClick={() => {
-          navigate({ page: "host", hostId: host.id });
-          onOpen();
-        }}
+        onClick={openPage}
       >
         <Icon icon={ServerIcon} size="sm" />
         <span className="t-tree-label">{host.name}</span>
         {needs > 0 && <span className="t-needs">{needs} need you</span>}
         <span className={`t-host-dot ${dot}`} role="img" aria-label={label} />
       </button>
+      {conn === "connect" && host.setupDone && bridge && (
+        <button type="button" className="t-host-connect" aria-label={`Connect ${host.name}`} title={`Connect to ${host.alias}`} onClick={() => void bridge.connect(host.id)}>
+          Connect
+        </button>
+      )}
       {onNew && <AddButton label={`New session on ${host.name}`} onClick={onNew} />}
     </div>
+    </ContextMenu>
   );
 }
 

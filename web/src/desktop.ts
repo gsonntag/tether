@@ -43,7 +43,8 @@ export interface HostView {
   alias: string;
   name: string;
   runnerId: string | null;
-  auto: boolean;
+  /** connects whenever Tether opens; else only on Connect */
+  always: boolean;
   setupDone: boolean;
   state: HostState;
   busy: "setup" | "update" | "remove" | null;
@@ -76,7 +77,7 @@ export interface HostsBridge {
   takeOver(id: string): Promise<void>;
   connect(id: string): Promise<void>;
   disconnect(id: string): Promise<void>;
-  setAuto(id: string, on: boolean): Promise<void>;
+  setAlways(id: string, on: boolean): Promise<void>;
   remove(id: string, forget?: boolean): Promise<void>;
   openFix(id: string, fix: string, cols: number, rows: number): Promise<{ terminalId: string; command: string }>;
   fixInput(terminalId: string, data: string): Promise<void>;
@@ -142,11 +143,11 @@ export const HOST_STATE_LABEL: Record<HostState, string> = {
   connecting: "Connecting…",
   connected: "Connected",
   reconnecting: "Reconnecting…",
-  disconnected: "Disconnected",
+  disconnected: "Not connected",
   removing: "Removing…",
 };
 
-/** The dot's look: on (connected), busy (setting up, connecting), off, or attention. */
+/** The dot's look: on (connected), busy (setting up, connecting), off (gray: not connected), or attention. */
 export function hostDot(state: HostState): "on" | "busy" | "off" | "attention" {
   if (state === "connected") return "on";
   if (state === "attention") return "attention";
@@ -160,4 +161,10 @@ export function splitSteps(steps: HostStep[]) {
   const current = steps.find((s) => s.status === "running" || s.status === "failed" || s.status === "action");
   const later = steps.filter((s) => s.status === "pending" || (s.status === "unchecked" && s !== current));
   return { passed, current, later };
+}
+
+/** Whether Connect or Disconnect applies to a host now (neither while it's set up, updated or removed). */
+export function hostConnection(h: Pick<HostView, "state" | "tunnel" | "busy">): "connect" | "disconnect" | undefined {
+  if (h.busy || h.state === "removing") return undefined;
+  return h.state === "connected" || h.tunnel !== "stopped" ? "disconnect" : "connect";
 }

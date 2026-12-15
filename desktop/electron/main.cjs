@@ -221,7 +221,7 @@ function registerHostHandlers() {
   handle('hosts:take-over', ['string'], (h) => void hosts.takeOver(id(h)).catch(() => {}));
   handle('hosts:connect', ['string'], (h) => void hosts.connect(id(h)));
   handle('hosts:disconnect', ['string'], (h) => hosts.disconnect(id(h)));
-  handle('hosts:set-auto', ['string', 'boolean'], (h, on) => hosts.setAuto(id(h), on));
+  handle('hosts:set-always', ['string', 'boolean'], (h, on) => hosts.setAlways(id(h), on));
   handle('hosts:remove', ['string', 'boolean'], (h, forget) => hosts.remove(id(h), { forget }));
   handle('hosts:open-fix', ['string', 'string', 'int', 'int'], async (h, fix, cols, rows) => {
     id(h);

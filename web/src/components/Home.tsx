@@ -1,4 +1,5 @@
 import { LOCAL_RUNNER_ID } from "../localMode";
+import { HOST_STATE_LABEL, hostConnection, hostOfRunner, hostsBridge, useHosts } from "../desktop";
 import { needsHarnessLogin } from "../../../shared/harnessLogin";
 import { HarnessLoginLink } from "./HarnessLogin";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -165,6 +166,9 @@ function RunnerCard({ runner, linkOpen }: { runner: KnownRunner; linkOpen: boole
   const local = useStore((s) => s.local);
   const isLocal = local && runner.id === LOCAL_RUNNER_ID;
   const kind = isLocal ? "This computer" : local ? "SSH host" : undefined;
+  // An SSH host's own state: "Not connected" (Connect in the menu), not a runner gone offline.
+  const host = useHosts((s) => (local && !isLocal ? hostOfRunner(s.hosts, runner.id) : undefined));
+  const hostConn = host ? hostConnection(host) : undefined;
   const [renaming, setRenaming] = useState(false);
   const [renameBusy, setRenameBusy] = useState(false);
   const nameInput = useRef<HTMLInputElement>(null);
@@ -196,11 +200,13 @@ function RunnerCard({ runner, linkOpen }: { runner: KnownRunner; linkOpen: boole
   const live = linkOpen && runner.online;
   const line = live
     ? [status.label, working ? `${working} working` : "", waiting.length ? `${waiting.length} need${waiting.length === 1 ? "s" : ""} you` : "", check ?? ""].filter(Boolean).join(" · ")
-    : [status.label, check ?? ""].filter(Boolean).join(" · ");
+    : [host && linkOpen ? HOST_STATE_LABEL[host.state] : status.label, check ?? ""].filter(Boolean).join(" · ");
   const menu = [
+    ...(host && hostConn === "connect" ? [<DropdownMenuItem key="connect" label="Connect" onClick={() => void hostsBridge()?.connect(host.id)} />] : []),
+    ...(host && hostConn === "disconnect" ? [<DropdownMenuItem key="disconnect" label="Disconnect" onClick={() => void hostsBridge()?.disconnect(host.id)} />] : []),
     ...(live && !isLocal ? [<DropdownMenuItem key="ping" label="Ping" onClick={() => void ping()} />] : []),
     ...(canRename ? [<DropdownMenuItem key="rename" label="Rename" isDisabled={renameBusy} onClick={() => { editingName.current = true; setRenaming(true); }} />] : []),
-    ...(linkOpen && !runner.online ? [<DropdownMenuItem key="forget" label="Forget" onClick={() => forgetRunner(runner.id)} />] : []),
+    ...(linkOpen && !runner.online && !host ? [<DropdownMenuItem key="forget" label="Forget" onClick={() => forgetRunner(runner.id)} />] : []),
   ];
 
   return (

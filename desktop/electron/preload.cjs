@@ -33,7 +33,8 @@ const hosts = Object.freeze({
   takeOver: (id) => invoke('hosts:take-over', id),
   connect: (id) => invoke('hosts:connect', id),
   disconnect: (id) => invoke('hosts:disconnect', id),
-  setAuto: (id, on) => invoke('hosts:set-auto', id, on),
+  /** Always connect: the host connects whenever Tether opens (and now, when turned on). */
+  setAlways: (id, on) => invoke('hosts:set-always', id, on),
   /** Stops the runner there and removes ~/.tether; `forget`: only take it off this list. */
   remove: (id, forget) => invoke('hosts:remove', id, !!forget),
   /** An assisted fix's terminal: { terminalId, command }. */

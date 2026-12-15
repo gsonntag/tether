@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { bridgeError, desktopBridge, hostDot, hostOfRunner, splitSteps, type HostStep, type HostView } from "./desktop";
+import { bridgeError, desktopBridge, HOST_STATE_LABEL, hostConnection, hostDot, hostOfRunner, splitSteps, type HostStep, type HostView } from "./desktop";
 
 test("no bridge in a browser (or a test): nothing desktop shows", () => {
   expect(desktopBridge()).toBeUndefined();
@@ -29,4 +29,15 @@ test("the checklist: passed, the current step, and the ones not reached", () => 
   const h = { id: "h_1", runnerId: "runner-devbox" } as HostView;
   expect(hostOfRunner([h], "runner-devbox")).toBe(h);
   expect(hostOfRunner([h], "runner-local")).toBeUndefined();
+});
+
+test("a host not connected is gray and offers Connect; a connected (or connecting) one offers Disconnect; busy ones neither", () => {
+  expect(hostDot("disconnected")).toBe("off");
+  expect(HOST_STATE_LABEL.disconnected).toBe("Not connected");
+  expect(hostConnection({ state: "disconnected", tunnel: "stopped", busy: null })).toBe("connect");
+  expect(hostConnection({ state: "connected", tunnel: "up", busy: null })).toBe("disconnect");
+  expect(hostConnection({ state: "reconnecting", tunnel: "down", busy: null })).toBe("disconnect");
+  expect(hostConnection({ state: "connecting", tunnel: "connecting", busy: null })).toBe("disconnect");
+  expect(hostConnection({ state: "setting_up", tunnel: "stopped", busy: "setup" })).toBeUndefined();
+  expect(hostConnection({ state: "removing", tunnel: "stopped", busy: "remove" })).toBeUndefined();
 });

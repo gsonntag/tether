@@ -4,8 +4,9 @@
 // token in runner-tokens.json. The window sees every host through the preload bridge (views only:
 // no token, no raw ssh output) and asks for changes there; main.cjs validates every call.
 //
-// Quitting the app ends the tunnels only: the runners on hosts keep working, back off, and
-// reconnect when the app opens again.
+// Quitting the app ends the tunnels only: the runners on hosts keep working and back off. When the
+// app opens again, only the hosts set to Always connect connect by themselves; the others wait for
+// Connect (on the host's page, or its row's menu in the sidebar).
 
 const { randomBytes } = require('node:crypto');
 const { EventEmitter } = require('node:events');
@@ -77,6 +78,13 @@ class HostManager extends EventEmitter {
     const saved = readJson(o.file);
     /** @type {any[]} */
     this.hosts = Array.isArray(saved?.hosts) ? saved.hosts.filter((h) => h && HOST_ID.test(h.id) && typeof h.alias === 'string') : [];
+    // Hosts saved before Always connect: as they connected at launch until now (connected when the
+    // app last closed, with Reconnect automatically on). Saved with the next change.
+    // `connect` (wanted connected) is for this run: at launch, what Always connect says.
+    for (const h of this.hosts) {
+      if (typeof h.always !== 'boolean') h.always = h.auto !== false && h.connect !== false;
+      h.connect = h.always;
+    }
     /** id → { steps, busy, scan, lingerCommand, error, tunnel, tunnelState, detail, ssh } (not saved) */
     this.live = new Map();
     this.locks = new Map();
@@ -158,7 +166,8 @@ class HostManager extends EventEmitter {
       alias: h.alias,
       name: h.name,
       runnerId: h.runnerId ?? null,
-      auto: h.auto !== false,
+      /** connects when the app opens; else only on Connect */
+      always: !!h.always,
       setupDone: !!h.setupDone,
       state,
       busy: l.busy ?? null,
@@ -212,7 +221,7 @@ class HostManager extends EventEmitter {
   add(alias, name) {
     validateAlias(alias);
     if (this.hosts.some((h) => h.alias === alias)) throw new HostError(`${alias} is already in the list.`, 'duplicate');
-    const h = { id: `h_${randomBytes(8).toString('hex')}`, alias, name: cleanName(name, alias), auto: true, connect: true, setupDone: false, addedAt: Date.now() };
+    const h = { id: `h_${randomBytes(8).toString('hex')}`, alias, name: cleanName(name, alias), always: false, connect: true, setupDone: false, addedAt: Date.now() };
     this.hosts.push(h);
     this.save();
     this.log(`host added: ${alias}`);
@@ -428,15 +437,10 @@ class HostManager extends EventEmitter {
         });
       },
     });
+    // A dropped connection keeps trying (with backoff) until Disconnect, Always connect or not.
     tunnel.on('state', (state, detail) => {
       l.tunnelState = state;
       l.detail = detail;
-      // Without "Reconnect automatically", a dropped connection stays down until Connect.
-      if (state === 'down' && h.auto === false && this.runnerOf(h) === undefined && l.wasUp) {
-        tunnel.stop();
-        this.patch(h, { connect: false });
-      }
-      if (state === 'up') l.wasUp = true;
       this.changed();
     });
     l.tunnel = tunnel;
@@ -445,9 +449,7 @@ class HostManager extends EventEmitter {
   }
 
   stopTunnel(h) {
-    const l = this.liveOf(h.id);
-    l.tunnel?.stop();
-    l.wasUp = false;
+    this.liveOf(h.id).tunnel?.stop();
   }
 
   /** Starts the tunnel and waits until the host's runner is at the local server. */
@@ -488,7 +490,10 @@ class HostManager extends EventEmitter {
     this.changed();
   }
 
-  /** Disconnect: the tunnel ends; the runner there keeps working and reconnects when Connect is pressed. */
+  /**
+   * Disconnect: the tunnel ends; the runner there keeps working and reconnects when Connect is
+   * pressed (or, with Always connect, when the app next opens).
+   */
   disconnect(id) {
     const h = this.host(id);
     this.patch(h, { connect: false });
@@ -496,16 +501,18 @@ class HostManager extends EventEmitter {
     this.changed();
   }
 
-  setAuto(id, on) {
+  /** Always connect: on connects now (a host set up and not connected) and whenever the app opens. */
+  setAlways(id, on) {
     const h = this.host(id);
-    this.patch(h, { auto: !!on });
+    this.patch(h, { always: !!on });
+    if (on && h.setupDone && !this.liveOf(id).busy && this.liveOf(id).tunnelState === 'stopped' && !this.runnerOf(h)) void this.connect(id).catch(() => {});
     this.changed();
   }
 
-  /** At launch: every host that was connected (and reconnects automatically) connects again. */
+  /** At launch: the hosts set to Always connect connect; the rest wait for Connect. */
   startAll() {
     for (const h of this.hosts) {
-      if (h.setupDone && h.connect !== false && h.auto !== false) this.tunnelFor(h).start();
+      if (h.setupDone && h.always) this.tunnelFor(h).start();
     }
     this.changed();
   }

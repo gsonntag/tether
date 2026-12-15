@@ -4173,3 +4173,20 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 @keyframes t-spin { to { transform: rotate(360deg); } }
 .t-add-host-form { display: flex; flex-direction: column; gap: 6px; }
 .t-quiet-text { color: var(--t-quiet); font-size: 12px; font-weight: 400; }
+
+/* A host that isn't connected (Always connect off, or Disconnect): its row's Connect, beside the gray dot. */
+.t-host-row .t-host-connect {
+  all: unset;
+  box-sizing: border-box;
+  flex: none;
+  margin-right: 4px;
+  padding: 1px 7px;
+  border: 1px solid var(--t-line-strong);
+  border-radius: 4px;
+  color: var(--t-quiet);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.t-host-row .t-host-connect:hover { background: #33363d; color: var(--t-text); }
+.t-host-row .t-host-connect:focus-visible { outline: 2px solid var(--t-accent); outline-offset: 1px; }
