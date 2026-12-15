@@ -146,6 +146,7 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
   const start = async (text: string, staged: Staged[], terminal = false) => {
     if (creating.current) return;
     if (!up) throw new Error(linkOpen ? "This runner is offline. Pick another one above." : "Reconnecting… Try again in a moment.");
+    if (Array.isArray(runner?.harnesses) && !runner.harnesses.some((h) => h.id === harness)) throw new Error(`${HARNESS_LABELS[harness]} isn't installed on ${runner.name || runnerId}. Install it there, or pick another agent or runner.`);
     creating.current = true;
     setBusy(true);
     setError(undefined);
@@ -188,7 +189,9 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
   const agent = AGENT_NAMES[harness];
   const runnerLabel = runner ? runner.name || runner.id : runnerId;
   const folderLabel = noFolder ? "No folder" : folderName(path) + (inWorktree ? " · new worktree" : "");
-  const disabled = !linkOpen ? "Reconnecting…" : !runner?.online ? `${runnerLabel} is offline.` : undefined;
+  // A runner that found no agent at all (it reports an empty list; an older one reports none): nothing to start.
+  const noAgents = !!runner?.online && Array.isArray(runner.harnesses) && runner.harnesses.length === 0;
+  const disabled = !linkOpen ? "Reconnecting…" : !runner?.online ? `${runnerLabel} is offline.` : noAgents ? `No coding agent is installed on ${runnerLabel}. Install Claude Code, Codex, Antigravity or OpenCode there, or pick another runner.` : undefined;
   const paid = !!sourceOption && isApiBilling(sourceOption.billing);
   // The owner (who sees account names) can sign in another Claude plan from the source menu.
   const addPlan = harness === "claude" && !!account.labels;

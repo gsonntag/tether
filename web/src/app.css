@@ -4239,3 +4239,14 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 
 /* The turn's head is just its status now (no name, mark or model). */
 .t-agent-head.t-agent-head-bare { min-height: 0; margin-bottom: 8px; }
+
+/* A host's page with its terminal: the page on the left, the shell on the right half. */
+.t-host-split { flex: 1; min-height: 0; display: flex; }
+.t-host-split > .t-page-body { flex: 1; min-width: 0; }
+.t-host-term { flex: 1; min-width: 0; display: flex; flex-direction: column; border-left: 1px solid var(--t-line); background: var(--t-sunk); }
+.t-host-term-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--t-line); color: var(--t-muted); font-size: 12px; }
+.t-host-term-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.t-host-term-body > * { flex: 1; min-height: 0; }
+@media (pointer: coarse), (max-width: 767px) {
+  .t-host-term { position: fixed; inset: 0; z-index: 40; }
+}

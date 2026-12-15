@@ -9,7 +9,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Icon } from "@astryxdesign/core/Icon";
-import { CheckIcon, ChevronRightIcon, ExclamationTriangleIcon, PlusIcon, ServerIcon, SignalIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import { CheckIcon, ChevronRightIcon, CommandLineIcon, ExclamationTriangleIcon, PlusIcon, ServerIcon, SignalIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import { TermView } from "./TermView";
 import { harnessLoginHref, type HarnessLoginStatus } from "../../../shared/harnessLogin";
 import { HARNESS_LABELS, type HarnessId } from "../../../shared/transcript";
 import { rpc } from "../connection";
@@ -27,6 +28,7 @@ export function HostPage({ hostId }: { hostId: string }) {
   const host = useHosts((s) => s.hosts.find((h) => h.id === hostId));
   const loaded = useHosts((s) => s.loaded);
   const runner = useStore((s) => (host?.runnerId ? s.runners.find((r) => r.id === host.runnerId && r.online) : undefined));
+  const [terminal, setTerminal] = useState(false);
   if (!host) return <PageFrame title="Host">{loaded ? <div className="t-inline-status">This host isn't in the list any more.</div> : <div className="t-inline-status">Loading…</div>}</PageFrame>;
   return (
     <div className="t-page t-host-page" data-host={host.id}>
@@ -44,19 +46,28 @@ export function HostPage({ hostId }: { hostId: string }) {
           </button>
         )}
         {runner && (
+          <button type="button" className="t-head-button" aria-pressed={terminal} onClick={() => setTerminal((t) => !t)}>
+            <Icon icon={CommandLineIcon} size="sm" />
+            <span>Terminal</span>
+          </button>
+        )}
+        {runner && (
           <button type="button" className="t-head-button" onClick={() => newSessionDraft({ runnerId: runner.id })}>
             <Icon icon={PlusIcon} size="sm" />
             <span>New session on {host.name}</span>
           </button>
         )}
       </div>
-      <div className="t-page-body">
-        <div className="t-page-column">
-          <StatusSection host={host} />
-          <HarnessesSection host={host} online={!!runner} harnesses={runner?.harnesses ?? []} />
-          <SessionsSection host={host} />
-          <ToolsSection host={host} />
+      <div className="t-host-split">
+        <div className="t-page-body">
+          <div className="t-page-column">
+            <StatusSection host={host} />
+            <HarnessesSection host={host} online={!!runner} harnesses={runner?.harnesses ?? []} />
+            <SessionsSection host={host} />
+            <ToolsSection host={host} />
+          </div>
         </div>
+        {terminal && runner && <HostTerminal runnerId={runner.id} folder={runner.userHome ?? "~"} name={host.name} onClose={() => setTerminal(false)} />}
       </div>
     </div>
   );
@@ -424,5 +435,44 @@ function ToolsSection({ host }: { host: HostView }) {
         </div>
       )}
     </section>
+  );
+}
+
+/**
+ * A shell on the host, in its home folder, on the right half of its page: the one already open
+ * there (a project shell of the home folder), else a new one. Closing the panel leaves it running;
+ * End closes it.
+ */
+function HostTerminal({ runnerId, folder, name, onClose }: { runnerId: string; folder: string; name: string; onClose: () => void }) {
+  const [shell, setShell] = useState<string>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    let gone = false;
+    setShell(undefined);
+    setError(undefined);
+    void rpc(runnerId, "listShells", { projectPath: folder })
+      .then(({ shells }) => shells[0] ?? rpc(runnerId, "newShell", { projectPath: folder }))
+      .then((s) => !gone && setShell(s.id))
+      .catch((e) => !gone && setError((e as Error).message));
+    return () => void (gone = true);
+  }, [runnerId, folder]);
+  const end = () => {
+    if (shell) void rpc(runnerId, "closeShell", { shellId: shell }).catch(() => {});
+    onClose();
+  };
+  return (
+    <aside className="t-host-term" aria-label={`Terminal on ${name}`}>
+      <div className="t-host-term-head">
+        <Icon icon={CommandLineIcon} size="sm" />
+        <span className="t-grow">Terminal on {name}</span>
+        <button type="button" className="t-link" onClick={end} disabled={!shell}>End</button>
+        <button type="button" className="t-side-icon" aria-label="Close terminal" title="Close (keeps it running)" onClick={onClose}>
+          <Icon icon={XMarkIcon} size="sm" />
+        </button>
+      </div>
+      <div className="t-host-term-body">
+        {error ? <div className="t-inline-status error">{error}</div> : shell ? <TermView key={shell} runnerId={runnerId} cover={false} target={{ shellId: shell }} onStatus={(st) => st === "ended" && onClose()} /> : <div className="t-inline-status">Opening a shell…</div>}
+      </div>
+    </aside>
   );
 }
