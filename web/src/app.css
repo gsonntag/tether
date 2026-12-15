@@ -1046,7 +1046,7 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   display: flex;
   flex-direction: column;
   flex: none;
-  max-height: 248px;
+  max-height: 300px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -1055,6 +1055,7 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   box-sizing: border-box;
   display: flex;
   align-items: center;
+  flex: none;
   gap: 9px;
   min-height: 32px;
   margin: 0 4px;
