@@ -7,7 +7,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
-import { DropdownMenu, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@astryxdesign/core/DropdownMenu";
+import { DropdownMenu, DropdownMenuDivider, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@astryxdesign/core/DropdownMenu";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Popover } from "@astryxdesign/core/Popover";
 import { ArrowDownTrayIcon, CheckIcon, CommandLineIcon, EllipsisHorizontalIcon, FolderIcon, FolderOpenIcon, HomeIcon, PlusIcon, ServerIcon } from "@heroicons/react/24/outline";
@@ -21,7 +21,7 @@ import { useAccountLabel } from "../accountLabel";
 import { rpc } from "../connection";
 import { CHECK_DELAY_MS, folderBlocked } from "../folderCheck";
 import { agentChoices, draftSettings, HARNESS_KEY, isNoFolder, NO_FOLDER, pickHarness, remembered, rememberStart, runnerFolder, startableHarnesses, startSession, tildePath, type Picks, type StartChoice, type StartDeps, type Staged } from "../newSession";
-import { openDraft, openSession, replaceSession } from "../route";
+import { navigate, openDraft, openSession, replaceSession } from "../route";
 import { ago } from "../runners";
 import { folderName } from "../sessionList";
 import { failedSend, loadModels, loadProjects, modelListKey, sendPending, useStore, viewKey } from "../store";
@@ -190,6 +190,8 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
   const folderLabel = noFolder ? "No folder" : folderName(path) + (inWorktree ? " · new worktree" : "");
   const disabled = !linkOpen ? "Reconnecting…" : !runner?.online ? `${runnerLabel} is offline.` : undefined;
   const paid = !!sourceOption && isApiBilling(sourceOption.billing);
+  // The owner (who sees account names) can sign in another Claude plan from the source menu.
+  const addPlan = harness === "claude" && !!account.labels;
   const sourceLabel = (o: { source: BillingSource; billing: { label: string } }) => account.labels?.[o.source] || o.billing.label;
 
   const controls = (
@@ -213,13 +215,13 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
         }}
       />
       {pickerSources && pickerSources.options.length > 0 && (
-        pickerSources.options.length > 1 ? (
+        pickerSources.options.length > 1 || addPlan ? (
           <DropdownMenu
             menuMaxHeight={420}
             onOpenChange={(o) => o && (refreshSources(), account.refresh())}
             renderTrigger={(p) => (
               <button type="button" className={`t-chip ${paid ? "t-paid-badge" : "t-chip-info t-usage-chip"} t-source-chip`} {...p} aria-label={`Source: ${sourceOption ? sourceLabel(sourceOption) : ""}`} title={sourceOption ? sourceLabel(sourceOption) : undefined}>
-                <span className="t-chip-account">{sourceOption ? shortAccount(sourceLabel(sourceOption)) : "Source"}</span>
+                <span className="t-chip-account">{sourceOption ? (account.entries?.[sourceOption.source]?.short || shortAccount(sourceLabel(sourceOption))) : "Source"}</span>
                 <ChevronDownIcon aria-hidden />
               </button>
             )}
@@ -229,11 +231,13 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
                 <DropdownMenuRadioItem key={o.source} value={o.source} label={sourceLabel(o)} description={isApiBilling(o.billing) ? "Billed per token" : undefined} />
               ))}
             </DropdownMenuRadioGroup>
+            {addPlan && <DropdownMenuDivider />}
+            {addPlan && <DropdownMenuItem label="Add Claude plan…" description="Sign in another Claude subscription" onClick={() => navigate({ page: "accounts" })} />}
           </DropdownMenu>
         ) : (
           sourceOption && (
             <span className={`t-chip ${paid ? "t-paid-badge" : "t-chip-info t-usage-chip"}`} title={sourceLabel(sourceOption)}>
-              <span className="t-chip-account">{shortAccount(sourceLabel(sourceOption))}</span>
+              <span className="t-chip-account">{account.entries?.[sourceOption.source]?.short || shortAccount(sourceLabel(sourceOption))}</span>
             </span>
           )
         )

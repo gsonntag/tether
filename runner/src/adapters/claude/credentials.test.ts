@@ -245,8 +245,8 @@ esac
   expect(output).toBe("");
   expect(error).toContain("billing could not be confirmed");
   expect((await run("id", "Other Org"))[0]).toBe(1);
-  // A cswap account: the identity is in Tether's own state, not in the profile.
-  const outside = join(dir, "cswap-identity.json");
+  // An identity file kept outside the profile is checked the same way.
+  const outside = join(dir, "outside-identity.json");
   writeFileSync(outside, JSON.stringify(accountIdentity(email, "max", organization, "id")));
   rmSync(join(config, ".tether-account.json"));
   expect(await run("id", organization, outside)).toEqual([0, "resumed", ""]);

@@ -74,7 +74,6 @@ function fetchAccountLabels(
         status: a.status,
         available: a.available,
         probe: a.probe,
-        managedBy: a.managedBy,
         hint: a.hint,
       })),
     ];
@@ -134,7 +133,7 @@ export function subscribeAccountLabels(
     if (!cache.has(key)) void fetchAccountLabels(runnerId, harness, false, callRpc);
   });
   // Cached labels show at once and are read again when a view opens, so a rename or removal made
-  // elsewhere (another browser, cswap) shows. Views opening together share one read (G8: each read
+  // elsewhere (another browser) shows. Views opening together share one read (G8: each read
   // runs `claude auth status` per account): a read in flight, or one from the last few seconds, is reused.
   const fresh = inFlight.has(key) || Date.now() - (loadedAt.get(key) ?? -Infinity) < REVALIDATE_MS;
   if (!cache.has(key) || !fresh) void fetchAccountLabels(runnerId, harness, cache.has(key) && !inFlight.has(key), callRpc);

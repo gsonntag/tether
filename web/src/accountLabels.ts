@@ -1,15 +1,20 @@
 // Account labels from the owner-only account listing: pure, so tests reach them without a connection.
 import { isAccountSource, type BillingSource } from "../../shared/credentials";
-import { accountDisplayLabel, normalizedOrganization, type HarnessAccount, type HarnessLoginStatus } from "../../shared/harnessLogin";
+import { accountDisplayLabel, type HarnessAccount, type HarnessLoginStatus } from "../../shared/harnessLogin";
 
 export interface AccountLabelEntry {
   name: string;
   detail?: string;
   /** Joined display string (`name · detail`), empty when unsigned. */
   label: string;
+  /** For a chip (accountShort): the name given it, else the email's part before "@" when no other account shares it, else the whole email. */
+  short?: string;
+  /** what renameHarnessAccount checks the rename against */
+  accountId?: string;
+  /** the name given it on this runner, if any */
+  displayName?: string;
   probe?: HarnessAccount["probe"];
   available?: boolean;
-  managedBy?: HarnessAccount["managedBy"];
   hint?: string;
 }
 
@@ -19,28 +24,13 @@ export const labelOf = (status: HarnessLoginStatus): string => {
   return [name, detail].filter(Boolean).join(" · ");
 };
 
-/** A personal account's organization is only "<email>'s Organization". */
-const personalOrg = (email: string, organization?: string) =>
-  !organization || organization.trim().toLowerCase() === email.trim().toLowerCase() ||
-  normalizedOrganization(organization, email) === normalizedOrganization(`${email}'s Organization`, email);
-
-/** A cswap account: by email, with its organization when it isn't the personal one. */
-export function cswapLabel(status: HarnessLoginStatus): string {
-  if (status.state !== "signedIn") return "";
-  const name = status.displayName || [status.email, status.email && !personalOrg(status.email, status.organization) ? status.organization : undefined].filter(Boolean).join(" · ");
-  const plan = status.plan && status.plan.toLowerCase() !== "claude plan" ? status.plan : undefined;
-  return [name, plan, "via cswap"].filter(Boolean).join(" · ");
-}
-
-export const accountLabelOf = (account: HarnessAccount): string =>
-  account.managedBy === "cswap" ? cswapLabel(account.status) : labelOf(account.status);
+export const accountLabelOf = (account: HarnessAccount): string => labelOf(account.status);
 
 export interface AccountLabelInput {
   source: BillingSource;
   status?: HarnessLoginStatus;
   available?: boolean;
   probe?: HarnessAccount["probe"];
-  managedBy?: HarnessAccount["managedBy"];
   hint?: string;
 }
 
@@ -66,9 +56,7 @@ export function resolveAccountLabels(items: readonly AccountLabelInput[]): {
       return { item, name: "" };
     }
     const base = accountDisplayLabel(status, "");
-    const extraDetail = item.managedBy === "cswap"
-      ? [base.detail, "via cswap"].filter(Boolean).join(" · ")
-      : base.detail;
+    const extraDetail = base.detail;
     return {
       item,
       name: base.name,
@@ -105,6 +93,16 @@ export function resolveAccountLabels(items: readonly AccountLabelInput[]): {
     }
   }
 
+  // Short names: "first" only when no other signed-in account's email starts "first@".
+  const localOf = (email?: string) => (email && email.indexOf("@") > 0 ? email.slice(0, email.indexOf("@")).toLowerCase() : "");
+  const localCount = new Map<string, number>();
+  for (const d of drafts) if (d.name && d.email) localCount.set(localOf(d.email), (localCount.get(localOf(d.email)) ?? 0) + 1);
+  const shortOf = (d: Draft) => {
+    const named = d.item.status?.state === "signedIn" && d.item.status.displayName?.trim();
+    if (named || !d.email || d.name.toLowerCase() !== d.email.toLowerCase()) return d.name;
+    return (localCount.get(localOf(d.email)) ?? 0) > 1 ? d.email : d.email.slice(0, d.email.indexOf("@")) || d.email;
+  };
+
   const labels: Partial<Record<BillingSource, string>> = {};
   const entries: Partial<Record<BillingSource, AccountLabelEntry>> = {};
   const probes: Partial<Record<BillingSource, HarnessAccount["probe"]>> = {};
@@ -115,9 +113,11 @@ export function resolveAccountLabels(items: readonly AccountLabelInput[]): {
       name: d.name,
       ...(d.detail ? { detail: d.detail } : {}),
       label,
+      short: shortOf(d),
+      ...(d.item.status?.state === "signedIn" && d.item.status.accountId ? { accountId: d.item.status.accountId } : {}),
+      ...(d.item.status?.state === "signedIn" && d.item.status.displayName?.trim() ? { displayName: d.item.status.displayName.trim() } : {}),
       ...(d.item.probe ? { probe: d.item.probe } : {}),
       ...(d.item.available !== undefined ? { available: d.item.available } : {}),
-      ...(d.item.managedBy ? { managedBy: d.item.managedBy } : {}),
       ...(d.item.hint ? { hint: d.item.hint } : {}),
     };
     if (d.item.probe) probes[d.item.source] = d.item.probe;
