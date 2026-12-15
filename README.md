@@ -90,9 +90,12 @@ stored after 5 idle minutes. Subagents appear as child sessions. See SPEC §4–
 
 **The transcript** shows messages without a "You" or agent name, mark or model over them. Thinking
 is shown open, as gray text. A tool card appears once its input has arrived, so there are no empty
-cards while a call is still being written. The session header has no subagent or Context chips
+cards while a call is still being written. A running turn has one working line under the transcript
+("Using Bash", "Claude is working…"); a finished one has its status over it and **Copy** under its
+last reply. The session header has no subagent or Context chips
 (subagents are under the session in the sidebar); how full the context is shows as a ring next to
-Model once it's 70% full. There's no key-hint line under the message box. Menus (Model, Effort,
+Model once it's 70% full. The message box's settings stay on one line however narrow it is. There's
+no key-hint line under the box. Menus (Model, Effort,
 Mode, row menus) are compact, with a check by the chosen option.
 
 **Home** (SPEC §10) opens with a quick start: a message box with the runner and folder above it and

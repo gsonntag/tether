@@ -1355,11 +1355,17 @@ event (with the message's text) and the queued message's id from `SessionActions
 - **Session view:** the transcript (markdown; thinking shown open as plain gray text, "Thinking" in
   gray while it starts; tool cards rendered by `kind` with diffs and shell output, each shown once its
   input has arrived), the requests dock, the queue, the composer, and a header. Messages carry no
-  "You" or agent name, mark or model. The header has no subagent chip (subagents are under the
+  "You" or agent name, mark or model. A finished turn's first reply has its status over it
+  (Completed, Failed, Stopped); a running turn has none, and one line under the transcript says what
+  it does ("Using Bash", else "Claude is working…"), the turn's only spinner. The reply that ends a
+  finished turn has **Copy** (its answer: the text after its last tool call, parts cut for size
+  fetched whole) beside Fork from here. The header has no subagent chip (subagents are under the
   session in the sidebar) and no Context chip: how full the context is shows as a ring next to Model
   from 70% full (tooltip "84k of 200k context"). Model, Effort, Mode and the plan chip are in the
-  composer's bar; there's no key-hint line under the box. Pinned at the right: **Diff** and
-  **Terminal**. Always follow the bottom unless you scroll up.
+  composer's bar, always on one line: short of room they drop their names, the plan chip drops its
+  limits (in its menu), under 460px attaching and the shell prompt fold into "+" as on a phone, and
+  past that the row scrolls sideways. There's no key-hint line under the box. Pinned at the right:
+  **Diff** and **Terminal**. Always follow the bottom unless you scroll up.
 - **The plan menu:** the plan chip (what the session draws from, and on a plan its 5-hour window when
   known, "ChatGPT plan · 5h 10%"; its weekly window when there's no 5-hour figure or the week is at
   100% or reported exhausted) opens a compact popover: the limits, the plan or key (switch here),
@@ -1371,7 +1377,8 @@ event (with the message's text) and the queued message's id from `SessionActions
   right that searches what was said in every session on the online runners (`searchTranscripts
   {query, limit?}`, `runner/src/modules/search`: each stored session's own file read raw, newest
   first, a line parsed only when it holds the words, up to 40 sessions or 5 s, then `partial`). A title
-  match counts too. Subagents and hidden folders are left out.
+  match counts too. Subagents and hidden folders are left out. The panel stays open while results
+  are opened; on a phone it covers the page, so opening one closes it (reopened, it has the words).
 - **Shortcuts** (Ctrl in place of ⌘ off a Mac): ⌘N new session, ⌘J (or Ctrl+\`) terminal, ⌘⇧G Diff,
   ⌘⇧E all files, ⌘⇧F search.
 - **Terminal panel:** full screen on phones, beside or instead of the transcript on desktop.
