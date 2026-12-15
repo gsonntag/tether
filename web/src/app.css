@@ -1419,13 +1419,11 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-link:focus-visible { outline: 2px solid var(--t-accent); border-radius: 2px; }
 
 /* thinking */
-/* Thinking: a quiet label over text at the message's own size (a model sometimes answers there). */
+/* Thinking: plain gray text at the message's own size, no quote bar or italics (a model sometimes answers there). */
 .t-think {
   color: var(--t-quiet);
 }
 .t-think-body {
-  padding-left: 12px;
-  border-left: 1px solid var(--t-line-strong);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--t-muted);
@@ -4272,4 +4270,4 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-files-toggle:focus-visible { outline: 2px solid var(--t-accent); }
 .t-usage-card-tier { flex: none; padding: 0 6px; border: 1px solid var(--t-line-strong); border-radius: 4px; color: var(--t-muted); font-size: 10.5px; line-height: 16px; }
 
-.t-think-wait { color: var(--t-faint); font-style: italic; }
+.t-think-wait { color: var(--t-faint); }
