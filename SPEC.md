@@ -111,6 +111,70 @@ claim any id not starting with `runner-` (`CLOSE_RUNNER_ID` otherwise; server/sr
 `turnStarted`, `turnEnded`, `message`, `toolCall`, `requestOpened`, `requestClosed`, `modeChanged`
 (live, terminal or stored), `error`. Modules subscribe to these. The core never imports a module.
 
+## 3a. The Mac app (`desktop/`)
+
+The same UI as the web app, with the Mac as the server and no Foliation. One repo: `desktop/` holds
+the Electron app; `server/`, `runner/` and `web/` are shared with the web app, which keeps working
+as it was. v1 covers this Mac and SSH hosts; no cloud runners or Foliation sign-in in the app.
+
+```
+Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1) on 127.0.0.1:<port>
+                       ▲ ws (token)                     ▲ Unix socket (TETHER_LOCAL_SOCKET)
+                 Local runner (~/.tether-desktop)       └── ssh -R ── SSH host's runner (~/.tether)
+```
+
+- **Local mode** (`server/src/local.ts`). No sign-in: the window holds a per-launch key as the
+  `tether_local_key` cookie, and the server answers only `127.0.0.1:<port>`/`localhost:<port>` with
+  exactly that Origin. Runner tokens are in `runner-tokens.json` (mode 600: `app` and one
+  `runner-<name>` per runner). It serves `web/dist` itself. The web UI asks `/api/me` whether it is
+  local (`web/src/localMode.ts`) and shows the local-only parts (SSH hosts, host pages, connect on
+  demand, Add host, desktop notifications) only then; the account menu, runner sharing and Web Push
+  are the web app's only.
+- **Local runner.** The app copies its runtime to `~/.tether-desktop` (a short path: Codex's private
+  socket must fit in 104 bytes) and runs it as a launchd agent (`dev.tether.desktop.runner`), a
+  systemd user unit (`tether-desktop-runner-<hash>`) or a detached process. It reads its URL and token
+  from `TETHER_URL_FILE` before every dial. Every runner the app starts is a desktop runner
+  (`TETHER_DESKTOP_RUNNER`): its own config and data folders, tmux socket (`tether-desktop`) and
+  private `TMUX_TMPDIR`, so it never adopts another runner's terminals. It's named **Local**.
+- **Quitting** with sessions running asks: **Stop sessions and quit** (`stopAll`, §9) or **Move
+  sessions to background** (the runner keeps going; reopening catches up). The app calls `resumeAll`
+  at launch, the only thing that clears a pause.
+- **SSH hosts** (`desktop/electron/host*.cjs`). Added by ssh alias or `user@host`. Setup is a
+  checklist: ssh reachable, the Tether folder (`~/.tether`, real and owned, never a link), Bun, the
+  runtime, the runner as a service (systemd user `tether-desktop-runner.service`, launchd
+  `dev.tether.desktop.host-runner`, else detached), and the tunnel (`ssh -R` from a socket on the host
+  to the app's Unix socket). Every ssh carries `StrictHostKeyChecking=yes`, `UpdateHostKeys=no`,
+  `RemoteCommand=none`, `ControlMaster=no` and `ControlPath=none`. The host's state is stamped with
+  the app's instance id; a host set up by Tether on another computer is left alone until **Take
+  over**. **Remove** deletes only the app's own entries in `~/.tether`.
+- **Connecting a host.** Each host has **Always connect** (off for new hosts; hosts saved before keep
+  how they connected). Only those connect when Tether opens. The rest show a gray dot, "Not
+  connected" and **Connect** (the sidebar row, the host page's header, Home's runner card).
+  Right-click a host's sidebar row for Connect or Disconnect, New session there, or its page.
+  Disconnect ends the tunnel only: the runner there keeps working, and nothing reconnects it until
+  Connect (or the next launch with Always connect). A dropped connection retries until Disconnect.
+  Opening one of a host's sessions, or marking it read, connects the host (`web/src/hostConnect.ts`)
+  instead of saying the runner is offline.
+- **A host's page** has its checklist and tools (Always connect, Connect or Disconnect, Check again,
+  Update runner, Remove) and a **Terminal** on its right half: a shell in the host's home folder
+  (reusing one already open there); End closes it.
+- **Notifications.** The runner's notifier (the push module) also sends each notice as a `notify`
+  frame; in local mode the server passes it to the windows that see that runner, and the app shows it
+  with the system's notifications (`desktop/electron/notices.cjs`): when a session needs you,
+  finishes or fails, and `notify_person` notes (§9a). Not shown while the window is in front on that
+  session; clicking one opens it.
+- **Packaging.** `node desktop/scripts/package.mjs [darwin-arm64] [linux-arm64]` builds `web/`, a
+  runtime with a pinned Bun (`desktop/scripts/bun-release.json`), then `electron-forge package` into
+  `desktop/out/`. A Mac build made on a Mac is signed ad hoc; there's no Developer ID yet.
+- **Tests.** `cd desktop && npm test` (`node --test`, a fake ssh for host setup);
+  `xvfb-run -a node smoke/smoke.mjs` (the packaged app, a fake harness); `test/ssh-e2e.mjs` against a
+  Docker host; `smoke/mac-real.mjs`, `mac-host.mjs`, `mac-peers.mjs` on a real Mac.
+
+**Known gaps.** An SSH host that also runs the web app's runner (`tether-runner`) gets a second one
+(`tether-desktop-runner`); both read the same `~/.claude` sessions, so one session can be driven
+from both apps at once. Merging the two is a follow-up. Moving a session to another runner isn't
+planned now.
+
 ## 4. Domain model
 
 - **Runner:** one machine. `id`, hostname, available harnesses, connected flag.
@@ -1117,6 +1181,19 @@ event (with the message's text) and the queued message's id from `SessionActions
   the last 3 days and every live session); an explicit id reaches an older session too (opened
   through `SessionActions.open`). Never archived sessions or subagents.
 
+- **Other computers (the Mac app).** While Tether on the Mac is open, its local server relays peer
+  frames between its runners (`shared/peerLink.ts`; only between one person's runners, only with
+  peer links on, which only local mode turns on: the cloud app refuses them). `tether_sessions` also
+  lists the other computers' sessions as `<id>@<runner>`, and `tether_send` and `tether_ask` reach
+  them. The other runner checks what it would for one of its own (reach, permissions, caps); an ask
+  waits there for that session's turn and its answer comes back over the link. The sender is named
+  `<id>@<runner>`, so a reply finds its way back.
+
+- **`notify_person {message}`.** One short sentence for the person, shown as a desktop notification by
+  the Mac app (a `message` notice on the bus, §3a). Empty and long notes are refused; the answer says
+  it's shown only while Tether on the Mac is open. Web Push never carries these. Agents no longer text
+  the person.
+
 - **Tools.** Every live session gets a stdio MCP server named
   `tether` (`mcp.ts`, run with the runner's `bun`) with `tether_sessions` (id, title, folder,
   agent, idle / working / waiting, last activity; filter by project or text), `tether_send {to,
@@ -1270,33 +1347,60 @@ event (with the message's text) and the queued message's id from `SessionActions
   Mode as chips in the composer's bar; the "⋯" menu starts it in its terminal. The first message
   creates the session (`newSession`, or `newWorktreeSession`) and goes with the normal send; the
   session takes the draft's place in the history. The runner, each runner's folder, the agent and each
-  agent's mode, model and effort are remembered per device. Archive and pin (Archiving, Pinning below).
-- **Session view:** the transcript (markdown, thinking folded, tool cards rendered by `kind` with
-  diffs and shell output), the requests dock, the queue, the composer, and a header with model, effort,
-  permission mode, the context chip ("Context 42%", tooltip "84k of 200k context"), the usage chip (what it
-  draws from, and on a plan its 5-hour window when known, "ChatGPT plan · 5h 10%"; its weekly window,
-  "Claude plan · Week 63%", when there's no 5-hour figure or the week is at 100% or reported exhausted
-  (a Claude `rate_limit_event` rejected on `seven_day`); tooltip the windows and
-  their resets) and, pinned at the right outside the chips, the **Changes** and **Terminal** buttons.
-  The context and usage chips come last in the row, so on a phone they are what scrolls out of view. Always follow the bottom unless you scroll up.
+  agent's mode, model and effort are remembered per device; so is a pick in a running session's Model,
+  Effort or Mode chip, as that agent's default for its next session. A runner with no agent installed
+  can't start a session (the box says so), and an agent the runner doesn't have is refused before
+  starting. Settings (and on the web the account menu: Switch account, Sign out) sit at the top of
+  the sidebar; there's no bottom bar. Archive and pin (Archiving, Pinning below).
+- **Session view:** the transcript (markdown; thinking shown open as plain gray text, "Thinking" in
+  gray while it starts; tool cards rendered by `kind` with diffs and shell output, each shown once its
+  input has arrived), the requests dock, the queue, the composer, and a header. Messages carry no
+  "You" or agent name, mark or model. The header has no subagent chip (subagents are under the
+  session in the sidebar) and no Context chip: how full the context is shows as a ring next to Model
+  from 70% full (tooltip "84k of 200k context"). Model, Effort, Mode and the plan chip are in the
+  composer's bar; there's no key-hint line under the box. Pinned at the right: **Diff** and
+  **Terminal**. Always follow the bottom unless you scroll up.
+- **The plan menu:** the plan chip (what the session draws from, and on a plan its 5-hour window when
+  known, "ChatGPT plan · 5h 10%"; its weekly window when there's no 5-hour figure or the week is at
+  100% or reported exhausted) opens a compact popover: the limits, the plan or key (switch here),
+  **If this plan runs out** (the Fallback chain below), **Add Claude plan…**, **Add API key…** and
+  **Rename this plan…**. The old fallback dialog and header button are gone.
+- **Menus** (Model, Effort, Mode, row menus): compact 13px rows, small descriptions, a check by the
+  chosen option.
+- **Transcript search:** ⌘⇧F (Ctrl+Shift+F), or Enter in the sidebar's search, opens a panel on the
+  right that searches what was said in every session on the online runners (`searchTranscripts
+  {query, limit?}`, `runner/src/modules/search`: each stored session's own file read raw, newest
+  first, a line parsed only when it holds the words, up to 40 sessions or 5 s, then `partial`). A title
+  match counts too. Subagents and hidden folders are left out.
+- **Shortcuts** (Ctrl in place of ⌘ off a Mac): ⌘N new session, ⌘J (or Ctrl+\`) terminal, ⌘⇧G Diff,
+  ⌘⇧E all files, ⌘⇧F search.
 - **Terminal panel:** full screen on phones, beside or instead of the transcript on desktop.
-- **Changes pane:** the session folder's git diff, in the terminal panel's place (Changes below).
-- **Home** (P5): one ranked inbox: requests, then finished-unread, then working. An archived session
-  stays while it needs you or is working.
+- **Diff pane:** the session folder's git diff, in the terminal panel's place (Changes below). Read
+  and comment only; no editing.
+- **Home** (P5): a quick start first (the new-session draft's message box: runner and folder over it,
+  agent, model, effort and mode in its bar; sending starts the session). Then **Usage**: a card per
+  subscription with its 5-hour and weekly bars and tier (`planUsages`: the harness's own tier name;
+  Claude's from `claude auth status`'s `planTier`, so `max_20x` reads **Ultra**), merged across
+  runners by account (Claude's identity, Codex's and Antigravity's login email, else identical
+  windows), runner names under the account. Then one ranked inbox: requests, then finished-unread,
+  then working (an archived session stays while it needs you or is working). Then the runners as
+  cards (status, kind in the Mac app, agents with versions on hover; in its menu Ping (not for the
+  Mac's own runner), Rename, Forget (not for a host's runner) and a host's Connect/Disconnect).
+- **Settings** has no Runner dropdown: each page shows a section per runner (Usage adds them up).
 - **Responsive:** one layout that works at 375 px. Every action reachable by touch.
 
 ### Credentials and billing safety
 
-Billing settings belong to a runner. **Credentials** (`#/settings/credentials`) shows the selected
-runner's Claude Code, Codex and Antigravity sign-in states, plus its keys: **Anthropic API key** for
+Billing settings belong to a runner. **Credentials** (`#/settings/credentials`) shows, in each
+runner's section, its Claude Code, Codex and Antigravity sign-in states, plus its keys: **Anthropic API key** for
 Claude and **OpenAI API key** for Codex. Owners can sign in, sign in again and sign out. Claude Code
 and Antigravity open the harness's authorization link in a browser tab and accept the returned code in
 Tether. Codex shows a device code for its authorization page. Each flow expires and can be cancelled.
 OpenCode signs in to its providers itself (`opencode auth login`): its section shows the providers
 its own auth file names (never what it holds), and that its sessions can use the Anthropic and
 OpenAI keys above, Azure and Bedrock models marked OpenCode instead (§6 **OpenCode**, Keys).
-The relay sends the challenge only to the requesting browser. The harness keeps its credentials in the
-selected runner's existing CLI profile. An auth failure in a session offers its owner a link back to
+The relay sends the challenge only to the requesting browser. The harness keeps its credentials in that
+runner's existing CLI profile. An auth failure in a session offers its owner a link back to
 that runner's Credentials, in the transcript and Home inbox.
 
 **Azure** (`#/settings/azure`, below) holds Azure's key, its resource and its deployments for Codex. **Bedrock**
@@ -1637,7 +1741,7 @@ place, so there is nothing to wait for.
 
 ### Changes
 
-**Changes** in the session header opens the folder's git diff where the terminal panel goes (one or
+**Diff** in the session header (⌘⇧G) opens the folder's git diff where the terminal panel goes (one or
 the other): beside the transcript, a full-screen sheet on a phone. Only runners whose hello says
 `git: true` get the button. Scopes: **Uncommitted** (working tree and index against `HEAD`,
 untracked files included), **Branch** (since the merge base with `origin/HEAD`, else `main` or
@@ -1682,7 +1786,7 @@ lines say "removed; lines in HEAD" or the branch's base) over its lines in a dif
 can be edited before it's sent; on a phone the sheet closes to show it. The comments stay, marked
 as in the message box, until a message quoting their place is sent (the runner took it). **Take
 back**, editing a comment, or a box that no longer quotes it (a reload empties the box) puts it back
-in the tray. Git actions (below) sit under its header; Files (below) is a tab beside Changes.
+in the tray. Git actions (below) sit under its header; Files (below) is its **All files** toggle.
 
 ### Checkpoints
 
@@ -1833,9 +1937,9 @@ on branches that have it). Out of scope: replying to review comments, GitLab and
 
 ### Files
 
-Runners whose hello says `files: true` give the Changes pane a **Changes | Files** tab row in place
-of its title (kept per device; Files, once opened, stays mounted, so switching tabs keeps its place).
-Files is the session folder as a tree, a folder at a time (`listDir { sessionId, path, hidden? }`:
+Runners whose hello says `files: true` give the Diff pane an **All files** toggle in its actions
+(⌘⇧E opens it too): the folder's tree in the diff's place. Files has no tab or header button of its
+own. It is the session folder as a tree, a folder at a time (`listDir { sessionId, path, hidden? }`:
 folders first, then by name; 2,000 entries, the rest counted), a filter by name, and a viewer. The
 eye toggle (per device) shows dot files and, in a repo, what git ignores (`check-ignore`), dimmed;
 outside a repo heavy folders (`node_modules`, `.venv`, `dist`, …) count as ignored. `.git` is never
@@ -2063,8 +2167,7 @@ Then a bar chart by day (tokens stacked by input, output, cache write and cache 
 its numbers behind a visible **Show the numbers** button, and tables by harness and model and by
 project (the top 8, the rest as one row, and TETHER_HIDE_PROJECTS folders as one unnamed row). A table's first column stays put while a phone scrolls it sideways.
 
-With more than one runner, the Runner menu's first choice is **All runners**, where Usage starts:
-the browser asks every online runner for its report and adds them up (`combineUsage`,
+With more than one runner, Usage adds them up (Settings has no Runner menu): the browser asks every online runner for its report and adds them up (`combineUsage`,
 `shared/usage.ts`): totals and days summed, models by harness and model, projects by folder and
 re-ranked (top 8, the rest as one row, hidden as one), plan limits named by runner, the scan running
 if any is and read as long ago as the oldest. A **By runner** table follows the chart. A runner that's

@@ -1,14 +1,22 @@
 # Tether
 
-Run coding agents (Claude Code, Codex and Google's Antigravity) on your own machines and drive them from any browser,
+Run coding agents (Claude Code, Codex, OpenCode and Google's Antigravity) on your own machines and drive them from any browser,
 desktop or phone. Close the tab and the agent keeps working. Open the same session on several
-devices and they stay in sync. Tether can text you when a session needs you. The design is in [SPEC.md](SPEC.md).
+devices and they stay in sync. Tether can notify you when a session needs you. The design is in [SPEC.md](SPEC.md).
+
+Tether comes two ways, with the same UI:
+
+- **The web app**: a Foliation app (sign-in, UI and relay) that runners on your machines dial out to.
+- **The Mac app** ([`desktop/`](#desktop-app)): the same UI, with this Mac as the server. It runs a
+  runner on the Mac ("Local") and on SSH hosts you add, and needs no sign-in.
 
 ```
 browser ──wss──► server (Foliation app: UI + relay) ◄──wss── runner (your machine) ──► claude / codex / agy
+Mac app ──► local server (127.0.0.1) ◄── Local runner, and SSH hosts' runners through ssh -R
 ```
 
 - [Features](#features)
+- [Desktop app](#desktop-app)
 - [Architecture](#architecture)
 - [Setup](#setup)
 - [Configuration](#configuration)
@@ -41,17 +49,17 @@ stored after 5 idle minutes. Subagents appear as child sessions. See SPEC §4–
   takes it back when you click **Back to Tether**. Codex shares the live thread with its TUI.
   Antigravity hands off to `agy --conversation` the same way Claude does.
   Terminals outlive runner restarts.
-- **Changes** (SPEC §10): the session folder's git diff beside the chat, uncommitted, the whole
+- **Diff** (SPEC §10): the session folder's git diff beside the chat, uncommitted, the whole
   branch, or only this agent's edits. Click lines to comment, then **Send to agent** puts the comments in the composer as one
-  message.
-- **Files** (SPEC §10): a tab beside Changes with the session folder as a tree (respecting
+  message. Diff is for reading and commenting; files aren't edited there.
+- **Files** (SPEC §10): Diff's **All files** toggle shows the session folder as a tree (respecting
   `.gitignore`, hidden files behind a toggle), a filter by name, and a viewer for text, Markdown
   and images. Files that differ from HEAD are marked (M, A, U, R, C, coloured), folders holding them
   get a dot, and a toggle lists only the changed files. **Mention** puts `@path` in the composer. It reads only inside the session's folder.
 - **Turn checkpoints** (SPEC §10): each turn's files are snapshotted under hidden git refs, so the
-  Changes pane's **Turn** scope shows what a turn changed, and **Restore files to before this turn**
+  Diff pane's **Turn** scope shows what a turn changed, and **Restore files to before this turn**
   puts them back (undoable). Your index, `HEAD` and stash are never touched.
-- **Git actions** (SPEC §10): the Changes pane shows the branch and how far it is ahead of or behind
+- **Git actions** (SPEC §10): the Diff pane shows the branch and how far it is ahead of or behind
   its upstream, with **Commit** (a generated message you can edit; the default branch needs a
   tick), **Push** (never forced) and **Open PR** through `gh`. The session's PR shows as a chip in
   its header, with its state and checks.
@@ -74,8 +82,30 @@ stored after 5 idle minutes. Subagents appear as child sessions. See SPEC §4–
   Claude Code they have no shell, MCP tools or subagents, on Codex a read-only sandbox with MCP off,
   and on Antigravity every approval is refused and no MCP server is given.
 
-**Home.** Home has an inbox of sessions that need you, failed, finished or are working, and the
-runners (SPEC §10).
+- **Transcript search** (SPEC §10): ⌘⇧F (Ctrl+Shift+F), or Enter in the sidebar's search, opens a
+  panel on the right that searches the message text of every session on the online runners (the runner op
+  `searchTranscripts`, `runner/src/modules/search`). The sidebar's own search still filters by title.
+- **Shortcuts:** ⌘N new session, ⌘J (or Ctrl+\`) terminal, ⌘⇧G Diff, ⌘⇧E all files, ⌘⇧F search
+  (Ctrl in place of ⌘ off a Mac).
+
+**The transcript** shows messages without a "You" or agent name, mark or model over them. Thinking
+is shown open, as gray text. A tool card appears once its input has arrived, so there are no empty
+cards while a call is still being written. The session header has no subagent or Context chips
+(subagents are under the session in the sidebar); how full the context is shows as a ring next to
+Model once it's 70% full. There's no key-hint line under the message box. Menus (Model, Effort,
+Mode, row menus) are compact, with a check by the chosen option.
+
+**Home** (SPEC §10) opens with a quick start: a message box with the runner and folder above it and
+agent, model, effort and mode in its bar; sending starts the session. Under it, **Usage**: a card per
+subscription with its 5-hour and weekly limits as bars and its tier (Pro, Max, Plus…; Claude's
+`max_20x` reads **Ultra**). Cards are merged across runners by account: Claude's identity, Codex's and
+Antigravity's login email, else identical windows. Then the inbox of sessions that need you, failed,
+finished or are working, and the runners as cards. A runner with no agent installed can't start a
+session.
+
+**Sidebar.** Settings (and, on the web, the account menu with Switch account and Sign out) are at the
+top; there's no bottom bar. Runners hold projects, projects hold sessions; a "+" on a runner or
+folder row starts a draft there.
 
 **Sessions talking to each other** (SPEC §9a): every live session gets a `tether` MCP server with
 four tools: `tether_sessions`, `tether_send`, `tether_ask` (waits for the answer) and
@@ -90,24 +120,81 @@ when the session is made:
 - Codex: the ChatGPT plan, an OpenAI API key, Azure, or Amazon Bedrock.
 - Antigravity: the Google account `agy` is signed in with (its plan, e.g. Google AI Pro).
 
-Configure billing under **Settings → Credentials**, **Settings → Azure**, or **Settings → Bedrock**. Keys are stored on the runner. New sessions start on the subscription. The header's billing chip shows the source and
-switches it, and API sessions show what they've cost in dollars.
+Configure billing under **Settings → Credentials**, **Settings → Azure**, or **Settings → Bedrock**. Keys are stored on the runner. New sessions start on the subscription. API sessions show what they've cost in dollars.
+
+The **plan menu** (the plan chip in the message box's bar) is a compact popover: the plan's limits,
+the plan or key in use (switch it there), **If this plan runs out** (the session's fallback chain:
+on or off, ordered steps each with a model, and whether to go back when a limit resets; saved as it
+changes), **Add Claude plan…**, **Add API key…** and **Rename this plan…**. Extra Claude plans are
+Tether's own sign-ins (Settings → Accounts); plan names are kept per computer.
 
 For unattended Azure OpenAI jobs, see the [spend guard setup and recovery guide](docs/azure-openai-spend-guard.md).
 
 For Claude or Codex on AWS, see [Amazon Bedrock setup, models, and spend guard](docs/amazon-bedrock.md).
 
-**Usage** (SPEC §10, *Usage*): **Settings → Usage** shows a runner's last 7 or 30 days of tokens
+**Usage** (SPEC §10, *Usage*): **Settings → Usage** shows each runner's last 7 or 30 days of tokens
 (input, output, cache reads and writes) by day, by harness and model, and by project, read from
 Claude Code's and Codex's own logs, so CLI sessions count too. Dollars are estimates at published API
 prices, split into plan usage and API keys, next to what Tether's own ledgers billed to API keys and
 what caching saved. The plan's 5-hour and weekly limits are at the top. The logs are first read when
 you open the page, which can take a few seconds; after that only what's new is read.
 
-Texting (SMS, iMessage, Discord) was removed; Web Push notifications remain.
+**Notifications.** The web app uses Web Push (Settings → Notifications, per device). The Mac app
+shows the system's notifications when a session needs you, finishes or fails, and when an agent
+calls `notify_person` with a note for you. Agents don't text you (SMS, iMessage and Discord are gone).
 
-**Settings** also has **Notifications** (Web Push on each device) and **Agents** (runner-wide agent
-settings).
+**Settings** also has **Agents** (runner-wide agent settings). There's no Runner dropdown: each page
+has a section per runner.
+
+## Desktop app
+
+`desktop/` is Tether for macOS: an Electron app (Electron 45, Electron Forge, CommonJS, npm) that
+bundles Bun and runs the same `server/`, `runner/` and `web/` code locally. SPEC §3a has the design;
+[`docs/notes/desktop-plan.md`](docs/notes/desktop-plan.md) has the plan it was built from.
+
+**Local mode.** At launch the app starts `server/` in local mode (`TETHER_LOCAL=1`) on a fixed
+port on `127.0.0.1`, with no Foliation sign-in: the window gets a per-launch key as a cookie, and
+runners get tokens from `runner-tokens.json`. It starts this Mac's runner, **Local**, from a copy of
+the runtime in `~/.tether-desktop` (launchd agent `dev.tether.desktop.runner` on macOS, a systemd user
+unit or a detached process on Linux), with its own config and data folders and tmux socket
+(`tether-desktop`), so it never touches another runner on the same machine. Quitting with sessions
+running asks whether to stop them or leave them running in the background; reopening catches up.
+
+**SSH hosts.** Add a host with **Add host** over the sidebar's runner list, by its ssh alias or `user@host`. The app installs Bun and a runner in
+`~/.tether` on the host (a systemd user service `tether-desktop-runner`, a launchd agent, or a
+detached process) and connects it back through `ssh -R` to the app's Unix socket. The host's runner
+keeps working while the app is closed. Every ssh is strict about host keys and ignores
+`RemoteCommand` and shared masters in your ssh config.
+
+- **Always connect** (off for new hosts): the host connects when Tether opens. Otherwise it shows a
+  gray dot and **Connect** (on its sidebar row, its page and Home's runner card).
+- Right-click a host's sidebar row for **Connect** or **Disconnect**, New session there, or its page.
+  Disconnect ends the tunnel only; the runner there keeps working.
+- Opening one of a host's sessions, or marking it read, connects the host.
+- A host's page has its setup steps and tools (Check again, Update runner, Remove), and a
+  **Terminal** in the host's home folder on its right half.
+- A host set up by Tether on another computer is left alone until you **Take over**.
+
+**Sessions on different computers can message each other** while the app is open: `tether_sessions`
+lists the Mac's and its hosts' sessions as `<id>@<runner>`, and `tether_send`/`tether_ask` reach
+them.
+
+**Build and test:**
+
+```sh
+cd desktop && npm ci
+npm test                                     # node --test test/*.test.cjs
+node scripts/package.mjs                     # this machine's platform → desktop/out/Tether-<platform>-<arch>/
+node scripts/package.mjs darwin-arm64        # a Mac build (also from Linux: unsigned)
+xvfb-run -a node smoke/smoke.mjs             # the packaged app with a fake harness (Linux)
+```
+
+`package.mjs` builds `web/`, a runtime with a pinned Bun (`scripts/bun-release.json`) and the
+server and runner, then `electron-forge package`. A Mac build made on a Mac is signed ad hoc; one
+made on Linux needs `xattr -cr Tether.app && codesign --force --deep -s - Tether.app` on the Mac.
+There's no Developer ID signing or notarization yet. `smoke/mac-real.mjs`, `smoke/mac-host.mjs` and
+`smoke/mac-peers.mjs` drive the packaged app on a real Mac (real harnesses, a real SSH host, sessions
+across computers).
 
 ## Architecture
 
@@ -119,8 +206,9 @@ dial out, so your machines need no inbound port. SPEC §3 has the details.
 |---|---|
 | `shared/` | The wire protocol (`protocol.ts`), transcript model (`transcript.ts`), and helpers used by all three: credentials, costs, move, fork, side chats, commands, plan, sync |
 | `server/` | Bun relay on Foliation: identity, RPC forwarding, session subscriptions, summary broadcast, terminal routing (`relay.ts`), Web Push keys (`push.ts`) |
-| `runner/` | Bun runner. `src/core/`: connection, event bus, ops and the session core (`sessions.ts`, `live.ts`, `queue.ts`, `requests.ts`, `transcript.ts`). `src/adapters/claude/` (Agent SDK), `src/adapters/codex/` (app-server daemon, private hosts for API sources), `src/adapters/antigravity/` (`agy acp`) and `src/adapters/acp/` (a generic Agent Client Protocol client). `src/terminal/`: PTY and tmux. `src/modules/`: `peers`, `texting` (its connectors: `imessage.ts`, `discord.ts`), `push`, `move`, `fork`, `sideChats` |
-| `web/` | React + Vite + Astryx UI |
+| `runner/` | Bun runner. `src/core/`: connection, event bus, ops and the session core (`sessions.ts`, `live.ts`, `queue.ts`, `requests.ts`, `transcript.ts`). `src/adapters/claude/` (Agent SDK), `src/adapters/codex/` (app-server daemon, private hosts for API sources), `src/adapters/antigravity/` (`agy acp`) and `src/adapters/acp/` (a generic Agent Client Protocol client). `src/terminal/`: PTY and tmux. `src/modules/`: `peers` (session-to-session tools, across computers in the Mac app), `links` (short links to sessions), `push` (Web Push and the Mac app's notifications), `search` (transcript search), `usage`, `git`, `checkpoints`, `files`, `worktrees`, `move`, `fork`, `sideChats`, `updates` |
+| `web/` | React + Vite + Astryx UI, shared by the web app and the Mac app (`localMode.ts`, `desktop.ts` hide or show what's local-only) |
+| `desktop/` | The Mac app: Electron main process (`electron/`: local server, the Local runner's service, SSH hosts, quit flow, notifications), runtime entry points, packaging and smoke tests |
 | `scripts/` | End-to-end checks, a fake runner, probes |
 | `docs/` | `acceptance/` manual checks per phase and feature, `notes/`, [`ISSUES.md`](docs/ISSUES.md) backlog |
 
@@ -244,7 +332,10 @@ Unit tests and type checks, per package:
 
 ```sh
 for p in shared server runner web; do (cd $p && bun test && bunx tsc -p .); done
+(cd desktop && npm test)
 ```
+
+The runner's suite takes a few minutes; write its output to a file rather than piping it into `head`.
 
 End-to-end checks are in `scripts/`. Most run against the dev stack and drive real harnesses on cheap
 models (Claude on Haiku, Codex on its cheapest model) with Playwright at desktop and phone sizes.
