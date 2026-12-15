@@ -75,7 +75,9 @@ export function BillingChip({ runnerId, session, state, capabilities, onSwitch, 
   // The plan this session is on, when it's a subscription the owner can name (per runner).
   const renameEntry = !paid && (planSource === "subscription" || isAccountSource(planSource)) ? account.entries?.[planSource] : undefined;
   const menu = choices ? sourceMenu(session.harness, state, choices, account.labels) : undefined;
-  const hasMoreBelowPlan = showSessionCost || (!!menu && (menu.items.length > 0 || menu.addKey));
+  // The owner (who sees account names) can sign in another Claude plan from here.
+  const addPlan = session.harness === "claude" && !!account.labels;
+  const hasMoreBelowPlan = showSessionCost || addPlan || (!!menu && (menu.items.length > 0 || menu.addKey));
   return (
     <>
       <DropdownMenu
@@ -112,7 +114,8 @@ export function BillingChip({ runnerId, session, state, capabilities, onSwitch, 
           <DropdownMenuDivider />
           <DropdownMenuCheckboxItem label="Keep retrying when throttled" description="Wait up to six hours for this API key to recover." value={!!state.retryThrottled} onChange={onRetryThrottled} />
         </>}
-        {menu?.addKey && menu.items.length > 0 && <DropdownMenuDivider />}
+        {(menu?.addKey || addPlan) && !!menu && menu.items.length > 0 && <DropdownMenuDivider />}
+        {addPlan && <DropdownMenuItem label="Add Claude plan…" description="Sign in another Claude subscription" onClick={() => navigate({ page: "accounts" })} />}
         {menu?.addKey && <DropdownMenuItem label="Add API key…" onClick={() => navigate({ page: "credentials" })} />}
         {renameEntry?.accountId && <>
           <DropdownMenuDivider />
