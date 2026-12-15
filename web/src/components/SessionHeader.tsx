@@ -11,7 +11,7 @@ import { openSession } from "../route";
 import type { Row } from "../sessionList";
 import { loadModels, useStore } from "../store";
 import { forkedFromTitle } from "../fork";
-import { isNoFolder } from "../newSession";
+import { isNoFolder, rememberSetting } from "../newSession";
 import { ShowSidebarButton } from "./SidebarToggle";
 import { BillingChip, useSources } from "./BillingChip";
 import { FallbackChainDialog } from "./FallbackChainDialog";
@@ -294,11 +294,15 @@ export function SessionControls({
           choices={(menuSource ? providerModels ?? [] : models?.models ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description }))}
           onOpen={() => { if (menuSource) refreshSources(); else ensureModels(); }}
           // A refusal shows in the chat, from the runner.
-          onPick={(model) => void rpc(runnerId, "setModel", { sessionId: session.id, model }).catch(() => {})}
+          onPick={(model) => {
+            // A deployment or a pick for a source being switched to isn't a model a new session can start on.
+            if (!menuSource && !sourcePending) rememberSetting(session.harness, { model });
+            void rpc(runnerId, "setModel", { sessionId: session.id, model }).catch(() => {});
+          }}
         />
         {state.nextDeployment && !sourcePending && <span className="t-chip t-chip-info t-next-deployment" title={`${state.nextDeployment} from the next message`}>Next: {state.nextDeployment}</span>}
         {(efforts.length > 0 || state.effort) && (
-          <ChoiceMenu name="Effort" value={state.effort} label={locked ? `Set in the terminal (last seen: ${effortLabel(state.effort)})` : nextTurn(effortLabel(state.effort), turn?.effort, state.effort)} disabled={locked} choices={efforts} onOpen={ensureModels} onPick={(effort) => void call(rpc(runnerId, "setEffort", { sessionId: session.id, effort }))} />
+          <ChoiceMenu name="Effort" value={state.effort} label={locked ? `Set in the terminal (last seen: ${effortLabel(state.effort)})` : nextTurn(effortLabel(state.effort), turn?.effort, state.effort)} disabled={locked} choices={efforts} onOpen={ensureModels} onPick={(effort) => { rememberSetting(session.harness, { effort }); void call(rpc(runnerId, "setEffort", { sessionId: session.id, effort })); }} />
         )}
         {session.sideOf ? (
           <span className="t-chip t-chip-info" title="A side chat reads; it can't change anything (SPEC §16a)">Read only</span>
@@ -310,7 +314,10 @@ export function SessionControls({
           disabled={locked}
           choices={models?.permissionModes ?? []}
           onOpen={ensureModels}
-          onPick={(mode) => void call(rpc(runnerId, "setPermissionMode", { sessionId: session.id, mode }))}
+          onPick={(mode) => {
+            rememberSetting(session.harness, { mode });
+            void call(rpc(runnerId, "setPermissionMode", { sessionId: session.id, mode }));
+          }}
         />}
         {/* With the choices, so on a phone it scrolls with them instead of narrowing them. */}
         {!session.sideOf && (

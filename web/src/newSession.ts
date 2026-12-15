@@ -89,6 +89,13 @@ export function rememberStart(s: { runnerId: string; folder: string; harness: Ha
   if (s.effort) write(perHarness(EFFORT_KEY, s.harness), s.effort, store);
 }
 
+/** Picked in a running session's Model, Effort or Mode chip: that agent's next new session starts on it too. */
+export function rememberSetting(h: HarnessId, s: { mode?: string; model?: string; effort?: string }, store = local()) {
+  if (s.mode) write(perHarness(MODE_KEY, h), s.mode, store);
+  if (s.model) write(perHarness(MODEL_KEY, h), s.model, store);
+  if (s.effort) write(perHarness(EFFORT_KEY, h), s.effort, store);
+}
+
 function lastFolders(store = local()): Record<string, string> {
   try {
     const v = JSON.parse(read(FOLDERS_KEY, store) ?? "{}");

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Attachment } from "../../shared/attachments";
-import { agentChoices, draftSettings, draftTarget, FOLDERS_KEY, HARNESS_KEY, isNoFolder, NO_FOLDER, pickHarness, remembered, rememberStart, RUNNER_KEY, runnerFolder, startableHarnesses, startSession, type DraftWorld, type StartDeps } from "./newSession";
+import { agentChoices, draftSettings, draftTarget, FOLDERS_KEY, HARNESS_KEY, isNoFolder, NO_FOLDER, pickHarness, remembered, rememberSetting, rememberStart, RUNNER_KEY, runnerFolder, startableHarnesses, startSession, type DraftWorld, type StartDeps } from "./newSession";
 import { formatRoute, parseRoute } from "./route";
 
 
@@ -77,6 +77,17 @@ test("the agent picker offers only the runner's harnesses, Claude Code first; no
   // the one picked last, when this runner has it
   expect(pickHarness(["claude", "codex"], "codex")).toBe("codex");
   expect(pickHarness(["claude"], "codex")).toBe("claude");
+});
+
+test("a pick in a running session's chips is what that agent's next session starts on", () => {
+  const store = memory();
+  rememberStart({ runnerId: "a", folder: "/p", harness: "codex", mode: "untrusted", model: "gpt-6", effort: "low" }, store);
+  rememberSetting("codex", { model: "gpt-6-luna" }, store);
+  rememberSetting("codex", { effort: "high" }, store);
+  rememberSetting("codex", { mode: "never" }, store);
+  rememberSetting("claude", { mode: "acceptEdits" }, store);
+  expect(remembered("codex", store)).toEqual({ mode: "never", model: "gpt-6-luna", effort: "high" });
+  expect(remembered("claude", store)).toEqual({ mode: "acceptEdits", model: "default", effort: undefined });
 });
 
 test("each agent starts on its own remembered mode and model; an unknown mode falls back to the list's first", () => {
