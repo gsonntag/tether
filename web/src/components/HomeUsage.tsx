@@ -61,8 +61,9 @@ export function HomeUsage() {
               <div className="t-usage-card-head">
                 <HarnessGlyph harness={c.harness as HarnessId} />
                 <span className="t-usage-card-name" title={c.email}>{c.email ?? HARNESS_LABELS[c.harness as HarnessId] ?? c.harness}</span>
-                {many && <span className="t-usage-card-where">{c.runnerIds.map(runnerName).join(", ")}</span>}
+                {c.tier && <span className="t-usage-card-tier">{c.tier}</span>}
               </div>
+              {many && <div className="t-usage-card-where">On {c.runnerIds.map(runnerName).join(", ")}</div>}
               {rows.length === 0 && <div className="t-usage-card-reset">Nothing used in its current windows.</div>}
               {rows.map((r) => {
                 const pct = Math.max(0, Math.min(100, Math.round(r.w.percent)));

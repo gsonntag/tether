@@ -217,7 +217,7 @@ export interface Ops {
    * plan), with whose account it is when the harness says (Home's Usage, deduplicated across runners
    * by that identity). `refresh`: reads each harness's main login again first. Owner-only (identity).
    */
-  planUsages: { args: { refresh?: boolean }; result: { plans: { harness: HarnessId; source: string; plan: PlanUsage; identity?: { email: string; organization: string; accountId?: string } }[] } };
+  planUsages: { args: { refresh?: boolean }; result: { plans: { harness: HarnessId; source: string; plan: PlanUsage; identity?: { email: string; organization: string; accountId?: string }; /** the subscription's tier as its harness names it ("max", "pro", "plus") */ tier?: string }[] } };
   renameSession: { args: { sessionId: string; title: string }; result: null };
   /**
    * Keeps a session out of Recent; archived sessions remain searchable. `worktree` (archiving only,

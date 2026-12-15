@@ -64,17 +64,21 @@ async function agyCall(method: string) {
 }
 
 const LOGIN_EMAIL_MS = 5 * 60_000;
-const loginEmails = new Map<HarnessId, { at: number; email?: Promise<string | undefined> }>();
+const loginInfos = new Map<HarnessId, { at: number; info: Promise<{ email?: string; plan?: string }> }>();
 /**
  * The email a harness's main login is signed in with (Codex and Antigravity don't tag their plan
- * reports with it): for telling accounts apart across runners. Read at most every five minutes.
+ * reports with it, for telling accounts apart across runners) and its plan ("max", "plus"). Read at
+ * most every five minutes.
  */
-export function loginEmail(harness: HarnessId): Promise<string | undefined> {
-  const had = loginEmails.get(harness);
-  if (had?.email && Date.now() - had.at < LOGIN_EMAIL_MS) return had.email;
-  const email = loginStatus(harness).then((s) => (s.state === "signedIn" ? s.email?.trim() || undefined : undefined), () => undefined);
-  loginEmails.set(harness, { at: Date.now(), email });
-  return email;
+export function loginInfo(harness: HarnessId): Promise<{ email?: string; plan?: string }> {
+  const had = loginInfos.get(harness);
+  if (had && Date.now() - had.at < LOGIN_EMAIL_MS) return had.info;
+  const info = loginStatus(harness).then(
+    (s) => (s.state === "signedIn" ? { ...(s.email?.trim() ? { email: s.email.trim() } : {}), ...(s.plan?.trim() ? { plan: s.plan.trim() } : {}) } : {}),
+    () => ({}),
+  );
+  loginInfos.set(harness, { at: Date.now(), info });
+  return info;
 }
 
 async function loginStatus(harness: HarnessId, configDir?: string): Promise<HarnessLoginStatus> {

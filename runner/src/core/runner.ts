@@ -2,7 +2,7 @@ import { isAccountSource } from "../../../shared/credentials";
 import type { AppNotice } from "../../../shared/protocol";
 import { ClaudeAccounts } from "../adapters/claude/accounts";
 import { isCredentialSource } from "../../../shared/credentials";
-import { loginEmail, registerHarnessLogin } from "./harnessLogin";
+import { loginInfo, registerHarnessLogin } from "./harnessLogin";
 // The runner's core, assembled: its event bus, ops, harness facts and connection to the app.
 // index.ts adds modules and process handling; tests build one against a fake server.
 
@@ -193,16 +193,19 @@ export function createRunner(o: RunnerOptions) {
     ops.register("planUsages", async (a) => {
       const subscribed = core.o.adapters.filter((x) => x.billing);
       if (a?.refresh) await Promise.all(subscribed.map((x) => core.refreshPlan(x.id).catch(() => undefined)));
-      // A main login whose reports carry no identity (Codex, Antigravity): its login's email instead.
-      const emails = new Map(await Promise.all(subscribed.filter((x) => x.id === "codex" || x.id === "antigravity").map(async (x) => [x.id, await loginEmail(x.id)] as const)));
+      // Each main login's plan, and for one whose reports carry no identity (Codex, Antigravity) its email.
+      const logins = new Map(await Promise.all(subscribed.map(async (x) => [x.id, await loginInfo(x.id)] as const)));
       return {
         plans: subscribed.flatMap((x) =>
           core.allPlanEntries(x.id)
             .filter((e) => e.source === "subscription" || isAccountSource(e.source))
             .map((e) => {
-              const email = !e.identity && e.source === "subscription" ? emails.get(x.id) : undefined;
+              const login = e.source === "subscription" ? logins.get(x.id) : undefined;
+              const email = !e.identity && (x.id === "codex" || x.id === "antigravity") ? login?.email : undefined;
+              // An extra Claude plan: what it was signed in as.
+              const tier = login?.plan ?? (isAccountSource(e.source) ? claudeAccounts?.read(e.source)?.plan : undefined);
               const identity = e.identity ? { email: e.identity.email, organization: e.identity.organization, ...(e.identity.accountId ? { accountId: e.identity.accountId } : {}) } : email ? { email, organization: "" } : undefined;
-              return { harness: x.id, source: e.source, plan: e.plan, ...(identity ? { identity } : {}) };
+              return { harness: x.id, source: e.source, plan: e.plan, ...(identity ? { identity } : {}), ...(tier ? { tier } : {}) };
             }),
         ),
       };

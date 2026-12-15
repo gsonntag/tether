@@ -4225,7 +4225,7 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-usage-card { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--t-line); border-radius: 8px; background: var(--t-raised); min-width: 0; }
 .t-usage-card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .t-usage-card-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t-text); font-size: 13px; }
-.t-usage-card-where { flex: none; color: var(--t-faint); font-size: 11px; }
+.t-usage-card-where { margin-top: -6px; color: var(--t-faint); font-size: 11px; }
 .t-usage-row { display: flex; flex-direction: column; gap: 4px; }
 .t-usage-row-label { display: flex; justify-content: space-between; color: var(--t-muted); font-size: 12px; }
 .t-usage-pct { color: var(--t-text); font-variant-numeric: tabular-nums; }
@@ -4287,3 +4287,4 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-files-toggle:hover { color: var(--t-text); background: var(--t-hover); }
 .t-files-toggle[aria-pressed="true"] { background: var(--t-press); color: var(--t-text); border-color: var(--t-accent-border); }
 .t-files-toggle:focus-visible { outline: 2px solid var(--t-accent); }
+.t-usage-card-tier { flex: none; padding: 0 6px; border: 1px solid var(--t-line-strong); border-radius: 4px; color: var(--t-muted); font-size: 10.5px; line-height: 16px; }

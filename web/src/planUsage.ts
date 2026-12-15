@@ -9,6 +9,7 @@ export interface RunnerPlan {
   source: string;
   plan: PlanUsage;
   identity?: { email: string; organization: string; accountId?: string };
+  tier?: string;
 }
 
 export interface PlanCard {
@@ -16,6 +17,8 @@ export interface PlanCard {
   harness: string;
   /** whose it is: the email when the harness says, else nothing (one card per runner then) */
   email?: string;
+  /** its tier ("Max", "Pro", "Plus"), when a runner said */
+  tier?: string;
   plan: PlanUsage;
   /** the runners it's signed in on */
   runnerIds: string[];
@@ -35,6 +38,12 @@ const fingerprint = (p: PlanUsage) => {
   return [w(p.fiveHour), w(p.week), ...(p.pools ?? []).map((x) => `${x.id}:${w(x.fiveHour)}/${w(x.week)}`)].join("|");
 };
 
+/** A tier as people say it: "max" -> "Max", "claude_max_20x" -> "Max 20x", "plus" -> "Plus". */
+export function tierLabel(tier: string): string {
+  const words = tier.replace(/^(claude|chatgpt)[ _-]?/i, "").split(/[ _-]+/).filter(Boolean);
+  return words.map((w) => (/^\d+x$/i.test(w) ? w.toLowerCase() : w[0]!.toUpperCase() + w.slice(1).toLowerCase())).join(" ") || tier;
+}
+
 /** One card per account: by its identity (account id, else email and organization), else by its windows. */
 export function mergePlans(list: RunnerPlan[]): PlanCard[] {
   const cards = new Map<string, PlanCard>();
@@ -44,9 +53,10 @@ export function mergePlans(list: RunnerPlan[]): PlanCard[] {
     const key = `${p.harness}\u0000${who}`;
     const had = cards.get(key);
     if (!had) {
-      cards.set(key, { key, harness: p.harness, ...(p.identity ? { email: p.identity.email } : {}), plan: p.plan, runnerIds: [p.runnerId] });
+      cards.set(key, { key, harness: p.harness, ...(p.identity ? { email: p.identity.email } : {}), ...(p.tier ? { tier: tierLabel(p.tier) } : {}), plan: p.plan, runnerIds: [p.runnerId] });
       continue;
     }
+    if (!had.tier && p.tier) had.tier = tierLabel(p.tier);
     if (!had.runnerIds.includes(p.runnerId)) had.runnerIds.push(p.runnerId);
     if (reportedAt(p.plan) > reportedAt(had.plan)) had.plan = p.plan;
   }

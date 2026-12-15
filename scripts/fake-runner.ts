@@ -1000,9 +1000,9 @@ async function handle(op: string, a: any): Promise<unknown> {
       // The same main login on every fake runner (Home shows it once), plus a second plan and Codex.
       const h = 3_600_000;
       return { plans: [
-        { harness: "claude", source: "subscription", identity: { email: "first@email.com", organization: "first@email.com's Organization", accountId: "a".repeat(64) }, plan: { fiveHour: { percent: 34, resetsAt: Date.now() + 2 * h, at: Date.now() }, week: { percent: 52, resetsAt: Date.now() + 60 * h, at: Date.now() } } },
-        { harness: "claude", source: "account:22222222-0000-0000-0000-000000000000", identity: { email: "first@g.email", organization: "Team", accountId: "b".repeat(64) }, plan: { fiveHour: { percent: 88, resetsAt: Date.now() + h }, week: { percent: 71, resetsAt: Date.now() + 90 * h } } },
-        { harness: "codex", source: "subscription", plan: { fiveHour: { percent: 12, resetsAt: Math.floor(Date.now() / h) * h + 3 * h }, week: { percent: 30, resetsAt: Math.floor(Date.now() / h) * h + 100 * h } } },
+        { harness: "claude", source: "subscription", identity: { email: "first@email.com", organization: "first@email.com's Organization", accountId: "a".repeat(64) }, tier: "max", plan: { fiveHour: { percent: 34, resetsAt: Date.now() + 2 * h, at: Date.now() }, week: { percent: 52, resetsAt: Date.now() + 60 * h, at: Date.now() } } },
+        { harness: "claude", source: "account:22222222-0000-0000-0000-000000000000", identity: { email: "first@g.email", organization: "Team", accountId: "b".repeat(64) }, tier: "pro", plan: { fiveHour: { percent: 88, resetsAt: Date.now() + h }, week: { percent: 71, resetsAt: Date.now() + 90 * h } } },
+        { harness: "codex", source: "subscription", tier: "plus", plan: { fiveHour: { percent: 12, resetsAt: Math.floor(Date.now() / h) * h + 3 * h }, week: { percent: 30, resetsAt: Math.floor(Date.now() / h) * h + 100 * h } } },
       ] };
     }
     case "searchTranscripts": {

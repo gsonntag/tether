@@ -15,6 +15,15 @@ test("the same account on two runners is one card with the newest report", () =>
   ]);
 });
 
+test("tiers read as people say them, and a card takes the first runner's tier", () => {
+  const cards = mergePlans([
+    { runnerId: "mac", harness: "claude", source: "subscription", identity: id("a@x.dev"), plan: { week: { percent: 1 } } },
+    { runnerId: "dev", harness: "claude", source: "account:1", identity: id("a@x.dev"), tier: "claude_max_20x", plan: { week: { percent: 2 } } },
+    { runnerId: "dev", harness: "codex", source: "subscription", identity: id("c@x.dev"), tier: "plus", plan: { week: { percent: 3 } } },
+  ]);
+  expect(cards.map((c) => c.tier)).toEqual(["Max 20x", "Plus"]);
+});
+
 test("no identity: one card per set of windows; no windows: no card; Claude first", () => {
   const cards = mergePlans([
     { runnerId: "mac", harness: "codex", source: "subscription", plan: { week: { percent: 5, resetsAt: 600_000 } } },
