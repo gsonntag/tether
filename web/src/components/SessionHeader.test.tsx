@@ -30,13 +30,8 @@ function render(s: SessionSummary, st: LiveState = state) {
   );
 }
 
-test("the fallback chain chip sits with the scrolling choices, not beside the source chip", () => {
-  const html = render(session);
-  const options = html.indexOf('class="t-chip-options"');
-  const chip = html.indexOf("t-fallback-chip");
-  expect(options).toBeGreaterThan(-1);
-  expect(chip).toBeGreaterThan(options);
-  expect(html).toContain("Fallback chain · 2/2 · Antigravity");
+test("the fallback chain is in the plan menu, not a chip of its own", () => {
+  expect(render(session)).not.toContain("t-fallback-chip");
 });
 
 test("subagents and side chats have no fallback chain chip", () => {
