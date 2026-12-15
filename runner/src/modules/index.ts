@@ -27,6 +27,7 @@ import { sideChatsModule } from "./sideChats";
 import { updatesModule } from "./updates";
 import { worktreesModule } from "./worktrees";
 import { usageModule } from "./usage";
+import { searchModule } from "./search";
 
 /** What a module may know about a session (read-only). */
 export interface SessionLook {
@@ -187,7 +188,7 @@ export interface Module {
 }
 
 /** The modules this runner loads, in order. */
-export const MODULES: Module[] = [pushModule, moveModule, forkModule, sideChatsModule, worktreesModule, peersModule, updatesModule, linksModule, usageModule, gitModule, filesModule];
+export const MODULES: Module[] = [pushModule, moveModule, forkModule, sideChatsModule, worktreesModule, peersModule, updatesModule, linksModule, usageModule, gitModule, filesModule, searchModule];
 
 export async function startModules(modules: Module[], ctx: (m: Module) => ModuleContext): Promise<() => void> {
   const stops: (() => void)[] = [];

@@ -40,7 +40,7 @@ import type { TokenRates } from "./costs";
 import type { AutoUpdateStatus, HarnessReport } from "./harnessUpdates";
 import type { PartChunk } from "./limits";
 import type { UsageReport } from "./usage";
-import type { HarnessId, ModelList, Msg, ProjectInfo, RequestAnswer, SessionEvent, SessionSnapshot, SessionSummary } from "./transcript";
+import type { HarnessId, ModelList, Msg, PlanUsage, ProjectInfo, RequestAnswer, SessionEvent, SessionSnapshot, SessionSummary } from "./transcript";
 
 /** Close code the server uses for a runner connection that a newer one with the same id replaced. */
 export const CLOSE_REPLACED = 4000;
@@ -212,6 +212,12 @@ export interface Ops {
   setRetryThrottled: { args: { sessionId: string; on: boolean }; result: null };
   /** asks the harness for its plan limits if it has a cheap read; the answer comes as session state */
   refreshPlan: { args: { harness: HarnessId }; result: null };
+  /**
+   * Every subscription's plan limits this runner knows (each harness's login, and each extra Claude
+   * plan), with whose account it is when the harness says (Home's Usage, deduplicated across runners
+   * by that identity). `refresh`: reads each harness's main login again first. Owner-only (identity).
+   */
+  planUsages: { args: { refresh?: boolean }; result: { plans: { harness: HarnessId; source: string; plan: PlanUsage; identity?: { email: string; organization: string; accountId?: string } }[] } };
   renameSession: { args: { sessionId: string; title: string }; result: null };
   /**
    * Keeps a session out of Recent; archived sessions remain searchable. `worktree` (archiving only,
@@ -394,6 +400,12 @@ export interface Ops {
    * releases a queue held after Stop. `clientId`: the browser's id for its optimistic copy of the
    * message; the message the harness adds for it carries it (Msg.clientId) so the copy is replaced.
    */
+  /**
+   * Searches what was said in every stored session (the harness's own transcript files, read raw):
+   * newest sessions first, a few snippets each, within a time budget (`partial`: it stopped early).
+   * Read-only.
+   */
+  searchTranscripts: { args: { query: string; limit?: number }; result: { hits: TranscriptHit[]; partial?: boolean } };
   send: { args: { sessionId: string; text: string; attachments?: Attachment[]; stop?: boolean; clientId?: string }; result: null };
   /**
    * A message into the running turn (capabilities.canSteer); on a subagent, into its own turn
@@ -718,3 +730,17 @@ export type RunnerToServer =
   | { t: "notify"; n: AppNotice }
   /** a peer link frame for runner `to`, another of the person's (shared/peerLink.ts) */
   | { t: "peer"; to: string; m: PeerLinkFrame };
+
+/** A session with text matching a transcript search (searchTranscripts). */
+export interface TranscriptHit {
+  sessionId: string;
+  title: string;
+  projectPath: string;
+  harness: string;
+  updatedAt: number;
+  archived?: boolean;
+  /** how many matching messages it has (counted up to a cap) */
+  count: number;
+  /** the first few: who said it and the words around the match */
+  snippets: { role: "user" | "assistant"; text: string }[];
+}

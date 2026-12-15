@@ -996,6 +996,30 @@ async function handle(op: string, a: any): Promise<unknown> {
       }
       return { projects: [...by.values()].sort((x, y) => y.updatedAt - x.updatedAt) };
     }
+    case "planUsages": {
+      // The same main login on every fake runner (Home shows it once), plus a second plan and Codex.
+      const h = 3_600_000;
+      return { plans: [
+        { harness: "claude", source: "subscription", identity: { email: "first@email.com", organization: "first@email.com's Organization", accountId: "a".repeat(64) }, plan: { fiveHour: { percent: 34, resetsAt: Date.now() + 2 * h, at: Date.now() }, week: { percent: 52, resetsAt: Date.now() + 60 * h, at: Date.now() } } },
+        { harness: "claude", source: "account:22222222-0000-0000-0000-000000000000", identity: { email: "first@g.email", organization: "Team", accountId: "b".repeat(64) }, plan: { fiveHour: { percent: 88, resetsAt: Date.now() + h }, week: { percent: 71, resetsAt: Date.now() + 90 * h } } },
+        { harness: "codex", source: "subscription", plan: { fiveHour: { percent: 12, resetsAt: Math.floor(Date.now() / h) * h + 3 * h }, week: { percent: 30, resetsAt: Math.floor(Date.now() / h) * h + 100 * h } } },
+      ] };
+    }
+    case "searchTranscripts": {
+      // What the runner's search module does, over the canned messages: text parts only.
+      const q = String(a.query ?? "").trim().toLowerCase();
+      if (q.length < 2) return { hits: [] };
+      const hits = [];
+      for (const x of sessions.values()) {
+        if (x.summary.parentSessionId || x.summary.sideOf) continue;
+        const said = x.messages.flatMap((m) => (m.role === "user" || m.role === "assistant" ? [{ role: m.role, text: m.parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join(" ").replace(/\s+/g, " ") }] : []));
+        const found = said.filter((m) => m.text.toLowerCase().includes(q));
+        if (!found.length && !x.summary.title.toLowerCase().includes(q)) continue;
+        const cut = (t: string) => { const i = t.toLowerCase().indexOf(q); const st = Math.max(0, i - 40); return `${st ? "…" : ""}${t.slice(st, st + 160)}${st + 160 < t.length ? "…" : ""}`; };
+        hits.push({ sessionId: x.summary.id, title: x.summary.title, projectPath: x.summary.projectPath, harness: x.summary.harness, updatedAt: x.summary.updatedAt, count: found.length, snippets: found.slice(0, 3).map((m) => ({ role: m.role, text: cut(m.text) })) });
+      }
+      return { hits: hits.sort((x, y) => y.updatedAt - x.updatedAt).slice(0, 40) };
+    }
     case "listSessions": {
       if (a.sideOf) return { sessions: all().filter((s) => s.sideOf === a.sideOf).sort((x, y) => y.updatedAt - x.updatedAt) };
       let list = a.parentSessionId || a.projectPath || a.query ? all().filter((s) => !s.sideOf) : summaries();

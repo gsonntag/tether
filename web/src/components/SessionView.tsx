@@ -38,6 +38,8 @@ import { PanelHandle } from "./WidthHandle";
 import { ChangesPane } from "./ChangesPane";
 import { PrChip, usePr } from "./PrChip";
 import { reviewSent } from "../reviewStore";
+import { connectHostOf } from "../hostConnect";
+import { hostOfRunner, useHosts } from "../desktop";
 import { RateLimitRetry } from "./RateLimitRetry";
 
 /** A session to focus the composer of once it opens (a new session just created). */
@@ -45,6 +47,7 @@ let focusNext: string | undefined;
 export const focusComposerOf = (runnerId: string, sessionId: string) => (focusNext = viewKey(runnerId, sessionId));
 /** A session to open with its terminal panel showing (a new session started in the terminal). */
 let terminalNext: string | undefined;
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 export const openTerminalOf = (runnerId: string, sessionId: string) => (terminalNext = viewKey(runnerId, sessionId));
 
 export function SessionView({ runnerId, sessionId }: { runnerId: string; sessionId: string }) {
@@ -58,6 +61,24 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   const models = useStore((s) => (harness ? s.modelLists[modelListKey(runnerId, harness)] : undefined));
   const linkOpen = useStore((s) => s.link === "open");
   const runnerOnline = useStore((s) => s.runners.find((r) => r.id === runnerId)?.online);
+  // Desktop app: the SSH host behind this runner. Not connected: it connects now, once per visit (a
+  // Disconnect pressed while here stands), instead of the session saying its runner is offline.
+  const host = useHosts((s) => hostOfRunner(s.hosts, runnerId));
+  const tried = useRef(false);
+  useEffect(() => {
+    if (runnerOnline !== false || !host || tried.current) return;
+    tried.current = true;
+    connectHostOf(runnerId);
+  }, [runnerOnline, host?.id]);
+  // ⌘J (or ⌃`) terminal, ⌘⇧G diff, ⌘⇧E files: each opens its panel, or closes it when it's showing.
+  // Set below, once the session is open (the panels are defined there).
+  const panelKeys = useRef<((e: KeyboardEvent) => void) | undefined>(undefined);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => panelKeys.current?.(e);
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, []);
+  const hostWait = runnerOnline === false && host ? (host.state === "attention" ? `${host.name} needs attention. Open it from the sidebar.` : `Connecting to ${host.name}…`) : undefined;
   /** the runner has the git module (an older one doesn't: no Changes button) */
   const runnerGit = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.git);
   /** and its git actions (Commit, Push, Open PR, the PR chip) */
@@ -202,13 +223,13 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
         <PageFrame title={summary?.title}>
           <EmptyState
             title="Can't open this session"
-            description={runnerOnline === false ? "Its runner is offline. It opens here as soon as the runner is back." : view.error}
+            description={hostWait ?? (runnerOnline === false ? "Its runner is offline. It opens here as soon as the runner is back." : view.error)}
           />
         </PageFrame>
       );
     return (
       <PageFrame title={summary?.title}>
-        <Spinner size="lg" label={runnerOnline === false ? "Waiting for the runner…" : "Opening…"} />
+        <Spinner size="lg" label={hostWait ?? (runnerOnline === false ? "Waiting for the runner…" : "Opening…")} />
       </PageFrame>
     );
   }
@@ -299,13 +320,28 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     // Without one, no ask: a pane opening now shows its stored tab.
     setChangesWant((w) => (tab ? { tab, n: (w?.n ?? 0) + 1 } : undefined));
   };
+  panelKeys.current = (e) => {
+    if (!hasPanel || e.altKey) return;
+    const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+    const k = e.key.toLowerCase();
+    const terminal = (mod && !e.shiftKey && k === "j") || (e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === "Backquote");
+    const tab = mod && e.shiftKey ? (k === "g" ? "changes" : k === "e" ? "files" : undefined) : undefined;
+    if (!terminal && !(tab && runnerGit)) return;
+    e.preventDefault();
+    if (terminal) {
+      if (changes && !panelShown) setChanges(false);
+      return toggleTerminal();
+    }
+    if (changes && changesTab === tab) return setChanges(false);
+    showChanges(tab);
+  };
   const terminalChip = hasPanel && (
     <button
       type="button"
       className="t-chip t-chip-term"
       aria-label="Terminal"
       aria-pressed={panelShown}
-      title={panel ? undefined : `A shell in this folder, beside the chat. ${agent} stays driven from here.`}
+      title={`${panel ? "Terminal" : `A shell in this folder, beside the chat. ${agent} stays driven from here.`} (${isMac ? "⌘J" : "Ctrl+J"})`}
       onClick={toggleTerminal}
     >
       <CommandLineIcon aria-hidden />
@@ -320,7 +356,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
       className="t-chip t-chip-term t-chip-changes"
       aria-label="Diff"
       aria-pressed={changes && (!runnerFiles || changesTab === "changes")}
-      title={changes ? undefined : "This folder's git diff, beside the chat"}
+      title={`${changes ? "Diff" : "This folder's git diff, beside the chat"} (${isMac ? "⌘⇧G" : "Ctrl+Shift+G"})`}
       // Closed: the pane as it was left (Changes or Files). Open on Files: to Changes. Open on Changes: closes.
       onClick={() => (!changes ? showChanges() : !runnerFiles || changesTab === "changes" ? (setAsk(null), setChanges(false)) : showChanges("changes"))}
     >
@@ -354,7 +390,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     },
   };
   const isChild = !!summary.parentSessionId;
-  const offline = !linkOpen ? "Reconnecting…" : runnerOnline === false ? "The runner is offline." : undefined;
+  const offline = !linkOpen ? "Reconnecting…" : runnerOnline === false ? (hostWait ?? "The runner is offline.") : undefined;
   const starting = !inTerminal && !isChild ? startRow({ state, pending, label: HARNESS_LABELS[summary.harness], hasMessages: view.window.messages.length > 0 }) : undefined;
   const empty = !running && !starting && !pending.length && view.window.messages.length === 0 && !view.window.hasOlder && (
     <div className="t-empty-session">

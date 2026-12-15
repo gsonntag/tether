@@ -1,3 +1,4 @@
+import { openSearch } from "./SearchPanel";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { ContextMenu } from "@astryxdesign/core/ContextMenu";
 import { DropdownMenu, DropdownMenuDivider, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
@@ -327,8 +328,6 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
 
   const needsYou = (id: string) => waitingOn(summaries, id).length;
   const needsTotal = runners.reduce((n, r) => n + needsYou(r.id), 0);
-  // Without the runner level in the tree, the foot says how each runner is (one, or one online and others not).
-  const footRunners = showRunners ? [] : runners.slice(0, 4);
 
   return (
     <div className="t-side-frame" data-hidden={hidden || undefined}>
@@ -342,9 +341,23 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
             <button type="button" className="t-side-toggle t-side-close" aria-label="Close navigation" title="Close" onClick={close}>
               <Icon icon={XMarkIcon} size="sm" />
             </button>
-          ) : (
-            <HideSidebarButton />
-          )}
+          ) : null}
+          {/* Settings (and on the web, the account) up here, beside hiding the sidebar: no bar at the bottom. */}
+          {user && !local && <AccountMenu name={user.name || user.email} email={user.email} picture={user.picture} compact />}
+          <button
+            type="button"
+            className={isSettingsPage(route.page) ? "t-settings t-side-icon selected" : "t-settings t-side-icon"}
+            aria-label="Settings"
+            title="Settings"
+            aria-current={isSettingsPage(route.page) ? "page" : undefined}
+            onClick={() => {
+              navigate({ page: defaultSettingsPage(runners, user?.role, local) });
+              close();
+            }}
+          >
+            <Icon icon={Cog6ToothIcon} size="sm" />
+          </button>
+          {!drawer && <HideSidebarButton />}
         </div>
         <button type="button" className="t-new-session" disabled={!online.length} onClick={newSession}>
           <Icon icon={PlusIcon} size="sm" />
@@ -354,7 +367,12 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
         <div className="t-side-search">
           <span className="t-search-box">
             <Icon icon={MagnifyingGlassIcon} size="sm" />
-            <input className="t-search" type="search" placeholder="Search sessions" aria-label="Search sessions" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <input className="t-search" type="search" placeholder="Search sessions" aria-label="Search sessions" title={`Titles here; Enter searches what was said (${isMac ? "⌘⇧F" : "Ctrl+Shift+F"})`} value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => {
+              if (e.key === "Enter" && query.trim()) {
+                e.preventDefault();
+                openSearch(query.trim());
+              }
+            }} />
           </span>
           <DropdownMenu
             alignment="end"
@@ -518,41 +536,6 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
           )}
         </div>
 
-        <div className="t-side-foot">
-          {/* The desktop app has no account (it's this computer's): nothing to show there. */}
-          {user && !local ? <AccountMenu name={user.name || user.email} email={user.email} picture={user.picture} /> : <span className="t-grow" />}
-          {footRunners.map((r) => {
-            const st = runnerStatus(r, linkOpen, now);
-            return (
-              <button
-                key={r.id}
-                type="button"
-                className="t-side-icon t-side-runner"
-                title={`${r.name || r.id}: ${st.label}`}
-                aria-label={`Runner ${r.name || r.id}: ${st.label}`}
-                onClick={() => {
-                  navigate({ page: "home" });
-                  close();
-                }}
-              >
-                <span className={`t-host-dot${st.variant === "success" ? " on" : ""}`} />
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            className={isSettingsPage(route.page) ? "t-settings t-side-icon selected" : "t-settings t-side-icon"}
-            aria-label="Settings"
-            title="Settings"
-            aria-current={isSettingsPage(route.page) ? "page" : undefined}
-            onClick={() => {
-              navigate({ page: defaultSettingsPage(runners, user?.role, local) });
-              close();
-            }}
-          >
-            <Icon icon={Cog6ToothIcon} size="sm" />
-          </button>
-        </div>
       </nav>
       <SidebarHandle />
     </div>
@@ -638,14 +621,15 @@ function AddButton({ label, onClick }: { label: string; onClick: () => void }) {
  * Foliation's own pages on this host (it signs people in, so the app never builds its own sign-out):
  * it asks to confirm, signs out (switch: in again with the account chooser) and comes back here.
  */
-function AccountMenu({ name, email, picture }: { name: string; email: string; picture?: string }) {
+function AccountMenu({ name, email, picture, compact }: { name: string; email: string; picture?: string; compact?: boolean }) {
   return (
     <DropdownMenu
-      placement="above"
+      placement={compact ? "below" : "above"}
+      alignment={compact ? "end" : undefined}
       renderTrigger={(p) => (
-        <button type="button" className="t-side-account" {...p} aria-label={`Account: ${name}`} title={email || name}>
+        <button type="button" className={compact ? "t-side-icon t-side-account-icon" : "t-side-account"} {...p} aria-label={`Account: ${name}`} title={email || name}>
           <UserAvatar picture={picture} />
-          <span className="t-side-account-name">{name}</span>
+          {!compact && <span className="t-side-account-name">{name}</span>}
         </button>
       )}
     >

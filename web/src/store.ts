@@ -54,6 +54,8 @@ interface State {
   runners: KnownRunner[];
   /** the phone drawer */
   sidebarOpen: boolean;
+  /** the transcript search panel on the right (SearchPanel.tsx), with what it searches for */
+  search?: { query: string };
   /** desktop: the sidebar is put away (kept per device) */
   sidebarHidden: boolean;
   /** each runner's session list (the sidebar), kept in order by its summary epoch and seq */

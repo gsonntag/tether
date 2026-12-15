@@ -59,6 +59,8 @@ function Thinking({ text, streaming, cut, rowKey }: { text: string; streaming: b
   );
 }
 
+const emptyInput = (input: unknown) => input == null || (typeof input === "object" && Object.keys(input as object).length === 0);
+
 /** One part, inside its own error boundary: a part that can't render shows a note, not a blank app. */
 function PartView(props: { part: Part; streaming: boolean; cut?: React.ReactNode; root?: string; rowKey: string }) {
   const part = checked(props.part);
@@ -89,6 +91,8 @@ function PartBody({ part, streaming, cut, root, rowKey }: { part: Part; streamin
     case "image":
       return part.data ? <Attached mimeType={part.mimeType} data={part.data} /> : <span className="t-cut">An image too large to show here. {cut}</span>;
     case "tool":
+      // A call still being written (its input streams in): nothing until it has one, so no empty "Bash" card.
+      if (streaming && part.status === "running" && emptyInput(part.input)) return null;
       return <ToolCard part={part} root={root} extra={cut} />;
   }
 }
@@ -103,17 +107,11 @@ function Attached({ mimeType, data }: { mimeType: string; data: string }) {
 
 const STATE_ICON: Record<TurnState, typeof CheckCircleIcon> = { done: CheckCircleIcon, working: CheckCircleIcon, failed: XCircleIcon, stopped: StopCircleIcon };
 
-/** The agent over the first reply of a turn (Railyard's): its mark and name, the model, and the turn's status. */
+/** Over the first reply of a turn: only the turn's status ("Using Bash", "Completed"), no name or model (the composer has those). */
 function TurnHeadRow({ status, state, model }: { status: string; state: TurnState; model?: string }) {
-  const { sessionId, streamingAnimation } = useSessionCtx();
-  const harness = parseSessionId(sessionId)?.harness;
+  const { streamingAnimation } = useSessionCtx();
   return (
-    <div className="t-agent-head">
-      <span className="t-agent-avatar" aria-hidden="true">
-        {harness ? <HarnessGlyph harness={harness} /> : null}
-      </span>
-      <span className="t-agent-name">{harness ? HARNESS_LABELS[harness] : "Agent"}</span>
-      {model && <span className="t-agent-model">{model}</span>}
+    <div className="t-agent-head t-agent-head-bare" title={model}>
       <span className={`t-agent-status ${state}`} role={state === "working" ? "status" : undefined}>
         {state === "working" ? streamingAnimation === false ? <span className="t-css-spinner" aria-hidden /> : <Spinner size="sm" aria-hidden /> : <Icon icon={STATE_ICON[state]} size="sm" />}
         {status}
@@ -255,11 +253,12 @@ export const Message = memo(function Message({ msg, failed, forkable, turn, turn
     const chips = files.filter((f) => !(hasImages && isImageType(f.mimeType)));
     return (
       <div className="t-msg user">
-        <div className="t-msg-meta">
-          <span className="t-msg-who">You</span>
-          {via && <span className="t-via">via {TEXTED_VIA[via]}</span>}
-          {meta && <span className="t-msg-model">{meta}</span>}
-        </div>
+        {/* No "You" over your own messages: only how it came, when it wasn't typed here. */}
+        {via && (
+          <div className="t-msg-meta">
+            <span className="t-via">via {TEXTED_VIA[via]}</span>
+          </div>
+        )}
         {shownParts.map((p, i) =>
           p.type === "text" ? (
             p.text ? (

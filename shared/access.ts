@@ -23,6 +23,7 @@ export const VIEW_OPS: ReadonlySet<OpName> = new Set<OpName>([
   "fullPart",
   "listProjects",
   "listSessions",
+  "searchTranscripts",
   // Who started whom (tether_start): titles and statuses, as listSessions shows.
   "spawnedFamily",
   // A short link's session (making one, linkFor, stores a code: not a view op).
@@ -56,6 +57,7 @@ export const MANAGE_OPS: ReadonlySet<OpName> = new Set<OpName>([
   "harnessUpdate",
   "harnessVersions",
   "usage",
+  "planUsages",
   // The desktop app's quit dialog: stop (and later resume) every session on the runner.
   "stopAll",
   "resumeAll",

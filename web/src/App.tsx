@@ -22,6 +22,7 @@ import { rpc } from "./connection";
 import { AddHostDialog } from "./components/AddHostDialog";
 import { HostPage } from "./components/HostPage";
 import { signedOutCopy } from "./localMode";
+import { SearchPanel, useSearchShortcut } from "./components/SearchPanel";
 
 export function App() {
   const link = useStore((s) => s.link);
@@ -32,6 +33,7 @@ export function App() {
   const runners = useStore((s) => s.runners);
   const paused = useMemo(() => pausedRunners(runners), [runners]);
   const route = useRoute();
+  useSearchShortcut();
 
   const banner =
     auth !== "ok" ? undefined : stale ? (
@@ -49,6 +51,9 @@ export function App() {
       sideNav={<Sidebar />}
       mobileNav={{ isOpen: sidebarOpen, onOpenChange: (open) => useStore.setState({ sidebarOpen: open }), hasToggle: false, content: <MobileNav side="start" width={300} label="Sessions"><Sidebar drawer /></MobileNav> }}
     >
+      {/* The page, and the transcript search beside it when it's open (SearchPanel.tsx). */}
+      <div className="t-with-search">
+      <div className="t-with-search-page">
       {auth !== "ok" ? (
         <Blocked auth={auth} />
       ) : isSettingsPage(route.page) ? (
@@ -65,6 +70,9 @@ export function App() {
       ) : (
         <Home />
       )}
+      </div>
+      {auth === "ok" && <SearchPanel />}
+      </div>
       <ArchiveWorktreeDialog />
       <AddHostDialog />
     </AppShell>

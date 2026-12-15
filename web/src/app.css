@@ -1241,7 +1241,7 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 
 /* ---------- messages ---------- */
 
-.t-session { --t-indent: 35px; }
+.t-session { --t-indent: 0px; }
 @container (max-width: 560px) {
   .t-scroll { --t-indent: 0px; }
 }
@@ -4195,3 +4195,47 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 }
 .t-host-row .t-host-connect:hover { background: #33363d; color: var(--t-text); }
 .t-host-row .t-host-connect:focus-visible { outline: 2px solid var(--t-accent); outline-offset: 1px; }
+
+/* Transcript search: a panel on the right of the page (SearchPanel.tsx). */
+.t-with-search { display: flex; height: 100%; min-height: 0; min-width: 0; }
+.t-with-search-page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.t-with-search-page > * { flex: 1; min-height: 0; }
+.t-search-panel { flex: none; width: 380px; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--t-line); background: var(--t-rail); }
+.t-search-panel-head { display: flex; align-items: center; gap: 6px; padding: 10px 10px 8px; border-bottom: 1px solid var(--t-line); }
+.t-search-panel-head .t-search-box { flex: 1; }
+.t-search-panel-body { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.t-search-panel-note { padding: 10px 8px; color: var(--t-quiet); font-size: 12px; line-height: 1.5; }
+.t-search-hit { all: unset; box-sizing: border-box; display: flex; flex-direction: column; gap: 3px; padding: 8px; border-radius: 6px; cursor: pointer; }
+.t-search-hit:hover { background: var(--t-hover); }
+.t-search-hit.on { background: var(--t-press); }
+.t-search-hit:focus-visible { outline: 2px solid var(--t-accent); }
+.t-search-hit-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.t-search-hit-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t-text); font-size: 13px; }
+.t-search-hit-count { flex: none; color: var(--t-quiet); font-size: 11px; }
+.t-search-hit-meta { color: var(--t-faint); font-size: 11px; padding-left: 20px; }
+.t-search-snippet { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; padding-left: 20px; color: var(--t-muted); font-size: 12px; line-height: 1.45; }
+.t-search-role { color: var(--t-faint); margin-right: 6px; }
+.t-search-panel mark { background: #d5c89633; color: var(--t-text); border-radius: 2px; }
+@media (pointer: coarse), (max-width: 767px) {
+  .t-search-panel { position: fixed; inset: 0; width: auto; z-index: 50; }
+}
+
+/* Home's Usage: one card per subscription account, a bar per plan window. */
+.t-usage-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.t-usage-card { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--t-line); border-radius: 8px; background: var(--t-raised); min-width: 0; }
+.t-usage-card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.t-usage-card-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t-text); font-size: 13px; }
+.t-usage-card-where { flex: none; color: var(--t-faint); font-size: 11px; }
+.t-usage-row { display: flex; flex-direction: column; gap: 4px; }
+.t-usage-row-label { display: flex; justify-content: space-between; color: var(--t-muted); font-size: 12px; }
+.t-usage-pct { color: var(--t-text); font-variant-numeric: tabular-nums; }
+.t-usage-pct.high { color: var(--t-attention); }
+.t-usage-pct.full { color: var(--t-failed); }
+.t-usage-bar-track { height: 5px; border-radius: 3px; background: var(--t-line); overflow: hidden; }
+.t-usage-bar-fill { height: 100%; border-radius: 3px; background: var(--t-working); }
+.t-usage-bar-fill.high { background: var(--t-attention); }
+.t-usage-bar-fill.full { background: var(--t-failed); }
+.t-usage-card-reset { color: var(--t-faint); font-size: 11px; }
+
+/* The turn's head is just its status now (no name, mark or model). */
+.t-agent-head.t-agent-head-bare { min-height: 0; margin-bottom: 8px; }

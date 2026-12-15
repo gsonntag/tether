@@ -1,7 +1,8 @@
+import { isAccountSource } from "../../../shared/credentials";
 import type { AppNotice } from "../../../shared/protocol";
 import { ClaudeAccounts } from "../adapters/claude/accounts";
 import { isCredentialSource } from "../../../shared/credentials";
-import { registerHarnessLogin } from "./harnessLogin";
+import { loginEmail, registerHarnessLogin } from "./harnessLogin";
 // The runner's core, assembled: its event bus, ops, harness facts and connection to the app.
 // index.ts adds modules and process handling; tests build one against a fake server.
 
@@ -189,6 +190,23 @@ export function createRunner(o: RunnerOptions) {
     });
     ops.register("billingSources", (a) => live.sources(a.harness));
     ops.register("refreshPlan", async (a) => { await core.refreshPlan(a.harness); return null; });
+    ops.register("planUsages", async (a) => {
+      const subscribed = core.o.adapters.filter((x) => x.billing);
+      if (a?.refresh) await Promise.all(subscribed.map((x) => core.refreshPlan(x.id).catch(() => undefined)));
+      // A main login whose reports carry no identity (Codex, Antigravity): its login's email instead.
+      const emails = new Map(await Promise.all(subscribed.filter((x) => x.id === "codex" || x.id === "antigravity").map(async (x) => [x.id, await loginEmail(x.id)] as const)));
+      return {
+        plans: subscribed.flatMap((x) =>
+          core.allPlanEntries(x.id)
+            .filter((e) => e.source === "subscription" || isAccountSource(e.source))
+            .map((e) => {
+              const email = !e.identity && e.source === "subscription" ? emails.get(x.id) : undefined;
+              const identity = e.identity ? { email: e.identity.email, organization: e.identity.organization, ...(e.identity.accountId ? { accountId: e.identity.accountId } : {}) } : email ? { email, organization: "" } : undefined;
+              return { harness: x.id, source: e.source, plan: e.plan, ...(identity ? { identity } : {}) };
+            }),
+        ),
+      };
+    });
     ops.register("setSessionSource", async (a) => { await live.setSource(String(a.sessionId ?? ""), a.source); return null; });
   }
   ops.register("runnerSettings", () => prefs.settings());
