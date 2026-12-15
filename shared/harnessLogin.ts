@@ -16,8 +16,6 @@ export interface HarnessAccount {
   available: boolean;
   /** Live probe result for this account (G11). Absent on older runners. */
   probe?: "signedIn" | "signedOut" | "unknown";
-  /** Set up with cswap (claude-swap): it signs in and removes the account, not Tether. */
-  managedBy?: "cswap";
   /** Why it's unavailable, when Tether knows. */
   hint?: string;
 }
@@ -48,7 +46,7 @@ export function accountDisplayLabel(status: HarnessLoginStatus | undefined, fall
   const name = displayName || email || org || fallback;
   const planPart = plan && plan.toLowerCase() !== "claude plan" ? plan : "";
   const isPersonalDefaultOrg = !!org && !!email && normalizedOrganization(org, email) === normalizedOrganization(`${email}'s Organization`, email);
-  // cswap stores the email as the organization when none is reported: not said twice.
+  // An organization that is just the email: not said twice.
   const orgIsEmail = !!org && !!email && org.toLowerCase() === email.toLowerCase();
   const orgPart = org && !nameFromOrg && !isPersonalDefaultOrg && !orgIsEmail ? org : "";
   const detail = [planPart, orgPart].filter(Boolean).join(" · ") || undefined;

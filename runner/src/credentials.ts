@@ -17,8 +17,6 @@ export interface CredentialSnapshot {
     configDir: string; accountId: string; email: string; organization: string;
     /** what the terminal launcher checks the account against; else `.tether-account.json` in configDir */
     identityFile?: string;
-    /** a cswap account: cswap refreshes its profile before each start */
-    prepare?: () => Promise<void>;
   };
   rates?: TokenRates;
   bedrock?: BedrockSettings;

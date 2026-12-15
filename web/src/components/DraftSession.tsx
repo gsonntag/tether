@@ -212,7 +212,7 @@ export function DraftSession({ runnerId, path: routePath }: { runnerId: string; 
             onOpenChange={(o) => o && (refreshSources(), account.refresh())}
             renderTrigger={(p) => (
               <button type="button" className={`t-chip ${paid ? "t-paid-badge" : "t-chip-info t-usage-chip"} t-source-chip`} {...p} aria-label={`Source: ${sourceOption ? sourceLabel(sourceOption) : ""}`} title={sourceOption ? sourceLabel(sourceOption) : undefined}>
-                <span className="t-chip-account">{sourceOption ? shortAccount(sourceLabel(sourceOption)) : "Source"}</span>
+                <span className="t-chip-account">{sourceOption ? (account.entries?.[sourceOption.source]?.short || shortAccount(sourceLabel(sourceOption))) : "Source"}</span>
                 <ChevronDownIcon aria-hidden />
               </button>
             )}
@@ -226,7 +226,7 @@ export function DraftSession({ runnerId, path: routePath }: { runnerId: string; 
         ) : (
           sourceOption && (
             <span className={`t-chip ${paid ? "t-paid-badge" : "t-chip-info t-usage-chip"}`} title={sourceLabel(sourceOption)}>
-              <span className="t-chip-account">{shortAccount(sourceLabel(sourceOption))}</span>
+              <span className="t-chip-account">{account.entries?.[sourceOption.source]?.short || shortAccount(sourceLabel(sourceOption))}</span>
             </span>
           )
         )

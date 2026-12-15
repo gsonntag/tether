@@ -73,7 +73,6 @@ const runnerFolder = join(import.meta.dir, "..");
 const build = await readBuildInfo(runnerFolder);
 const runner = createRunner({
   costsFile: join(DATA_DIR, "costs.json"),
-  cswap: !FAKE && process.env.TETHER_CSWAP !== "0",
   credentials,
   ...(endpoint ? { endpoint } : { url, token }),
   runnerId: config.runnerId,

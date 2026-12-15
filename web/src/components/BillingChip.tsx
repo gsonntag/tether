@@ -5,7 +5,10 @@ import { costChip } from "../../../shared/costs";
 import type { BillingSource, SourceChoices } from "../../../shared/credentials";
 import { isApiBilling, planChip, planLines, usageChip } from "../../../shared/labels";
 import { UNKNOWN_BILLING, type HarnessCapabilities, type HarnessId, type LiveState, type SessionSummary } from "../../../shared/transcript";
-import { useAccountLabel } from "../accountLabel";
+import { Button } from "@astryxdesign/core/Button";
+import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
+import { invalidateAccountLabelCache, useAccountLabel } from "../accountLabel";
+import { isAccountSource } from "../../../shared/credentials";
 import { rpc } from "../connection";
 import { navigate } from "../route";
 import { billingForDisplay, CURRENT_SOURCE, sourceMenu } from "../sourceMenu";
@@ -45,6 +48,7 @@ export function BillingChip({ runnerId, session, state, capabilities, onSwitch, 
   const changeable = !session.parentSessionId && !session.sideOf && !!capabilities?.sourceSwitch;
   const { choices, refresh } = useSources(runnerId, session.harness, changeable);
   const account = useAccountLabel(runnerId, session.harness, !session.parentSessionId && !session.sideOf);
+  const [renaming, setRenaming] = useState(false);
   const billing = billingForDisplay(state) ?? UNKNOWN_BILLING;
   const shownSource = billing.source ?? (billing.kind === "plan" ? "subscription" : undefined);
   const billingLabel = (shownSource && account.labels?.[shownSource]) || billing.label;
@@ -59,7 +63,7 @@ export function BillingChip({ runnerId, session, state, capabilities, onSwitch, 
   const chip = paid ? { className: "t-chip t-paid-badge", title: billingLabel }
     : { className: "t-chip t-chip-info t-usage-chip", title: limits && ownerLabel ? [ownerLabel, usage.detail].filter(Boolean).join("\n") : usage.detail };
   const body = paid ? <><span>{billingLabel}</span><span className="t-api-cost" title={cost.detail}>{cost.text}</span></>
-    : limits ? (ownerLabel ? <><span className="t-chip-account">{compact ? shortAccount(ownerLabel) : ownerLabel}</span> · {limits.text}</> : limits.text) : usage.text;
+    : limits ? (ownerLabel ? <><span className="t-chip-account">{compact ? (account.entries?.[shownSource!]?.short || shortAccount(ownerLabel)) : ownerLabel}</span> · {limits.text}</> : limits.text) : usage.text;
 
   const planSource = billing.source ?? "subscription";
   const planName = account.labels?.[planSource] || choices?.options.find((o) => o.source === planSource)?.billing.label || (billing.kind === "plan" ? billing.label : "Plan limits");
@@ -68,6 +72,8 @@ export function BillingChip({ runnerId, session, state, capabilities, onSwitch, 
   const hasMenu = !!choices || plan.length > 0 || showSessionCost || showRetryThrottled;
   if (!hasMenu) return <span {...chip}>{body}</span>;
 
+  // The plan this session is on, when it's a subscription the owner can name (per runner).
+  const renameEntry = !paid && (planSource === "subscription" || isAccountSource(planSource)) ? account.entries?.[planSource] : undefined;
   const menu = choices ? sourceMenu(session.harness, state, choices, account.labels) : undefined;
   const hasMoreBelowPlan = showSessionCost || (!!menu && (menu.items.length > 0 || menu.addKey));
   return (
@@ -108,7 +114,55 @@ export function BillingChip({ runnerId, session, state, capabilities, onSwitch, 
         </>}
         {menu?.addKey && menu.items.length > 0 && <DropdownMenuDivider />}
         {menu?.addKey && <DropdownMenuItem label="Add API key…" onClick={() => navigate({ page: "credentials" })} />}
+        {renameEntry?.accountId && <>
+          <DropdownMenuDivider />
+          <DropdownMenuItem label="Rename this plan…" description="A name for it on this computer" onClick={() => setRenaming(true)} />
+        </>}
       </DropdownMenu>
+      {renaming && renameEntry?.accountId && (
+        <RenamePlanDialog
+          current={renameEntry.displayName ?? ""}
+          placeholder={renameEntry.name}
+          onClose={() => setRenaming(false)}
+          onSave={async (displayName) => {
+            await rpc(runnerId, "renameHarnessAccount", { harness: session.harness, accountId: renameEntry.accountId!, displayName, ...(isAccountSource(planSource) ? { source: planSource } : {}) });
+            invalidateAccountLabelCache(runnerId, session.harness);
+            account.refresh();
+          }}
+        />
+      )}
     </>
+  );
+}
+
+/** Names a Claude plan on this runner: blank goes back to its email. */
+function RenamePlanDialog({ current, placeholder, onClose, onSave }: { current: string; placeholder: string; onClose: () => void; onSave: (name: string) => Promise<void> }) {
+  const [name, setName] = useState(current);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const save = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await onSave(name.trim());
+      onClose();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog isOpen onOpenChange={(o) => !o && onClose()} width={400} purpose="form">
+      <DialogHeader title="Rename plan" subtitle="Shown in the message box and Settings on this computer" onOpenChange={(o) => !o && onClose()} />
+      <form className="t-form" style={{ padding: 16 }} onSubmit={(e) => { e.preventDefault(); void save(); }}>
+        <input className="t-search" aria-label="Plan name" placeholder={placeholder} value={name} maxLength={80} autoFocus onChange={(e) => setName(e.target.value)} />
+        {error && <div className="t-form-error" role="alert">{error}</div>}
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          <Button label="Cancel" variant="secondary" onClick={onClose} />
+          <Button label={busy ? "Saving…" : "Save"} variant="primary" type="submit" isDisabled={busy} />
+        </div>
+      </form>
+    </Dialog>
   );
 }
