@@ -21,7 +21,7 @@ import { useAccountLabel } from "../accountLabel";
 import { rpc } from "../connection";
 import { CHECK_DELAY_MS, folderBlocked } from "../folderCheck";
 import { agentChoices, draftSettings, HARNESS_KEY, isNoFolder, NO_FOLDER, pickHarness, remembered, rememberStart, runnerFolder, startableHarnesses, startSession, tildePath, type Picks, type StartChoice, type StartDeps, type Staged } from "../newSession";
-import { openDraft, replaceSession } from "../route";
+import { openDraft, openSession, replaceSession } from "../route";
 import { ago } from "../runners";
 import { folderName } from "../sessionList";
 import { failedSend, loadModels, loadProjects, modelListKey, sendPending, useStore, viewKey } from "../store";
@@ -58,7 +58,11 @@ function useFolderCheck(runnerId: string, path: string, enabled: boolean, delay 
   return check?.for === key ? { done: true, c: check.c } : { done: false, c: undefined };
 }
 
-export function DraftSession({ runnerId, path: routePath }: { runnerId: string; path?: string }) {
+/**
+ * `embedded` (Home's quick start): only the runner and folder chips over the message box, the
+ * runner and folder kept by `onPlace` instead of the address, and the session opens on top of Home.
+ */
+export function DraftSession({ runnerId, path: routePath, embedded = false, onPlace }: { runnerId: string; path?: string; embedded?: boolean; onPlace?: (runnerId: string, path: string) => void }) {
   const runners = useStore((s) => s.runners);
   const runner = runners.find((r) => r.id === runnerId);
   const online = runners.filter((r) => r.online);
@@ -128,11 +132,14 @@ export function DraftSession({ runnerId, path: routePath }: { runnerId: string; 
   const choose = (p: string, create = false) => {
     setError(undefined);
     if (create) setCreateFor(`${runnerId}\u0000${p}`);
-    openDraft(runnerId, p, true);
+    if (onPlace) onPlace(runnerId, p);
+    else openDraft(runnerId, p, true);
   };
   const switchRunner = (id: string) => {
     if (id === runnerId) return;
-    openDraft(id, runnerFolder(id, { runners, projects: useStore.getState().projects }), true);
+    const p = runnerFolder(id, { runners, projects: useStore.getState().projects });
+    if (onPlace) onPlace(id, p);
+    else openDraft(id, p, true);
   };
 
   /** Creates the session and sends `text` (`terminal`: starts in its TUI instead, the text left in its box). */
@@ -160,7 +167,7 @@ export function DraftSession({ runnerId, path: routePath }: { runnerId: string; 
         ...(inWorktree ? { worktree: { branch: branch.trim() || wsInfo.branch, ...(wsInfo.setupId !== undefined ? { expectSetup: wsInfo.setupId } : {}) } } : {}),
         ...(terminal && !noTerminal ? { terminal: true } : {}),
       };
-      await startSession(draftDeps(), choice, text, staged);
+      await startSession(draftDeps(embedded), choice, text, staged);
     } catch (e) {
       // The setup (or the branch) changed meanwhile: show what's there now.
       if (inWorktree && existing) void rpc(runnerId, "workspaceInfo", { projectPath: existing }).then((info) => setWs({ for: pathKey, info })).catch(() => {});
@@ -247,6 +254,70 @@ export function DraftSession({ runnerId, path: routePath }: { runnerId: string; 
     </div>
   );
 
+  const where = (
+    <>
+      <RunnerChip runners={online} current={runnerId} label={runnerLabel} online={!!runner?.online} onPick={switchRunner} />
+      <FolderPopover
+        runnerId={runnerId}
+        noFolder={noFolder}
+        userHome={runner?.userHome}
+        runnerLabel={runnerLabel}
+        up={up}
+        path={path}
+        label={folderLabel}
+        projects={projects}
+        check={check.c}
+        createFolder={createFolder}
+        onCreateFolder={(on) => setCreateFor(on ? pathKey : undefined)}
+        onChoose={choose}
+        ws={wsInfo}
+        workspace={workspace}
+        onWorkspace={setWorkspace}
+        branch={branch}
+        onBranch={setBranch}
+      />
+    </>
+  );
+  const composer = (
+    <Composer
+      draftKey={DRAFT_KEY}
+      running={false}
+      agent={agent}
+      disabled={disabled}
+      placeholder={`Message ${agent} to start`}
+      uploadTo={{ runnerId }}
+      controls={controls}
+      onSend={async (_kind, text, _attachments, staged) => {
+        await start(text, staged);
+      }}
+      onStop={async () => {}}
+      onFailed={setError}
+    />
+  );
+  const missingNote = check.c?.state === "missing" && (
+    <p className="t-draft-note">
+      This folder doesn't exist yet.{" "}
+      <button type="button" className="t-link" aria-pressed={createFolder} onClick={() => setCreateFor(createFolder ? undefined : pathKey)}>
+        {createFolder ? "It will be created (undo)" : "Create this folder"}
+      </button>
+    </p>
+  );
+
+  if (embedded)
+    return (
+      <div className="t-home-start t-draft" data-testid="home-start">
+        <div className="t-home-start-where t-header-context t-draft-where">{where}</div>
+        {missingNote}
+        {check.c?.error && check.c.state !== "missing" && <p className="t-draft-note error">{check.c.error}</p>}
+        {error && (
+          <div className="t-draft-error" role="alert">
+            {error}
+          </div>
+        )}
+        {composer}
+      </div>
+    );
+
   return (
     <div className="t-session-split">
       <div className="t-session t-draft">
@@ -257,26 +328,7 @@ export function DraftSession({ runnerId, path: routePath }: { runnerId: string; 
               <span className="t-header-title">New session</span>
             </div>
             <div className="t-header-context t-draft-where">
-              <RunnerChip runners={online} current={runnerId} label={runnerLabel} online={!!runner?.online} onPick={switchRunner} />
-              <FolderPopover
-                runnerId={runnerId}
-                noFolder={noFolder}
-                userHome={runner?.userHome}
-                runnerLabel={runnerLabel}
-                up={up}
-                path={path}
-                label={folderLabel}
-                projects={projects}
-                check={check.c}
-                createFolder={createFolder}
-                onCreateFolder={(on) => setCreateFor(on ? pathKey : undefined)}
-                onChoose={choose}
-                ws={wsInfo}
-                workspace={workspace}
-                onWorkspace={setWorkspace}
-                branch={branch}
-                onBranch={setBranch}
-              />
+              {where}
             </div>
             <div className="t-header-pin">
               <DropdownMenu
@@ -331,14 +383,7 @@ export function DraftSession({ runnerId, path: routePath }: { runnerId: string; 
                   {online.length > 1 || runners.length > 1 ? ` on ${runnerLabel}` : ""}
                   {noFolder ? ", with no project folder." : "."}
                 </p>
-                {check.c?.state === "missing" && (
-                  <p className="t-draft-note">
-                    This folder doesn't exist yet.{" "}
-                    <button type="button" className="t-link" aria-pressed={createFolder} onClick={() => setCreateFor(createFolder ? undefined : pathKey)}>
-                      {createFolder ? "It will be created (undo)" : "Create this folder"}
-                    </button>
-                  </p>
-                )}
+                {missingNote}
                 {check.c?.error && check.c.state !== "missing" && <p className="t-draft-note error">{check.c.error}</p>}
               </div>
             </div>
@@ -349,34 +394,23 @@ export function DraftSession({ runnerId, path: routePath }: { runnerId: string; 
             {error}
           </div>
         )}
-        <Composer
-          draftKey={DRAFT_KEY}
-          running={false}
-          agent={agent}
-          disabled={disabled}
-          placeholder={`Message ${agent} to start`}
-          uploadTo={{ runnerId }}
-          controls={controls}
-          onSend={async (_kind, text, _attachments, staged) => {
-            await start(text, staged);
-          }}
-          onStop={async () => {}}
-          onFailed={setError}
-        />
+        {composer}
       </div>
     </div>
   );
 }
 
 /** How the draft starts a session for real (newSession.ts StartDeps). */
-function draftDeps(): StartDeps {
+function draftDeps(embedded = false): StartDeps {
   return {
     create: (runnerId, op, args) => rpc(runnerId, op, args as never),
     send: (runnerId, sessionId, text, attachments) => void sendPending(runnerId, sessionId, text, attachments),
     open: (runnerId, sessionId, { terminal }) => {
       if (terminal) openTerminalOf(runnerId, sessionId);
       else focusComposerOf(runnerId, sessionId);
-      replaceSession(runnerId, sessionId);
+      // From Home: on top of it, so Back comes back to Home. A draft page: in its place.
+      if (embedded) openSession(runnerId, sessionId);
+      else replaceSession(runnerId, sessionId);
     },
     keep: (runnerId, sessionId, text, why) => {
       const k = viewKey(runnerId, sessionId);

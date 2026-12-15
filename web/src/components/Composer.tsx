@@ -400,21 +400,6 @@ export const Composer = forwardRef<
             : `${agent} is working… (Enter to queue)`
       : (placeholder ?? "Message"));
 
-  const mod = isMac() ? "⌘" : "Ctrl+";
-  // The keys for what the box does now (composerKeys.ts), under it on a desktop.
-  const keyHint: [string, string][] =
-    mode === "shell"
-      ? [["↵", "run now"], ["⇧↵", "new line"]]
-      : mode === "terminal"
-        ? [["↵", "queue for Back to Tether"], ["⇧↵", "new line"]]
-        : steerOnly
-          ? [["↵", "send"], ["⇧↵", "new line"]]
-          : mode === "steer"
-            ? [["↵", "steer"], ["⇥", "queue"], [`${mod}↵`, "stop and send"], ["esc", "stop"]]
-            : mode === "queue"
-              ? [["↵", "queue"], [`${mod}↵`, "stop and send"], ["esc", "stop"]]
-              : [["↵", "send"], ["⇧↵", "new line"], ...(onSchedule ? ([["⌥↵", "send later"]] as [string, string][]) : [])];
-
   // Send (or Steer, Queue, Run, Stop) and its menu: at the end of the bar; on a phone beside the box,
   // so the settings have the bar to themselves.
   const sendGroup = (
@@ -554,21 +539,10 @@ export const Composer = forwardRef<
           {!phone && sendGroup}
         </div>
       </div>
-      {!phone && !disabled && (
-        <div className="t-composer-keys" aria-hidden="true">
-          {keyHint.map(([k, what], i) => (
-            <span key={k}>
-              {i > 0 && <span className="t-key-sep">·</span>}
-              <kbd>{k}</kbd> {what}
-            </span>
-          ))}
-        </div>
-      )}
     </div>
   );
 });
 
-const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
 /** A folder as the hint names it: its last part ("~/code/app" -> "app"). */
 const folderName = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;

@@ -1599,7 +1599,7 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   container: t-composer / inline-size;
   width: min(var(--t-column), calc(100cqw - var(--t-gutter) * 2));
   margin: 0 auto;
-  padding: 4px 0 calc(0px + env(safe-area-inset-bottom));
+  padding: 4px 0 calc(14px + env(safe-area-inset-bottom));
   box-sizing: border-box;
 }
 .t-composer-inner {
@@ -1677,7 +1677,6 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 }
 @media (max-height: 625px) {
   .t-composer-field > .t-input { min-height: 44px; padding-top: 10px; }
-  .t-composer-keys { min-height: 22px; }
 }
 .t-composer-controls .t-chip {
   flex: none;
@@ -1749,18 +1748,6 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-more-send svg { width: 13px; height: 13px; }
 .t-more-send:hover, .t-more-send[aria-expanded="true"] { background: #30333a; color: var(--t-text); }
 .t-more-send:focus-visible { outline: 2px solid var(--t-accent); }
-.t-composer-keys {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0 7px;
-  min-height: 29px;
-  color: var(--t-quiet);
-  font-size: 10px;
-}
-.t-composer-keys kbd { font: inherit; color: var(--t-muted); }
-.t-key-sep { margin-right: 7px; }
 @media (pointer: coarse), (max-width: 767px) {
   .t-composer { width: auto; margin: 0 8px; padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
   .t-composer-field > .t-input { min-height: 48px; font-size: 16px; padding: 11px 12px 4px; }
@@ -4173,3 +4160,21 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 @keyframes t-spin { to { transform: rotate(360deg); } }
 .t-add-host-form { display: flex; flex-direction: column; gap: 6px; }
 .t-quiet-text { color: var(--t-quiet); font-size: 12px; font-weight: 400; }
+
+/* Home's quick start: the new-session draft's runner and folder over its message box. */
+.t-home-start { display: flex; flex-direction: column; gap: 6px; }
+.t-home-start-where { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+.t-home-start .t-draft-note { margin: 0; }
+
+/* The context ring beside the session's settings, once the context is 70% full. */
+.t-chips .t-context-ring { gap: 5px; color: var(--t-attention); }
+.t-chips .t-context-ring.full { color: var(--t-failed); }
+.t-context-ring svg { width: 14px; height: 14px; flex: none; }
+.t-context-ring circle { fill: none; stroke-width: 2.2; }
+.t-context-ring .t-ring-track { stroke: currentColor; opacity: 0.25; }
+.t-context-ring .t-ring-fill { stroke: currentColor; stroke-linecap: round; }
+
+/* Settings with several runners: one section each, under the runner's name. */
+.t-settings-runner { display: flex; flex-direction: column; gap: 12px; padding-top: 18px; border-top: 1px solid var(--t-line); }
+.t-settings-runner:first-of-type { border-top: 0; padding-top: 4px; }
+.t-settings-runner-name { margin: 0; font-size: 13px; font-weight: 600; color: var(--t-muted); text-transform: uppercase; letter-spacing: 0.04em; }

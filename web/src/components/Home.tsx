@@ -1,6 +1,8 @@
 import { LOCAL_RUNNER_ID } from "../localMode";
 import { needsHarnessLogin } from "../../../shared/harnessLogin";
 import { HarnessLoginLink } from "./HarnessLogin";
+import { DraftSession } from "./DraftSession";
+import { draftTarget } from "../newSession";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
@@ -38,6 +40,7 @@ export function Home() {
       </div>
       <div className="t-page-body">
         <div className="t-page-column">
+          <QuickStart />
           <Inbox />
           <section className="t-section" aria-labelledby="t-home-runners">
             <div className="t-section-head">
@@ -60,6 +63,24 @@ export function Home() {
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * Home's message box: the new-session draft (DraftSession.tsx) in place, on the runner and folder
+ * New session would pick (newSession.ts draftTarget) until others are chosen here. Sending starts
+ * the session and opens it.
+ */
+function QuickStart() {
+  const runners = useStore((s) => s.runners);
+  const [place, setPlace] = useState<{ runnerId: string; path: string }>();
+  const target = place && runners.some((r) => r.online && r.id === place.runnerId) ? place : draftTarget({ page: "home" }, { runners, projects: {} });
+  if (!target) return null;
+  return (
+    <section className="t-section" aria-label="New session">
+      {/* The folder: the one chosen here, else the draft's own pick for the runner (its last, or its newest project). */}
+      <DraftSession embedded runnerId={target.runnerId} path={place?.runnerId === target.runnerId ? place.path : undefined} onPlace={(runnerId, path) => setPlace({ runnerId, path })} />
+    </section>
   );
 }
 

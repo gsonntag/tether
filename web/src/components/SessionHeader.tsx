@@ -19,7 +19,7 @@ import { ChoiceMenu } from "./ChoiceMenu";
 import { accessOf } from "../runners";
 import { shownStatus } from "../sessionList";
 import { StatusDot } from "./SessionRow";
-import { StartedChips, SubagentChips } from "./SubagentChips";
+import { StartedChips } from "./SubagentChips";
 import { billingForDisplay, visibleNextBilling } from "../sourceMenu";
 
 /** The runner's name, for the header's runner chip; none with only one runner to tell apart. */
@@ -66,7 +66,6 @@ export function SessionHeader({
 }) {
   const [error, setError] = useState<string>();
   const isChild = !!session.parentSessionId;
-  const subagents = children.filter((c) => !c.spawned);
   const started = children.filter((c) => c.spawned);
   const runnerLabel = useRunnerLabel(runnerId);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -124,15 +123,8 @@ export function SessionHeader({
           ← Started by {startedBy.title ? `“${startedBy.title}”` : "another session"}
         </button>
       )}
-      <SubagentChips runnerId={runnerId} children={subagents} />
       <StartedChips runnerId={runnerId} started={started} />
       {sideChats}
-      {/* Last in the row: where chips scroll sideways, these go out of view first. */}
-      {!isChild && state.context && (
-        <span className="t-chip t-chip-info t-context-chip" title={contextDetail(state.context)}>
-          Context {contextPercent(state.context)}
-        </span>
-      )}
     </>
   );
 
@@ -327,11 +319,31 @@ export function SessionControls({
             {chain?.enabled && <span>{activeStep && chain.active !== undefined ? `${chain.active + 1}/${chain.steps.length} · ${HARNESS_LABELS[activeStep.harness]}` : "On"}</span>}
           </button>
         )}
+        <ContextRing context={state.context} />
       </div>
       {error && <span className="t-controls-error" role="alert" title={error}>{error}</span>}
     </div>
   );
 }
+
+/** How full the context is, beside the session's settings: only once it's getting full (CONTEXT_WARN). */
+export function ContextRing({ context }: { context?: { used: number; total: number } }) {
+  if (!context || !context.total || context.used / context.total < CONTEXT_WARN) return null;
+  const f = Math.min(1, context.used / context.total);
+  const r = 6;
+  const c = 2 * Math.PI * r;
+  return (
+    <span className={`t-chip t-context-ring${f >= 0.9 ? " full" : ""}`} title={`${contextDetail(context)} (${contextPercent(context)})`} aria-label={`Context ${contextPercent(context)} full`}>
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="8" cy="8" r={r} className="t-ring-track" />
+        <circle cx="8" cy="8" r={r} className="t-ring-fill" strokeDasharray={`${f * c} ${c}`} transform="rotate(-90 8 8)" />
+      </svg>
+      <span>{contextPercent(context)}</span>
+    </span>
+  );
+}
+/** The share of the context from which the ring shows. */
+export const CONTEXT_WARN = 0.7;
 
 /** A fork's link back to the session it was made from (SPEC §16), by that session's title now. */
 export function ForkedFrom({ runnerId, from }: { runnerId: string; from: NonNullable<SessionSummary["forkedFrom"]> }) {
