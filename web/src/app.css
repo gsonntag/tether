@@ -1032,6 +1032,7 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   overscroll-behavior: contain;
   padding: 4px 0 8px;
   font-size: 13px;
+  line-height: 18px;
 }
 .t-where-head {
   padding: 9px 12px 4px;
@@ -1055,10 +1056,13 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   display: flex;
   align-items: center;
   gap: 9px;
-  width: 100%;
   min-height: 32px;
-  padding: 6px 12px;
+  margin: 0 4px;
+  width: calc(100% - 8px);
+  padding: 6px 8px;
+  border-radius: 6px;
   color: var(--color-text-primary, var(--t-text));
+  line-height: 18px;
   cursor: pointer;
 }
 .t-where-item:hover { background: var(--color-overlay-hover, var(--t-hover)); }
@@ -1068,10 +1072,10 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-where-item > svg,
 .t-where-item > .astryx-icon { width: 14px; height: 14px; flex: none; color: var(--t-quiet); }
 .t-where-item[aria-selected="true"] { background: var(--color-overlay-pressed, var(--t-press)); }
-.t-where-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.t-where-text { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
 .t-where-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .t-where-text > .t-where-name { flex: none; }
-.t-where-sub { overflow: hidden; color: var(--t-muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.t-where-sub { overflow: hidden; color: var(--t-muted); font-size: 11.5px; line-height: 15px; text-overflow: ellipsis; white-space: nowrap; }
 .t-where-sub.error,
 .t-where-note.error { color: var(--t-failed); }
 .t-where-empty { padding: 8px 12px; color: var(--t-muted); font-size: 12.5px; }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Attachment } from "../../shared/attachments";
-import { agentChoices, draftSettings, draftTarget, FOLDERS_KEY, HARNESS_KEY, isNoFolder, NO_FOLDER, pickHarness, remembered, rememberSetting, rememberStart, RUNNER_KEY, runnerFolder, startableHarnesses, startSession, type DraftWorld, type StartDeps } from "./newSession";
+import { agentChoices, draftSettings, draftTarget, FOLDERS_KEY, HARNESS_KEY, isNoFolder, NO_FOLDER, pickHarness, remembered, rememberSetting, tildePath, rememberStart, RUNNER_KEY, runnerFolder, startableHarnesses, startSession, type DraftWorld, type StartDeps } from "./newSession";
 import { formatRoute, parseRoute } from "./route";
 
 
@@ -77,6 +77,13 @@ test("the agent picker offers only the runner's harnesses, Claude Code first; no
   // the one picked last, when this runner has it
   expect(pickHarness(["claude", "codex"], "codex")).toBe("codex");
   expect(pickHarness(["claude"], "codex")).toBe("claude");
+});
+
+test("paths under the runner's home read as ~/…", () => {
+  expect(tildePath("/home/ubuntu/projects/railway", "/home/ubuntu")).toBe("~/projects/railway");
+  expect(tildePath("/home/ubuntu", "/home/ubuntu/")).toBe("~");
+  expect(tildePath("/home/ubuntu2/x", "/home/ubuntu")).toBe("/home/ubuntu2/x");
+  expect(tildePath("/srv/app")).toBe("/srv/app");
 });
 
 test("a pick in a running session's chips is what that agent's next session starts on", () => {

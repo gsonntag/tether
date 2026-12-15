@@ -26,6 +26,14 @@ export const isNoFolder = (path: string | undefined, userHome?: string) => {
 };
 
 /** Claude Code first: the order the Agent menu offers them in. */
+/** A path under the runner's home folder as ~/…, to read at a glance; others as they are. */
+export function tildePath(path: string, userHome?: string): string {
+  const home = userHome?.replace(/\/+$/, "");
+  if (!home) return path;
+  if (path === home) return "~";
+  return path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+}
+
 export const HARNESS_ORDER: HarnessId[] = ["claude", "codex", "antigravity", "opencode"];
 
 /** Claude Code's modes, for a runner too old to list them. */

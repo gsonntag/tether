@@ -20,7 +20,7 @@ import { AGENT_NAMES, HARNESS_LABELS, type HarnessId, type ProjectInfo } from ".
 import { useAccountLabel } from "../accountLabel";
 import { rpc } from "../connection";
 import { CHECK_DELAY_MS, folderBlocked } from "../folderCheck";
-import { agentChoices, draftSettings, HARNESS_KEY, isNoFolder, NO_FOLDER, pickHarness, remembered, rememberStart, runnerFolder, startableHarnesses, startSession, type Picks, type StartChoice, type StartDeps, type Staged } from "../newSession";
+import { agentChoices, draftSettings, HARNESS_KEY, isNoFolder, NO_FOLDER, pickHarness, remembered, rememberStart, runnerFolder, startableHarnesses, startSession, tildePath, type Picks, type StartChoice, type StartDeps, type Staged } from "../newSession";
 import { openDraft, replaceSession } from "../route";
 import { ago } from "../runners";
 import { folderName } from "../sessionList";
@@ -530,7 +530,7 @@ function FolderPopover(props: {
             <Icon icon={HomeIcon} size="sm" />
             <span className="t-where-text">
               <span className="t-where-name">No folder</span>
-              <span className="t-where-sub">The home folder{props.userHome ? ` (${props.userHome})` : " (~)"}, no project</span>
+              <span className="t-where-sub">Runs in your home folder (~)</span>
             </span>
             {props.noFolder && <Icon icon={CheckIcon} size="sm" />}
           </button>
@@ -540,7 +540,7 @@ function FolderPopover(props: {
             <Icon icon={FolderIcon} size="sm" />
             <span className="t-where-text">
               <span className="t-where-name">{p.name || folderName(p.path)}</span>
-              <span className="t-where-sub">{p.path}</span>
+              <span className="t-where-sub" title={p.path}>{tildePath(p.path, props.userHome)}</span>
             </span>
             {p.path === path && <Icon icon={CheckIcon} size="sm" />}
           </button>
