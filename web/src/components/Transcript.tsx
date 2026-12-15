@@ -14,6 +14,7 @@ import { Follow, FOLLOW_KEEP, Gesture, nextWindow, remap, restoreTop, rowAt, scr
 import { Message } from "./Message";
 import { useSessionCtx } from "./sessionContext";
 import { forkPoints } from "../../../shared/fork";
+import { turnEnds } from "../copyReply";
 import type { Msg } from "../../../shared/transcript";
 import { turnHeads, turnStatus } from "../turns";
 
@@ -92,6 +93,8 @@ export function Transcript({ window: w, onOlder, footer }: { window: TranscriptW
     return out;
   }, [rows.messages]);
   const forkable = useMemo(() => (fork ? forkPoints(w.messages, fork.running) : undefined), [w.messages, fork?.running, !!fork]);
+  // Copy on the reply that ends each finished turn.
+  const ends = useMemo(() => turnEnds(w.messages, !!running), [w.messages, running]);
   const msgs = rows.messages;
   const ids = useMemo(() => msgs.map((m) => m.id), [msgs]);
   // A row that went (an older page brought the first of its run): its kept copy stands in for it.
@@ -346,7 +349,7 @@ export function Transcript({ window: w, onOlder, footer }: { window: TranscriptW
           <div ref={list}>
             {msgs.slice(win.lo, win.hi).map((m) => (
               <div key={m.id} data-id={m.id}>
-                <Message msg={m} failed={rows.failed.has(m.id)} forkable={!!forkable?.has(m.id)} {...turnProps(m, turns, modelName, unanswered, settings)} />
+                <Message msg={m} failed={rows.failed.has(m.id)} forkable={!!forkable?.has(m.id)} endsTurn={ends.has(m.id)} {...turnProps(m, turns, modelName, unanswered, settings)} />
               </div>
             ))}
           </div>

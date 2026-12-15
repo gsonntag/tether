@@ -65,3 +65,13 @@ test("hidden on desktop, Fork from here takes no clicks but stays focusable", as
   expect(rule).not.toMatch(/\.t-fork-here\s*{[^}]*(display: none|visibility: hidden)/);
   expect(rule).toContain(".t-fork-here:focus-visible");
 });
+
+test("Copy shows under a reply that ends a turn, beside Fork from here, and nowhere else", () => {
+  const msg = reply("a1", "Hello.");
+  const at = (endsTurn: boolean, forkable: boolean) =>
+    renderToStaticMarkup(createElement(SessionCtx.Provider, { value: { runnerId: "r", sessionId: "claude:s", fork: { running: false, from: () => {} } } }, createElement(Message, { msg, forkable, endsTurn })));
+  expect(at(true, true)).toContain(">Copy</button>");
+  expect(at(true, true)).toContain("Fork from here");
+  expect(at(true, false)).toContain(">Copy</button>");
+  expect(at(false, false)).not.toContain("Copy");
+});

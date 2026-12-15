@@ -5,7 +5,7 @@ import { HarnessLoginLink } from "./HarnessLogin";
 // quiet notice. Parts cut short to travel get "Show all", which loads them whole (fullPart).
 
 import { clock, whenLabel } from "../schedule";
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { imageSize } from "../imageSize";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Markdown } from "./Markdown";
@@ -25,6 +25,10 @@ import { ShellCard, ShellSent } from "./ShellCard";
 import { ToolCard } from "./ToolCard";
 import { openPeer, openSession } from "../route";
 import { useForking } from "../fork";
+import { copyText } from "../clipboard";
+import { replyText, replyTextParts } from "../copyReply";
+import { fetchFullPart } from "../../../shared/limits";
+import { rpc } from "../connection";
 import { resetTime } from "../../../shared/labels";
 import { localizeUsageLimitRetry } from "../usageLimitTime";
 
@@ -130,10 +134,45 @@ function ForkHere({ onFork }: { onFork: () => void }) {
   );
 }
 
-export const Message = memo(function Message({ msg, failed, forkable, turn, turnState, turnModel, meta }: {
+/**
+ * Copy on the reply that ends a turn: its answer's text (copyReply.ts), parts cut for size fetched
+ * whole first. "Copied" for a moment after; "Couldn't copy" when the browser refused.
+ */
+function CopyReply({ msgId, parts, full }: { msgId: string; parts: Part[]; full: Record<number, Part> }) {
+  const { runnerId, sessionId } = useSessionCtx();
+  const [state, setState] = useState<"idle" | "busy" | "copied" | "failed">("idle");
+  useEffect(() => {
+    if (state !== "copied" && state !== "failed") return;
+    const t = setTimeout(() => setState("idle"), 1500);
+    return () => clearTimeout(t);
+  }, [state]);
+  const copy = async () => {
+    setState("busy");
+    try {
+      const indexes = replyTextParts(parts);
+      const whole = [...parts];
+      for (const i of indexes) {
+        if (full[i] || !isCut(parts[i]!)) continue;
+        whole[i] = await fetchFullPart((offset) => rpc(runnerId, "fullPart", { sessionId, msgId, part: i, offset }));
+      }
+      setState((await copyText(replyText(whole, indexes))) ? "copied" : "failed");
+    } catch {
+      setState("failed");
+    }
+  };
+  return (
+    <button type="button" className="t-link t-copy-reply" title="Copy this reply" disabled={state === "busy"} onClick={() => void copy()}>
+      {state === "copied" ? "Copied" : state === "failed" ? "Couldn't copy" : "Copy"}
+    </button>
+  );
+}
+
+export const Message = memo(function Message({ msg, failed, forkable, endsTurn, turn, turnState, turnModel, meta }: {
   msg: Msg;
   failed?: boolean;
   forkable?: boolean;
+  /** a reply that ends a finished turn: it gets Copy */
+  endsTurn?: boolean;
   /** a reply that starts a turn: its one-line status ("Completed", "Using Bash"), state and model */
   turn?: string;
   turnState?: TurnState;
@@ -300,9 +339,14 @@ export const Message = memo(function Message({ msg, failed, forkable, turn, turn
         ))}
         {missing.length > 0 && <CutNote loading={missing.some((i) => loading.includes(i))} error={error} onLoad={() => load(missing)} />}
         {msg.error && <div className="t-msg-error">{localizeUsageLimitRetry(msg.error, undefined, msg.ts)}{needsHarnessLogin(msg.error) && <>{" "}{loginLink}</>}</div>}
-        {forkable && fork && (
-          // A new session whose conversation ends here (SPEC §16); this one stays as it is.
-          <ForkHere onFork={() => fork.from(msg.id)} />
+        {((forkable && fork) || endsTurn) && (
+          <div className="t-reply-actions">
+            {endsTurn && <CopyReply msgId={msg.id} parts={parts} full={full} />}
+            {forkable && fork && (
+              // A new session whose conversation ends here (SPEC §16); this one stays as it is.
+              <ForkHere onFork={() => fork.from(msg.id)} />
+            )}
+          </div>
         )}
       </div>
     </div>

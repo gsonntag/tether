@@ -3828,8 +3828,20 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   text-overflow: ellipsis;
   display: inline-block;
 }
-.t-fork-here {
+/* Under the reply that ends a turn: Copy (always shown, quiet) and Fork from here. */
+.t-reply-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
   margin-top: 4px;
+  font-size: 12px;
+}
+.t-copy-reply {
+  color: var(--t-faint);
+}
+.t-copy-reply:hover { color: var(--t-muted); }
+.t-copy-reply:disabled { cursor: default; }
+.t-fork-here {
   color: var(--t-muted);
 }
 @media (hover: hover) and (pointer: fine) {
