@@ -74,3 +74,7 @@ describe("sourceLabel & missingSourceLabel (G8)", () => {
     expect(missingSourceLabel("claude", "subscription")).toBe("Claude Code login unavailable");
   });
 });
+
+test("a plan named for its tier doesn't say the tier twice", () => {
+  expect(accountDisplayLabel({ state: "signedIn", email: "a@x.dev", plan: "pro", displayName: "Pro" }, "")).toEqual({ name: "Pro" });
+});

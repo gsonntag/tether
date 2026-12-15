@@ -330,12 +330,18 @@ export function ChangesPane({
   return (
     <aside className="t-changes" aria-label="Diff" ref={root}>
       <PanelStrip
-        tabs={tabs && { tabs: tabs.tabs.filter((t) => t !== "files" || filesTab), onPick: (t) => (t === "terminal" ? tabs.onPick(t) : pickTab(t)) }}
+        // Files isn't a tab of its own: "All files" (in the actions) shows the folder's tree in the diff's place.
+        tabs={tabs && { tabs: tabs.tabs.filter((t) => t !== "files"), onPick: (t) => (t === "terminal" ? tabs.onPick(t) : pickTab(t)) }}
         active={tab}
         closeLabel="Close changes"
         onClose={onClose}
-        actions={
-          tab === "files" ? (
+        actions={<>
+          {filesTab && (
+            <button type="button" className="t-files-toggle" aria-pressed={tab === "files"} title={`Every file in the folder, not only what changed (${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘⇧E" : "Ctrl+Shift+E"})`} onClick={() => pickTab(tab === "files" ? "changes" : "files")}>
+              All files
+            </button>
+          )}
+          {tab === "files" ? (
             filesLoading ? (
               <Spinner size="sm" label="Refreshing" />
             ) : (
@@ -345,8 +351,8 @@ export function ChangesPane({
             <Spinner size="sm" label="Refreshing" />
           ) : (
             <IconButton label="Refresh" tooltip="Refresh" size="sm" variant="ghost" icon={<Icon icon={ArrowPathIcon} />} onClick={() => (setOwed(false), void load(scope))} />
-          )
-        }
+          )}
+        </>}
       />
       {git && <GitBar runnerId={runnerId} sessionId={sessionId} status={status} tick={tick} pr={git.pr} onPr={git.update} onChanged={() => (setOwed(false), void load(scope))} onStatus={onStatus} />}
       {filesTab && filesSeen && (

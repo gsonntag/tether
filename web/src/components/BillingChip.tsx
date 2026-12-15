@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
-import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuDivider, DropdownMenuGroup, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@astryxdesign/core/DropdownMenu";
+import { Icon } from "@astryxdesign/core/Icon";
+import { Popover } from "@astryxdesign/core/Popover";
+import { ArrowsRightLeftIcon, CheckIcon } from "@heroicons/react/24/outline";
+import { FallbackSection } from "./FallbackSection";
 import { ChevronDownIcon } from "@heroicons/react/16/solid";
 import { costChip } from "../../../shared/costs";
 import type { BillingSource, SourceChoices } from "../../../shared/credentials";
@@ -13,7 +16,6 @@ import { rpc } from "../connection";
 import { navigate } from "../route";
 import { billingForDisplay, CURRENT_SOURCE, sourceMenu } from "../sourceMenu";
 import { useStore } from "../store";
-import { SessionApiCostGroup } from "./SessionApiCostGroup";
 
 const known = new Map<string, SourceChoices>();
 
@@ -49,6 +51,7 @@ export function BillingChip({ runnerId, session, state, capabilities, onSwitch, 
   const { choices, refresh } = useSources(runnerId, session.harness, changeable);
   const account = useAccountLabel(runnerId, session.harness, !session.parentSessionId && !session.sideOf);
   const [renaming, setRenaming] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const billing = billingForDisplay(state) ?? UNKNOWN_BILLING;
   const shownSource = billing.source ?? (billing.kind === "plan" ? "subscription" : undefined);
   const billingLabel = (shownSource && account.labels?.[shownSource]) || billing.label;
@@ -69,7 +72,9 @@ export function BillingChip({ runnerId, session, state, capabilities, onSwitch, 
   const planName = account.labels?.[planSource] || choices?.options.find((o) => o.source === planSource)?.billing.label || (billing.kind === "plan" ? billing.label : "Plan limits");
   const plan = planLines(state.plan);
   const showRetryThrottled = onRetryThrottled && !session.parentSessionId && !session.sideOf && state.retryThrottled !== undefined;
-  const hasMenu = !!choices || plan.length > 0 || showSessionCost || showRetryThrottled;
+  // The fallback chain lives here too (a main session; a side chat follows its session).
+  const fallback = !session.parentSessionId && !session.sideOf && !!capabilities?.sourceSwitch;
+  const hasMenu = !!choices || plan.length > 0 || showSessionCost || showRetryThrottled || fallback;
   if (!hasMenu) return <span {...chip}>{body}</span>;
 
   // The plan this session is on, when it's a subscription the owner can name (per runner).
@@ -77,51 +82,100 @@ export function BillingChip({ runnerId, session, state, capabilities, onSwitch, 
   const menu = choices ? sourceMenu(session.harness, state, choices, account.labels) : undefined;
   // The owner (who sees account names) can sign in another Claude plan from here.
   const addPlan = session.harness === "claude" && !!account.labels;
-  const hasMoreBelowPlan = showSessionCost || addPlan || (!!menu && (menu.items.length > 0 || menu.addKey));
+  const pick = (value: string) => {
+    if (menu && value !== menu.value && value !== CURRENT_SOURCE) onSwitch(value as BillingSource);
+    setMenuOpen(false);
+  };
+  const go = (f: () => void) => () => (setMenuOpen(false), f());
+  const content = (
+    <div className="t-where-pop t-plan-pop">
+      {plan.length > 0 && (
+        <div className="t-plan-pad">
+          <div className="t-where-head">{planName}</div>
+          {plan.map((line) => <div key={line} className="t-where-note">{line}</div>)}
+        </div>
+      )}
+      {showSessionCost && (
+        <div className="t-plan-pad">
+          <div className="t-where-head">API key spend this session</div>
+          <div className="t-where-note" title={cost.detail}>{cost.text}</div>
+        </div>
+      )}
+      {menu && menu.items.length > 0 && (
+        <>
+          <div className="t-where-sep" />
+          <div className="t-where-head">Plan or key</div>
+          <div role="radiogroup" aria-label="Source">
+            {menu.items.map((i) => (
+              <button type="button" role="radio" aria-checked={i.value === menu.value} key={i.value} className="t-where-item" disabled={!!i.reason} onClick={() => pick(i.value)}>
+                <span className="t-where-text">
+                  <span className="t-where-name">{i.label}</span>
+                  {i.reason && <span className="t-where-sub">{i.reason}</span>}
+                </span>
+                {i.value === menu.value && <Icon icon={CheckIcon} size="sm" />}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      {showRetryThrottled && (
+        <label className="t-where-item t-plan-toggle">
+          <input type="checkbox" checked={!!state.retryThrottled} onChange={(e) => onRetryThrottled!(e.target.checked)} />
+          <span className="t-where-text">
+            <span className="t-where-name">Keep retrying when throttled</span>
+            <span className="t-where-sub">Wait up to six hours for this API key to recover</span>
+          </span>
+        </label>
+      )}
+      {fallback && (
+        <>
+          <div className="t-where-sep" />
+          <div className="t-where-head">If this plan runs out</div>
+          <FallbackSection runnerId={runnerId} sessionId={session.id} active={state.fallbackChain?.active} />
+        </>
+      )}
+      {(addPlan || menu?.addKey || renameEntry?.accountId) && <div className="t-where-sep" />}
+      {addPlan && (
+        <button type="button" className="t-where-item" onClick={go(() => navigate({ page: "accounts" }))}>
+          <span className="t-where-name">Add Claude plan…</span>
+        </button>
+      )}
+      {menu?.addKey && (
+        <button type="button" className="t-where-item" onClick={go(() => navigate({ page: "credentials" }))}>
+          <span className="t-where-name">Add API key…</span>
+        </button>
+      )}
+      {renameEntry?.accountId && (
+        <button type="button" className="t-where-item" onClick={go(() => setRenaming(true))}>
+          <span className="t-where-name">Rename this plan…</span>
+        </button>
+      )}
+    </div>
+  );
   return (
     <>
-      <DropdownMenu
-        menuMaxHeight={420}
-        onOpenChange={(open) => {
-          if (!open) return;
+      <Popover
+        content={content}
+        isOpen={menuOpen}
+        onOpenChange={(o) => {
+          setMenuOpen(o);
+          if (!o) return;
           refresh();
           account.refresh();
           void rpc(runnerId, "refreshPlan", { harness: session.harness }).catch(() => {});
         }}
-        renderTrigger={(p) => (
-          <button type="button" {...chip} className={`${chip.className} t-source-chip`} {...p} aria-label={`Source: ${paid ? `${billingLabel}, ${cost.text}` : limits ? `${billingLabel}, ${limits.text}` : usage.text}`}>
-            {body}
-            <ChevronDownIcon aria-hidden />
-          </button>
-        )}
+        width={340}
+        padding={0}
+        label="Plan"
+        placement="above"
+        alignment="start"
       >
-        {plan.length > 0 && (
-          <DropdownMenuGroup title={planName}>
-            {plan.map((line) => <div key={line} className="t-plan-line">{line}</div>)}
-          </DropdownMenuGroup>
-        )}
-        {plan.length > 0 && hasMoreBelowPlan && <DropdownMenuDivider />}
-        {showSessionCost && <>
-          <SessionApiCostGroup billing={billing} cost={state.cost} />
-          {!!menu && (menu.items.length > 0 || menu.addKey) && <DropdownMenuDivider />}
-        </>}
-        {menu && menu.items.length > 0 && (
-          <DropdownMenuRadioGroup label="Source" value={menu.value} onChange={(value) => { if (value !== menu.value && value !== CURRENT_SOURCE) onSwitch(value as BillingSource); }}>
-            {menu.items.map((i) => <DropdownMenuRadioItem key={i.value} value={i.value} label={i.label} description={i.reason} isDisabled={!!i.reason} />)}
-          </DropdownMenuRadioGroup>
-        )}
-        {showRetryThrottled && <>
-          <DropdownMenuDivider />
-          <DropdownMenuCheckboxItem label="Keep retrying when throttled" description="Wait up to six hours for this API key to recover." value={!!state.retryThrottled} onChange={onRetryThrottled} />
-        </>}
-        {(menu?.addKey || addPlan) && !!menu && menu.items.length > 0 && <DropdownMenuDivider />}
-        {addPlan && <DropdownMenuItem label="Add Claude plan…" description="Sign in another Claude subscription" onClick={() => navigate({ page: "accounts" })} />}
-        {menu?.addKey && <DropdownMenuItem label="Add API key…" onClick={() => navigate({ page: "credentials" })} />}
-        {renameEntry?.accountId && <>
-          <DropdownMenuDivider />
-          <DropdownMenuItem label="Rename this plan…" description="A name for it on this computer" onClick={() => setRenaming(true)} />
-        </>}
-      </DropdownMenu>
+        <button type="button" {...chip} className={`${chip.className} t-source-chip`} aria-label={`Source: ${paid ? `${billingLabel}, ${cost.text}` : limits ? `${billingLabel}, ${limits.text}` : usage.text}`}>
+          {state.fallbackChain?.enabled && <ArrowsRightLeftIcon className="t-chip-fallback" aria-label="Fallback on" />}
+          {body}
+          <ChevronDownIcon aria-hidden />
+        </button>
+      </Popover>
       {renaming && renameEntry?.accountId && (
         <RenamePlanDialog
           current={renameEntry.displayName ?? ""}

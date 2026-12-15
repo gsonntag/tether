@@ -1338,7 +1338,7 @@ before switching: under the plan's name, each window the harness reported, "Week
 `account/rateLimits/read`, at most once a minute; Claude has only its latest report. The chip itself
 keeps its rule: plan % only on a plan session.
 
-**Fallback chain.** The header pill opens the editor. The session starts off, and the runner
+**Fallback chain.** It's edited in the plan menu (the message box's plan chip), under "If this plan runs out"; each change saves at once. The session starts off, and the runner
 saves its switch, ordered steps and progress across restarts. Each step selects a harness, login
 or key, model, effort and permission mode. The default permission mode maps the session's current
 mode to the target harness. A hop checks that its permission mode is at or below the session's

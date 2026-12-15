@@ -44,7 +44,8 @@ export function accountDisplayLabel(status: HarnessLoginStatus | undefined, fall
   const plan = status.plan?.trim() || "";
   const nameFromOrg = !displayName && !email && !!org;
   const name = displayName || email || org || fallback;
-  const planPart = plan && plan.toLowerCase() !== "claude plan" ? plan : "";
+  // A plan named for its tier ("pro") would read "pro · pro": the tier only once.
+  const planPart = plan && plan.toLowerCase() !== "claude plan" && plan.toLowerCase() !== name.toLowerCase() ? plan : "";
   const isPersonalDefaultOrg = !!org && !!email && normalizedOrganization(org, email) === normalizedOrganization(`${email}'s Organization`, email);
   // An organization that is just the email: not said twice.
   const orgIsEmail = !!org && !!email && org.toLowerCase() === email.toLowerCase();

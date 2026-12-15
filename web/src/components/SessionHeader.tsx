@@ -2,7 +2,7 @@ import { BEDROCK_LABEL } from "../../../shared/credentials";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Icon } from "@astryxdesign/core/Icon";
-import { ArrowsRightLeftIcon, FolderIcon, ServerIcon, StopIcon } from "@heroicons/react/24/outline";
+import { FolderIcon, ServerIcon, StopIcon } from "@heroicons/react/24/outline";
 import { isApiBilling, contextDetail, contextPercent, effortLabel, findModel, modelLabel, permissionModeLabel } from "../../../shared/labels";
 import { HARNESS_LABELS, type HarnessCapabilities, type LiveState, type ModelList, type SessionSummary } from "../../../shared/transcript";
 import { useAccountLabel } from "../accountLabel";
@@ -14,7 +14,6 @@ import { forkedFromTitle } from "../fork";
 import { isNoFolder, rememberSetting } from "../newSession";
 import { ShowSidebarButton } from "./SidebarToggle";
 import { BillingChip, useSources } from "./BillingChip";
-import { FallbackChainDialog } from "./FallbackChainDialog";
 import { ChoiceMenu } from "./ChoiceMenu";
 import { accessOf } from "../runners";
 import { shownStatus } from "../sessionList";
@@ -213,9 +212,7 @@ export function SessionControls({
   models?: ModelList;
   capabilities?: HarnessCapabilities;
 }) {
-  const [editingFallback, setEditingFallback] = useState(false);
   const chain = state.fallbackChain;
-  const activeStep = chain?.active === undefined ? undefined : chain.steps[chain.active];
   const [error, setError] = useState<string>();
   const isChild = !!session.parentSessionId;
   const canSetRetryThrottled = useStore((s) => accessOf(s.runners.find((r) => r.id === runnerId)) !== "view");
@@ -259,7 +256,6 @@ export function SessionControls({
   const turn = state.turnSettings;
   const nextTurn = (now: string, was: string | undefined, shown?: string) => (was !== undefined && was !== shown && (turn?.who === undefined || turn.who === "turn") ? `${now} from the next turn` : now);
   const efforts = current?.efforts ? (models?.efforts ?? []).filter((e) => current.efforts!.includes(e.id)) : (models?.efforts ?? []);
-  const fallbackLabel = `Fallback chain${chain?.enabled ? (activeStep && chain.active !== undefined ? ` · ${chain.active + 1}/${chain.steps.length} · ${HARNESS_LABELS[activeStep.harness]}` : " · On") : " · Off"}`;
   if (isChild) return null;
 
   return (
@@ -273,7 +269,6 @@ export function SessionControls({
         onSwitch={(source) => void call(rpc(runnerId, "setSessionSource", { sessionId: session.id, source }))}
         onRetryThrottled={canSetRetryThrottled ? (on) => void call(rpc(runnerId, "setRetryThrottled", { sessionId: session.id, on })) : undefined}
       />
-      {editingFallback && <FallbackChainDialog runnerId={runnerId} sessionId={session.id} onClose={() => setEditingFallback(false)} />}
       {nextBilling && <span className={`t-chip t-chip-info t-next-source${isApiBilling(nextBilling) ? " t-next-api" : ""}`} title={`${nextBillingLabel} from the next start`}>Next: {nextBillingLabel}</span>}
       <div className="t-chip-options">
         <ChoiceMenu
@@ -311,14 +306,6 @@ export function SessionControls({
             void call(rpc(runnerId, "setPermissionMode", { sessionId: session.id, mode }));
           }}
         />}
-        {/* With the choices, so on a phone it scrolls with them instead of narrowing them. */}
-        {!session.sideOf && (
-          // Off, it's a quiet icon (its name says it); on, the step it's on.
-          <button type="button" className={`t-chip t-fallback-chip${chain?.enabled ? " on" : ""}`} aria-label={fallbackLabel} title={chain?.enabled ? fallbackLabel : `${fallbackLabel}: another model or source when this one hits a limit`} onClick={() => setEditingFallback(true)}>
-            <ArrowsRightLeftIcon aria-hidden />
-            {chain?.enabled && <span>{activeStep && chain.active !== undefined ? `${chain.active + 1}/${chain.steps.length} · ${HARNESS_LABELS[activeStep.harness]}` : "On"}</span>}
-          </button>
-        )}
         <ContextRing context={state.context} />
       </div>
       {error && <span className="t-controls-error" role="alert" title={error}>{error}</span>}

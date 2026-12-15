@@ -4250,3 +4250,40 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 @media (pointer: coarse), (max-width: 767px) {
   .t-host-term { position: fixed; inset: 0; z-index: 40; }
 }
+
+/*
+ * Menus (the design system's dropdowns: Model, Effort, Mode, the plan menu, row menus) in the app's
+ * compact style: 13px rows, a small description under them, and a check for the chosen one
+ * instead of a big radio circle.
+ */
+.astryx-dropdown-menu { padding: 4px; border-radius: 8px; }
+.astryx-dropdown-menu .astryx-dropdown-menu-item { min-height: 0; padding: 6px 8px; gap: 8px; border-radius: 5px; }
+.astryx-dropdown-menu .astryx-dropdown-menu-item > span:last-child > span:first-child { font-size: 13px; line-height: 18px; }
+.astryx-dropdown-menu .astryx-dropdown-menu-item > span:last-child > span + span { font-size: 11.5px; line-height: 15px; color: var(--t-quiet); }
+.astryx-dropdown-menu .astryx-dropdown-menu-radio { width: 14px; height: 14px; min-width: 14px; border: 0; background: none; box-shadow: none; align-self: flex-start; margin-top: 2px; }
+.astryx-dropdown-menu .astryx-dropdown-menu-radio > * { display: none; }
+.astryx-dropdown-menu .astryx-dropdown-menu-radio.checked::after { content: ""; display: block; width: 10px; height: 5px; margin: 3px 0 0 2px; border-left: 1.6px solid var(--t-text); border-bottom: 1.6px solid var(--t-text); transform: rotate(-45deg); }
+
+/* The plan menu (BillingChip): plan limits, plan or key, the fallback chain, and its actions. */
+.t-plan-pop { max-height: min(560px, 80vh); overflow-y: auto; }
+.t-plan-pad { padding: 0 0 4px; }
+.t-plan-toggle { cursor: pointer; align-items: flex-start; }
+.t-plan-toggle input { margin: 2px 0 0; accent-color: var(--t-accent); }
+.t-plan-steps { list-style: none; margin: 0; padding: 0 4px; display: flex; flex-direction: column; gap: 2px; }
+.t-plan-step { display: flex; align-items: flex-start; gap: 6px; padding: 6px 4px 6px 8px; border-radius: 5px; font-size: 13px; }
+.t-plan-step.on { background: var(--t-press); }
+.t-plan-step-n { flex: none; width: 16px; color: var(--t-faint); font-size: 11.5px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.t-plan-model { align-self: flex-start; max-width: 100%; margin-top: 3px; padding: 1px 4px; border: 1px solid var(--t-line-strong); border-radius: 4px; background: var(--t-raised-2); color: var(--t-muted); font: inherit; font-size: 11.5px; }
+.t-plan-icon { all: unset; box-sizing: border-box; flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 4px; color: var(--t-quiet); cursor: pointer; }
+.t-plan-icon:hover:not(:disabled) { background: var(--t-hover); color: var(--t-text); }
+.t-plan-icon:disabled { opacity: 0.3; cursor: default; }
+.t-plan-icon svg { width: 13px; height: 13px; }
+.t-plan-add { display: flex; flex-direction: column; max-height: 200px; overflow-y: auto; }
+.t-chip-fallback { width: 12px; height: 12px; flex: none; color: var(--t-quiet); }
+.t-plan-pad > .t-where-note { padding: 0 12px; }
+
+/* Diff's "All files": the folder's tree in the diff's place (Files folded into Diff). */
+.t-files-toggle { all: unset; box-sizing: border-box; padding: 2px 8px; border: 1px solid var(--t-line-strong); border-radius: 5px; color: var(--t-muted); font-size: 11.5px; cursor: pointer; white-space: nowrap; }
+.t-files-toggle:hover { color: var(--t-text); background: var(--t-hover); }
+.t-files-toggle[aria-pressed="true"] { background: var(--t-press); color: var(--t-text); border-color: var(--t-accent-border); }
+.t-files-toggle:focus-visible { outline: 2px solid var(--t-accent); }

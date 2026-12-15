@@ -355,27 +355,13 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
       type="button"
       className="t-chip t-chip-term t-chip-changes"
       aria-label="Diff"
-      aria-pressed={changes && (!runnerFiles || changesTab === "changes")}
+      aria-pressed={changes}
       title={`${changes ? "Diff" : "This folder's git diff, beside the chat"} (${isMac ? "⌘⇧G" : "Ctrl+Shift+G"})`}
       // Closed: the pane as it was left (Changes or Files). Open on Files: to Changes. Open on Changes: closes.
-      onClick={() => (!changes ? showChanges() : !runnerFiles || changesTab === "changes" ? (setAsk(null), setChanges(false)) : showChanges("changes"))}
+      onClick={() => (!changes ? showChanges() : (setAsk(null), setChanges(false)))}
     >
       <DocumentTextIcon aria-hidden />
       <span>Diff</span>
-    </button>
-  );
-  // Files: the folder's tree and a viewer, the Changes pane's other tab.
-  const filesChip = hasPanel && runnerGit && runnerFiles && (
-    <button
-      type="button"
-      className="t-chip t-chip-term t-chip-files"
-      aria-label="Files"
-      aria-pressed={changes && changesTab === "files"}
-      title={changes && changesTab === "files" ? undefined : "This folder's files, beside the chat"}
-      onClick={() => (changes && changesTab === "files" ? (setAsk(null), setChanges(false)) : showChanges("files"))}
-    >
-      <FolderIcon aria-hidden />
-      <span>Files</span>
     </button>
   );
   /** The side panel's tab strip: Terminal, Changes, Files, as this runner has them. */
@@ -462,7 +448,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     <SessionCtx.Provider value={ctx}>
       <div className={`t-session-split${panel || changes ? " with-terminal" : side ? " with-side" : ""}${cover || (side && noRoom) ? " t-term-cover" : ""}`} ref={rootRef}>
       <div className="t-session">
-        <SessionHeader runnerId={runnerId} session={summary} state={state} models={models} viewOnly={viewOnly} children={children} startedBy={startedBy} extra={<><PrChip lookup={prs.pr} />{terminalChip}{changesChip}{filesChip}{!isChild && <SessionMenu runnerId={runnerId} session={summary} state={state} canMove={!!view.capabilities?.move && !summary.sideOf} canFork={canFork(summary, view.capabilities, state)} onSideChat={sides ? () => void openSide("") : undefined} />}</>} sideChats={<SideChatChips chats={sideChats} onOpen={reopenSide} />} capabilities={view.capabilities} />
+        <SessionHeader runnerId={runnerId} session={summary} state={state} models={models} viewOnly={viewOnly} children={children} startedBy={startedBy} extra={<><PrChip lookup={prs.pr} />{terminalChip}{changesChip}{!isChild && <SessionMenu runnerId={runnerId} session={summary} state={state} canMove={!!view.capabilities?.move && !summary.sideOf} canFork={canFork(summary, view.capabilities, state)} onSideChat={sides ? () => void openSide("") : undefined} />}</>} sideChats={<SideChatChips chats={sideChats} onOpen={reopenSide} />} capabilities={view.capabilities} />
         {ask && !panelShown && (
           <div className="t-term-ask" role="group" aria-label="Open the terminal">
             <span>{ask.text}</span>
