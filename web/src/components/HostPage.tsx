@@ -1,18 +1,19 @@
 // An SSH host's page (the desktop app; docs/notes/desktop-plan.md, PR 4), after Railyard's
 // HostPage: its status and setup checklist (with the fixes the app can run or help with), the
 // harnesses its runner found with their versions and sign-in, its sessions, and the connection's
-// tools: Reconnect automatically, Connect or Disconnect, Check again, Update runner, Remove.
+// tools: Always connect, Connect or Disconnect, Check again, Update runner, Remove. A host that isn't
+// connected has Connect in its header too.
 // Everything about the host comes from the app's main process (desktop.ts); its runner's harnesses
 // and sessions come from the server like any runner's.
 
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Icon } from "@astryxdesign/core/Icon";
-import { CheckIcon, ChevronRightIcon, ExclamationTriangleIcon, PlusIcon, ServerIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import { CheckIcon, ChevronRightIcon, ExclamationTriangleIcon, PlusIcon, ServerIcon, SignalIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { harnessLoginHref, type HarnessLoginStatus } from "../../../shared/harnessLogin";
 import { HARNESS_LABELS, type HarnessId } from "../../../shared/transcript";
 import { rpc } from "../connection";
-import { bridgeError, HOST_STATE_LABEL, hostDot, hostsBridge, splitSteps, useHosts, type HostAction, type HostStep, type HostView } from "../desktop";
+import { bridgeError, HOST_STATE_LABEL, hostConnection, hostDot, hostsBridge, splitSteps, useHosts, type HostAction, type HostStep, type HostView } from "../desktop";
 import { navigate, openSession } from "../route";
 import { folderName, recentSessions } from "../sessionList";
 import { newSessionDraft, useStore } from "../store";
@@ -36,6 +37,12 @@ export function HostPage({ hostId }: { hostId: string }) {
         <span className="t-host-alias">{host.alias}</span>
         <span className={`t-host-dot ${hostDot(host.state)}`} role="img" aria-label={HOST_STATE_LABEL[host.state]} title={HOST_STATE_LABEL[host.state]} />
         <span className="t-grow" />
+        {!runner && hostConnection(host) === "connect" && host.setupDone && (
+          <button type="button" className="t-head-button" onClick={() => void hostsBridge()?.connect(host.id)}>
+            <Icon icon={SignalIcon} size="sm" />
+            <span>Connect</span>
+          </button>
+        )}
         {runner && (
           <button type="button" className="t-head-button" onClick={() => newSessionDraft({ runnerId: runner.id })}>
             <Icon icon={PlusIcon} size="sm" />
@@ -350,16 +357,16 @@ function ToolsSection({ host }: { host: HostView }) {
       setBusy(false);
     }
   };
-  const connected = host.state === "connected" || host.tunnel !== "stopped";
+  const connected = hostConnection(host) === "disconnect";
   return (
     <section className="t-section" aria-labelledby="t-host-tools">
       <div className="t-section-head">
         <h2 id="t-host-tools">Connection and tools</h2>
       </div>
       <label className="t-check-row">
-        <input type="checkbox" checked={host.auto} onChange={(e) => void run(() => bridge.setAuto(host.id, e.currentTarget.checked))} />
-        Reconnect automatically
-        <span className="t-host-quiet">when Tether opens and after the connection drops</span>
+        <input type="checkbox" checked={host.always} onChange={(e) => void run(() => bridge.setAlways(host.id, e.currentTarget.checked))} />
+        Always connect
+        <span className="t-host-quiet">{host.always ? "whenever Tether opens" : "off: Tether connects only when you press Connect"}</span>
       </label>
       <div className="t-fix-actions">
         {connected ? <Button label="Disconnect" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => void run(() => bridge.disconnect(host.id))} /> : <Button label="Connect" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => void run(() => bridge.connect(host.id))} />}
@@ -373,7 +380,7 @@ function ToolsSection({ host }: { host: HostView }) {
         {host.osVersion ? ` · ${host.osVersion}` : ""}
       </div>
       <div className="t-host-quiet">
-        Quitting Tether leaves {host.name}'s runner working; it reconnects when Tether opens. If {host.name} also runs a cloud Tether runner, both see the same harness sessions: don't drive one session from both at once.
+        Quitting Tether (or Disconnect) leaves {host.name}'s runner working; it reconnects {host.always ? "when Tether opens" : "when you press Connect"}. If {host.name} also runs a cloud Tether runner, both see the same harness sessions: don't drive one session from both at once.
       </div>
       {confirm && (
         <div className="t-fix t-remove-confirm" role="group" aria-label="Remove host">
