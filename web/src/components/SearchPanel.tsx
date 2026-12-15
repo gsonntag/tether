@@ -1,6 +1,7 @@
 // Transcript search (⌘⇧F, or Enter in the sidebar's search): a panel on the right that searches what
 // was said in every session on the online runners (searchTranscripts), with a few snippets each. It
-// stays open while results are opened, so several can be looked at without searching again.
+// stays open while results are opened, so several can be looked at without searching again; on a
+// phone, where it covers the page, opening one closes it (reopened, it has the same words).
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Icon } from "@astryxdesign/core/Icon";
@@ -16,13 +17,22 @@ import { useNow } from "./useNow";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
+/** The words of the last search closed, so reopening the panel has them. */
+let lastQuery = "";
+
 /** Opens the panel (on `query`, else what it had), or focuses its box when it's open. */
 export function openSearch(query?: string) {
   const had = useStore.getState().search;
-  useStore.setState({ search: { query: query ?? had?.query ?? "" } });
+  useStore.setState({ search: { query: query ?? had?.query ?? lastQuery } });
   setTimeout(() => document.querySelector<HTMLInputElement>(".t-search-panel-input")?.focus(), 0);
 }
-export const closeSearch = () => useStore.setState({ search: undefined });
+export function closeSearch() {
+  lastQuery = useStore.getState().search?.query ?? lastQuery;
+  useStore.setState({ search: undefined });
+}
+
+/** Whether the panel covers the page (a phone: app.css's rule for .t-search-panel). */
+const covers = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse), (max-width: 767px)").matches;
 
 /** ⌘⇧F (Ctrl+Shift+F) anywhere opens it; Esc in it closes it. */
 export function useSearchShortcut() {
@@ -81,7 +91,10 @@ export function SearchPanel() {
   const current = result?.for === `${onlineKey}\u0000${q}` ? result : undefined;
   const many = online.length > 1;
   const runnerName = (id: string) => runners.find((r) => r.id === id)?.name || id;
-  const open = (h: Hit) => openSession(h.runnerId, h.sessionId);
+  const open = (h: Hit) => {
+    openSession(h.runnerId, h.sessionId);
+    if (covers()) closeSearch();
+  };
 
   return (
     <aside className="t-search-panel" aria-label="Search transcripts">
