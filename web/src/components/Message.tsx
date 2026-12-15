@@ -48,14 +48,13 @@ function CutNote({ loading, onLoad, error }: { loading: boolean; onLoad: () => v
  * Thinking, shown open: a model sometimes answers there, and folded the person never saw it. It can
  * be folded; folded stays folded when the row is unmounted and mounted again.
  */
-function Thinking({ text, streaming, cut, rowKey }: { text: string; streaming: boolean; cut?: React.ReactNode; rowKey: string }) {
-  const [open, setOpen] = useRowState(`think:${rowKey}`, true);
+function Thinking({ text, streaming, cut }: { text: string; streaming: boolean; cut?: React.ReactNode; rowKey: string }) {
+  // Not folded: it's part of the chat like the rest (and a model sometimes answers there).
   return (
-    <details className="t-think" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>{streaming && !text ? "Thinking…" : "Thinking"}</summary>
-      <div className="t-think-body">{text}</div>
+    <div className="t-think">
+      {text ? <div className="t-think-body">{text}</div> : streaming ? <div className="t-think-body t-think-wait">Thinking…</div> : null}
       {cut}
-    </details>
+    </div>
   );
 }
 

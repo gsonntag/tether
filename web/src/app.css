@@ -1337,7 +1337,7 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-agent-status svg { width: 13px; height: 13px; color: var(--t-accent); flex: none; }
 .t-agent-status.failed, .t-agent-status.failed svg { color: var(--t-failed); }
 .t-agent-status.stopped svg { color: var(--t-quiet); }
-.t-agent-status.working { color: var(--t-working); }
+.t-agent-status.working { color: var(--t-quiet); }
 .t-agent-status .t-css-spinner { width: 12px; height: 12px; border-width: 1.5px; }
 @container (max-width: 560px) {
   .t-agent-head { padding-left: 33px; }
@@ -1423,24 +1423,7 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-think {
   color: var(--t-quiet);
 }
-.t-think summary {
-  font-size: 12px;
-  cursor: pointer;
-  list-style: none;
-  display: inline-flex;
-  gap: 6px;
-  align-items: center;
-}
-.t-think summary:hover { color: var(--t-muted); }
-.t-think summary::-webkit-details-marker { display: none; }
-.t-think summary::before {
-  content: "›";
-  display: inline-block;
-  transition: transform 0.15s;
-}
-.t-think[open] summary::before { transform: rotate(90deg); }
 .t-think-body {
-  margin-top: 6px;
   padding-left: 12px;
   border-left: 1px solid var(--t-line-strong);
   white-space: pre-wrap;
@@ -4288,3 +4271,5 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-files-toggle[aria-pressed="true"] { background: var(--t-press); color: var(--t-text); border-color: var(--t-accent-border); }
 .t-files-toggle:focus-visible { outline: 2px solid var(--t-accent); }
 .t-usage-card-tier { flex: none; padding: 0 6px; border: 1px solid var(--t-line-strong); border-radius: 4px; color: var(--t-muted); font-size: 10.5px; line-height: 16px; }
+
+.t-think-wait { color: var(--t-faint); font-style: italic; }
