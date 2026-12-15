@@ -1644,17 +1644,32 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   min-height: 40px;
   padding: 2px 8px 8px;
 }
-/* The settings: one line where there's room; short of it, they drop their names ("Model"), then
-   wrap to a second line. Never clipped. */
+/* The settings: always one line. Short of room they drop their names ("Model"), then the plan chip
+   cuts its name short, then the row scrolls sideways. Never a second line. */
 .t-composer-controls {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
 }
-.t-composer-controls > .t-chips { flex-wrap: wrap; row-gap: 4px; min-width: 0; }
+.t-composer-controls > .t-chips {
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  /* room for focus rings inside the scroller */
+  padding: 2px;
+  margin: -2px;
+}
+.t-composer-controls > .t-chips::-webkit-scrollbar { display: none; }
+/* The plan chip (inside its popover's anchor) gives way first. */
+.t-composer-controls > .t-chips > :first-child:has(> .t-source-chip) { flex: 0 1 auto; min-width: 48px; display: flex; }
+.t-composer-controls > .t-chips > :first-child > .t-chip.t-source-chip { flex: 0 1 auto; min-width: 0; overflow: hidden; }
 @container t-composer (max-width: 600px) {
   .t-composer-controls .t-chip .t-chip-key { display: none; }
+  /* The plan chip keeps the plan's name; its limits are in its menu. */
+  .t-composer-controls .t-chip .t-chip-limits { display: none; }
 }
 @media (max-height: 625px) {
   .t-composer-field > .t-input { min-height: 44px; padding-top: 10px; }

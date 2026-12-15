@@ -66,7 +66,7 @@ export function BillingChip({ runnerId, session, state, capabilities, onSwitch, 
   const chip = paid ? { className: "t-chip t-paid-badge", title: billingLabel }
     : { className: "t-chip t-chip-info t-usage-chip", title: limits && ownerLabel ? [ownerLabel, usage.detail].filter(Boolean).join("\n") : usage.detail };
   const body = paid ? <><span>{billingLabel}</span><span className="t-api-cost" title={cost.detail}>{cost.text}</span></>
-    : limits ? (ownerLabel ? <><span className="t-chip-account">{compact ? (account.entries?.[shownSource!]?.short || shortAccount(ownerLabel)) : ownerLabel}</span> · {limits.text}</> : limits.text) : usage.text;
+    : limits ? (ownerLabel ? <><span className="t-chip-account">{compact ? (account.entries?.[shownSource!]?.short || shortAccount(ownerLabel)) : ownerLabel}</span><span className="t-chip-limits"> · {limits.text}</span></> : limits.text) : usage.text;
 
   const planSource = billing.source ?? "subscription";
   const planName = account.labels?.[planSource] || choices?.options.find((o) => o.source === planSource)?.billing.label || (billing.kind === "plan" ? billing.label : "Plan limits");

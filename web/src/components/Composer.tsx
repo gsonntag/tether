@@ -210,6 +210,18 @@ export const Composer = forwardRef<
 
   const shellOn = !!shell && !steerOnly && isShellText(text);
   const phone = coarse();
+  // A narrow box (a side panel open, a small window): attaching and the shell prompt fold into "+",
+  // as on a phone, so the settings keep one line.
+  const inner = useRef<HTMLDivElement>(null);
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const el = inner.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(([e]) => setNarrow((e?.contentRect.width ?? Infinity) < NARROW_PX));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const folded = phone || narrow;
   const mode = steerOnly ? "steer" : composerMode({ running, canSteer, inTerminal, shell: shellOn });
   const uploading = files.some((f) => !f.attachment && !f.staged && !f.error);
   const ready = files.filter((f) => f.attachment).map((f) => f.attachment!);
@@ -449,7 +461,7 @@ export const Composer = forwardRef<
         addFiles([...e.dataTransfer.files]);
       }}
     >
-      <div className="t-composer-inner">
+      <div className="t-composer-inner" ref={inner}>
         {menuOpen && <CommandMenu items={matches} active={Math.min(active, matches.length - 1)} onPick={(c) => pick(c, "tap")} />}
         {shellOn && (
           <div className="t-shell-hint" role="status">
@@ -486,22 +498,23 @@ export const Composer = forwardRef<
               <input ref={camera} type="file" accept="image/*" capture="environment" hidden aria-label="Take a photo" onChange={(e) => (addFiles([...(e.target.files ?? [])]), (e.target.value = ""))} />
             </>
           )}
-          {phone && !shellOn && (uploadTo || (shell && !steerOnly) || sendMenu || canLater) ? (
+          {folded && !shellOn && (uploadTo || (shell && !steerOnly) || (phone && (sendMenu || canLater))) ? (
             // A phone keeps its width for the words: attaching, the shell prompt and the other ways to
             // send (while a turn runs) are one menu at the start of the bar.
             <DropdownMenu
               renderTrigger={(p) => (
-                <button type="button" className="t-plus" aria-label={sendMenu || canLater ? "More ways to send" : "Attach or run a command"} disabled={!!disabled} {...p}>
+                <button type="button" className="t-plus" aria-label={phone && (sendMenu || canLater) ? "More ways to send" : "Attach or run a command"} disabled={!!disabled} {...p}>
                   <PlusIcon aria-hidden />
                 </button>
               )}
             >
-              {sendMenu && primary !== "queue" && <DropdownMenuItem label="Queue for after this turn" onClick={() => void go("queue")} />}
-              {sendMenu && <DropdownMenuItem label="Stop and send now" onClick={() => void go("stopSend")} />}
-              {sendMenu && <DropdownMenuItem label="Stop" onClick={() => void stop()} />}
-              {canLater && <DropdownMenuItem label="Send later…" onClick={() => setLater(true)} />}
+              {/* Off a phone, Send keeps its own menu for these. */}
+              {phone && sendMenu && primary !== "queue" && <DropdownMenuItem label="Queue for after this turn" onClick={() => void go("queue")} />}
+              {phone && sendMenu && <DropdownMenuItem label="Stop and send now" onClick={() => void go("stopSend")} />}
+              {phone && sendMenu && <DropdownMenuItem label="Stop" onClick={() => void stop()} />}
+              {phone && canLater && <DropdownMenuItem label="Send later…" onClick={() => setLater(true)} />}
               {uploadTo && <DropdownMenuItem label="Attach files" onClick={() => picker.current?.click()} />}
-              {uploadTo && <DropdownMenuItem label="Take a photo" onClick={() => camera.current?.click()} />}
+              {uploadTo && phone && <DropdownMenuItem label="Take a photo" onClick={() => camera.current?.click()} />}
               {shell && !steerOnly && <DropdownMenuItem label="Run a shell command" description="Starts the message with !" onClick={toggle} />}
             </DropdownMenu>
           ) : (
@@ -543,6 +556,9 @@ export const Composer = forwardRef<
   );
 });
 
+
+/** Narrower than this, the box folds attaching and the shell prompt into "+" (px of the box's width). */
+const NARROW_PX = 460;
 
 /** A folder as the hint names it: its last part ("~/code/app" -> "app"). */
 const folderName = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
