@@ -21,6 +21,7 @@ import { pausedRunners } from "./runners";
 import { rpc } from "./connection";
 import { AddHostDialog } from "./components/AddHostDialog";
 import { HostPage } from "./components/HostPage";
+import { hostsBridge } from "./desktop";
 import { signedOutCopy } from "./localMode";
 import { SearchPanel, useSearchShortcut } from "./components/SearchPanel";
 
@@ -60,7 +61,8 @@ export function App() {
         <Settings key={route.page === "credentials" ? route.runnerId : undefined} page={route.page} loginTarget={route.page === "credentials" ? route : undefined} />
       ) : route.page === "link" ? (
         <ShortLink key={route.code} code={route.code} />
-      ) : route.page === "host" ? (
+      ) : route.page === "host" && hostsBridge() ? (
+        // SSH hosts are the desktop app's only: on the web a host's link shows Home (below).
         <HostPage key={route.hostId} hostId={route.hostId} />
       ) : route.page === "new" ? (
         // No key: the agent and settings picked stay while the runner or folder changes.
