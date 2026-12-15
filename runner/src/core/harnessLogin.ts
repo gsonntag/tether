@@ -73,12 +73,32 @@ const loginInfos = new Map<HarnessId, { at: number; info: Promise<{ email?: stri
 export function loginInfo(harness: HarnessId): Promise<{ email?: string; plan?: string }> {
   const had = loginInfos.get(harness);
   if (had && Date.now() - had.at < LOGIN_EMAIL_MS) return had.info;
+  // Claude: its exact tier ("max_20x") when it says, not only the family ("max").
+  if (harness === "claude") {
+    const info = claudeTier().then((plan) => (plan ? { plan } : {}));
+    loginInfos.set(harness, { at: Date.now(), info });
+    return info;
+  }
   const info = loginStatus(harness).then(
     (s) => (s.state === "signedIn" ? { ...(s.email?.trim() ? { email: s.email.trim() } : {}), ...(s.plan?.trim() ? { plan: s.plan.trim() } : {}) } : {}),
     () => ({}),
   );
   loginInfos.set(harness, { at: Date.now(), info });
   return info;
+}
+
+const claudeTiers = new Map<string, { at: number; tier: Promise<string | undefined> }>();
+/** A Claude login's tier as `claude auth status` gives it (planTier, else subscriptionType); `configDir`: an extra plan's. Read at most every five minutes. */
+export function claudeTier(configDir?: string): Promise<string | undefined> {
+  const key = configDir ?? "";
+  const had = claudeTiers.get(key);
+  if (had && Date.now() - had.at < LOGIN_EMAIL_MS) return had.tier;
+  const tier = (Bun.which(HARNESS_BINS.claude) ? claudeSubscriptionStatus(HARNESS_BINS.claude, configDir) : Promise.resolve(undefined)).then(
+    (s: any) => (s?.authMethod === "claude.ai" && s.loggedIn === true ? (typeof s.planTier === "string" && s.planTier) || (typeof s.subscriptionType === "string" && s.subscriptionType) || undefined : undefined),
+    () => undefined,
+  );
+  claudeTiers.set(key, { at: Date.now(), tier });
+  return tier;
 }
 
 async function loginStatus(harness: HarnessId, configDir?: string): Promise<HarnessLoginStatus> {

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mergePlans } from "./planUsage";
+import { mergePlans, tierLabel } from "./planUsage";
 
 const id = (email: string) => ({ email, organization: "Org", accountId: email });
 
@@ -21,7 +21,7 @@ test("tiers read as people say them, and a card takes the first runner's tier", 
     { runnerId: "dev", harness: "claude", source: "account:1", identity: id("a@x.dev"), tier: "claude_max_20x", plan: { week: { percent: 2 } } },
     { runnerId: "dev", harness: "codex", source: "subscription", identity: id("c@x.dev"), tier: "plus", plan: { week: { percent: 3 } } },
   ]);
-  expect(cards.map((c) => c.tier)).toEqual(["Max 20x", "Plus"]);
+  expect(cards.map((c) => c.tier)).toEqual(["Ultra", "Plus"]);
 });
 
 test("no identity: one card per set of windows; no windows: no card; Claude first", () => {
@@ -33,4 +33,8 @@ test("no identity: one card per set of windows; no windows: no card; Claude firs
     { runnerId: "dev", harness: "claude", source: "account:2", identity: id("c@x.dev"), plan: { week: { percent: 1 } } },
   ]);
   expect(cards.map((c) => `${c.harness}:${c.runnerIds.join(",")}`)).toEqual(["claude:dev", "codex:mac", "codex:dev,box"]);
+});
+
+test("tier names: max_20x is sold as Ultra; Max and the rest as the harness says them", () => {
+  expect(["max_20x", "claude_max_20x", "max", "max_5x", "plus", "pro"].map(tierLabel)).toEqual(["Ultra", "Ultra", "Max", "Max 5x", "Plus", "Pro"]);
 });

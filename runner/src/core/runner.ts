@@ -1,8 +1,8 @@
-import { isAccountSource } from "../../../shared/credentials";
+import { isAccountSource, type AccountSource } from "../../../shared/credentials";
 import type { AppNotice } from "../../../shared/protocol";
 import { ClaudeAccounts } from "../adapters/claude/accounts";
 import { isCredentialSource } from "../../../shared/credentials";
-import { loginInfo, registerHarnessLogin } from "./harnessLogin";
+import { claudeTier, loginInfo, registerHarnessLogin } from "./harnessLogin";
 // The runner's core, assembled: its event bus, ops, harness facts and connection to the app.
 // index.ts adds modules and process handling; tests build one against a fake server.
 
@@ -195,6 +195,11 @@ export function createRunner(o: RunnerOptions) {
       if (a?.refresh) await Promise.all(subscribed.map((x) => core.refreshPlan(x.id).catch(() => undefined)));
       // Each main login's plan, and for one whose reports carry no identity (Codex, Antigravity) its email.
       const logins = new Map(await Promise.all(subscribed.map(async (x) => [x.id, await loginInfo(x.id)] as const)));
+      // Each extra Claude plan's exact tier, from its own profile (else what it was signed in as).
+      const accountTiers = new Map(await Promise.all((core.o.adapters.some((x) => x.id === "claude") ? core.allPlanEntries("claude") : []).filter((e) => isAccountSource(e.source)).map(async (e) => {
+        const dir = (() => { try { return claudeAccounts?.configDir(e.source as AccountSource); } catch { return undefined; } })();
+        return [e.source, (dir ? await claudeTier(dir) : undefined) ?? claudeAccounts?.read(e.source as AccountSource)?.plan] as const;
+      })));
       return {
         plans: subscribed.flatMap((x) =>
           core.allPlanEntries(x.id)
@@ -203,7 +208,7 @@ export function createRunner(o: RunnerOptions) {
               const login = e.source === "subscription" ? logins.get(x.id) : undefined;
               const email = !e.identity && (x.id === "codex" || x.id === "antigravity") ? login?.email : undefined;
               // An extra Claude plan: what it was signed in as.
-              const tier = login?.plan ?? (isAccountSource(e.source) ? claudeAccounts?.read(e.source)?.plan : undefined);
+              const tier = login?.plan ?? (isAccountSource(e.source) ? accountTiers.get(e.source) : undefined);
               const identity = e.identity ? { email: e.identity.email, organization: e.identity.organization, ...(e.identity.accountId ? { accountId: e.identity.accountId } : {}) } : email ? { email, organization: "" } : undefined;
               return { harness: x.id, source: e.source, plan: e.plan, ...(identity ? { identity } : {}), ...(tier ? { tier } : {}) };
             }),

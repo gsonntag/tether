@@ -38,8 +38,13 @@ const fingerprint = (p: PlanUsage) => {
   return [w(p.fiveHour), w(p.week), ...(p.pools ?? []).map((x) => `${x.id}:${w(x.fiveHour)}/${w(x.week)}`)].join("|");
 };
 
-/** A tier as people say it: "max" -> "Max", "claude_max_20x" -> "Max 20x", "plus" -> "Plus". */
+/** Tiers sold under another name than the harness reports. */
+const TIER_NAMES: Record<string, string> = { max_20x: "Ultra" };
+
+/** A tier as people say it: "max_20x" -> "Ultra", "max" -> "Max", "claude_max_5x" -> "Max 5x", "plus" -> "Plus". */
 export function tierLabel(tier: string): string {
+  const named = TIER_NAMES[tier.toLowerCase().replace(/^(claude|chatgpt)[ _-]?/, "").replace(/[ -]/g, "_")];
+  if (named) return named;
   const words = tier.replace(/^(claude|chatgpt)[ _-]?/i, "").split(/[ _-]+/).filter(Boolean);
   return words.map((w) => (/^\d+x$/i.test(w) ? w.toLowerCase() : w[0]!.toUpperCase() + w.slice(1).toLowerCase())).join(" ") || tier;
 }
