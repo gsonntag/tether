@@ -23,7 +23,8 @@ function turnProps(m: Msg, t: ReturnType<typeof turnHeads>, name: ((id: string) 
   const label = (id?: string) => (id ? (name ? name(id) : id) : undefined);
   if (m.role === "assistant") {
     const h = t.heads.get(m.id);
-    return h ? { turn: turnStatus(h), turnState: h.state, turnModel: label(h.model) } : {};
+    // A running turn has no head: the working line under the transcript says what it does (one spinner).
+    return h && h.state !== "working" ? { turn: turnStatus(h), turnState: h.state, turnModel: label(h.model) } : {};
   }
   if (m.role !== "user") return {};
   const replied = t.replyModel.get(m.id);

@@ -66,6 +66,22 @@ export function turnHeads(msgs: Msg[], running: boolean, cut = false): { heads: 
   return { heads, replyModel };
 }
 
+/**
+ * What the newest turn's working line says while it runs: "Using Bash" while a tool runs in the
+ * last run of replies, else undefined (the caller says "<Agent> is working…").
+ */
+export function runningStatus(msgs: Msg[]): string | undefined {
+  let tool: string | undefined;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i]!;
+    if (m.role === "notice") continue;
+    if (m.role !== "assistant") break;
+    for (const p of m.parts) if (p.type === "tool" && p.status === "running") tool = p.name;
+    if (tool) break;
+  }
+  return tool ? `Using ${toolName(tool)}` : undefined;
+}
+
 /** A tool's name as the status line says it: "mcp__github__create_issue" -> "create_issue". */
 export const toolName = (name: string) => name.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "");
 

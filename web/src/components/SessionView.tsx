@@ -1,4 +1,5 @@
 import { accessOf } from "../runners";
+import { runningStatus } from "../turns";
 import { SessionMenu } from "./MoveDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
@@ -406,7 +407,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
         <>Waiting for you below.</>
       ) : (
         <>
-          {animateStreaming ? <Spinner size="sm" /> : <span className="t-css-spinner" aria-hidden />} {beside ? `Waiting for ${beside} background subagent${beside === 1 ? "" : "s"}…` : isChild ? "Working…" : `${agent} is working…`}
+          {animateStreaming ? <Spinner size="sm" /> : <span className="t-css-spinner" aria-hidden />} {beside ? `Waiting for ${beside} background subagent${beside === 1 ? "" : "s"}…` : (runningStatus(view?.window?.messages ?? []) ?? (isChild ? "Working…" : `${agent} is working…`))}
         </>
       )}
     </div>

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Msg, Part } from "../../shared/transcript";
-import { toolName, turnHeads, turnStatus } from "./turns";
+import { runningStatus, toolName, turnHeads, turnStatus } from "./turns";
 
 const user = (id: string): Msg => ({ id, role: "user", ts: 0, parts: [{ type: "text", text: id }] });
 const reply = (id: string, parts: Part[] = [{ type: "text", text: id }], extra: Partial<Msg> = {}): Msg => ({ id, role: "assistant", ts: 0, model: "claude-haiku-5-5", parts, ...extra });
@@ -55,4 +55,13 @@ test("a long transcript is read in one pass", () => {
   const t0 = performance.now();
   expect(turnHeads(msgs, true).heads.size).toBe(10000);
   expect(performance.now() - t0).toBeLessThan(500);
+});
+
+test("the working line says which tool the newest turn runs, and nothing once none runs", () => {
+  const running = { type: "tool", id: "t", name: "Bash", kind: "shell", status: "running", input: {} } as any;
+  const done = { ...running, status: "done" };
+  expect(runningStatus([user("u1"), reply("a1", [running])])).toBe("Using Bash");
+  expect(runningStatus([user("u1"), reply("a1", [running]), reply("a2")])).toBe("Using Bash");
+  expect(runningStatus([user("u1"), reply("a1", [done])])).toBeUndefined();
+  expect(runningStatus([user("u1"), reply("a1", [running]), user("u2")])).toBeUndefined();
 });

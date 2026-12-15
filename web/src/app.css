@@ -4231,7 +4231,7 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-usage-card-reset { color: var(--t-faint); font-size: 11px; }
 
 /* The turn's head is just its status now (no name, mark or model). */
-.t-agent-head.t-agent-head-bare { min-height: 0; margin-bottom: 8px; }
+.t-agent-head.t-agent-head-bare { min-height: 0; margin-bottom: 8px; padding-left: 0; }
 
 /* A host's page with its terminal: the page on the left, the shell on the right half. */
 .t-host-split { flex: 1; min-height: 0; display: flex; }
