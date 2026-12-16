@@ -34,6 +34,44 @@ export function codexCommandRoute(name: string, args: string): CommandRoute | un
   return tetherRoute(name, args, TETHER_NAMES.codex) ?? (TERMINAL_ONLY.has(name) ? { terminal: true } : undefined);
 }
 
+const opens = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "opens" });
+const needs = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "needs" });
+
+/**
+ * Codex's TUI-only commands for the menu (SPEC §9 Commands, commands.md §2 classes C and D, 0.177.4,
+ * its own words): "opens" ones open its terminal beside Tether (shared), where you type them
+ * (Tether can't read Codex's screen, so it types nothing). "needs" ones are never typed for you:
+ * account and global settings, the ones that would take the thread from under Tether (/archive,
+ * /delete, /worktree, /cd), and the ones that act at once (/approve retries a denied call, /recap
+ * runs a turn, /stop ends background terminals, /presets runs saved prompts). Left out as pointless in
+ * Tether: exit, ide, keymap, mention, pets, raw, statusline, theme, title, tui, vim, voice, warnings.
+ */
+export const CODEX_TERMINAL_COMMANDS: HarnessCommand[] = [
+  opens("agents", "Open the agent command center"),
+  opens("hooks", "View and manage lifecycle hooks"),
+  needs("init", "Create an AGENTS.md file with instructions for Codex"),
+  opens("mcp", "List MCP tools"),
+  opens("memories", "Configure memory use and generation"),
+  opens("ps", "List background terminals"),
+  opens("skills", "Use skills to improve how Codex performs specific tasks"),
+  needs("archive", "Archive this session"),
+  needs("cd", "Change the current working directory"),
+  needs("config", "Configure Codex preferences"),
+  needs("daemon", "Manage the local background server"),
+  needs("daybreak", "Learn about broader access for cybersecurity work"),
+  needs("delete", "Permanently delete this session"),
+  needs("experimental", "Toggle experimental features"),
+  needs("feedback", "Send logs to maintainers or save a ZIP"),
+  needs("import", "Import setup, this project, and recent chats from Claude Code"),
+  needs("plugins", "Browse plugins"),
+  needs("rc", "Manage remote control for the local background server"),
+  needs("worktree", "Start or continue a conversation in a new worktree"),
+  needs("stop", "Stop all background terminals"),
+  needs("recap", "Summarize the current conversation now"),
+  needs("presets", "Run or save reusable prompts and slash commands"),
+  needs("approve", "Approve one retry of a recent auto-review denial"),
+];
+
 export interface CodexSkill {
   name: string;
   path: string;

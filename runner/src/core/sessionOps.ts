@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { exportName, transcriptMarkdown } from "../../../shared/export";
 import { defang } from "../../../shared/fromTether";
 import { MESSAGE_TEXT_MAX } from "../../../shared/limits";
+import { isBillingSource } from "../../../shared/credentials";
 import type { WorktreeCleanup } from "../../../shared/protocol";
 import type { HarnessId } from "../../../shared/transcript";
 import type { LiveControl } from "./live";
@@ -133,6 +134,8 @@ export function registerSessionOps(ops: OpRegistry, core: SessionCore, live: Liv
   ops.register("fullPart", async (a) => core.fullPart(await core.open(str(a.sessionId, "sessionId")), str(a.msgId, "msgId"), optNum(a.part) ?? -1, optNum(a.offset)));
   ops.register("listModels", (a) => live.listModels(harness(a.harness), optStr(a.sessionId)));
   ops.register("listCommands", async (a) => ({ commands: await live.commands.list(str(a.sessionId, "sessionId")) }));
+  // A draft's menu (SPEC §9 Commands): the folder's, with no session (RunnerInfo.folderCommands).
+  ops.register("listFolderCommands", async (a) => ({ commands: await live.commands.folder(harness(a.harness), str(a.projectPath, "A folder"), isBillingSource(a.source) ? a.source : undefined) }));
   ops.register("newSession", (a) =>
     live.newSession({ harness: harness(a.harness), projectPath: str(a.projectPath, "A folder"), model: optStr(a.model), effort: optStr(a.effort), permissionMode: optStr(a.permissionMode), terminal: a.terminal === true, createFolder: a.createFolder === true, source: a.source }, true),
   );

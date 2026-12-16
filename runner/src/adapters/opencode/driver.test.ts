@@ -414,7 +414,8 @@ test("a subagent that appeared during a gap gets the same check; the check follo
   const { d, sink } = await open("ses_gap");
   fake.sessions.set("ses_gapk", { id: "ses_gapk", parentID: "ses_gap", directory: dir, permission: [] });
   fake.drop();
-  await until(() => fake.posted("/session/ses_gapk/abort").length === 1);
+  // The abort and the session's error come apart: wait for both.
+  await until(() => fake.posted("/session/ses_gapk/abort").length === 1 && !!sink.lastWith("error")?.error);
   expect(modeOf(fake.sessions.get("ses_gapk").permission)).toBe("default");
   expect(String(sink.lastWith("error")?.error)).toMatch(/plugin/);
   await d.close();
@@ -454,5 +455,26 @@ test("/undo and /redo walk OpenCode's revert point a prompt at a time, as its TU
   expect(fake.sessions.get("ses_u1").revert).toBeUndefined();
   expect(fake.posted("/unrevert")).toHaveLength(1);
   expect(fake.posted("/prompt_async")).toHaveLength(0);
+  await d.close();
+});
+
+test("the menu's sections from the server's list: its own init and review, skills, and custom commands (config, MCP prompts)", async () => {
+  const { d } = await open("ses_menu");
+  fake.commands = [
+    { name: "init", description: "guided AGENTS.md setup", source: "command" },
+    { name: "review", description: "review changes", source: "command" },
+    { name: "ship-it", description: "Mine", source: "command" },
+    { name: "gh:issue", description: "An MCP prompt", source: "mcp" },
+    { name: "grill-me", description: "A skill", source: "skill" },
+    { name: "older", description: "No source (an older server)" },
+  ];
+  expect(await d.commands()).toEqual([
+    { name: "init", description: "guided AGENTS.md setup" },
+    { name: "review", description: "review changes" },
+    { name: "ship-it", description: "Mine", custom: true },
+    { name: "gh:issue", description: "An MCP prompt", custom: true },
+    { name: "grill-me", description: "A skill", skill: true },
+    { name: "older", description: "No source (an older server)" },
+  ]);
   await d.close();
 });

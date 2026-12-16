@@ -122,6 +122,7 @@ export function createRunner(o: RunnerOptions) {
     existingWorktrees: true,
     archiveWorktree: true,
     stopAll: true,
+    folderCommands: true,
     ...(prefs.paused() ? { paused: prefs.paused() } : {}),
     ...(azureCopy ? { azureCopyKey: azureCopy.publicKey } : {}),
     // The relay shows the runner to these people (shared/access.ts) and only its owners see the list.

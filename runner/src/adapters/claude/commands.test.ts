@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Sink } from "../../core/adapter";
 import { Transcript } from "../../core/transcript";
-import { claudeCommandRoute, commandList, isTuiCommand, lastGoalStatus } from "./commands";
+import { CLAUDE_TERMINAL_COMMANDS, claudeCommandRoute, commandList, isTuiCommand, lastGoalStatus } from "./commands";
 import { ClaudeStream } from "./stream";
 import { userMessage } from "./content";
 
@@ -128,4 +128,42 @@ test("the last evaluation in the store, not its opening sentinel", async () => {
   writeFileSync(f, [line("a", { type: "goal_status", met: false, sentinel: true, condition: "c" }), line("b", { type: "goal_status", met: true, reason: "done", condition: "c" }), line("c", { type: "goal_status", met: false, sentinel: true, condition: "d" })].join("\n") + "\n");
   expect(await lastGoalStatus(f)).toEqual({ uuid: "b", met: true, reason: "done" });
   expect(await lastGoalStatus(undefined)).toBeUndefined();
+});
+
+describe("the menu's sections and the terminal's own (C3)", () => {
+  const list = commandList(raw, new Set(["grilling", "agents-sdk"]));
+  test("a command Claude Code doesn't call its own (builtin) is custom; skills are skills", () => {
+    expect(list.find((c) => c.name === "posthog:llma-cc-ingest")?.custom).toBe(true);
+    expect(list.find((c) => c.name === "grilling")).toMatchObject({ skill: true });
+    expect(list.find((c) => c.name === "grilling")?.custom).toBeUndefined();
+    expect(list.find((c) => c.name === "compact")?.custom).toBeUndefined();
+    // An older Claude Code that marks nothing: nothing is called custom.
+    expect(commandList(raw.map(({ builtin: _b, ...c }: any) => c), new Set()).some((c) => c.custom)).toBe(false);
+  });
+  test("what's no use in the menu is left out: color, focus, reload-plugins, heapdump, removed ones", () => {
+    const more = commandList([...raw, ...["color", "focus", "reload-plugins", "heapdump", "workflow-launch-exec"].map((name) => ({ name, description: "x", argumentHint: "", builtin: true })), { name: "agents", description: "(removed) use /x", argumentHint: "", builtin: true }], new Set());
+    for (const n of ["color", "focus", "reload-plugins", "heapdump", "workflow-launch-exec", "agents"]) expect(more.some((c) => c.name === n)).toBe(false);
+  });
+  test("its TUI-only commands: each once, marked, never one Tether answers itself; the account ones only say so", () => {
+    const names = CLAUDE_TERMINAL_COMMANDS.map((c) => c.name);
+    expect(new Set(names).size).toBe(names.length);
+    for (const c of CLAUDE_TERMINAL_COMMANDS) {
+      expect(c.terminal === "opens" || c.terminal === "needs").toBe(true);
+      const r = claudeCommandRoute(c.name, "");
+      expect(r === undefined || "terminal" in r).toBe(true);
+    }
+    for (const n of ["config", "plugin", "install", "upgrade", "bug", "cd"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("needs");
+    for (const n of ["doctor", "hooks", "skills", "memory"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("opens");
+    // Typed into its box for you (its screen is read), never with Enter: only the ones that just open a dialog or a list (2.1.348).
+    // Typing for you is off for now: nothing is typed; the candidates stay listed for later.
+    expect(CLAUDE_TERMINAL_COMMANDS.filter((c) => c.typed).map((c) => c.name)).toEqual([]);
+    expect(CLAUDE_TERMINAL_COMMANDS.filter((c) => c.typed).every((c) => c.terminal === "opens")).toBe(true);
+    // A prompt command whose turn edits settings and memory, a skill (a turn): they open the terminal, but you type them.
+    for (const n of ["doctor", "claude-in-chrome"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)).toMatchObject({ terminal: "opens" });
+    for (const n of ["doctor", "claude-in-chrome"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)?.typed).toBeUndefined();
+    // A turn writing settings, a cloud agent pushing (spending, unasked), a swapped conversation, Chrome's global settings: never typed.
+    for (const n of ["statusline", "autofix-pr", "teleport", "chrome"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("needs");
+    // Pointless or unsafe in Tether: not in the menu at all.
+    for (const n of ["theme", "vim", "color", "buddy", "exit", "remote-control", "login", "logout"]) expect(names).not.toContain(n);
+  });
 });

@@ -19,7 +19,7 @@ export function registerTerminalOps(ops: OpRegistry, control: TerminalControl | 
     return control;
   };
   ops.register("openTerminal", (a) =>
-    need().open({ sessionId: optStr(a.sessionId), shellId: optStr(a.shellId), attachId: str(a.attachId, "attachId"), cols: num(a.cols, 80), rows: num(a.rows, 24), stop: a.stop === true, reattach: a.reattach === true }),
+    need().open({ sessionId: optStr(a.sessionId), shellId: optStr(a.shellId), attachId: str(a.attachId, "attachId"), cols: num(a.cols, 80), rows: num(a.rows, 24), stop: a.stop === true, reattach: a.reattach === true, ...(typeof a.type === "string" ? { type: a.type } : {}), ...(typeof a.typeId === "string" && a.typeId ? { typeId: a.typeId } : {}) }),
   );
   ops.register("terminalText", (a) => need().text(str(a.attachId, "attachId")));
   ops.register("closeTerminal", (a) => (control?.detach([str(a.attachId, "attachId")]), null));

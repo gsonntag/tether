@@ -134,6 +134,8 @@ export interface RunnerInfo {
   access?: "drive" | "view";
   /** it takes `stopAll` and `resumeAll`. Absent: an older runner */
   stopAll?: boolean;
+  /** it takes `listFolderCommands` (a draft's "/" menu) and openTerminal's `type`. Absent: an older runner, and a draft has no menu */
+  folderCommands?: boolean;
   /** "stopped": stopAll paused it, so nothing is sent until resumeAll. Absent: not paused */
   paused?: "stopped";
 }
@@ -299,6 +301,12 @@ export interface Ops {
   listModels: { args: { harness: HarnessId; sessionId?: string }; result: ModelList };
   /** the commands and skills a session has, from its harness (capabilities.commands) */
   listCommands: { args: { sessionId: string }; result: { commands: HarnessCommand[] } };
+  /**
+   * A draft's commands and skills (RunnerInfo.folderCommands): what `harness` has in a folder with no
+   * session, asked without making anything that stays (a missing folder: none). `source`: the one
+   * picked (a Claude account has its own plugins).
+   */
+  listFolderCommands: { args: { harness: HarnessId; projectPath: string; source?: BillingSource }; result: { commands: HarnessCommand[] } };
   /** where a session can move, and whether it can now (SPEC §15) */
   moveOptions: { args: { sessionId: string }; result: MoveOptions };
   /** the session folder's git changes in a scope (the git module, SPEC §10 Changes). Read-only. The turn scope names a checkpoint (`checkpoints`) */
@@ -502,10 +510,17 @@ export interface Ops {
    * driver closes and the mode becomes terminal). While a turn runs that fails with TERMINAL_BUSY
    * unless `stop` is set: then the turn is stopped first. `shellId`: one of the project's shells.
    * `reattach`: only attach to a TUI that still runs (a browser coming back after a reconnect must
-   * never start one again).
+   * never start one again). `type`: a TUI-only command of the harness's (`/name`, one its
+   * terminalCommands opens), typed at the TUI's prompt once it's up (SPEC §9 Commands; with
+   * RunnerInfo.folderCommands).
    */
   openTerminal: {
-    args: { sessionId?: string; shellId?: string; attachId?: string; cols: number; rows: number; stop?: boolean; reattach?: boolean };
+    /**
+     * `type`: a TUI-only command (HarnessCommand `typed`) typed into the TUI's box once it's up,
+     * never with Enter; a first attach's only. `typeId`: that request's id, so a page showing the
+     * terminal again never gets it typed twice.
+     */
+    args: { sessionId?: string; shellId?: string; attachId?: string; cols: number; rows: number; stop?: boolean; reattach?: boolean; type?: string; typeId?: string };
     result: { attachId: string; target: string };
   };
   /**

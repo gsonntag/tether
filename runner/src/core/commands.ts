@@ -2,13 +2,15 @@
 // Branches only on what the adapter says, never on the harness.
 
 import { randomUUID } from "node:crypto";
-import { findMode, instantRoute, needsTerminal, parseCommand, TETHER_NAMES, theirs, withTetherCommands, type CommandRoute, type HarnessCommand, type NoticeAction } from "../../../shared/commands";
+import { commandMenu, findMode, instantRoute, needsTerminal, parseCommand, TETHER_NAMES, theirs, type CommandRoute, type HarnessCommand, type NoticeAction } from "../../../shared/commands";
 import { replyBack } from "../../../shared/copyReply";
 import { modelLabel } from "../../../shared/labels";
-import { HARNESS_LABELS, type ModelList, type Msg } from "../../../shared/transcript";
-import type { Driver } from "./adapter";
+import type { BillingSource } from "../../../shared/credentials";
+import { HARNESS_LABELS, type HarnessId, type ModelList, type Msg } from "../../../shared/transcript";
+import type { CredentialSnapshot } from "../credentials";
+import type { Adapter, Driver } from "./adapter";
 import type { Session } from "./session";
-import type { SessionCore } from "./sessions";
+import { checkFolder, type SessionCore } from "./sessions";
 
 export interface CommandHost {
   core: SessionCore;
@@ -27,6 +29,8 @@ export interface CommandHost {
   /** /status: the source it runs on, as the header names it, and the harness's version */
   source(s: Session): string;
   version?(s: Session): Promise<string | undefined>;
+  /** listFolderCommands: a source's credential where it changes the list (a Claude account's config folder); else undefined */
+  credential?(harness: HarnessId, source: BillingSource): CredentialSnapshot | undefined;
 }
 
 const said = (text: string, level: Msg["level"] = "info"): Msg => ({ id: `n-${randomUUID()}`, role: "notice", level, ts: Date.now(), parts: [{ type: "text", text }] });
@@ -48,7 +52,26 @@ export class Commands {
     if (!a.capabilities.commands || !a.listCommands) return [];
     const list = await a.listCommands(s.summary.projectPath, s.driver);
     this.listed.set(s.id, new Map(list.map((c) => [c.name, c])));
-    return a.commandRoute ? withTetherCommands(list, (name, args) => a.commandRoute!(name, args), TETHER_NAMES[s.summary.harness]) : list;
+    return this.menu(a, list);
+  }
+
+  /**
+   * The menu for a folder with no session (a draft's, listFolderCommands): the harness's list for it,
+   * asked without starting anything that stays. A folder that isn't there has none ("~": the home
+   * folder, No folder). `source`: the one picked, for a Claude account's own plugins.
+   */
+  async folder(harness: HarnessId, projectPath: string, source?: BillingSource): Promise<HarnessCommand[]> {
+    const a = this.h.core.adapter(harness);
+    if (!a.capabilities.commands || !a.listCommands) return [];
+    const f = checkFolder(projectPath);
+    if (f.state !== "exists") return [];
+    const credential = source ? this.h.credential?.(harness, source) : undefined;
+    return this.menu(a, await a.listCommands(f.path, undefined, credential));
+  }
+
+  /** Tether's own first (with the harness's names for them), then the harness's, its terminal-only commands marked (commandMenu). */
+  private menu(a: Adapter, list: HarnessCommand[]): HarnessCommand[] {
+    return commandMenu(list, a.commandRoute ? (name, args) => a.commandRoute!(name, args) : undefined, a.terminalCommands, TETHER_NAMES[a.id]);
   }
 
   /** Text that waits for the turn instead of steering it. */

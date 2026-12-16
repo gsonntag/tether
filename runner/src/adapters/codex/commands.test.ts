@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { codexCommandRoute } from "./commands";
+import { CODEX_TERMINAL_COMMANDS, codexCommandRoute } from "./commands";
 
 test("Tether's own on Codex: /plan is Plan mode (its collaboration mode), /permissions the mode, /new and /clear a fresh session", () => {
   expect(codexCommandRoute("plan", "")).toEqual({ plan: true });
@@ -35,4 +35,17 @@ test("every TUI command of 0.177.4 that used to reach the model as text is Tethe
   expect(toModel).toHaveLength(28);
   for (const n of toModel) expect(codexCommandRoute(n, "")).toBeDefined();
   expect(codexCommandRoute("init", "")).toEqual({ terminal: true });
+});
+
+test("its TUI-only commands for the menu: each once, never Tether's own; /init (it writes AGENTS.md), account and thread-taking ones only say so", () => {
+  const names = CODEX_TERMINAL_COMMANDS.map((c) => c.name);
+  expect(new Set(names).size).toBe(names.length);
+  for (const c of CODEX_TERMINAL_COMMANDS) {
+    const r = codexCommandRoute(c.name, "");
+    expect(r === undefined || "terminal" in r).toBe(true);
+  }
+  for (const n of ["init", "config", "plugins", "archive", "delete", "worktree", "cd", "rc", "approve", "recap", "stop", "presets"]) expect(CODEX_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("needs");
+  // Codex's screen isn't read: nothing is typed for you, the terminal only opens.
+  expect(CODEX_TERMINAL_COMMANDS.some((c) => c.typed)).toBe(false);
+  for (const n of ["vim", "theme", "pets", "exit", "logout"]) expect(names).not.toContain(n);
 });

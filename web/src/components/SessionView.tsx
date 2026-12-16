@@ -10,6 +10,7 @@ import { CommandLineIcon, DocumentTextIcon, EyeIcon, FolderIcon, PlusIcon } from
 import { useNow } from "./useNow";
 import { watchingDetail, watchingLine } from "../watching";
 import { AGENT_NAMES, HARNESS_LABELS } from "../../../shared/transcript";
+import { opensTerminalHint } from "../../../shared/commands";
 import { effortLabel, modelLabel } from "../../../shared/labels";
 import { shouldAnimateStreaming, useStreamingAnimationSetting } from "../streamingSettings";
 import { rpc } from "../connection";
@@ -25,7 +26,7 @@ import type { Msg } from "../../../shared/transcript";
 import { failedSend, loadModels, loadOlder, modelListKey, openView, sendPending, setArchived, useStore, viewKey } from "../store";
 import { noteSent, startRow, wasSentHere } from "../pendingSends";
 import { PendingSends, StartStatus, usePending } from "./PendingSends";
-import { handoffPrompt } from "../terminal";
+import { handoffPrompt, tuiHidden, tuiShown, typeRequest, type TypeRequest } from "../terminal";
 import { Composer, putDraft, type ComposerHandle } from "./Composer";
 import { QueueList } from "./QueueList";
 import { shellOpened } from "../terminal";
@@ -59,9 +60,10 @@ const phoneSized = () => typeof matchMedia === "function" && matchMedia("(pointe
 let focusNext: string | undefined;
 export const focusComposerOf = (runnerId: string, sessionId: string) => (focusNext = viewKey(runnerId, sessionId));
 /** A session to open with its terminal panel showing (a new session started in the terminal). */
-let terminalNext: string | undefined;
+let terminalNext: { k: string; type?: TypeRequest } | undefined;
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-export const openTerminalOf = (runnerId: string, sessionId: string) => (terminalNext = viewKey(runnerId, sessionId));
+/** `type`: a TUI-only command to type there once it's up (a draft's "/" menu, SPEC §9 Commands). */
+export const openTerminalOf = (runnerId: string, sessionId: string, type?: string) => (terminalNext = { k: viewKey(runnerId, sessionId), ...(type ? { type: typeRequest(type) } : {}) });
 /** The next view of this session opens with this shell in its side panel (a draft's shell, carried over). */
 let shellNext: { k: string; tab: string } | undefined;
 export const openShellOf = (runnerId: string, sessionId: string, tab: string) => (shellNext = { k: viewKey(runnerId, sessionId), tab });
@@ -101,6 +103,8 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   const agentScope = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.agentDiff);
   const runnerGitActions = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.gitActions);
   const runnerFiles = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.files);
+  /** it types a picked TUI-only command into the harness's terminal (openTerminal's `type`) */
+  const runnerTypes = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.folderCommands);
   // Shared with you to view only (shared/access.ts): the transcript, with no way to change it.
   const viewOnly = useStore((s) => accessOf(s.runners.find((r) => r.id === runnerId)) === "view");
   const { children, parent: startedBy } = useFamily(runnerId, sessionId);
@@ -124,9 +128,10 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   });
   /** The agent's own terminal UI, in the main column in place of the chat (SPEC §8). */
   const [tui, setTui] = useState<TuiState | null>(() => {
-    if (terminalNext !== k) return null;
+    if (terminalNext?.k !== k) return null;
+    const type = terminalNext.type;
     terminalNext = undefined;
-    return { shown: true, wantTui: true, nonce: 1 };
+    return { shown: true, wantTui: true, nonce: 1, ...(type ? { type } : {}) };
   });
   /** The Changes pane (SPEC §10 Changes): in the terminal panel's place, one or the other. */
   const [changes, setChanges] = useState(false);
@@ -143,7 +148,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   // Code, Codex) is in the main column, in the chat's place.
   const cover = noRoom;
   /** the question before handing a busy session to the terminal (SPEC §8) */
-  const [ask, setAsk] = useState<{ text: string; confirm: string } | null>(null);
+  const [ask, setAsk] = useState<{ text: string; confirm: string; type?: TypeRequest; note?: string } | null>(null);
   /** Back to Tether from the banner (panel closed): asked first, as from the panel */
   const [askBack, setAskBack] = useState(false);
   // Asked while the TUI drove: moot once it doesn't (another device went back, it exited).
@@ -372,14 +377,19 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
    * The agent's terminal: its TUI tab, asking first when the session is busy (SPEC §8). From the
    * panel's own tab, the question shows in the panel and the panel stays open on that tab.
    */
-  const openTerminal = (stop = false) => {
+  /**
+   * `type`: a TUI-only command from the "/" menu, typed there once it's up (SPEC §9 Commands);
+   * `note`: what picking it says, shown over the terminal (the chat's box is covered).
+   */
+  const openTerminal = (stop = false, type?: TypeRequest, note?: string) => {
     setAsk(null);
     const handsOff = !shared && !inTerminal && !state.terminal;
     const q = handsOff && !stop ? handoffPrompt(state.status !== "idle" || waiting, state.queue.length, !!state.queueHeld && state.queueHeldBy !== "terminal") : null;
-    if (q) return setAsk(q);
-    // Already running (or on its way): just show it.
-    if (!stop && (inTerminal || !!state.terminal || tui?.wantTui)) return setTui((t) => (t ? { ...t, shown: true } : { shown: true, wantTui: true, nonce: 1 }));
-    setTui((t) => ({ shown: true, wantTui: true, stop, nonce: (t?.nonce ?? 0) + 1 }));
+    if (q) return setAsk({ ...q, ...(type ? { type } : {}), ...(note ? { note } : {}) });
+    // Already running (or on its way): just show it. A command to type attaches afresh, which types it.
+    // (Shown again, it neither stops nor types again: those were its first attach's.)
+    if (!stop && !type && (inTerminal || !!state.terminal || tui?.wantTui)) return setTui((t) => ({ ...(t ? tuiShown(t) : { shown: true, wantTui: true, nonce: 1 }), ...(note ? { note } : {}) }));
+    setTui((t) => ({ shown: true, wantTui: true, stop, nonce: (t?.nonce ?? 0) + 1, ...(type ? { type } : {}), ...(note ? { note } : {}) }));
   };
   /** A project shell beside the chat (SPEC §8): the session stays live in Tether, nothing is handed over. */
   const openShell = sh.openShell;
@@ -535,7 +545,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
         {ask && (
           <div className="t-term-ask" role="group" aria-label="Open the terminal">
             <span>{ask.text}</span>
-            <Button label={ask.confirm} size="sm" variant="primary" onClick={() => openTerminal(true)} />
+            <Button label={ask.confirm} size="sm" variant="primary" onClick={() => openTerminal(true, ask.type, ask.note)} />
             <Button label="Keep working" size="sm" variant="secondary" onClick={() => setAsk(null)} />
           </div>
         )}
@@ -550,7 +560,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
             setTui={setTui}
             shared={shared}
             onOpenTui={() => openTerminal()}
-            onClose={() => setTui((t) => t && { ...t, shown: false })}
+            onClose={() => setTui(tuiHidden)}
           />
         ) : <>
         <Transcript key={k} window={view.window} onOlder={() => loadOlder(runnerId, sessionId)} footer={
@@ -634,6 +644,12 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
             agent={agent}
             uploadTo={{ runnerId, sessionId }}
             loadCommands={view.capabilities?.commands ? () => rpc(runnerId, "listCommands", { sessionId }).then((r) => (sides ? withBtw(r.commands) : r.commands)) : undefined}
+            harnessLabel={HARNESS_LABELS[summary.harness]}
+            // The harness's TUI-only command picked from the menu: its terminal opens (asking first
+            // when busy, as ⋯ does) and the runner types it there (openTerminal's `type`).
+            // Only one Tether types (`typed`) is typed; another just opens it (the box says to type it there).
+            // What the box says goes over the terminal too, which covers the box.
+            onTerminalCommand={hasPanel && view.capabilities?.terminal && runnerTypes ? (c) => openTerminal(false, c.typed ? typeRequest(`/${c.name}`) : undefined, opensTerminalHint(c, HARNESS_LABELS[summary.harness])) : undefined}
             // `/btw` takes a question, not files: refused with a note, nothing dropped.
             refuse={(text, files) => (files && btwQuestion(text, sides) !== undefined ? BTW_NO_FILES : undefined)}
             shell={summary.sideOf ? undefined : { folder: summary.projectPath, heldBy: state.restartWait ? "restartWait" : state.setup === "running" ? "setupRunning" : state.setup === "failed" ? "setup" : state.queueHeld ? state.queueHeldBy : undefined }}
