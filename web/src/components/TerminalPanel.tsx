@@ -1,6 +1,7 @@
 // Terminals (SPEC §8, §10). Two places, one component:
 // - "shells": the project's shells in the side panel. The strip's tabs (SessionView's) are the
 //   shells, + New shell and Diff; ❯_ opens it on a project shell, which keeps driving the agent.
+//   In the Mac app, on an SSH host, this Mac's shells too (`local`): attached through the Local runner.
 //   Beside the transcript when there's room (useTermCover); else full screen over it, as on a phone,
 //   where Chat tucks the panel away (still attached).
 // - "agent": the agent's own terminal UI (the ⋯ menu's "Open Claude Code in terminal") in the
@@ -23,6 +24,7 @@ import { KEYS, SHELL_TAB, tuiAttached, type TermStatus, type TypeRequest } from 
 import { raisesKeyboard, TermView, type TermViewHandle } from "./TermView";
 import { useFitViewport } from "./useFitViewport";
 import { PanelStrip, type PanelTabs } from "./PanelStrip";
+import { panelShell, type LocalShells } from "./shellTabs";
 
 export interface PanelState {
   /** the shell in front, or SHELL_TAB: the project's first shell, else a new one */
@@ -85,6 +87,8 @@ export type ShellsProps = Common & {
   /** a shell ended (`exit` in it) */
   shellGone: (id: string) => void;
   tabs?: PanelTabs;
+  /** this Mac's shells beside an SSH host's (the Mac app): their tabs attach through the Local runner */
+  local?: LocalShells;
 };
 
 /** The agent's own terminal UI, in the main column (the ⋯ menu's "Open Claude Code in terminal"). */
@@ -138,7 +142,10 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
     setCopy(null);
     if (!raisesKeyboard(cover)) view.current?.focus();
   };
-  const shell = agentView ? undefined : shells.find((s) => s.id === tab);
+  // The shell in front, and the runner it attaches through: the session's, or for one of this Mac's the Local runner.
+  const front = agentView ? undefined : panelShell(tab, runnerId, shells, props.local);
+  const shell = front?.shell;
+  const termRunner = front?.runnerId ?? runnerId;
   const call = async (p: Promise<unknown>) => {
     setError(undefined);
     try {
@@ -206,7 +213,7 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
   const agentState = handoff ? "driving" : state?.terminal?.kind === "shared" ? "joined" : undefined;
   // The dock is behind the panel on a phone: Chat shows that something waits there.
   const needsYou = props.variant === "shells" ? !!props.needsYou : !!state && (state.requests.length > 0 || state.status === "waiting" || !!state.terminal?.attention);
-  const title = agentView ? harness : shell ? `Shell ${shell.n}` : "Shell";
+  const title = agentView ? harness : front!.title;
 
   /** Copy: the text of the terminal in front (scrollback too), in a sheet where it can be selected. */
   const openCopy = () =>
@@ -215,7 +222,7 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
         const attachId = view.current?.attachId();
         if (!attachId) throw new Error("Nothing to copy: the terminal isn't attached yet.");
         const from = tab;
-        const r = await rpc(runnerId, "terminalText", { attachId });
+        const r = await rpc(termRunner, "terminalText", { attachId });
         // Another tab came forward meanwhile: this text is no longer what's in front.
         if (tabNow.current === from) setCopy({ title, text: r.text, cut: r.cut });
       })(),
@@ -350,7 +357,14 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
               <span>Opening a shell…</span>
             </div>
           ) : shell ? (
-            <TermView key={shell.id} ref={view} runnerId={runnerId} cover={cover} target={{ shellId: shell.id }} onStatus={(st) => st === "ended" && props.shellGone(shell.id)} />
+            <TermView
+              key={tab}
+              ref={view}
+              runnerId={termRunner}
+              cover={cover}
+              target={{ shellId: shell.id }}
+              onStatus={(st) => st === "ended" && (front!.local ? props.local?.shellGone(shell.id) : props.shellGone(shell.id))}
+            />
           ) : (
             <div className="t-term-empty">
               <span>That shell has closed.</span>

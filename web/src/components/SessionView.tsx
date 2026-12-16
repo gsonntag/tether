@@ -23,6 +23,7 @@ import { fetchFullPart } from "../../../shared/limits";
 import { harnessLoginHref } from "../../../shared/harnessLogin";
 import type { DiffScope } from "../../../shared/gitDiff";
 import type { Msg } from "../../../shared/transcript";
+import type { Attachment } from "../../../shared/attachments";
 import { failedSend, loadModels, loadOlder, modelListKey, openView, sendPending, setArchived, useStore, viewKey } from "../store";
 import { noteSent, startRow, wasSentHere } from "../pendingSends";
 import { PendingSends, StartStatus, usePending } from "./PendingSends";
@@ -37,7 +38,8 @@ import { dropRows, SessionCtx } from "./sessionContext";
 import { canFork, forkRunning, forkSession, useForking } from "../fork";
 import { btwQuestion, BTW_NO_FILES, canSideChat, withBtw } from "../sideChat";
 import { SideChatChips, SideChatPanel, useSideChats, type SideState } from "./SideChatPanel";
-import { SessionControls, SessionHeader } from "./SessionHeader";
+import { SessionControls, SessionHeader, type CompactRing } from "./SessionHeader";
+import { canCompact, compactNow, compactWait } from "../compact";
 import { PageFrame } from "./PageFrame";
 import { HarnessGlyph } from "./SessionRow";
 import type { PanelTabItem, PanelTabs } from "./PanelStrip";
@@ -50,7 +52,8 @@ import { ChangesPane } from "./ChangesPane";
 import { PrChip, usePr } from "./PrChip";
 import { reviewSent } from "../reviewStore";
 import { connectHostOf } from "../hostConnect";
-import { hostOfRunner, useHosts } from "../desktop";
+import { hostOfRunner, hostWait, useHosts } from "../desktop";
+import { HostWaitPage } from "./HostWait";
 import { RateLimitRetry } from "./RateLimitRetry";
 
 /** A phone-sized page (the search panel covers it, SearchPanel.tsx): the session list is Home there. */
@@ -84,10 +87,11 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   const host = useHosts((s) => hostOfRunner(s.hosts, runnerId));
   const tried = useRef(false);
   useEffect(() => {
-    if (runnerOnline !== false || !host || tried.current) return;
+    // (A runner this page hasn't seen yet counts too: local mode doesn't remember runners across launches.)
+    if (runnerOnline || !linkOpen || !host || tried.current) return;
     tried.current = true;
     connectHostOf(runnerId);
-  }, [runnerOnline, host?.id]);
+  }, [runnerOnline, linkOpen, host?.id]);
   // ⌘J (or ⌃`) terminal, ⌘⇧G diff, ⌘⇧E files: each opens its panel, or closes it when it's showing.
   // Set below, once the session is open (the panels are defined there).
   const panelKeys = useRef<((e: KeyboardEvent) => void) | undefined>(undefined);
@@ -96,7 +100,10 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
   }, []);
-  const hostWait = runnerOnline === false && host ? (host.state === "attention" ? `${host.name} needs attention. Open it from the sidebar.` : `Connecting to ${host.name}…`) : undefined;
+  // Its host isn't here yet (connecting, unreachable, needs attention): what it waits for, not "offline".
+  // (A runner this page hasn't seen yet counts: Tether just opened and its host is still connecting.)
+  const wait = linkOpen && !runnerOnline ? hostWait(host, false) : undefined;
+  const hostWaitText = wait && host ? (wait.kind === "connecting" ? `Waiting for ${host.name} to connect…` : wait.title) : undefined;
   /** the runner has the git module (an older one doesn't: no Changes button) */
   const runnerGit = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.git);
   /** and its git actions (Commit, Push, Open PR, the PR chip) */
@@ -304,18 +311,24 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   const now = useNow();
 
   if (!view?.window || !view.state || !summary) {
+    if (wait && host)
+      return (
+        <PageFrame title={summary?.title}>
+          <HostWaitPage host={host} wait={wait} />
+        </PageFrame>
+      );
     if (view?.error)
       return (
         <PageFrame title={summary?.title}>
           <EmptyState
             title="Can't open this session"
-            description={hostWait ?? (runnerOnline === false ? "Its runner is offline. It opens here as soon as the runner is back." : view.error)}
+            description={runnerOnline === false ? "Its runner is offline. It opens here as soon as the runner is back." : view.error}
           />
         </PageFrame>
       );
     return (
       <PageFrame title={summary?.title}>
-        <Spinner size="lg" label={hostWait ?? (runnerOnline === false ? "Waiting for the runner…" : "Opening…")} />
+        <Spinner size="lg" label={runnerOnline === false ? "Waiting for the runner…" : "Opening…"} />
       </PageFrame>
     );
   }
@@ -506,7 +519,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     ],
   };
   const isChild = !!summary.parentSessionId;
-  const offline = !linkOpen ? "Reconnecting…" : runnerOnline === false ? (hostWait ?? "The runner is offline.") : undefined;
+  const offline = !linkOpen ? "Reconnecting…" : runnerOnline === false ? (hostWaitText ?? "The runner is offline.") : undefined;
   const starting = !inTerminal && !isChild ? startRow({ state, pending, label: HARNESS_LABELS[summary.harness], hasMessages: view.window.messages.length > 0 }) : undefined;
   const empty = !running && !starting && !pending.length && view.window.messages.length === 0 && !view.window.hasOlder && (
     <div className="t-empty-session">
@@ -521,6 +534,36 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
       )}
     </div>
   );
+  /** What the box sends, as the box says to (Composer's onSend): the ring's `/compact` goes this way too. */
+  const sendTyped = async (kind: "send" | "steer" | "queue" | "stopSend" | "shell", text: string, list: Attachment[]) => {
+    // `/btw <question>`: Tether's, never the harness's (SPEC §16a). Whatever the session does.
+    const btw = btwQuestion(text, sides);
+    if (btw !== undefined) return void openSide(btw);
+    const attachments = list.length ? { attachments: list } : {};
+    // A `!` command: runs now, whatever the agent does (SPEC §9 Shell commands).
+    if (kind === "shell") return void (await rpc(runnerId, "runShell", { sessionId, command: text }));
+    // Tagged: a command's answer with an action (Diff, Copy) is done on this page.
+    const clientId = noteSent(sentHere());
+    if (kind === "steer") await rpc(runnerId, "steer", { sessionId, text, clientId, ...attachments });
+    else if (kind === "queue") await rpc(runnerId, "queue", { sessionId, text, clientId, ...attachments });
+    else await rpc(runnerId, "send", { sessionId, text, clientId, ...attachments, ...(kind === "stopSend" ? { stop: true } : {}) });
+    // It went: the review comments it carries are done (Changes pane).
+    reviewSent(runnerId, sessionId, text);
+  };
+  // In the terminal a message waits in the queue (its own row): no pending copy.
+  const sendTypedNow = inTerminal ? undefined : (kind: "send" | "stopSend", text: string, list: Attachment[]) => {
+    const btw = btwQuestion(text, sides);
+    if (btw !== undefined) return void openSide(btw);
+    void sendPending(runnerId, sessionId, text, list, { stop: kind === "stopSend", sent: () => reviewSent(runnerId, sessionId, text) });
+  };
+  // The context ring compacts (web/src/compact.ts): `/compact` as if typed in the box now, so it shows
+  // as typed (pending in the chat, or queued behind the turn) and each harness does its own.
+  const canSteer = !!view.capabilities?.canSteer;
+  const compactRing: CompactRing | undefined = canCompact(summary, view.capabilities, viewOnly) ? {
+    after: inTerminal ? "Back to Tether" : running ? "this turn" : undefined,
+    wait: compactWait({ disabled: offline ?? (state.terminal?.returning ? "Going back to Tether…" : undefined), queue: state.queue, pending }),
+    go: () => compactNow({ running, canSteer, inTerminal }, { sendNow: sendTypedNow, send: sendTyped, failed: (m) => failedSend(runnerId, sessionId, m) }),
+  } : undefined;
   const beside = isChild ? 0 : (state.backgroundSubagents ?? 0);
   // What it left running to wake it (background commands, monitors, scheduled wakeups): its turn
   // ending doesn't mean it's done.
@@ -664,11 +707,11 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
           <Composer
             ref={composer}
             draftKey={k}
-            controls={<SessionControls runnerId={runnerId} session={summary} state={state} models={models} capabilities={view.capabilities} />}
+            controls={<SessionControls runnerId={runnerId} session={summary} state={state} models={models} capabilities={view.capabilities} compact={compactRing} />}
             running={running}
             mainFree={beside > 0}
             waiting={waiting && state.status !== "running"}
-            canSteer={!!view.capabilities?.canSteer}
+            canSteer={canSteer}
             inTerminal={inTerminal}
             disabled={
               offline ??
@@ -688,29 +731,11 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
             // `/btw` takes a question, not files: refused with a note, nothing dropped.
             refuse={(text, files) => (files && btwQuestion(text, sides) !== undefined ? BTW_NO_FILES : undefined)}
             shell={summary.sideOf ? undefined : { folder: summary.projectPath, heldBy: state.restartWait ? "restartWait" : state.setup === "running" ? "setupRunning" : state.setup === "failed" ? "setup" : state.queueHeld ? state.queueHeldBy : undefined }}
-            onSend={async (kind, text, list) => {
-              // `/btw <question>`: Tether's, never the harness's (SPEC §16a). Whatever the session does.
-              const btw = btwQuestion(text, sides);
-              if (btw !== undefined) return void openSide(btw);
-              const attachments = list.length ? { attachments: list } : {};
-              // A `!` command: runs now, whatever the agent does (SPEC §9 Shell commands).
-              if (kind === "shell") return void (await rpc(runnerId, "runShell", { sessionId, command: text }));
-              // Tagged: a command's answer with an action (Diff, Copy) is done on this page.
-              const clientId = noteSent(sentHere());
-              if (kind === "steer") await rpc(runnerId, "steer", { sessionId, text, clientId, ...attachments });
-              else if (kind === "queue") await rpc(runnerId, "queue", { sessionId, text, clientId, ...attachments });
-              else await rpc(runnerId, "send", { sessionId, text, clientId, ...attachments, ...(kind === "stopSend" ? { stop: true } : {}) });
-              // It went: the review comments it carries are done (Changes pane).
-              reviewSent(runnerId, sessionId, text);
-            }}
+            onSend={sendTyped}
             // Send later (SPEC §9 Scheduled sends): it waits in the queue for its time.
             onSchedule={async (at, text, list) => void (await rpc(runnerId, "queue", { sessionId, text, at, ...(list.length ? { attachments: list } : {}) }))}
             // In the terminal a message waits in the queue (its own row): no pending copy.
-            sendNow={inTerminal ? undefined : (kind, text, list) => {
-              const btw = btwQuestion(text, sides);
-              if (btw !== undefined) return void openSide(btw);
-              void sendPending(runnerId, sessionId, text, list, { stop: kind === "stopSend", sent: () => reviewSent(runnerId, sessionId, text) });
-            }}
+            sendNow={sendTypedNow}
             onStop={async () => {
               await rpc(runnerId, "interrupt", { sessionId });
             }}
@@ -778,6 +803,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
           shellsLoaded={sh.loaded}
           newShell={sh.newShell}
           shellGone={sh.shellGone}
+          local={sh.local}
           error={sh.error}
           onClose={() => {
             setAsk(null);

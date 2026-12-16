@@ -58,7 +58,9 @@ function tunnelArgs({ alias, remoteSocket, localSocket, configFile }) {
 /**
  * One host's tunnel. Events: 'state' ('connecting' | 'up' | 'down' | 'stopped', detail). `beforeStart`
  * runs before each start (the host check that the runner runs and no stale socket is in the way);
- * a failure there counts as a failed start.
+ * a failure there counts as a failed start. `failure`: why the last try failed, kept while the next
+ * one runs (so a host that can't be reached doesn't read as just connecting on every try); cleared
+ * once the tunnel is up or stopped.
  */
 class HostTunnel extends EventEmitter {
   constructor({ alias, remoteSocket, localSocket, configFile = process.env.TETHER_DESKTOP_SSH_CONFIG || undefined, sshPath = 'ssh', env = process.env, beforeStart, log = () => {}, backoff = BACKOFF_MS, upAfterMs = 1500 }) {
@@ -77,9 +79,12 @@ class HostTunnel extends EventEmitter {
     this.wanted = false;
     this.state = 'stopped';
     this.detail = '';
+    this.failure = '';
   }
 
   set(state, detail = '') {
+    if (state === 'down') this.failure = detail;
+    else if (state === 'up' || state === 'stopped') this.failure = '';
     if (this.state === state && this.detail === detail) return;
     this.state = state;
     this.detail = detail;
@@ -142,6 +147,14 @@ class HostTunnel extends EventEmitter {
       this.log(`tunnel to ${this.alias} ended (exit ${code}): ${why}`);
       this.retry(why);
     });
+  }
+
+  /** A try now instead of after the wait (Retry): only while it's waiting to try again. */
+  retryNow() {
+    if (!this.wanted || this.child || this.state !== 'down') return false;
+    this.attempt = 0;
+    void this.open();
+    return true;
   }
 
   retry(why) {

@@ -10,7 +10,7 @@ import type { LiveState, SessionSummary } from "../../../shared/transcript";
 
 const { clearAccountLabelCache, seedAccountLabelCache } = await import("../accountLabel");
 const { useStore } = await import("../store");
-const { SessionControls, SessionHeader } = await import("./SessionHeader");
+const { ContextRing, SessionControls, SessionHeader } = await import("./SessionHeader");
 
 afterEach(() => {
   clearAccountLabelCache();
@@ -109,4 +109,42 @@ test("a session shared to view only shows its source and settings, read-only, on
   expect(html).toMatch(/t-settings-chip[^>]*>[^<]*High/);
   // nothing to switch: the chip has no source menu
   expect(html).not.toContain("t-source-chip");
+});
+
+// The context ring compacts (web/src/compact.ts).
+const full = { used: 164_000, total: 200_000 };
+
+test("the ring shows from 70% full", () => {
+  expect(renderToStaticMarkup(<ContextRing context={{ used: 120_000, total: 200_000 }} compact={{ go() {} }} />)).toBe("");
+  expect(renderToStaticMarkup(<ContextRing context={full} />)).toContain("82%");
+});
+
+test("with nothing to compact with (view only, a subagent, an older runner) the ring is no button", () => {
+  const html = renderToStaticMarkup(<ContextRing context={full} />);
+  expect(html).not.toContain("<button");
+  expect(html).toContain('aria-label="Context 82% full"');
+  // A session's settings with no compact: its ring as before.
+  expect(render(session, { ...state, context: full })).not.toContain("Click to compact");
+  // A subagent has no settings, ring or not.
+  expect(renderToStaticMarkup(<SessionControls runnerId="r" session={{ ...session, parentSessionId: "claude:p" }} state={{ ...state, context: full }} compact={{ go() {} }} />)).toBe("");
+});
+
+test("the ring is a button that compacts", () => {
+  const html = renderToStaticMarkup(<SessionControls runnerId="r" session={session} state={{ ...state, context: full }} compact={{ go() {} }} />);
+  expect(html).toMatch(/<button[^>]*aria-label="Context 82% full: compact"/);
+  expect(html).toContain('title="164k of 200k context · Click to compact"');
+  // Mid-turn it waits, as a typed /compact does.
+  expect(renderToStaticMarkup(<ContextRing context={full} compact={{ go() {}, after: "this turn" }} />)).toContain("Click to compact after this turn");
+});
+
+test("pressing the ring compacts, unless it has to wait", () => {
+  let pressed = 0;
+  const press = (el: any) => el.props.onClick();
+  press(ContextRing({ context: full, compact: { go: () => void pressed++ } }));
+  expect(pressed).toBe(1);
+  const waiting = ContextRing({ context: full, compact: { go: () => void pressed++, wait: "Compacting is already on its way" } }) as any;
+  expect(waiting.props["aria-disabled"]).toBe(true);
+  expect(waiting.props.title).toBe("164k of 200k context · Compacting is already on its way");
+  press(waiting);
+  expect(pressed).toBe(1);
 });

@@ -1,14 +1,52 @@
 // A folder's project shells (SPEC §8), for the side panel's tabs: in a session (SessionView) and in a
 // new session's draft (DraftSession), where shells can be opened before the first message. Shells
 // belong to the folder on the runner, not to a session, so the draft's are the session's once it starts.
+// In the Mac app, on an SSH host's runner, this Mac's shells come too (SPEC §3a; shellTabs.tsx).
 
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { CommandLineIcon, PlusIcon } from "@heroicons/react/24/outline";
 import type { ShellInfo } from "../../../shared/protocol";
 import { rpc } from "../connection";
+import { LOCAL_RUNNER_ID } from "../localMode";
+import { useStore } from "../store";
 import { SHELL_TAB, shellOpened } from "../terminal";
 import type { PanelTabItem } from "./PanelStrip";
+import { afterShellGone, localShellsHere, localTab, nextShellTab, shellTabs, type LocalShells, type ShellWhere } from "./shellTabs";
 import type { PanelState } from "./TerminalPanel";
+
+/** One runner's shells in one folder: listed while `enabled` (every few seconds: they come and go on other devices too). */
+function useRunnerShells(runnerId: string, projectPath: string | undefined, enabled: boolean, onListError: (m: string) => void) {
+  const [list, setList] = useState<{ for: string; shells: ShellInfo[] }>();
+  const key = `${runnerId}\u0000${projectPath ?? ""}`;
+  const shells = list?.for === key ? list.shells : [];
+  const loaded = list?.for === key;
+  const onErr = useRef(onListError);
+  onErr.current = onListError;
+
+  useEffect(() => {
+    if (!enabled || !projectPath) return;
+    let gone = false;
+    const load = () =>
+      rpc(runnerId, "listShells", { projectPath }).then(
+        (r) => !gone && setList({ for: key, shells: r.shells }),
+        (e) => !gone && onErr.current((e as Error).message),
+      );
+    void load();
+    const t = setInterval(() => void load(), 5000);
+    return () => {
+      gone = true;
+      clearInterval(t);
+    };
+  }, [key, enabled]);
+
+  const create = async () => {
+    if (!projectPath) throw new Error("There's no folder for a shell here.");
+    const sh = await rpc(runnerId, "newShell", { projectPath });
+    setList((l) => ({ for: key, shells: [...(l?.for === key ? l.shells : []).filter((x) => x.id !== sh.id), sh] }));
+    return sh;
+  };
+  const drop = (id: string) => setList((l) => ({ for: key, shells: (l?.for === key ? l.shells : []).filter((x) => x.id !== id) }));
+  return { shells, loaded, create, drop };
+}
 
 export function useShells({
   runnerId,
@@ -28,36 +66,31 @@ export function useShells({
   /** before a shell comes to the front: whatever shares the panel's place steps aside */
   beforeOpen?: () => void;
 }) {
-  const [list, setList] = useState<{ for: string; shells: ShellInfo[] }>();
   const [error, setError] = useState<string>();
-  const key = `${runnerId}\u0000${projectPath ?? ""}`;
-  const shells = list?.for === key ? list.shells : [];
-  const loaded = list?.for === key;
   const tabNow = useRef(panel?.tab);
   tabNow.current = panel?.tab;
+  const hostName = useStore((s) => {
+    const r = s.runners.find((x) => x.id === runnerId);
+    return r?.name || r?.hostname || runnerId;
+  });
+  // In the Mac app, on an SSH host's runner: this Mac's shells too, in its home folder.
+  const localMode = useStore((s) => s.local);
+  const localRunner = useStore((s) => s.runners.find((r) => r.id === LOCAL_RUNNER_ID));
+  const here = projectPath ? localShellsHere(localMode, runnerId, localRunner) : undefined;
 
-  useEffect(() => {
-    if (!enabled || !projectPath) return;
-    let gone = false;
-    const load = () =>
-      rpc(runnerId, "listShells", { projectPath }).then(
-        (r) => !gone && setList({ for: key, shells: r.shells }),
-        // "Shell" waits on this: say why it can't open one.
-        (e) => !gone && tabNow.current === SHELL_TAB && setError((e as Error).message),
-      );
-    void load();
-    const t = setInterval(() => void load(), 5000);
-    return () => {
-      gone = true;
-      clearInterval(t);
-    };
-  }, [key, enabled]);
+  // "Shell" waits on this: say why it can't open one.
+  const host = useRunnerShells(runnerId, projectPath, enabled, (m) => tabNow.current === SHELL_TAB && setError(m));
+  // A failed listing of this Mac's just leaves the last one.
+  const mac = useRunnerShells(here?.runnerId ?? LOCAL_RUNNER_ID, here?.home, enabled && !!here, () => {});
+  const macShells = here ? mac.shells : [];
+  const latest = useRef({ host: host.shells, local: macShells });
+  latest.current = { host: host.shells, local: macShells };
 
-  /** A shell to the front of the panel. */
-  const toShell = (id: string) => {
+  /** A tab to the front of the panel. */
+  const toTab = (tab: string) => {
     beforeOpen?.();
     setError(undefined);
-    setPanel({ tab: id });
+    setPanel({ tab });
   };
   /** ❯_: the folder's first shell, or a new one (TerminalPanel makes it). */
   const openShell = () => {
@@ -69,27 +102,38 @@ export function useShells({
   const newShell = (auto = false) => {
     if (!projectPath) return;
     setError(undefined);
-    void rpc(runnerId, "newShell", { projectPath }).then(
+    host.create().then(
       (sh) => {
-        setList((l) => ({ for: key, shells: [...(l?.for === key ? l.shells : []).filter((x) => x.id !== sh.id), sh] }));
         if (auto) setPanel((p) => shellOpened(p, sh.id, true));
-        else toShell(sh.id);
+        else toTab(sh.id);
       },
       (e) => setError((e as Error).message),
     );
   };
-  /** A shell is gone (×, or `exit` in it). Another comes to the front; the last one closes the panel. */
-  const shellGone = (id: string) => {
-    setList((l) => {
-      const rest = (l?.for === key ? l.shells : []).filter((x) => x.id !== id);
-      setPanel((p) => (!p || p.tab !== id ? p : rest[0] ? { ...p, tab: rest[0].id } : null));
-      return { for: key, shells: rest };
-    });
-  };
-  const closeShell = (id: string) => {
+  /** + New shell on this Mac: in its home folder, through the Local runner. */
+  const newLocalShell = () => {
+    if (!here) return;
     setError(undefined);
-    void rpc(runnerId, "closeShell", { shellId: id }).then(
-      () => shellGone(id),
+    mac.create().then(
+      (sh) => toTab(localTab(sh.id)),
+      (e) => setError((e as Error).message),
+    );
+  };
+  /** A shell is gone (×, or `exit` in it). Another comes to the front, the host's first; the last one closes the panel. */
+  const gone = (where: ShellWhere, id: string) => {
+    (where === "local" ? mac : host).drop(id);
+    const { host: h, local: l } = latest.current;
+    const next = nextShellTab(
+      where === "host" ? h.filter((x) => x.id !== id) : h,
+      where === "local" ? l.filter((x) => x.id !== id) : l,
+    );
+    setPanel((p) => afterShellGone(p, where === "local" ? localTab(id) : id, next));
+  };
+  const shellGone = (id: string) => gone("host", id);
+  const closeShell = (where: ShellWhere, id: string) => {
+    setError(undefined);
+    void rpc(where === "local" ? (here?.runnerId ?? LOCAL_RUNNER_ID) : runnerId, "closeShell", { shellId: id }).then(
+      () => gone(where, id),
       (e) => setError((e as Error).message),
     );
   };
@@ -97,24 +141,18 @@ export function useShells({
   /** The strip's shell tabs: one per shell (×), or "Shell" when there's none yet, then + New shell. */
   const tabs: PanelTabItem[] = !projectPath
     ? []
-    : [
-        ...(shells.length
-          ? shells.map(
-              (sh): PanelTabItem => ({
-                key: sh.id,
-                label: `Shell ${sh.n}`,
-                selected: !!panel && !panel.hidden && panel.tab === sh.id,
-                onPick: () => toShell(sh.id),
-                title: sh.command,
-                className: "t-term-tab",
-                extra: sh.command && !/^(ba|z|fi|da|k)?sh$/.test(sh.command) ? <span className="t-term-cmd">{sh.command}</span> : undefined,
-                onClose: () => closeShell(sh.id),
-                closeLabel: `Close shell ${sh.n}`,
-              }),
-            )
-          : [{ key: "shell", label: "Shell", icon: CommandLineIcon, selected: !!panel && panel.tab === SHELL_TAB, onPick: openShell, className: "t-term-tab" }]),
-        { key: "new", label: "New shell", icon: PlusIcon, iconOnly: true, action: true, pinned: true, selected: false, onPick: () => newShell(), title: "New shell in this folder", className: "t-term-new" },
-      ];
+    : shellTabs({
+        panel,
+        shells: host.shells,
+        local: here && { name: here.name, shells: macShells },
+        hostName,
+        pick: toTab,
+        openShell,
+        newShell: (where) => (where === "local" ? newLocalShell() : newShell()),
+        closeShell,
+      });
 
-  return { shells, loaded, error, openShell, newShell, shellGone, tabs };
+  /** this Mac's shells, for TerminalPanel */
+  const local: LocalShells | undefined = here && { ...here, shells: macShells, shellGone: (id) => gone("local", id) };
+  return { shells: host.shells, loaded: host.loaded, error, openShell, newShell, shellGone, tabs, local };
 }

@@ -21,7 +21,8 @@ import { childrenOpen, childrenToggle, fewChildren, loadChildrenOpen, moreLabel,
 import { useNow } from "./useNow";
 import { SidebarHandle } from "./WidthHandle";
 import { HideSidebarButton } from "./SidebarToggle";
-import { HOST_STATE_LABEL, hostConnection, hostDot, hostOfRunner, hostsBridge, useHosts, type HostView } from "../desktop";
+import { HOST_STATE_LABEL, hostConnection, hostDot, hostOfRunner, hostsBridge, hostWait, useHosts, type HostView } from "../desktop";
+import { HostWaitLine } from "./HostWait";
 
 /** Subagent rows shown under a session before "N more". */
 const CHILD_ROWS = 5;
@@ -473,10 +474,19 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
                   const host = desktopHosts ? hostOfRunner(hosts, runner.id) : undefined;
                   if (host) {
                     // An SSH host's runner: the name opens the host's page, the arrow folds its sessions.
+                    // Not here yet: a line says it's connecting (or why it can't), even folded, and the
+                    // sessions this page still has from before are grayed until it's back.
+                    const wait = hostWait(host, runner.online);
+                    const waitLine = wait && (isOpen ? wait.kind !== "off" || !folders.length : wait.kind === "connecting" || wait.kind === "failed");
                     return (
                       <div className="t-tree-runner" key={runner.id}>
                         <HostRow host={host} open={isOpen} onToggle={() => setOpen(key, !isOpen)} needs={needs} selected={route.page === "host" && route.hostId === host.id} onOpen={() => (setOpen(key, true), close())} onNew={runner.online ? () => newSessionDraft({ runnerId: runner.id }) : undefined} />
-                        {isOpen && <div className="t-tree-children t-runner-children">{folders.length ? folders.map((f) => folder(runner.id, f, !!runner.online)) : <div className="t-empty-line">{runner.online ? "No sessions yet." : "Not connected."}</div>}</div>}
+                        {(isOpen || waitLine) && (
+                          <div className={`t-tree-children t-runner-children${wait ? " t-host-waiting" : ""}`}>
+                            {waitLine && <HostWaitLine host={host} wait={wait} stale={isOpen && folders.length > 0} onOpen={close} />}
+                            {isOpen && (folders.length ? folders.map((f) => folder(runner.id, f, !!runner.online)) : !wait && <div className="t-empty-line">{runner.online ? "No sessions yet." : "Not connected."}</div>)}
+                          </div>
+                        )}
                       </div>
                     );
                   }
@@ -499,11 +509,21 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
                   );
                 })}
                 {!activeRunner &&
-                  hostOnly.map((h) => (
-                    <div className="t-tree-runner" key={h.id}>
-                      <HostRow host={h} selected={route.page === "host" && route.hostId === h.id} onOpen={close} />
-                    </div>
-                  ))}
+                  hostOnly.map((h) => {
+                    // A host set up before whose runner this page hasn't seen yet (Tether just opened):
+                    // it's connecting, so its sessions are on their way. Not connected: the row's Connect says it.
+                    const wait = hostWait(h, false);
+                    return (
+                      <div className="t-tree-runner" key={h.id}>
+                        <HostRow host={h} selected={route.page === "host" && route.hostId === h.id} onOpen={close} />
+                        {wait && wait.kind !== "off" && (
+                          <div className="t-tree-children t-runner-children t-host-waiting">
+                            <HostWaitLine host={h} wait={wait} onOpen={close} />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
               </div>
             </>
           )}
