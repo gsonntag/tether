@@ -2,6 +2,7 @@
 
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { PRIMARY } from "../../core/upstreams";
 
 export interface PushSub {
   /** the device's own id (it also says what it looks at: presence) */
@@ -10,7 +11,15 @@ export interface PushSub {
   keys: { p256dh: string; auth: string };
   label?: string;
   addedAt: number;
+  /**
+   * The upstream (server, core/upstreams.ts) it came through: the browser made it with that server's
+   * VAPID public key, so it is sent with that server's keys (sender.ts). Absent: the primary
+   * (subscriptions from before upstreams, and every one on a runner with a single server).
+   */
+  upstream?: string;
 }
+
+export const subUpstream = (s: Pick<PushSub, "upstream">) => s.upstream ?? PRIMARY;
 
 const MAX = 50;
 

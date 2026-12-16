@@ -9,6 +9,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLOSE_PROTOCOL, type PushKeys } from "../../../shared/protocol";
 import { PushSender } from "../modules/push/sender";
+import { pushModule, Notifier } from "../modules/push";
+import { SubscriptionStore } from "../modules/push/store";
+import webpush from "web-push";
+import { createECDH, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { redact } from "../credentials";
 import { saveConfig } from "../config";
 import { Attaches } from "../terminal/attach";
@@ -569,34 +574,26 @@ describe("review round 2", () => {
     r.bus.on("connected", ({ push, upstream }) => sender.setKeys(push, upstream));
     return sender;
   };
-  const keyOf = (s: PushSender) => (s as any).keys?.publicKey;
+  const keysOf = (s: PushSender) => Object.fromEntries([...((s as any).keys as Map<string, PushKeys>)].map(([u, k]) => [u, k.publicKey]));
 
-  test("push keys: the primary's win, another server's different keys never replace them (said once)", async () => {
+  test("push keys: each server's are kept, a server without keys changes nothing, its own new keys replace its old", async () => {
     let sender!: PushSender;
     const said: string[] = [];
     const { B, r } = await world({ pushA: keys("a"), pushB: keys("b"), beforeStart: (r) => (sender = senderOf(r, said)) });
-    expect(keyOf(sender)).toBe("pub-a");
+    expect(keysOf(sender)).toEqual({ [PRIMARY]: "pub-a", "desktop-b": "pub-b" });
     B.drop();
     await until(() => B.connects >= 2 && r.upstreams.connected("desktop-b"));
     await Bun.sleep(50);
-    expect(keyOf(sender)).toBe("pub-a");
-    expect(said.filter((l) => l.includes("upstream desktop-b offers other push keys; keeping primary's")).length).toBe(1);
-  });
-
-  test("push keys: with none from the primary, the first server that sends some keeps them; the primary's take over", () => {
-    const said: string[] = [];
-    const s = new PushSender("https://x", (l) => said.push(l));
+    expect(keysOf(sender)).toEqual({ [PRIMARY]: "pub-a", "desktop-b": "pub-b" });
+    const s = new PushSender("https://x", () => {});
     s.setKeys(undefined, PRIMARY);
+    expect(s.ready()).toBe(false);
     s.setKeys(keys("b"), "desktop-b");
-    s.setKeys(keys("c"), "desktop-c");
-    expect(keyOf(s)).toBe("pub-b");
+    expect([s.ready(), s.ready(PRIMARY), s.ready("desktop-b")]).toEqual([true, false, true]);
     s.setKeys(keys("b2"), "desktop-b");
-    expect(keyOf(s)).toBe("pub-b2");
     s.setKeys(keys("a"), PRIMARY);
-    expect(keyOf(s)).toBe("pub-a");
-    s.setKeys(keys("b3"), "desktop-b");
-    expect(keyOf(s)).toBe("pub-a");
-    expect(said.length).toBe(2);
+    s.setKeys(undefined, "desktop-b");
+    expect(keysOf(s)).toEqual({ [PRIMARY]: "pub-a", "desktop-b": "pub-b2" });
   });
 
   test("stopAll and resumeAll come only from the primary", async () => {
@@ -646,5 +643,85 @@ describe("review round 2", () => {
     expect([...cleanLabel(long)].length).toBe(80);
     expect(cleanLabel(long)).toBe("😀".repeat(80));
     expect(cleanLabel(5)).toBe("");
+  });
+});
+
+describe("review round 3: push keys per server", () => {
+  /** A push service that, like the real ones, takes only pushes signed with the key the subscription was made with. */
+  function pushService(madeWith: Record<string, string>) {
+    const got: { path: string; k: string; status: number }[] = [];
+    const srv = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        const k = /k=([A-Za-z0-9_-]+)/.exec(req.headers.get("authorization") ?? "")?.[1] ?? "";
+        const status = madeWith[path] === k ? 201 : 403;
+        got.push({ path, k, status });
+        return new Response(null, { status });
+      },
+    });
+    stops.push(() => srv.stop(true));
+    return { got, url: (path: string) => `http://127.0.0.1:${srv.port}${path}` };
+  }
+  const device = () => {
+    const d = createECDH("prime256v1");
+    d.generateKeys();
+    return { p256dh: d.getPublicKey().toString("base64url"), auth: randomBytes(16).toString("base64url") };
+  };
+
+  test("two servers, two key sets: each subscription is signed with the keys of the server it came through", async () => {
+    const ka = { ...webpush.generateVAPIDKeys(), subject: "mailto:a@b.c" };
+    const kb = { ...webpush.generateVAPIDKeys(), subject: "mailto:a@b.c" };
+    let sender!: PushSender;
+    const { B, A } = await world({ pushA: ka, pushB: kb, beforeStart: (r) => {
+      sender = new PushSender("https://x", () => {}, async () => undefined, true);
+      r.bus.on("connected", ({ push, upstream }) => sender.setKeys(push, upstream));
+    } });
+    await until(() => sender.ready(PRIMARY) && sender.ready("desktop-b"));
+    // The phone subscribed through the cloud (A), the laptop through the Mac (B); an old one has no upstream (the primary's).
+    const svc = pushService({ "/phone": ka.publicKey, "/laptop": kb.publicKey, "/old": ka.publicKey, "/orphan": kb.publicKey });
+    const store = new SubscriptionStore();
+    store.add({ deviceId: "phone", endpoint: svc.url("/phone"), keys: device(), upstream: PRIMARY });
+    store.add({ deviceId: "laptop", endpoint: svc.url("/laptop"), keys: device(), upstream: "desktop-b" });
+    store.add({ deviceId: "old", endpoint: svc.url("/old"), keys: device() });
+    // Through a server that never sent keys (or not since the runner started): not sent at all.
+    store.add({ deviceId: "orphan", endpoint: svc.url("/orphan"), keys: device(), upstream: "desktop-gone" });
+    const n = new Notifier({ runnerId: "runner-x", log: () => {}, session: () => undefined, viewersOf: () => [] }, store, sender);
+    await n.notify({ kind: "finished", title: "t", body: "b" });
+    expect(svc.got.sort((x, y) => x.path.localeCompare(y.path))).toEqual([
+      { path: "/laptop", k: kb.publicKey, status: 201 },
+      { path: "/old", k: ka.publicKey, status: 201 },
+      { path: "/phone", k: ka.publicKey, status: 201 },
+    ]);
+    // Nothing was dropped: every subscription stays.
+    expect(store.list().map((s) => s.deviceId).sort()).toEqual(["laptop", "old", "orphan", "phone"]);
+    expect(A.connected() && B.connected()).toBe(true);
+  });
+
+  test("pushSubscribe records the server it came through; pushStatus and pushTest use that server's keys", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "tether-push-up-"));
+    // A subscription from before upstreams (no upstream field): the primary's.
+    writeFileSync(join(dataDir, "push.json"), JSON.stringify({ subs: [{ deviceId: "old", endpoint: "https://142.250.1.3/old", keys: { p256dh: "p", auth: "a" }, addedAt: 1 }] }));
+    const kb = { ...webpush.generateVAPIDKeys(), subject: "mailto:a@b.c" };
+    const { A, B } = await world({ pushB: kb, beforeStart: (r) => {
+      const stop = pushModule.start({ bus: r.bus, ops: r.ops, dataDir, log: () => {}, runnerId: "runner-x", appUrl: "https://x", ...r.look } as any);
+      if (typeof stop === "function") stops.push(stop);
+    } });
+    const sub = (path: string) => ({ deviceId: path, subscription: { endpoint: `https://142.250.1.1/${path}`, keys: { p256dh: "p", auth: "a" } } });
+    expect((await A.rpc("sa", "pushSubscribe", sub("phone"))).ok).toBe(true);
+    expect((await B.rpc("sb", "pushSubscribe", sub("laptop"))).ok).toBe(true);
+    const saved = JSON.parse(readFileSync(join(dataDir, "push.json"), "utf8")).subs;
+    expect(Object.fromEntries(saved.map((s: any) => [s.deviceId, s.upstream ?? null]))).toEqual({ old: null, phone: PRIMARY, laptop: "desktop-b" });
+    // Only B sent keys: B's device is ready, A's (and the old one, the primary's) aren't.
+    expect((await B.rpc("st1", "pushStatus", { endpoint: "https://142.250.1.1/laptop" })).data).toEqual({ subscribed: true, ready: true });
+    expect((await A.rpc("st2", "pushStatus", { endpoint: "https://142.250.1.1/phone" })).data).toEqual({ subscribed: true, ready: false });
+    expect((await A.rpc("st3", "pushStatus", { endpoint: "https://142.250.1.3/old" })).data).toEqual({ subscribed: true, ready: false });
+    // Not yet subscribed: ready means the asking server has keys.
+    expect((await B.rpc("st4", "pushStatus", { endpoint: "https://142.250.1.9/new" })).data).toEqual({ subscribed: false, ready: true });
+    expect((await A.rpc("st5", "pushStatus", { endpoint: "https://142.250.1.9/new" })).data).toEqual({ subscribed: false, ready: false });
+    const t = await A.rpc("t1", "pushTest", { endpoint: "https://142.250.1.1/phone" });
+    expect(t.ok).toBe(false);
+    expect(t.error).toContain("no push keys yet");
   });
 });
