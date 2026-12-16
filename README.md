@@ -514,7 +514,7 @@ Updating the runner after a merge:
 
 ```sh
 git -C ~/tether-prod fetch origin && git -C ~/tether-prod checkout --detach origin/main
-(cd ~/tether-prod/runner && bun install)    # when dependencies changed
+(cd ~/tether-prod/runner && bun install --omit=optional)    # when dependencies changed
 systemctl --user restart tether-runner
 ```
 

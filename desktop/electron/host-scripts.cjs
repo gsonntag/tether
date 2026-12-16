@@ -254,7 +254,8 @@ const runtimeUploadCommand = (id) => `sh -c 'umask 077 && r="$HOME/.tether/runti
 
 /**
  * `sh -s -- <id> <sha256> <bun>`: checks the archive, unpacks it to runtime/<id>.tmp, runs
- * `bun install --frozen-lockfile` in runner/ there, then renames it into place with a .complete
+ * `bun install --frozen-lockfile --omit=optional` in runner/ there (optional: the Agent SDK's own Claude Code
+ * binary, ~270 MB, never run: the runner uses the installed `claude`), then renames it into place with a .complete
  * marker, so a half install is never used. A failed install prints the end of its log.
  */
 function runtimeFinalizeScript(instance, { takeOver = false } = {}) {
@@ -269,7 +270,7 @@ rm -rf "$tmp" && mkdir -p "$tmp" && tar -xzf "$a" -C "$tmp" 2>/dev/null || { rm 
 rm -f "$a"
 log="$T/logs/install.log"
 echo "== $(date) bun install for $id" >> "$log"
-if ! (cd "$tmp/runner" && "$bun" install --frozen-lockfile --production) >> "$log" 2>&1; then
+if ! (cd "$tmp/runner" && "$bun" install --frozen-lockfile --production --omit=optional) >> "$log" 2>&1; then
   echo "result=install"; tail -n 15 "$log" | sed 's/^/log=/'; rm -rf "$tmp"; exit 0
 fi
 date > "$tmp/.complete"
