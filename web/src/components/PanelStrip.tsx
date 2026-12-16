@@ -4,6 +4,7 @@
 // panel and the Diff pane each draw the strip at their top.
 
 import type { ReactNode } from "react";
+import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { Icon } from "@astryxdesign/core/Icon";
 import { CommandLineIcon, XMarkIcon } from "@heroicons/react/24/outline";
 
@@ -31,6 +32,8 @@ export interface PanelTabItem {
   action?: boolean;
   /** stays in view after the tabs that scroll (+ New shell, Diff) */
   pinned?: boolean;
+  /** an action with choices (+ on an SSH host in the Mac app: a shell there or on this Mac): it opens a menu of these */
+  menu?: { key: string; label: string; icon?: typeof CommandLineIcon; onPick: () => void }[];
 }
 
 export interface PanelTabs {
@@ -63,6 +66,22 @@ function render(t: PanelTabItem) {
             </>
           );
           const cls = `t-panel-tab${t.className ? ` ${t.className}` : ""}`;
+          if (t.action && t.menu)
+            return (
+              <DropdownMenu
+                key={t.key}
+                alignment="end"
+                renderTrigger={(p) => (
+                  <button type="button" className={cls} aria-label={t.label} title={t.title ?? t.label} {...p}>
+                    {body}
+                  </button>
+                )}
+              >
+                {t.menu.map((m) => (
+                  <DropdownMenuItem key={m.key} label={m.label} icon={m.icon} onClick={m.onPick} />
+                ))}
+              </DropdownMenu>
+            );
           if (t.action)
             return (
               <button key={t.key} type="button" className={cls} aria-label={t.label} title={t.title ?? t.label} onClick={t.onPick}>

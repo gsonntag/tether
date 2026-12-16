@@ -408,6 +408,13 @@ it drops after a compaction or a `/clear`. Unknown means absent, and nothing is 
 guesses a window, and a count over its window is unknown too. Live drivers report it during a turn;
 stored sessions and Claude's terminal mode read it from the store (`Adapter.storedContext`, on opening
 and on each store change). Subagents have none. A runner without the field shows no chip.
+From 70% full a ring beside the session's settings shows it ("84k of 200k context"). Pressing it
+compacts: it sends `/compact` as typed in the box now (§9 Commands and skills), so each harness does
+its own (Claude Code runs it, Codex `thread/compact/start`, OpenCode summarize, Antigravity its own
+`/compact`), pending in the chat, or queued behind a running turn (or for Back to Tether) as a typed
+command is. Only where a typed one would go: not view only, a subagent, a side chat, a harness Tether
+only reads, or a runner without command routing (there the ring is only a ring); offline, or with a
+`/compact` already on its way, it says so and waits.
 
 **`billing`** is what the session draws from on its latest start, `{ kind, label }`, as the harness
 reported it at runtime, never from config: "Claude plan", "Anthropic API key", "ChatGPT plan", "OpenAI
@@ -981,6 +988,14 @@ isn't held, the composer keeps messaging the agent, and no "open in the terminal
 - **Before the first message.** A new session's draft has ❯_ (and ⌘J) too: the chosen folder's
   shells, in the same panel (no Diff yet). Shells belong to the folder, so the shell in front comes
   along when the first message starts the session there (not into a new worktree, another folder).
+- **This Mac's shells on an SSH host** (the Mac app only, §3a). In a session or a draft on an SSH
+  host's runner, + is a small menu: **New shell on <host>** (the folder's, as above) and **New shell
+  on Local** (the Local runner's name): a shell in the Mac's home folder, made, listed, attached and
+  closed through the Local runner, so a command can run on either computer. Its tab reads
+  "Local · Shell 1" with a computer icon, after the host's (its tab key is `local:<id>`: shell ids are
+  each runner's own). This Mac's shells in its home folder show beside every host session; closing
+  one brings the host's first shell forward, else this Mac's, and the last closes the panel. ❯_ still
+  opens the host's shell. Sessions on the Local runner and the web app keep the plain +.
 - Closing the last shell closes the panel. On a phone the shells scroll in their row, with + and
   Diff in view after them.
 
@@ -1724,8 +1739,23 @@ text, since a short 429 has the same code. The reset is the signal's `resetsAt`,
 fullest window a fresh read shows at 100%.
 
 The original message is replayed after a switch if Tether sent it and the turn did not run a tool
-or take a steer. The chat asks for a new message when replay would be unsafe. A terminal or ongoing
-background work blocks switching.
+or take a steer. A turn that did act isn't replayed, since that could repeat its work. The step it
+switched to gets Tether's continue instead (`FALLBACK_CONTINUE_TEXT`, marked as Tether's): the plan
+ran out mid-turn, carry on from where it stopped, and check the files and any command it was running
+first. The notice says "The turn already acted, so Tether asked it to continue where it stopped."
+This goes the same way as a replay, whether in place, as a Codex carry or as a return to an earlier
+thread (with its archive line after the continue). If that continue also runs out, the chain goes
+on down in the same way until it reaches the end.
+
+The person's own message wins over the continue. If one waits in an unheld queue when the hop
+starts, or arrives before the harness takes the continue, no continue is sent, and that message
+goes next. The last check is made where the harness takes the message. If it fails there, the new
+process or thread is undone and the step starts again with nothing to send. A held queue stays held.
+
+A move to another harness is the exception. It always sends its own "Continue the task where it
+stopped", acted or not, because that opening tells the new session where the history is. A message
+the person left waiting goes right after it. With nothing Tether sent in that turn, the chat asks
+for a new message. A terminal or ongoing background work blocks switching.
 
 On Claude (`capabilities.sourceSwitch`) the next message's process start takes the new source.
 Settings → Accounts can sign in to additional Claude subscriptions. The primary login stays in

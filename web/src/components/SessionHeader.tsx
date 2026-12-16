@@ -205,12 +205,15 @@ export function SessionControls({
   state,
   models,
   capabilities,
+  compact,
 }: {
   runnerId: string;
   session: SessionSummary;
   state: LiveState;
   models?: ModelList;
   capabilities?: HarnessCapabilities;
+  /** the context ring compacts (SessionView: only where a typed `/compact` would go) */
+  compact?: CompactRing;
 }) {
   const chain = state.fallbackChain;
   const [error, setError] = useState<string>();
@@ -306,27 +309,54 @@ export function SessionControls({
             void call(rpc(runnerId, "setPermissionMode", { sessionId: session.id, mode }));
           }}
         />}
-        <ContextRing context={state.context} />
+        <ContextRing context={state.context} compact={compact} />
       </div>
       {error && <span className="t-controls-error" role="alert" title={error}>{error}</span>}
     </div>
   );
 }
 
-/** How full the context is, beside the session's settings: only once it's getting full (CONTEXT_WARN). */
-export function ContextRing({ context }: { context?: { used: number; total: number } }) {
+/** The ring's press: compact the conversation (`/compact`, as typed; web/src/compact.ts). */
+export interface CompactRing {
+  go: () => void;
+  /** it waits, as a typed `/compact` does: for what ("this turn", "Back to Tether") */
+  after?: string;
+  /** why it can't just now (offline, one already on its way): shown, and the press does nothing */
+  wait?: string;
+}
+
+/**
+ * How full the context is, beside the session's settings: only once it's getting full (CONTEXT_WARN).
+ * With `compact`, pressing it compacts the conversation.
+ */
+export function ContextRing({ context, compact }: { context?: { used: number; total: number }; compact?: CompactRing }) {
   if (!context || !context.total || context.used / context.total < CONTEXT_WARN) return null;
   const f = Math.min(1, context.used / context.total);
   const r = 6;
   const c = 2 * Math.PI * r;
-  return (
-    <span className={`t-chip t-context-ring${f >= 0.9 ? " full" : ""}`} title={`${contextDetail(context)} (${contextPercent(context)})`} aria-label={`Context ${contextPercent(context)} full`}>
+  const ring = (
+    <>
       <svg viewBox="0 0 16 16" aria-hidden="true">
         <circle cx="8" cy="8" r={r} className="t-ring-track" />
         <circle cx="8" cy="8" r={r} className="t-ring-fill" strokeDasharray={`${f * c} ${c}`} transform="rotate(-90 8 8)" />
       </svg>
       <span>{contextPercent(context)}</span>
-    </span>
+    </>
+  );
+  const cls = `t-chip t-context-ring${f >= 0.9 ? " full" : ""}`;
+  if (!compact) return <span className={`${cls} t-chip-info`} title={`${contextDetail(context)} (${contextPercent(context)})`} aria-label={`Context ${contextPercent(context)} full`}>{ring}</span>;
+  const wait = compact.wait;
+  return (
+    <button
+      type="button"
+      className={`${cls}${wait ? " t-chip-off" : ""}`}
+      title={`${contextDetail(context)} · ${wait ?? (compact.after ? `Click to compact after ${compact.after}` : "Click to compact")}`}
+      aria-label={`Context ${contextPercent(context)} full: compact`}
+      aria-disabled={wait ? true : undefined}
+      onClick={() => { if (!wait) compact.go(); }}
+    >
+      {ring}
+    </button>
   );
 }
 /** The share of the context from which the ring shows. */
