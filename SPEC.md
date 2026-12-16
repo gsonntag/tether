@@ -921,6 +921,9 @@ isn't held, the composer keeps messaging the agent, and no "open in the terminal
   terminal and closes when another tab comes to the front (or on Esc); "older lines left out" shows
   once tmux's history (20,000 rows) is full. Without clipboard access a copy falls back to the
   browser's copy command, and a selection stays until it is surely copied.
+- **Before the first message.** A new session's draft has ❯_ (and ⌘J) too: the chosen folder's
+  shells, in the same panel (no Diff yet). Shells belong to the folder, so the shell in front comes
+  along when the first message starts the session there (not into a new worktree, another folder).
 - Closing the last shell closes the panel. On a phone the shells scroll in their row, with + and
   Diff in view after them.
 

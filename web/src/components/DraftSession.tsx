@@ -22,6 +22,7 @@ import { rpc } from "../connection";
 import { CHECK_DELAY_MS, folderBlocked } from "../folderCheck";
 import { agentChoices, draftSettings, HARNESS_KEY, isNoFolder, NO_FOLDER, pickHarness, remembered, rememberStart, runnerFolder, startableHarnesses, startSession, tildePath, type Picks, type StartChoice, type StartDeps, type Staged } from "../newSession";
 import { navigate, openDraft, openSession, replaceSession } from "../route";
+import { SHELL_TAB } from "../terminal";
 import { ago } from "../runners";
 import { folderName } from "../sessionList";
 import { failedSend, loadModels, loadProjects, modelListKey, sendPending, useStore, viewKey } from "../store";
@@ -29,7 +30,11 @@ import { CloneForm, FolderBrowser } from "./AddProject";
 import { shortAccount, useSources } from "./BillingChip";
 import { ChoiceMenu } from "./ChoiceMenu";
 import { clearDraft, Composer, draftOf, putDraft } from "./Composer";
-import { focusComposerOf, openTerminalOf } from "./SessionView";
+import { focusComposerOf, openShellOf, openTerminalOf } from "./SessionView";
+import { TerminalPanel, type PanelState } from "./TerminalPanel";
+import { useShells } from "./useShells";
+import { useTermCover } from "./useTermCover";
+import { PanelHandle } from "./WidthHandle";
 import { HarnessGlyph } from "./SessionRow";
 import { ShowSidebarButton } from "./SidebarToggle";
 import { sourceModels } from "./SourcePicker";
@@ -124,6 +129,31 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
   // A repo's setup runs before the first message, which its own TUI wouldn't wait for (SPEC §4).
   const noTerminal = inWorktree && !!wsInfo.setup;
 
+  // ---------- shells, before the first message (SPEC §8) ----------
+  // A folder's shells belong to the folder, so they're the session's once it starts there.
+  const [panel, setPanel] = useState<PanelState | null>(null);
+  const [row, setRow] = useState<HTMLDivElement | null>(null);
+  const noRoom = useTermCover(row);
+  const shellPath = noFolder ? runner?.userHome : existing;
+  const sh = useShells({ runnerId, projectPath: embedded ? undefined : shellPath, enabled: up && !!panel, panel, setPanel });
+  // Another folder or runner: its shells aren't these.
+  useEffect(() => setPanel(null), [runnerId, shellPath]);
+  const canShell = !embedded && up && !!shellPath;
+  const toggleShell = () => (panel ? setPanel(panel.hidden ? { ...panel, hidden: false } : null) : sh.openShell());
+  useEffect(() => {
+    if (!canShell) return;
+    const key = (e: KeyboardEvent) => {
+      const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+      const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      const terminal = (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "j") || (e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === "Backquote");
+      if (!terminal) return;
+      e.preventDefault();
+      toggleShell();
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  });
+
   const [error, setError] = useState<string>();
   const creating = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -168,7 +198,9 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
         ...(inWorktree ? { worktree: { branch: branch.trim() || wsInfo.branch, ...(wsInfo.setupId !== undefined ? { expectSetup: wsInfo.setupId } : {}) } } : {}),
         ...(terminal && !noTerminal ? { terminal: true } : {}),
       };
-      await startSession(draftDeps(embedded), choice, text, staged);
+      // The shell in front comes along (not into a new worktree: another folder).
+      const keep = panel && !panel.hidden && !inWorktree && !noFolder && panel.tab !== SHELL_TAB ? panel.tab : undefined;
+      await startSession(draftDeps(embedded, keep), choice, text, staged);
     } catch (e) {
       // The setup (or the branch) changed meanwhile: show what's there now.
       if (inWorktree && existing) void rpc(runnerId, "workspaceInfo", { projectPath: existing }).then((info) => setWs({ for: pathKey, info })).catch(() => {});
@@ -326,7 +358,7 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
     );
 
   return (
-    <div className="t-session-split">
+    <div className={`t-session-split${panel ? " with-terminal" : ""}${panel && noRoom ? " t-term-cover" : ""}`} ref={setRow}>
       <div className="t-session t-draft">
         <div className="t-header">
           <div className="t-header-top">
@@ -338,6 +370,19 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
               {where}
             </div>
             <div className="t-header-pin">
+              {canShell && (
+                <button
+                  type="button"
+                  className="t-chip t-chip-term"
+                  aria-label="Terminal"
+                  aria-pressed={!!panel && !panel.hidden}
+                  title={`A shell in this folder, before you start (${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘J" : "Ctrl+J"})`}
+                  onClick={toggleShell}
+                >
+                  <CommandLineIcon aria-hidden />
+                  <span>Terminal</span>
+                </button>
+              )}
               <DropdownMenu
                 alignment="end"
                 renderTrigger={(p) => (
@@ -403,18 +448,37 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
         )}
         {composer}
       </div>
+      {panel && !noRoom && <PanelHandle />}
+      {panel && shellPath && (
+        <TerminalPanel
+          variant="shells"
+          runnerId={runnerId}
+          projectPath={shellPath}
+          panel={panel}
+          setPanel={setPanel}
+          cover={noRoom}
+          tabs={{ items: sh.tabs }}
+          shells={sh.shells}
+          shellsLoaded={sh.loaded}
+          newShell={sh.newShell}
+          shellGone={sh.shellGone}
+          error={sh.error}
+          onClose={() => setPanel(null)}
+        />
+      )}
     </div>
   );
 }
 
 /** How the draft starts a session for real (newSession.ts StartDeps). */
-function draftDeps(embedded = false): StartDeps {
+function draftDeps(embedded = false, shellTab?: string): StartDeps {
   return {
     create: (runnerId, op, args) => rpc(runnerId, op, args as never),
     send: (runnerId, sessionId, text, attachments) => void sendPending(runnerId, sessionId, text, attachments),
     open: (runnerId, sessionId, { terminal }) => {
       if (terminal) openTerminalOf(runnerId, sessionId);
       else focusComposerOf(runnerId, sessionId);
+      if (shellTab) openShellOf(runnerId, sessionId, shellTab);
       // From Home: on top of it, so Back comes back to Home. A draft page: in its place.
       if (embedded) openSession(runnerId, sessionId);
       else replaceSession(runnerId, sessionId);
