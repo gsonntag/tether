@@ -78,6 +78,7 @@ export function ChangesPane({
   stepsOn,
   wantStep,
   reload,
+  onRestored,
 }: {
   runnerId: string;
   sessionId: string;
@@ -106,6 +107,8 @@ export function ChangesPane({
   wantStep?: { checkpointId: string; step: string; n: number };
   /** bumped when files were restored elsewhere (a tool card): what shows is read again */
   reload?: number;
+  /** files were restored here (a tool card's Undo goes) */
+  onRestored?: () => void;
 }) {
   const [scopePicked, setScope] = useState<DiffScope>(storedScope);
   // An older runner doesn't have This agent.
@@ -281,6 +284,7 @@ export function ChangesPane({
     setRestoring(true);
     try {
       await rpc(runnerId, "restoreCheckpoint", { sessionId, checkpointId: id, ...(stepId ? { step: stepId } : {}) });
+      onRestored?.();
       // The restore is the newest checkpoint now: it shows, with Undo restore.
       picked.current = { newest: true };
       stepPicked.current = undefined;

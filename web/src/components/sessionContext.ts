@@ -13,7 +13,10 @@ export interface SessionFork {
 /** A tool card's ⋯ (SPEC §10 Checkpoints): its step's diff in Diff → Turn, and word that a card restored files. */
 export interface SessionSteps {
   show(checkpointId: string, step: string): void;
-  restored(): void;
+  /** files were restored (a card's, or Diff's): the newest restore's mark */
+  restored(): number;
+  /** bumped by each restore and each turn that starts: a card's Undo is offered while it's its own restore's */
+  epoch: number;
 }
 
 /**

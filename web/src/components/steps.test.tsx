@@ -15,7 +15,7 @@ import type { Msg, ToolPart } from "../../../shared/transcript";
 const { SessionCtx } = await import("./sessionContext");
 const { ToolCard } = await import("./ToolCard");
 const { TurnBar, checkpointLabel } = await import("./TurnBar");
-const { hasStepMenu, stepMenuItems } = await import("./StepMenu");
+const { hasStepMenu, stepMenuItems, CardRestoreLine } = await import("./StepMenu");
 const { Message } = await import("./Message");
 
 const turn: CheckpointInfo = { id: "3", n: 3, kind: "turn", at: Date.now(), endedAt: Date.now(), prompt: "fix the parser", files: 3, steps: 3, gapAfter: 1 };
@@ -83,14 +83,14 @@ test("an older runner: no step list, the turn's restore as before", () => {
   expect(html).toContain("Restore files to before this turn");
 });
 
-const card = (part: ToolPart, steps?: { show(): void; restored(): void }) =>
+const card = (part: ToolPart, steps?: { show(): void; restored(): number; epoch: number }) =>
   renderToStaticMarkup(
     <SessionCtx.Provider value={{ runnerId: "r", sessionId: "claude:s", ...(steps ? { steps } : {}) }}>
       <ToolCard part={part} />
     </SessionCtx.Provider>,
   );
 const bash: ToolPart = { type: "tool", id: "toolu_b", name: "Bash", kind: "shell", status: "done", command: "echo made > made.txt", input: { command: "echo made > made.txt" } };
-const acts = { show() {}, restored() {} };
+const acts = { show() {}, restored: () => 1, epoch: 1 };
 
 test("tool cards: a ⋯ on calls that may change files, none on reads, running calls or older runners", () => {
   expect(card(bash, acts)).toContain('aria-label="Step menu"');
@@ -136,4 +136,27 @@ test("the line for the agent shows over the next message, quietly; the message r
   expect(html).toMatch(/<div class="t-bubble">now run the tests/);
   // A message without one: no line.
   expect(renderToStaticMarkup(<Message msg={{ ...msg, parts: [{ type: "text", text: "hi" }] }} />)).not.toContain("t-restore-note");
+});
+
+test("a step's restore says only the agent's files go back; a turn past its budget says its later calls have no step", () => {
+  const picked = bar({ steps: STEPS, step: "3.3" });
+  expect(picked).toContain("The files the agent changed from this step on go back as they were just before this call; your other edits stay as they are now.");
+  expect(picked).not.toContain("what this step and the later ones changed is undone");
+  const budget = bar({ steps: STEPS, picked: { ...turn, stepsBudget: true }, l: list({ checkpoints: [{ ...turn, stepsBudget: true }] }) });
+  expect(budget).toContain("Later calls in this turn have no step of their own (taking them took too long in this repository).");
+  expect(bar({ steps: STEPS })).not.toContain("took too long");
+});
+
+test("a card's restore offers Undo only while it's the newest restore and no turn has started since", () => {
+  const line = (epoch: number) =>
+    renderToStaticMarkup(
+      <SessionCtx.Provider value={{ runnerId: "r", sessionId: "claude:s", steps: { ...acts, epoch } }}>
+        <CardRestoreLine result={{ state: "done", id: "5", label: "Restore files to before this step", written: 1, removed: 0, skipped: 0, epoch: 2 }} setResult={() => {}} />
+      </SessionCtx.Provider>,
+    );
+  expect(line(2)).toContain(">Undo</button>");
+  expect(line(2)).toContain("The next message tells the agent.");
+  // Another restore (here or in Diff), or a turn that started: no Undo on the card any more.
+  expect(line(3)).not.toContain(">Undo</button>");
+  expect(line(3)).toContain("Restored files to before this step (1 written). To undo it now, use Diff → Turn.");
 });

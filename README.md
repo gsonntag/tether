@@ -61,8 +61,9 @@ stored after 5 idle minutes. Subagents appear as child sessions. See SPEC §4–
   Diff pane's **Turn** scope shows what a turn changed, and **Restore files to before this turn**
   puts them back (undoable). Your index, `HEAD` and stash are never touched. Inside a turn, a point
   before each file-changing call (a step): the Turn scope lists them ("Edit src/a.ts", "Bash npm
-  test"), shows each one's diff and restores files to before one; a tool card's ⋯ does the same
-  (Show changes, Restore files to before this step). The next message you send tells the agent, in
+  test"), shows each one's diff and restores files to before one (only the files the agent changed from
+  there on; your other edits stay); a tool card's ⋯ does the same (Show changes, Restore files to
+  before this step). The next message you send tells the agent, in
   one line shown over your message, which files went back.
 - **Git actions** (SPEC §10): the Diff pane shows the branch and how far it is ahead of or behind
   its upstream, with **Commit** (a generated message you can edit; the default branch needs a

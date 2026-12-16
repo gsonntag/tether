@@ -16,10 +16,10 @@ import { useRowState, useSessionCtx } from "./sessionContext";
 /** What a card's restore did, kept with the card (rows unmount far from the viewport). */
 export type CardRestore =
   | { state: "busy" }
-  | { state: "done"; id: string; label: string; written: number; removed: number; skipped: number }
-  | { state: "undoing"; id: string; label: string }
+  | { state: "done"; id: string; label: string; written: number; removed: number; skipped: number; epoch: number }
+  | { state: "undoing"; id: string; label: string; epoch: number }
   | { state: "undone" }
-  | { state: "error"; text: string; id?: string; label?: string };
+  | { state: "error"; text: string; id?: string; label?: string; epoch?: number };
 
 /** Whether a card gets the ⋯: a call that may change files, finished, on a main session with steps. */
 export const hasStepMenu = (p: Pick<ToolPart, "name" | "kind" | "status">, steps: unknown) => !!steps && p.status !== "running" && mayHaveStep(p);
@@ -59,8 +59,9 @@ export function StepMenu({ part, setResult }: { part: ToolPart; setResult: (r: C
     setResult({ state: "busy" });
     try {
       const r = await rpc(runnerId, "restoreCheckpoint", { sessionId, checkpointId: got.checkpointId, step: got.step.id });
-      setResult({ state: "done", id: r.checkpoint.id, label, written: r.written, removed: r.removed, skipped: r.skipped.length });
-      steps?.restored();
+      // Its Undo stays while this is the newest restore and no turn has started since (steps.epoch).
+      const epoch = steps?.restored() ?? 0;
+      setResult({ state: "done", id: r.checkpoint.id, label, written: r.written, removed: r.removed, skipped: r.skipped.length, epoch });
     } catch (e) {
       setResult({ state: "error", text: (e as Error).message });
     }
@@ -85,16 +86,18 @@ export function StepMenu({ part, setResult }: { part: ToolPart; setResult: (r: C
 export function CardRestoreLine({ result, setResult }: { result: CardRestore | undefined; setResult: (r: CardRestore | undefined) => void }) {
   const { runnerId, sessionId, steps } = useSessionCtx();
   if (!result) return null;
-  const undo = async (id: string, label: string) => {
-    setResult({ state: "undoing", id, label });
+  const undo = async (id: string, label: string, epoch: number) => {
+    setResult({ state: "undoing", id, label, epoch });
     try {
       await rpc(runnerId, "restoreCheckpoint", { sessionId, checkpointId: id });
       setResult({ state: "undone" });
       steps?.restored();
     } catch (e) {
-      setResult({ state: "error", text: (e as Error).message, id, label });
+      setResult({ state: "error", text: (e as Error).message, id, label, epoch });
     }
   };
+  // Another restore came since, or a turn started: undoing this one now would undo more than it did.
+  const current = (epoch: number | undefined) => epoch !== undefined && epoch === steps?.epoch;
   const close = (
     <button type="button" className="t-link t-tool-restored-close" aria-label="Dismiss" onClick={() => setResult(undefined)}>
       ×
@@ -108,11 +111,13 @@ export function CardRestoreLine({ result, setResult }: { result: CardRestore | u
         <>
           <span>
             {result.label.replace(/^Restore files/, "Restored files")} ({counted(result)}
-            {result.skipped ? `, ${result.skipped} left alone` : ""}). The next message tells the agent.
+            {result.skipped ? `, ${result.skipped} left alone` : ""}). {current(result.epoch) ? "The next message tells the agent." : "To undo it now, use Diff → Turn."}
           </span>
-          <button type="button" className="t-link" onClick={() => void undo(result.id, result.label)}>
-            Undo
-          </button>
+          {current(result.epoch) && (
+            <button type="button" className="t-link" onClick={() => void undo(result.id, result.label, result.epoch)}>
+              Undo
+            </button>
+          )}
           {close}
         </>
       ) : result.state === "undoing" ? (
@@ -125,8 +130,8 @@ export function CardRestoreLine({ result, setResult }: { result: CardRestore | u
       ) : (
         <>
           <span>{result.id ? "Couldn't undo the restore" : "Couldn't restore"}: {result.text}</span>
-          {result.id && result.label !== undefined && (
-            <button type="button" className="t-link" onClick={() => void undo(result.id!, result.label!)}>
+          {result.id && result.label !== undefined && current(result.epoch) && (
+            <button type="button" className="t-link" onClick={() => void undo(result.id!, result.label!, result.epoch!)}>
               Try again
             </button>
           )}

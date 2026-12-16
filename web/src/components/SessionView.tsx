@@ -128,6 +128,10 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   /** a tool card's Show changes: the Turn scope on that step; and restores from a card, counted (the pane reads again) */
   const [stepWant, setStepWant] = useState<{ checkpointId: string; step: string; n: number }>();
   const [cardRestores, setCardRestores] = useState(0);
+  /** each restore (a card's, Diff's) and each turn that starts: a card's Undo goes once another came (SessionSteps.epoch) */
+  const [stepEpoch, setStepEpoch] = useState(0);
+  const stepEpochRef = useRef(0);
+  const bumpStepEpoch = useCallback(() => setStepEpoch(++stepEpochRef.current), []);
   const showChangesRef = useRef<(tab?: "changes" | "files") => void>(() => {});
   /** the side chat in the panel's place (SPEC §16a), for this session */
   const [sideFor, setSideFor] = useState<{ k: string; side: SideState } | null>(null);
@@ -240,11 +244,20 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
               setStepWant((w) => ({ checkpointId, step, n: (w?.n ?? 0) + 1 }));
               showChangesRef.current("changes");
             },
-            restored: () => setCardRestores((n) => n + 1),
+            restored: () => {
+              setCardRestores((n) => n + 1);
+              bumpStepEpoch();
+              return stepEpochRef.current;
+            },
+            epoch: stepEpoch,
           }
         : undefined,
-    [runnerSteps, runnerGit, shellsHere, viewOnly],
+    [runnerSteps, runnerGit, shellsHere, viewOnly, stepEpoch, bumpStepEpoch],
   );
+  // A turn that starts: what a card restored is the agent's to read now, so its Undo goes (Diff keeps one).
+  useEffect(() => {
+    if (turnRuns) bumpStepEpoch();
+  }, [turnRuns, bumpStepEpoch]);
   const ctx = useMemo(
     () => ({
       runnerId,
@@ -659,6 +672,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
           stepsOn={runnerSteps}
           wantStep={stepWant}
           reload={cardRestores}
+          onRestored={bumpStepEpoch}
           onClose={() => setChanges(false)}
           onSent={() => {
             // On a phone the composer is under the pane: back to the chat with the message in the box.

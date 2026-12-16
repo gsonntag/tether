@@ -94,6 +94,7 @@ export function StepList({ turn, steps, picked, onPick }: { turn: CheckpointInfo
         </li>
       )}
       {turn.stepsCut && <li className="t-step-gap">Later calls in this turn have no step of their own (too many).</li>}
+      {turn.stepsBudget && <li className="t-step-gap">Later calls in this turn have no step of their own (taking them took too long in this repository).</li>}
     </ol>
   );
 }
@@ -186,7 +187,7 @@ export function TurnBar({
               : stepR
                 ? stepR.label === undefined
                   ? `${stepR.short} There's no clean point to restore to. Pick Whole turn to restore the turn.`
-                  : `Files go back as they were ${st!.point === "afterPrevious" ? "just after the previous call" : "just before this call"}: what this step and the later ones changed is undone. Ignored files, commits and staged changes stay as they are; the files as they are now are kept, so this can be undone.`
+                  : `The files the agent changed from this step on go back as they were ${st!.point === "afterPrevious" ? "just after the previous call" : "just before this call"}; your other edits stay as they are now. Ignored files, commits and staged changes stay too; the files as they are now are kept, so this can be undone.`
                 : "Files the turn made go, ones it deleted come back. Ignored files, commits and staged changes stay as they are; the files as they are now are kept, so this can be undone.")}
           {others.length > 0 && (
             <>
