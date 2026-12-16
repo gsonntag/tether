@@ -5,7 +5,7 @@ import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu"
 import { effortLabel, findModel, isApiBilling, modelLabel, permissionModeLabel, prettyModel } from "../../../shared/labels";
 import { resolveSourceModel, type BillingSource } from "../../../shared/credentials";
 import type { MoveOptions } from "../../../shared/move";
-import { CLAUDE_UNSET, type HarnessCapabilities, type HarnessId, type LiveState, type SessionSummary } from "../../../shared/transcript";
+import { CLAUDE_UNSET, HARNESS_LABELS, type HarnessCapabilities, type HarnessId, type LiveState, type SessionSummary } from "../../../shared/transcript";
 import { useAccountLabel } from "../accountLabel";
 import { rpc } from "../connection";
 import { forkSession, useForking } from "../fork";
@@ -38,7 +38,7 @@ export function useArchive(runnerId: string, session: SessionSummary, via: strin
 }
 
 /** The session's menu, in the header: Side chat, Fork (SPEC §16), Change session harness and its dialog (SPEC §15), Pin, Archive. */
-export function SessionMenu({ runnerId, session, state, canMove, canFork, onSideChat }: { runnerId: string; session: SessionSummary; state: LiveState; canMove: boolean; canFork?: boolean; onSideChat?: () => void }) {
+export function SessionMenu({ runnerId, session, state, canMove, canFork, onSideChat, onTerminal }: { runnerId: string; session: SessionSummary; state: LiveState; canMove: boolean; canFork?: boolean; onSideChat?: () => void; /** opens the agent's own terminal UI in the main column */ onTerminal?: () => void }) {
   const [open, setOpen] = useState(false);
   const { archive, busy: archiveBusy } = useArchive(runnerId, session, "the session menu");
   const forking = useForking(session.id);
@@ -64,6 +64,7 @@ export function SessionMenu({ runnerId, session, state, canMove, canFork, onSide
           </button>
         )}
       >
+        {onTerminal && <DropdownMenuItem label={`Open ${HARNESS_LABELS[session.harness]} in terminal`} onClick={onTerminal} />}
         {onSideChat && <DropdownMenuItem label="Side chat" onClick={onSideChat} />}
         {canFork && <DropdownMenuItem label={forking ? "Forking…" : "Fork"} isDisabled={forking} onClick={() => void forkSession(runnerId, session.id)} />}
         {canMove && <DropdownMenuItem label="Change session harness" onClick={() => setOpen(true)} />}

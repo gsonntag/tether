@@ -436,7 +436,7 @@ export class Peers {
     const agent = AGENT_NAMES[to.harness as HarnessId] ?? "It";
     const terminal = look?.state.mode === "terminal";
     const where = terminal
-      ? "Its terminal is driving, so it waits in the queue until the person goes back to Tether."
+      ? "It's open in its terminal, so it waits in the queue until the person goes back to Tether."
       : look?.state.queueHeld
         ? "Its queue is paused for the person, so it waits there until they carry on."
         : look && look.status !== "idle"

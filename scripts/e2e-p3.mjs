@@ -264,7 +264,7 @@ const steps = {
     await waitScreen(p, sessionId(), /❯/, "the TUI in the panel");
     await waitHistory(tuiName(), /Claude Code v\d/, "the TUI's banner");
     await waitHistory(tuiName(), /PELICAN/, "the TUI resumed the same conversation");
-    await p.locator(".t-term-banner", { hasText: "Driving in the terminal" }).waitFor();
+    await p.locator(".t-term-banner", { hasText: "is open in the terminal" }).waitFor();
     if (!(await composer(p).getAttribute("placeholder")).includes("Waits for Back to Tether")) fail("the composer doesn't say its messages wait for Back to Tether");
     await shot(p, "midturn-desktop");
     await noOverflow(p, "desktop with the terminal");
@@ -345,7 +345,7 @@ const steps = {
     if (/What is the code word\?/.test(tuiText(tuiName()))) fail("the composer's text reached the TUI");
     const st = await liveState(p);
     if (st.status !== "idle") fail(`status ${st.status} while the TUI drives`);
-    await p.locator(".t-term-banner-text", { hasText: /^Driving in the terminal$/ }).waitFor({ timeout: 5_000 });
+    await p.locator(".t-term-banner-text", { hasText: /is open in the terminal$/ }).waitFor({ timeout: 5_000 });
     ok("the composer's message waits in the queue, held for Back to Tether; nothing reached the TUI; the banner says Driving in the terminal");
     await p.close();
   },

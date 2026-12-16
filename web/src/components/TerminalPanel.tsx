@@ -1,38 +1,40 @@
-// The terminal panel (SPEC §8, §10). ❯_ opens it on a project shell: a plain shell beside the chat,
-// which keeps driving the agent. A list on the left (a row on a phone) holds the project's shells,
-// + New shell, and an entry named after the agent ("Claude Code", "Codex"): only clicking that entry
-// drives the agent from its own terminal UI (Claude: a handoff, asked first when busy; Codex: its
-// TUI joins). Beside the transcript when there's room (useTermCover); else full screen over it, as
-// on a phone, where Chat tucks the panel away (still attached). On touch a key bar and an input line
-// stand in for the keys a phone keyboard lacks. Copy shows a terminal's text, scrollback included, where it can be selected natively.
-//
-// Which surface drives the agent shows on its entry ("Claude Code · driving", "Codex · joined") and,
-// for a handoff, in the transcript's banner; a shell needs no words.
+// Terminals (SPEC §8, §10). Two places, one component:
+// - "shells": the project's shells in the side panel. The strip's tabs (SessionView's) are the
+//   shells, + New shell and Diff; ❯_ opens it on a project shell, which keeps driving the agent.
+//   Beside the transcript when there's room (useTermCover); else full screen over it, as on a phone,
+//   where Chat tucks the panel away (still attached).
+// - "agent": the agent's own terminal UI (the ⋯ menu's "Open Claude Code in terminal") in the
+//   session's main column, in place of the chat (Claude: a handoff, asked first when busy; Codex:
+//   its TUI joins). Its Close shows the chat again while it keeps running.
+// On touch a key bar and an input line stand in for the keys a phone keyboard lacks. Copy shows a
+// terminal's text, scrollback included, where it can be selected natively.
 
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Icon } from "@astryxdesign/core/Icon";
-import { ArrowUpIcon, ChatBubbleLeftRightIcon, DocumentDuplicateIcon, PlusIcon } from "@heroicons/react/24/outline";
+import { ArrowUpIcon, ChatBubbleLeftRightIcon, CommandLineIcon, DocumentDuplicateIcon } from "@heroicons/react/24/outline";
 import type { ShellInfo } from "../../../shared/protocol";
 import { AGENT_NAMES, HARNESS_LABELS, type LiveState, type SessionSummary } from "../../../shared/transcript";
 import { rpc } from "../connection";
 import { isApiBilling } from "../../../shared/labels";
 import { costChip } from "../../../shared/costs";
-import { useStore } from "../store";
-import { KEYS, SHELL_TAB, shellOpened, type TermStatus } from "../terminal";
+import { KEYS, SHELL_TAB, type TermStatus } from "../terminal";
 import { raisesKeyboard, TermView, type TermViewHandle } from "./TermView";
 import { useFitViewport } from "./useFitViewport";
 import { PanelStrip, type PanelTabs } from "./PanelStrip";
 
-export type PanelTab = "tui" | typeof SHELL_TAB | string;
-
-export { SHELL_TAB };
-
 export interface PanelState {
-  tab: PanelTab;
+  /** the shell in front, or SHELL_TAB: the project's first shell, else a new one */
+  tab: string;
   /** a phone showed the chat instead (Chat): the panel stays mounted, its terminals attached */
   hidden?: boolean;
+}
+
+/** The agent's own terminal UI, in the session's main column in place of the chat (SPEC §8). */
+export interface TuiState {
+  /** in the main column now (else the chat, with the TUI still running) */
+  shown: boolean;
   /** mount the TUI's view: it hands the session over on its first attach */
   wantTui: boolean;
   /** stop a running turn on that first attach */
@@ -40,6 +42,8 @@ export interface PanelState {
   /** bumped to mount a fresh TUI view */
   nonce: number;
 }
+
+export { SHELL_TAB };
 
 const touch = () => typeof matchMedia === "function" && (matchMedia("(pointer: coarse)").matches || matchMedia("(max-width: 767px)").matches);
 
@@ -49,41 +53,53 @@ const touch = () => typeof matchMedia === "function" && (matchMedia("(pointer: c
  */
 export const backQuestion = (harness: string, background?: boolean) => `Close ${harness} in the terminal? If it's still working, that turn stops and anything in its own input queue is lost.${background ? " Background shells stop too." : ""}`;
 
-export function TerminalPanel({
-  runnerId,
-  session,
-  state,
-  panel,
-  setPanel,
-  cover,
-  onOpenTui,
-  onClose,
-  ask,
-  shared,
-  tabs,
-}: {
+type Common = {
   runnerId: string;
   session: SessionSummary;
   state: LiveState;
+  /** no room beside the transcript: a phone's keyboard rules (TermView) */
+  cover: boolean;
+  /** shells: close the panel; the agent's terminal: back to the chat (it keeps running) */
+  onClose: () => void;
+  /** an error from SessionView (listing, making or closing a shell) */
+  error?: string;
+};
+
+/**
+ * The project's shells, in the side panel: the strip's tabs (SessionView's) pick one; ❯_ opens it on
+ * SHELL_TAB, which becomes the first shell, or a new one (once; a failure says why and stays).
+ */
+export type ShellsProps = Common & {
+  variant: "shells";
   panel: PanelState;
   setPanel: Dispatch<SetStateAction<PanelState | null>>;
-  /** full width over the chat, with Chat to tuck it away: no room beside the transcript */
-  cover: boolean;
-  /** opens the TUI tab the way the Terminal button does (asking first while a turn runs) */
-  onOpenTui: () => void;
-  onClose: () => void;
-  /** the question before handing a busy session to its TUI (asked from the agent's tab) */
-  ask?: React.ReactNode;
+  shells: ShellInfo[];
+  shellsLoaded: boolean;
+  newShell: (auto?: boolean) => void;
+  /** a shell ended (`exit` in it) */
+  shellGone: (id: string) => void;
+  tabs?: PanelTabs;
+};
+
+/** The agent's own terminal UI, in the main column (the ⋯ menu's "Open Claude Code in terminal"). */
+export type AgentProps = Common & {
+  variant: "agent";
+  tui: TuiState;
+  setTui: Dispatch<SetStateAction<TuiState | null>>;
   /** the harness's TUI joins the session beside Tether (capabilities.terminal "shared") rather than taking it over */
   shared: boolean;
-  /** the side panel's tabs (PanelStrip.tsx) */
-  tabs?: PanelTabs;
-}) {
-  const [shells, setShells] = useState<ShellInfo[]>([]);
-  const [shellsLoaded, setShellsLoaded] = useState(false);
-  const tabNow = useRef(panel.tab);
-  tabNow.current = panel.tab;
-  const [error, setError] = useState<string>();
+  /** opens it again (asking first while a turn runs) */
+  onOpenTui: () => void;
+};
+
+export function TerminalPanel(props: ShellsProps | AgentProps) {
+  const { runnerId, session, state, cover, onClose } = props;
+  const agentView = props.variant === "agent";
+  const tab = agentView ? "tui" : props.panel.tab;
+  const tabNow = useRef(tab);
+  tabNow.current = tab;
+  const [ownError, setError] = useState<string>();
+  const error = ownError ?? props.error;
   const [askBack, setAskBack] = useState(false);
   const [line, setLine] = useState("");
   /** Copy: the terminal's text, scrollback included, shown where it can be selected */
@@ -92,49 +108,26 @@ export function TerminalPanel({
   const root = useRef<HTMLDivElement>(null);
   // On a phone the panel covers the screen: its key bar and line stay above the keyboard.
   useFitViewport(root);
-  const linkOpen = useStore((s) => s.link === "open");
   const tuiRuns = state.mode === "terminal" || !!state.terminal;
   const handoff = state.mode === "terminal";
   const harness = HARNESS_LABELS[session.harness];
   const agent = AGENT_NAMES[session.harness];
   const showKeys = touch();
-  const metered = panel.tab === "tui" && isApiBilling(state.billing);
+  const metered = agentView && isApiBilling(state.billing);
   const cost = costChip(state.cost);
 
-  const loadShells = useCallback(async () => {
-    try {
-      const { shells } = await rpc(runnerId, "listShells", { projectPath: session.projectPath });
-      setShells(shells);
-      setShellsLoaded(true);
-    } catch (e) {
-      // "Shell" waits on this: say why it can't open one.
-      if (tabNow.current === SHELL_TAB) setError((e as Error).message);
-    }
-  }, [runnerId, session.projectPath]);
-
-  // Shells come and go on other devices too: looked at again every few seconds while open.
   // Asked while the TUI drove: moot once it doesn't (another device went back, it exited).
   useEffect(() => {
     if (!handoff) setAskBack(false);
   }, [handoff]);
-  useEffect(() => {
-    if (!linkOpen) return;
-    void loadShells();
-    const t = setInterval(() => void loadShells(), 5000);
-    return () => clearInterval(t);
-  }, [loadShells, linkOpen]);
 
-  const tab = panel.tab;
-  const shellsNow = useRef(shells);
-  shellsNow.current = shells;
-  const tuiRunsNow = useRef(tuiRuns);
-  tuiRunsNow.current = tuiRuns;
+  const shells = agentView ? [] : props.shells;
   /** Copy closes: the keys go back to the terminal (on a phone that would raise the keyboard). */
   const closeCopy = () => {
     setCopy(null);
     if (!raisesKeyboard(cover)) view.current?.focus();
   };
-  const shell = tab === "tui" ? undefined : shells.find((s) => s.id === tab);
+  const shell = agentView ? undefined : shells.find((s) => s.id === tab);
   const call = async (p: Promise<unknown>) => {
     setError(undefined);
     try {
@@ -144,33 +137,15 @@ export function TerminalPanel({
     }
   };
 
-  /** `auto`: the shell ❯_ is waiting for, which only comes forward if you're still waiting for it. */
-  const newShell = (auto = false) =>
-    call(
-      rpc(runnerId, "newShell", { projectPath: session.projectPath }).then((sh) => {
-        setShells((list) => [...list.filter((x) => x.id !== sh.id), sh]);
-        setPanel((p) => shellOpened(p, sh.id, auto));
-      }),
-    );
-  /** A shell is gone (×, or `exit` in it). Another comes to the front; the last one closes the panel (shells come first: the agent's terminal opens only when asked for). */
-  const shellGone = (id: string) => {
-    const rest = shellsNow.current.filter((x) => x.id !== id);
-    shellsNow.current = rest;
-    setShells(rest);
-    if (tabNow.current !== id) return;
-    if (rest[0]) setPanel((p) => p && { ...p, tab: rest[0]!.id });
-    else if (!tuiRunsNow.current) onClose();
-    else setPanel((p) => p && { ...p, tab: "tui" });
-  };
-  const closeShell = (id: string) => call(rpc(runnerId, "closeShell", { shellId: id }).then(() => shellGone(id)));
   // "Shell": the project's first shell, or a new one (once; a failure says why and stays).
   const autoTried = useRef(false);
+  const shellsLoaded = !agentView && props.shellsLoaded;
   useEffect(() => {
-    if (tab !== SHELL_TAB || !shellsLoaded) return;
-    if (shells[0]) return setPanel({ ...panel, tab: shells[0].id });
+    if (props.variant !== "shells" || tab !== SHELL_TAB || !shellsLoaded) return;
+    if (shells[0]) return props.setPanel((p) => p && { ...p, tab: shells[0]!.id });
     if (autoTried.current) return;
     autoTried.current = true;
-    void newShell(true);
+    props.newShell(true);
   }, [tab, shellsLoaded, shells]);
 
   // The Copy sheet belongs to the terminal it was made from: another tab closes it.
@@ -186,23 +161,13 @@ export function TerminalPanel({
     return () => document.removeEventListener("keydown", esc);
   }, [!!copy]);
 
-  /** The agent's tab: its TUI when it runs (or is being opened), else open it (asking first when busy). */
-  const toTui = () => {
-    if (tuiRuns || panel.wantTui) return setPanel({ ...panel, tab: "tui" });
-    onOpenTui();
-  };
-
   const back = () => {
     setAskBack(false);
-    void call(
-      rpc(runnerId, "endTerminal", { sessionId: session.id }).then(() => {
-        // Back in Tether: the transcript is where to look (unless a shell is in front).
-        if (tabNow.current === "tui") onClose();
-      }),
-    );
+    // Back in Tether: the chat comes back in the main column once the TUI has gone (SessionView).
+    void call(rpc(runnerId, "endTerminal", { sessionId: session.id }));
   };
   const onTuiStatus = (s: TermStatus) => {
-    if (s === "ended") setPanel((p) => p && { ...p, wantTui: false, stop: false });
+    if (s === "ended" && props.variant === "agent") props.setTui((t) => t && { ...t, wantTui: false, stop: false });
   };
   const sendLine = () => {
     const text = line.trim() ? line : "";
@@ -214,20 +179,19 @@ export function TerminalPanel({
 
   const returning = !!state.terminal?.returning;
   // The line goes where the tab is: the TUI (when it runs and isn't asking) or the shell.
-  const lineOff =
-    tab === "tui"
-      ? !tuiRuns
-        ? `Open ${harness} first`
-        : returning
-          ? "Going back to Tether…"
-          : undefined
-      : !shell
-        ? "That shell has closed"
-        : undefined;
+  const lineOff = agentView
+    ? !tuiRuns
+      ? `Open ${harness} first`
+      : returning
+        ? "Going back to Tether…"
+        : undefined
+    : !shell
+      ? "That shell has closed"
+      : undefined;
   const agentState = handoff ? "driving" : state.terminal?.kind === "shared" ? "joined" : undefined;
   // The dock is behind the panel on a phone: Chat shows that something waits there.
   const needsYou = state.requests.length > 0 || state.status === "waiting" || !!state.terminal?.attention;
-  const title = tab === "tui" ? harness : shell ? `Shell ${shell.n}` : "Shell";
+  const title = agentView ? harness : shell ? `Shell ${shell.n}` : "Shell";
 
   /** Copy: the text of the terminal in front (scrollback too), in a sheet where it can be selected. */
   const openCopy = () =>
@@ -263,17 +227,39 @@ export function TerminalPanel({
     setCopy({ ...copy, copied });
   };
 
+  const agentTab: PanelTabs = {
+    items: [
+      {
+        key: "agent",
+        label: harness,
+        icon: CommandLineIcon,
+        selected: true,
+        onPick: () => {},
+        className: `t-term-tab t-term-agent${agentState ? ` ${agentState}` : ""}`,
+        extra: (
+          <>
+            {state.terminal?.attention && <span className="t-dot waiting" aria-label="Needs you" />}
+          </>
+        ),
+      },
+    ],
+  };
+
   return (
-    <div className={`t-term-panel${panel.hidden ? " hidden" : ""}`} role="region" aria-label="Terminal" ref={root}>
+    <div
+      className={agentView ? "t-term-panel t-agent-term" : `t-term-panel${props.panel.hidden ? " hidden" : ""}`}
+      role="region"
+      aria-label={agentView ? `${harness} in the terminal` : "Terminal"}
+      ref={root}
+    >
       <PanelStrip
-        tabs={tabs}
-        active="terminal"
-        closeLabel="Close terminal panel"
-        closeTip="Close (the terminal keeps running)"
+        tabs={agentView ? agentTab : props.tabs}
+        closeLabel={agentView ? "Show the chat" : "Close terminal panel"}
+        closeTip={agentView ? `The chat (${harness} keeps running in the terminal)` : "Close (the terminal keeps running)"}
         onClose={onClose}
         actions={
           <>
-          {handoff && (
+          {agentView && handoff && (
             <Button
               label={returning ? "Going back…" : "Back to Tether"}
               size="sm"
@@ -282,7 +268,7 @@ export function TerminalPanel({
               onClick={() => setAskBack(true)}
             />
           )}
-          {!handoff && state.terminal?.kind === "shared" && (
+          {agentView && !handoff && state.terminal?.kind === "shared" && (
             // A shared TUI (SPEC §8): quitting it leaves Tether driving, as it was all along.
             <Button label={returning ? "Quitting…" : `Quit ${harness}`} size="sm" variant="secondary" isDisabled={returning} onClick={() => back()} />
           )}
@@ -294,10 +280,10 @@ export function TerminalPanel({
             icon={<Icon icon={DocumentDuplicateIcon} />}
             onClick={() => void openCopy()}
           />
-          {cover && (
+          {!agentView && cover && (
             // Over the chat: the chat, with the terminal kept as it is behind it.
             <span className="t-term-chat">
-              <Button label="Chat" size="sm" variant="secondary" icon={<Icon icon={ChatBubbleLeftRightIcon} size="sm" />} onClick={() => setPanel({ ...panel, hidden: true })} />
+              <Button label="Chat" size="sm" variant="secondary" icon={<Icon icon={ChatBubbleLeftRightIcon} size="sm" />} onClick={() => props.setPanel((p) => p && { ...p, hidden: true })} />
               {needsYou && <span className="t-dot waiting" role="img" aria-label="Needs you" />}
             </span>
           )}
@@ -305,8 +291,7 @@ export function TerminalPanel({
         }
       />
       {metered && <div className="t-term-api-badge"><strong>{state.billing!.label}</strong><span title={cost.detail}>{cost.text}</span></div>}
-      {panel.tab === "tui" && (!state.billing || state.billing.kind === "unknown") && <div className="t-inline-status">Billing unknown</div>}
-      {ask}
+      {agentView && (!state.billing || state.billing.kind === "unknown") && <div className="t-inline-status">Billing unknown</div>}
       {askBack && (
         <div className="t-term-ask" role="group" aria-label="Back to Tether">
           <span>{backQuestion(harness, state.terminal?.background)}</span>
@@ -316,70 +301,31 @@ export function TerminalPanel({
       )}
       {error && <div className="t-inline-status error t-term-error">{error}</div>}
       <div className="t-term-main">
-        <div className="t-term-tabs" role="tablist" aria-label="Terminals" aria-orientation={cover ? "horizontal" : "vertical"}>
-          {/* The shells scroll; the agent's entry stays put at the end, never clipped. */}
-          <div className="t-term-shells" role="presentation">
-          {shells.map((s) => (
-            <span key={s.id} className="t-term-tab-wrap">
-              <button type="button" role="tab" aria-selected={tab === s.id} className="t-term-tab" title={s.command} onClick={() => setPanel({ ...panel, tab: s.id })}>
-                Shell {s.n}
-                {s.command && !/^(ba|z|fi|da|k)?sh$/.test(s.command) && <span className="t-term-cmd">{s.command}</span>}
-              </button>
-              <button type="button" className="t-term-x" aria-label={`Close shell ${s.n}`} title="Close this shell" onClick={() => void closeShell(s.id)}>
-                ×
-              </button>
-            </span>
-          ))}
-          <button type="button" className="t-term-tab t-term-new" aria-label="New shell" title="New shell in this project" onClick={() => void newShell()}>
-            <Icon icon={PlusIcon} size="sm" />
-            <span className="t-term-new-label">New shell</span>
-          </button>
-          </div>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "tui"}
-            className={`t-term-tab t-term-agent${agentState ? ` ${agentState}` : ""}`}
-            title={agentState ? undefined : shared ? `Opens ${harness}'s own terminal UI, joined to this session` : `Drives ${agent} from ${harness}'s own terminal UI (hands the session over until Back to Tether)`}
-            onClick={toTui}
-          >
-            {harness}
-            {agentState && (
-              <span className={`t-term-state ${agentState}`}>
-                <span className="t-term-state-text"> · {agentState}</span>
-                <span className="t-term-state-dot" aria-hidden>
-                  ●
-                </span>
-              </span>
-            )}
-            {state.terminal?.attention && <span className="t-dot waiting" aria-label="Needs you" />}
-          </button>
-        </div>
         <div className="t-term-body">
-          {tab === "tui" ? (
-            tuiRuns || panel.wantTui ? (
+          {props.variant === "agent" ? (
+            tuiRuns || props.tui.wantTui ? (
               <TermView
-                key={`tui-${panel.nonce}`}
+                key={`tui-${props.tui.nonce}`}
                 cover={cover}
                 ref={view}
                 runnerId={runnerId}
                 target={{ sessionId: session.id }}
-                stop={panel.stop}
+                stop={props.tui.stop}
                 onStatus={onTuiStatus}
                 onError={(m) => {
                   setError(m);
-                  setPanel((p) => p && { ...p, wantTui: false, stop: false });
+                  props.setTui((t) => t && { ...t, wantTui: false, stop: false });
                 }}
               />
             ) : (
               <div className="t-term-empty">
                 <span>{agent} isn't open in the terminal.</span>
                 <span className="t-term-empty-more">
-                  {shared
+                  {props.shared
                     ? `${harness}'s own terminal UI joins this session beside Tether. Both can drive ${agent}.`
-                    : `Opening it drives ${agent} from ${harness}'s own terminal UI until you go Back to Tether; the chat follows along.`}
+                    : `${agent} moves to ${harness}'s own terminal UI until you go Back to Tether; the chat follows along.`}
                 </span>
-                {!ask && <Button label={`Open ${harness}`} variant="primary" onClick={onOpenTui} />}
+                <Button label={`Open ${harness}`} variant="primary" onClick={props.onOpenTui} />
               </div>
             )
           ) : tab === SHELL_TAB ? (
@@ -387,7 +333,7 @@ export function TerminalPanel({
               <span>Opening a shell…</span>
             </div>
           ) : shell ? (
-            <TermView key={shell.id} ref={view} runnerId={runnerId} cover={cover} target={{ shellId: shell.id }} onStatus={(s) => s === "ended" && shellGone(shell.id)} />
+            <TermView key={shell.id} ref={view} runnerId={runnerId} cover={cover} target={{ shellId: shell.id }} onStatus={(st) => st === "ended" && props.shellGone(shell.id)} />
           ) : (
             <div className="t-term-empty">
               <span>That shell has closed.</span>
@@ -442,7 +388,7 @@ export function TerminalPanel({
             <input
               className="t-input"
               aria-label="Type a line"
-              placeholder={lineOff ?? (tab === "tui" ? `Message ${agent} in the terminal` : "A command for this shell")}
+              placeholder={lineOff ?? (agentView ? `Message ${agent} in the terminal` : "A command for this shell")}
               disabled={!!lineOff || !!copy}
               value={line}
               enterKeyHint="send"

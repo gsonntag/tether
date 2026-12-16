@@ -1245,7 +1245,7 @@ const steps = {
     if ((await liveState(p)).mode !== "terminal") fail("❯_ handed back");
     await p.locator(".t-term-tab.t-term-agent").click();
     await waitScreen(p, idOf(claude), /❯/, "Claude's TUI again", 60_000);
-    await p.locator(".t-term-banner", { hasText: "Driving in the terminal" }).waitFor();
+    await p.locator(".t-term-banner", { hasText: "is open in the terminal" }).waitFor();
     await shot(p, "agent-tab-desktop");
     await p.locator(".t-term-tab", { hasText: /^Shell \d+/ }).first().click();
     await sleep(1500);

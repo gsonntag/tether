@@ -913,7 +913,7 @@ describe("review round 8: the edges of the simple model", () => {
     const { adapter, core, live, term } = setup();
     adapter.addStored("s1", []);
     await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24 });
-    await expect(live.send("claude:s1", "one", [], { queued: true })).rejects.toThrow(/terminal is driving/);
+    await expect(live.send("claude:s1", "one", [], { queued: true })).rejects.toThrow(/open in the terminal/);
     expect(state(core, "claude:s1").queue).toEqual([]);
   });
 
@@ -1018,7 +1018,7 @@ test("the TUI's permission mode (Shift+Tab there) comes with every hook: shown, 
   term.report({ sessionId: "claude:s1", event: "UserPromptSubmit", nativeId: "s1", permissionMode: "acceptEdits" });
   expect(state(core, "claude:s1").permissionMode).toBe("acceptEdits");
   expect(core.o.prefs.get("claude:s1").permissionMode).toBe("acceptEdits");
-  await expect(live.setPermissionMode("claude:s1", "default")).rejects.toThrow("terminal is driving");
+  await expect(live.setPermissionMode("claude:s1", "default")).rejects.toThrow("open in the terminal");
   expect(state(core, "claude:s1").permissionMode).toBe("acceptEdits");
 });
 

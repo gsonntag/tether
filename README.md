@@ -44,8 +44,9 @@ stored after 5 idle minutes. Subagents appear as child sessions. See SPEC §4–
   session, and the first answer wins. A plan opens in a review view where you can comment on it.
 - **Stop a running command:** while the agent waits on a shell command, a Stop button on the
   command's card ends the turn.
-- **Terminal** (SPEC §8): the ❯_ button opens a plain shell for the project, and the harness's own
-  TUI is a choice in the same panel. Claude hands the session off to `claude --resume` in tmux and
+- **Terminal** (SPEC §8): the ❯_ button opens a plain shell for the project, beside the chat. Each
+  shell is a tab in the panel's strip, with + for another and Diff after them. The session's ⋯ menu
+  has **Open Claude Code in terminal**: the harness's own TUI, in the chat's place. Claude hands the session off to `claude --resume` in tmux and
   takes it back when you click **Back to Tether**. Codex shares the live thread with its TUI.
   Antigravity hands off to `agy --conversation` the same way Claude does.
   Terminals outlive runner restarts.

@@ -91,7 +91,7 @@ export function ChangesPane({
   onClose: () => void;
   /** Send to agent put the comments in the composer */
   onSent: () => void;
-  /** the side panel's tabs (PanelStrip.tsx): Terminal goes back to SessionView */
+  /** the side panel's tabs (PanelStrip.tsx): the terminals go back to SessionView */
   tabs?: PanelTabs;
   /** a tab the session's header asked for (its Files button, or Changes while Files shows), each ask once; none: the tab used last */
   want?: { tab: Tab; n: number };
@@ -331,8 +331,7 @@ export function ChangesPane({
     <aside className="t-changes" aria-label="Diff" ref={root}>
       <PanelStrip
         // Files isn't a tab of its own: "All files" (in the actions) shows the folder's tree in the diff's place.
-        tabs={tabs && { tabs: tabs.tabs.filter((t) => t !== "files"), onPick: (t) => (t === "terminal" ? tabs.onPick(t) : pickTab(t)) }}
-        active={tab}
+        tabs={tabs && { items: tabs.items.map((i) => (i.key === "changes" ? { ...i, selected: true } : i)) }}
         closeLabel="Close changes"
         onClose={onClose}
         actions={<>
@@ -356,7 +355,7 @@ export function ChangesPane({
       />
       {git && <GitBar runnerId={runnerId} sessionId={sessionId} status={status} tick={tick} pr={git.pr} onPr={git.update} onChanged={() => (setOwed(false), void load(scope))} onStatus={onStatus} />}
       {filesTab && filesSeen && (
-        <div className="t-files-slot" role="tabpanel" id="t-changes-panel-files" aria-labelledby="t-panel-tab-files" hidden={tab !== "files"}>
+        <div className="t-files-slot" role="tabpanel" id="t-changes-panel-files" aria-labelledby="t-panel-tab-changes" hidden={tab !== "files"}>
           <FilesView runnerId={runnerId} sessionId={sessionId} status={status} cover={cover} shown={tab === "files"} reload={filesReload} onLoading={setFilesLoading} />
         </div>
       )}

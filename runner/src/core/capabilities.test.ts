@@ -458,7 +458,7 @@ describe("a setting changed during a turn (capabilities.settingsApply)", () => {
     t.adapter.addStored("s1", []);
     const s = await t.core.open("claude:s1");
     s.setState({ mode: "terminal", terminal: { kind: "handoff" } });
-    await expect(t.live.setPermissionMode("claude:s1", "plan")).rejects.toThrow("Claude Code's terminal is driving. Change it there.");
+    await expect(t.live.setPermissionMode("claude:s1", "plan")).rejects.toThrow("Claude Code is open in the terminal. Change it there.");
     expect(s.state.permissionMode).toBeUndefined();
     const u = setup({ terminal: "shared" });
     u.adapter.addStored("s1", []);
@@ -529,7 +529,7 @@ describe("P4 review 5: never running looser than shown", () => {
     adapter.addStored("s1", []);
     live.terminal = { blocked: () => "Handing over to the terminal…" } as any;
     const s = await core.open("claude:s1");
-    await expect(live.setPermissionMode("claude:s1", "plan")).rejects.toThrow("terminal is driving");
+    await expect(live.setPermissionMode("claude:s1", "plan")).rejects.toThrow("open in the terminal");
     expect(s.state.permissionMode).toBeUndefined();
   });
 

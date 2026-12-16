@@ -4298,3 +4298,61 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-usage-card-tier { flex: none; padding: 0 6px; border: 1px solid var(--t-line-strong); border-radius: 4px; color: var(--t-muted); font-size: 10.5px; line-height: 16px; }
 
 .t-think-wait { color: var(--t-faint); }
+
+/* The side panel's terminal tabs (PanelStrip.tsx): a shell's tab carries its × beside it. */
+.t-panel-tab-wrap { display: inline-flex; align-items: center; flex: none; border-radius: 6px; }
+.t-panel-tab-wrap > .t-panel-tab { padding-right: 4px; }
+.t-panel-tab-wrap.on { background: #26282d; box-shadow: inset 0 0 0 1px #3a3d44; }
+.t-panel-tab-wrap.on > .t-panel-tab { background: transparent; border-color: transparent; }
+.t-panel-tab-wrap:hover { background: #222429; }
+.t-panel-tab-wrap.on:hover { background: #26282d; }
+.t-panel-tab-x {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 4px;
+  border-radius: 4px;
+  color: var(--t-faint);
+  cursor: pointer;
+}
+.t-panel-tab-x svg { width: 12px; height: 12px; }
+.t-panel-tab-x:hover { background: #30333a; color: var(--t-text); }
+.t-panel-tab-x:focus-visible { outline: 2px solid var(--t-accent); }
+@media (hover: hover) and (pointer: fine) {
+  /* Quiet until wanted: the × shows on the tab in front and on hover. */
+  .t-panel-tab-wrap:not(.on):not(:hover) > .t-panel-tab-x:not(:focus-visible) { opacity: 0; }
+}
+.t-panel-tab .t-term-cmd { color: var(--t-faint); font-size: 11px; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-panel-tab.t-term-new { padding: 0 7px; }
+@media (max-width: 480px) {
+  /* A phone: shells keep their names (they'd all be the same icon). */
+  .t-panel-tab.t-term-tab > .t-panel-tab-label { display: inline; }
+}
+/* The terminal fills the panel: no list beside it any more. */
+.t-term-main > .t-term-body { flex: 1; min-width: 0; min-height: 0; }
+
+/* The agent's own terminal UI in the session's main column, in the chat's place. */
+.t-session > .t-term-panel.t-agent-term {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  border-left: none;
+}
+.t-agent-term .t-term-tab.t-term-agent { cursor: default; }
+.t-session-split.with-agent-term > .t-session { flex: 1 1 0; min-width: 300px; }
+/* Many shells: their tabs scroll among themselves; + and Diff stay in view after them. */
+.t-panel-tabs-scroll {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.t-panel-tabs-scroll::-webkit-scrollbar { display: none; }
+.t-panel-tabs-scroll:empty { display: none; }
+.t-panel-tabs { overflow: visible; }

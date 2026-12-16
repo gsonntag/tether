@@ -234,7 +234,7 @@ export class MessageQueue {
   /** Resume: the queue goes on (now, when the session is idle). */
   async resume(id: string) {
     const s = await this.root(id);
-    if (s.state.mode === "terminal") throw new Error("The terminal is driving. Go back to Tether to send what waits.");
+    if (s.state.mode === "terminal") throw new Error("It's open in the terminal. Go back to Tether to send what waits.");
     if (this.host.waiting(s.id)) throw new Error(`${AGENT_NAMES[s.summary.harness]} from before the restart may still be working. What waits goes on once it's finished.`);
     if (s.retry) throw new Error("A rate limit retry is waiting. Cancel it or wait for it to finish.");
     if (this.host.settingUp?.(s.id)) throw new Error("The worktree's setup is still running. What waits goes once it's done.");
