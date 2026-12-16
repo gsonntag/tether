@@ -38,9 +38,9 @@ export class SummaryBook {
     return { sessions: this.list(), epoch: this.epoch, seq: this.seq };
   }
 
-  /** Sends the whole list to every browser (on connect). */
-  announce() {
-    this.broadcast({ kind: "all", ...this.all() });
+  /** Sends the whole list to every browser (on connect), or through `to` (one server, upstreams.ts). */
+  announce(to: (u: SummaryUpdate) => void = this.broadcast) {
+    to({ kind: "all", ...this.all() });
   }
 
   /** Adds or changes rows; only real changes go out. */

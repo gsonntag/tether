@@ -97,3 +97,99 @@ test("the fake harness can't run in a production-like runner; a desktop runner w
   expect(await q.exited).toBe(1);
   expect(await new Response(q.stderr).text()).toContain('TETHER_TMUX_SOCKET is the default "tether"');
 }, 20_000);
+
+/** Reads a child's stdout until it says `want` (or `ms` pass); returns everything read so far. */
+function outputOf(p: ReturnType<typeof start>) {
+  const reader = p.stdout.getReader();
+  let out = "";
+  return {
+    get text() {
+      return out;
+    },
+    async until(want: string, ms: number) {
+      const t0 = Date.now();
+      while (!out.includes(want) && Date.now() - t0 < ms) {
+        const r = await Promise.race([reader.read(), Bun.sleep(ms).then(() => ({ done: true, value: undefined }))]);
+        if (r.done) break;
+        out += new TextDecoder().decode(r.value);
+      }
+      return out;
+    },
+  };
+}
+
+function helloServer(token: string) {
+  const hellos: any[] = [];
+  const s = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: (req, srv) => (req.headers.get("authorization") === `Bearer ${token}` && srv.upgrade(req, { data: undefined }) ? undefined : new Response("no", { status: 403 })),
+    websocket: {
+      message(ws, raw) {
+        const m = JSON.parse(String(raw));
+        if (m.t === "hello") (hellos.push(m.runner), ws.send(JSON.stringify({ t: "welcome" })));
+      },
+    },
+  });
+  return { s, hellos, url: `http://127.0.0.1:${s.port}` };
+}
+
+test("TETHER_UPSTREAMS_DIR: serves the primary and the folder's servers, writes the discovery file (600) and removes it on SIGTERM", async () => {
+  const { statSync, existsSync, chmodSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "tether-idx-up-"));
+  const A = helloServer("token-a-0123456789abcdef");
+  const B = helloServer("token-b-0123456789abcdef");
+  const updir = join(dir, "upstreams.d");
+  mkdirSync(updir, { mode: 0o700 });
+  writeFileSync(join(updir, "desktop-mac.json"), JSON.stringify({ url: B.url, token: "token-b-0123456789abcdef", kind: "desktop", label: "Tether on mac" }), { mode: 0o600 });
+  chmodSync(join(updir, "desktop-mac.json"), 0o600);
+  const disc = join(dir, "discovery");
+  const p = start({ TETHER_DEV: "1", TETHER_URL: A.url, TETHER_TOKEN: "token-a-0123456789abcdef", TETHER_RUNNER_ID: "runner-idx-up", TETHER_UPSTREAMS_DIR: updir, TETHER_DISCOVERY_DIR: disc });
+  try {
+    const out = outputOf(p);
+    await out.until("upstreams:", 15_000);
+    expect(out.text).toContain(`upstreams: cloud (127.0.0.1:${A.s.port}), desktop desktop-mac (Tether on mac); more from ${updir}`);
+    const t0 = Date.now();
+    while ((!A.hellos.length || !B.hellos.length) && Date.now() - t0 < 15_000) await Bun.sleep(20);
+    expect(A.hellos[0].id).toBe("runner-idx-up");
+    expect(B.hellos[0].id).toBe("runner-idx-up");
+    const file = join(disc, "runner-idx-up.json");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(disc).mode & 0o777).toBe(0o700);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ runnerId: "runner-idx-up", pid: p.pid, multiHome: 1, upstreamsDir: updir, configDir: join(p.dir, "config"), desktop: false, protocol: expect.any(Number) });
+    // Nothing secret in it.
+    expect(readFileSync(file, "utf8")).not.toContain("token-");
+    expect(out.text).not.toContain("token-b-0123456789abcdef");
+    p.kill("SIGTERM");
+    expect(await p.exited).toBe(0);
+    expect(existsSync(file)).toBe(false);
+  } finally {
+    p.kill();
+    A.s.stop(true);
+    B.s.stop(true);
+  }
+}, 40_000);
+
+test("without TETHER_UPSTREAMS_DIR: no discovery file, no upstreams line; a relative TETHER_UPSTREAMS_DIR refuses to start", async () => {
+  const { existsSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "tether-idx-noup-"));
+  const A = helloServer("token-a-0123456789abcdef");
+  const disc = join(dir, "discovery");
+  const p = start({ TETHER_DEV: "1", TETHER_URL: A.url, TETHER_TOKEN: "token-a-0123456789abcdef", TETHER_RUNNER_ID: "runner-idx-noup", TETHER_DISCOVERY_DIR: disc });
+  try {
+    const out = outputOf(p);
+    await out.until("connected to", 15_000);
+    expect(out.text).toContain("connected to");
+    expect(out.text).not.toContain("upstreams:");
+    expect(out.text).not.toContain("[upstream");
+    expect(A.hellos[0].upstreams).toBeUndefined();
+    expect(existsSync(disc)).toBe(false);
+    expect(existsSync(join(p.dir, "config", "upstreams.d"))).toBe(false);
+  } finally {
+    p.kill();
+    A.s.stop(true);
+  }
+  const q = start({ TETHER_DEV: "1", TETHER_URL: "http://127.0.0.1:1", TETHER_UPSTREAMS_DIR: "relative/dir", TETHER_DISCOVERY_DIR: disc });
+  expect(await q.exited).toBe(1);
+  expect(await new Response(q.stderr).text()).toContain("TETHER_UPSTREAMS_DIR must be an absolute path");
+}, 40_000);

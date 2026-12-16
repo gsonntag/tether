@@ -107,9 +107,25 @@ minutes is closed (`CLOSE_REAUTH`), so a revoked share loses access within minut
 service token named N may claim the runner id N or `N:*`; the original token `runner` may also
 claim any id not starting with `runner-` (`CLOSE_RUNNER_ID` otherwise; server/src/runnerIds.ts).
 
+**One runner, several servers (opt-in).** A runner dials its one server (`TETHER_URL`, or
+`TETHER_URL_FILE`), and with `TETHER_UPSTREAMS_DIR` also every server named by an endpoint file in
+that folder (`runner/src/core/upstreams.ts`): e.g. the web app and a Mac's desktop app at once, one
+runner and one set of sessions for both. Each upstream is its own connection and backoff, under the
+same runner id. What goes to everyone (summaries, hello) goes to every connected upstream; what one
+asked for stays its own: a session's events go only to the upstreams whose browsers subscribed (the
+store's tail stops when none does), terminal attaches belong to the upstream that opened them
+(output, input, backpressure and detach), presence is the union of each upstream's viewers, peer
+links answer through the upstream they came on, and harness sign-in flows are owned per upstream
+(`<upstream>/<loginOwner>`). One upstream disconnecting drops only its own. Each server does its own
+access control; the runner trusts every upstream as fully as its primary. Hello's `upstreams` names
+the others (kind, label, connected), for owners only. Such a runner writes a non-secret discovery
+file, `~/.local/state/tether/runners/<runnerId>.json`, for desktop apps to find it. Without the
+folder nothing of this happens.
+
 **Core events, inside the runner.** The session core emits typed events on an in-process bus:
 `turnStarted`, `turnEnded`, `message`, `toolCall`, `requestOpened`, `requestClosed`, `modeChanged`
 (live, terminal or stored), `error`. Modules subscribe to these. The core never imports a module.
+The connection's own events (`connected`, `disconnected`, `unwatched`, `viewers`) name their upstream.
 
 ## 3a. The Mac app (`desktop/`)
 
@@ -172,8 +188,9 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
 
 **Known gaps.** An SSH host that also runs the web app's runner (`tether-runner`) gets a second one
 (`tether-desktop-runner`); both read the same `~/.claude` sessions, so one session can be driven
-from both apps at once. Merging the two is a follow-up. Moving a session to another runner isn't
-planned now.
+from both apps at once. Merging the two is under way: a runner can now serve the web app and Macs at
+once (§3, "One runner, several servers"); the app joining such a runner as a guest is next. Moving a
+session to another runner isn't planned now.
 
 ## 4. Domain model
 

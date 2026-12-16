@@ -47,16 +47,16 @@ function runner(runnerId: string, rows: SessionSummary[], modes: Record<string, 
 
 /** The server between them: frames go to the other runner (a tick later, as over a socket). */
 function link(a: ReturnType<typeof runner>, b: ReturnType<typeof runner>, names = { [a.runnerId]: "This Mac", [b.runnerId]: "dev" }) {
-  const wire = (from: ReturnType<typeof runner>, to: ReturnType<typeof runner>) => (m: any) => {
+  const wire = (from: ReturnType<typeof runner>, to: ReturnType<typeof runner>) => (_u: string, m: any) => {
     if (m.t !== "peer" || m.to !== to.runnerId) return false;
     const f = parsePeerFrame(JSON.parse(JSON.stringify(m.m)));
-    if (f) queueMicrotask(() => to.port.gotFrame(from.runnerId, f));
+    if (f) queueMicrotask(() => to.port.gotFrame("primary", from.runnerId, f));
     return true;
   };
   (a.port as any).sendFrame = wire(a, b);
   (b.port as any).sendFrame = wire(b, a);
-  a.port.gotRunners([{ id: b.runnerId, name: names[b.runnerId]! }]);
-  b.port.gotRunners([{ id: a.runnerId, name: names[a.runnerId]! }]);
+  a.port.gotRunners("primary", [{ id: b.runnerId, name: names[b.runnerId]! }]);
+  b.port.gotRunners("primary", [{ id: a.runnerId, name: names[a.runnerId]! }]);
 }
 
 const call = (p: Peers, from: string, tool: string, args: Record<string, unknown>) => p.call({ from, tool, args } as any);

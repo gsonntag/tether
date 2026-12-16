@@ -432,7 +432,7 @@ describe("review round 1", () => {
     adapter.addStored("s1", []);
     await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24 });
     const pty = FakePty.all.at(-1)!;
-    bus.emit("disconnected", {});
+    bus.emit("disconnected", { upstream: "primary" });
     expect(pty.closed).toBe(true);
     expect(term.attaches.size).toBe(0);
   });

@@ -71,6 +71,12 @@ esac
     });
     expect(prompt).toEqual({ state: "pending", url, acceptsCode: true });
     expect(await ops.handle("harnessLoginPoll", flow, "other-owner")).toMatchObject({ ok: false });
+    // The same owner name through another server (every desktop app's owner is local:owner) is someone else.
+    expect(await ops.handle("harnessLoginPoll", flow, owner, "desktop-mac")).toMatchObject({ ok: false });
+    expect(await ops.handle("harnessLoginCode", { ...flow, code: "test-code#state" }, owner, "desktop-mac")).toMatchObject({ ok: false });
+    expect(await ops.handle("harnessLoginCancel", flow, owner, "desktop-mac")).toMatchObject({ ok: false });
+    expect(await ops.handle("harnessLoginStart", harness, owner, "desktop-mac")).toMatchObject({ ok: false, error: expect.stringContaining("already running") });
+    expect(await ops.handle("harnessLoginPoll", flow, owner, "primary")).toMatchObject({ ok: true });
     expect(await ops.handle("harnessLoginCode", { ...flow, code: "test-code#state" }, "other-owner")).toMatchObject({ ok: false });
     expect(await remote("harnessLoginCode", { ...flow, code: "code\nextra" })).toMatchObject({ ok: false });
     expect(await remote("harnessLoginCode", { ...flow, code: "test-code#state" })).toEqual({ ok: true, data: null });

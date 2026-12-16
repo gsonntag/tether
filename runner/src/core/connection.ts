@@ -37,6 +37,8 @@ export interface ConnectionOptions {
   /** a peer link frame from runner `from` */
   onPeer?: (from: string, m: PeerLinkFrame) => void;
   log?: (line: string) => void;
+  /** which upstream this is, for the log (upstreams.ts): its lines start `[<id>] `. None: no prefix */
+  id?: string;
   heartbeatMs?: number;
   /** no frame from the server for this long means the connection is dead */
   silenceMs?: number;
@@ -79,7 +81,8 @@ export class Connection {
 
   constructor(private opts: ConnectionOptions) {
     if (!opts.endpoint && (!opts.url || !opts.token)) throw new Error("a connection needs url and token, or endpoint");
-    this.log = opts.log ?? ((l) => console.log(l));
+    const log = opts.log ?? ((l) => console.log(l));
+    this.log = opts.id ? (l) => log(`[${opts.id}] ${l}`) : log;
     this.WS = opts.WebSocket ?? WebSocket;
     this.fetch = opts.fetch ?? fetch;
   }

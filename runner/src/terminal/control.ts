@@ -36,7 +36,8 @@ import type { Session } from "../core/session";
 import type { SessionCore } from "../core/sessions";
 import { MessageQueue } from "../core/queue";
 import { Transcript } from "../core/transcript";
-import { Attaches, type SpawnPty } from "./attach";
+import { Attaches, type AttachSink, type SpawnPty } from "./attach";
+import { PRIMARY } from "../core/upstreams";
 import { HookServer, type HookReport } from "./hooks";
 import { tailBytes } from "../../../shared/shellRun";
 import { cleanEnv, forProgram, LEAVE_KEY, projectKey, shellName, swipeKeys, Tmux, tuiName } from "./tmux";
@@ -45,10 +46,12 @@ export interface TerminalOptions {
   core: SessionCore;
   live: LiveControl;
   tmux: Tmux;
-  /** sends to the app; false when disconnected */
-  send: (m: RunnerToServer) => boolean;
+  /** sends to the app; false when disconnected (every attach's, unless `sinkFor`) */
+  send?: (m: RunnerToServer) => boolean;
   /** bytes waiting in the connection's send buffer */
-  buffered: () => number;
+  buffered?: () => number;
+  /** each server's own sink (core/upstreams.ts): an attach's frames go to the server that opened it */
+  sinkFor?: (upstream: string) => AttachSink;
   /** the Unix socket hooks report to (null: no hooks, e.g. tests) */
   hookSocket: string | null;
   spawn?: SpawnPty;
@@ -136,14 +139,15 @@ export class TerminalControl {
 
   constructor(private o: TerminalOptions) {
     this.log = o.log ?? ((l) => console.log(l));
-    this.attaches = new Attaches({ send: o.send, buffered: o.buffered }, { spawn: o.spawn, onExit: (target) => void this.attachExited(target) });
+    this.attaches = new Attaches(o.sinkFor ?? { send: o.send ?? (() => false), buffered: o.buffered ?? (() => 0) }, { spawn: o.spawn, onExit: (target) => void this.attachExited(target) });
     o.live.terminal = {
       startIn: (s) => this.enter(s, { fresh: true }),
       settled: (s) => this.settled(s),
       blocked: (s) => this.blocked(s),
     };
-    // The relay forgot every attach with the connection: their PTYs have nobody to draw for.
-    o.core.o.bus.on("disconnected", () => this.attaches.closeAll());
+    // That server's relay forgot every attach with the connection: their PTYs have nobody to draw for.
+    // Other servers' attaches stay.
+    o.core.o.bus.on("disconnected", ({ upstream }) => this.attaches.closeAll(upstream));
   }
 
   private nameOf(id: string) {
@@ -198,7 +202,8 @@ export class TerminalControl {
 
   // ---------------- ops ----------------
 
-  async open(a: { sessionId?: string; shellId?: string; attachId: string; cols: number; rows: number; stop?: boolean; reattach?: boolean }): Promise<{ attachId: string; target: string }> {
+  /** `upstream`: the server it's opened through (core/upstreams.ts), whose it is from then on. */
+  async open(a: { sessionId?: string; shellId?: string; attachId: string; cols: number; rows: number; stop?: boolean; reattach?: boolean; upstream?: string }): Promise<{ attachId: string; target: string }> {
     let target: string;
     if (a.shellId) {
       const sh = (await this.o.tmux.list()).find((t) => t.kind === "shell" && t.name === a.shellId);
@@ -221,7 +226,7 @@ export class TerminalControl {
     } else throw new Error("Say which terminal to open.");
     // A tmux server older than this runner gets today's settings before anyone types.
     await this.o.tmux.ensureServer().catch((e) => this.log(`tmux: ${e?.message ?? e}`));
-    this.attaches.open(a.attachId, target, this.o.tmux.argv("attach-session", "-t", `=${target}`), a.cols, a.rows, { ...cleanEnv(), TERM: "xterm-256color" });
+    this.attaches.open(a.attachId, target, this.o.tmux.argv("attach-session", "-t", `=${target}`), a.cols, a.rows, { ...cleanEnv(), TERM: "xterm-256color" }, a.upstream ?? PRIMARY);
     return { attachId: a.attachId, target };
   }
 
@@ -229,8 +234,8 @@ export class TerminalControl {
    * What an attached terminal shows, scrollback included, as text (the panel's Copy): the newest
    * TERMINAL_TEXT_MAX bytes, so the answer always fits a frame.
    */
-  async text(attachId: string): Promise<{ text: string; cut: boolean }> {
-    const target = this.attaches.targetOf(attachId);
+  async text(attachId: string, upstream: string = PRIMARY): Promise<{ text: string; cut: boolean }> {
+    const target = this.attaches.targetOf(attachId, upstream);
     if (!target) throw new Error(TERMINAL_CLOSED);
     const all = (await this.o.tmux.history(target)).replace(/\s+$/, "") + "\n";
     const text = tailBytes(all, TERMINAL_TEXT_MAX);
@@ -244,24 +249,24 @@ export class TerminalControl {
    * would swallow it), in the same write, so nothing can come between: `leave` says so for keys that
    * can't be told by their bytes (the phone's key bar). `swipe`: wheel notches that move one line.
    */
-  input(attachId: string, data: string, o: { leave?: boolean; swipe?: boolean } = {}) {
+  input(attachId: string, data: string, o: { leave?: boolean; swipe?: boolean } = {}, upstream: string = PRIMARY) {
     const bytes = decodeChunk(data);
-    if (o.swipe) return this.attaches.input(attachId, new TextEncoder().encode(swipeKeys(new TextDecoder().decode(bytes))));
-    if (!(o.leave ?? forProgram(bytes))) return this.attaches.input(attachId, bytes);
+    if (o.swipe) return this.attaches.input(attachId, new TextEncoder().encode(swipeKeys(new TextDecoder().decode(bytes))), upstream);
+    if (!(o.leave ?? forProgram(bytes))) return this.attaches.input(attachId, bytes, upstream);
     const lead = new TextEncoder().encode(LEAVE_KEY);
     const all = new Uint8Array(lead.length + bytes.length);
     all.set(lead);
     all.set(bytes, lead.length);
-    this.attaches.input(attachId, all);
+    this.attaches.input(attachId, all, upstream);
   }
 
-  resize(attachId: string, cols: number, rows: number) {
-    this.attaches.resize(attachId, cols, rows);
+  resize(attachId: string, cols: number, rows: number, upstream: string = PRIMARY) {
+    this.attaches.resize(attachId, cols, rows, upstream);
   }
 
-  /** The browser closed the panel (closeTerminal) or went away (detach). */
-  detach(attachIds: string[]) {
-    for (const id of attachIds) this.attaches.close(id);
+  /** The browser closed the panel (closeTerminal) or went away (detach): server `upstream`'s attaches only. */
+  detach(attachIds: string[], upstream: string = PRIMARY) {
+    for (const id of attachIds) this.attaches.close(id, upstream);
   }
 
   /**

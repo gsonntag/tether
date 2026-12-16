@@ -13,7 +13,7 @@ import { claudeEnv, claudeSubscriptionStatus, clearClaudeLoginStatus } from "../
 import { call as codexCall, connect as codexConnect } from "../adapters/codex/daemon";
 import { HARNESS_BINS } from "../adapters/detect";
 import { childEnv } from "../childEnv";
-import type { OpRegistry } from "./ops";
+import type { OpContext, OpRegistry } from "./ops";
 import type { Prefs } from "./prefs";
 
 const FLOW_MS = 15 * 60_000;
@@ -253,6 +253,12 @@ export function registerHarnessLogin(ops: OpRegistry, changed: (harness: Harness
   const flows = new Map<string, Flow>();
   const busy = new Set<HarnessId>();
   const active = new Map<HarnessId, string>();
+  /**
+   * The flow's owner: the person, as the server the rpc came through names them, namespaced by that
+   * server (upstreams.ts). Two servers may name different people alike (every desktop app's owner is
+   * `local:owner`), so one can never poll, answer or cancel a sign-in another started.
+   */
+  const ownerOf = (ctx: OpContext) => (ctx.loginOwner ? `${ctx.upstream}/${ctx.loginOwner}` : undefined);
   const get = (id: string, owner?: string) => {
     const flow = flows.get(id);
     if (!flow || flow.owner !== owner) throw new Error("This sign-in has ended. Start again.");
@@ -330,7 +336,8 @@ export function registerHarnessLogin(ops: OpRegistry, changed: (harness: Harness
       busy.delete(harness);
     }
   });
-  ops.register("harnessLoginStart", ({ harness, account: target }, owner) => {
+  ops.register("harnessLoginStart", ({ harness, account: target }, ctx) => {
+    const owner = ownerOf(ctx);
     if (!owner) throw new Error("Harness sign-in requires an owner connection.");
     assertHarness(harness);
     if (!Bun.which(HARNESS_BINS[harness])) throw new Error("This harness isn't installed.");
@@ -394,9 +401,9 @@ export function registerHarnessLogin(ops: OpRegistry, changed: (harness: Harness
     })();
     return { flowId };
   });
-  ops.register("harnessLoginPoll", ({ flowId }, owner) => get(flowId, owner).view);
-  ops.register("harnessLoginCode", ({ flowId, code }, owner) => {
-    const flow = get(flowId, owner);
+  ops.register("harnessLoginPoll", ({ flowId }, ctx) => get(flowId, ownerOf(ctx)).view);
+  ops.register("harnessLoginCode", ({ flowId, code }, ctx) => {
+    const flow = get(flowId, ownerOf(ctx));
     if (flow.view.state !== "pending" || !flow.view.acceptsCode || !flow.sendCode) throw new Error("This sign-in isn't waiting for a code.");
     if (typeof code !== "string" || !/^[A-Za-z0-9_.~#+=/-]{1,2048}$/.test(code)) throw new Error("Paste the authorization code from the sign-in page.");
     flow.sendCode(code);
@@ -404,7 +411,7 @@ export function registerHarnessLogin(ops: OpRegistry, changed: (harness: Harness
     flow.view = { state: "pending" };
     return null;
   });
-  ops.register("harnessLoginCancel", ({ flowId }, owner) => { stop(get(flowId, owner), "cancelled"); return null; });
+  ops.register("harnessLoginCancel", ({ flowId }, ctx) => { stop(get(flowId, ownerOf(ctx)), "cancelled"); return null; });
   ops.register("harnessLogout", async ({ harness }) => {
     assertHarness(harness);
     if (busy.has(harness)) throw new Error("A sign-in or sign-out is already running.");

@@ -686,7 +686,7 @@ describe("summaries and discovery", () => {
     await live.send("claude:s1", "go");
     expect(events("claude:s1")).toHaveLength(0);
     await core.subscribe("claude:s1");
-    bus.emit("disconnected", {});
+    bus.emit("disconnected", { upstream: "primary" });
     expect(core.watched.size).toBe(0);
   });
 

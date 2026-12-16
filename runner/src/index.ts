@@ -1,6 +1,7 @@
 // Tether runner: runs coding agents on this machine and serves them to the Tether app. It dials
 // out to the app (TETHER_URL) with an app service token (TETHER_TOKEN), or to wherever
-// TETHER_URL_FILE says before each dial (the desktop app: core/endpoint.ts).
+// TETHER_URL_FILE says before each dial (the desktop app: core/endpoint.ts). Opt-in, it serves more
+// apps at once: one endpoint file each in TETHER_UPSTREAMS_DIR (core/upstreams.ts).
 
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -22,6 +23,17 @@ import { appUrlOf, fileEndpoint } from "./core/endpoint";
 import { fakeHarness } from "./core/fakeHarness";
 import { HARNESS_BINS } from "./adapters/detect";
 import type { HarnessId } from "../../shared/transcript";
+import { PROTOCOL_VERSION } from "../../shared/protocol";
+import { removeDiscovery, serviceName, upstreamsDirFrom, upstreamsMaxFrom, writeDiscovery } from "./discovery";
+
+/** A URL's host, as the other upstreams' UIs show it; the URL itself when it doesn't parse. */
+const hostOf = (u: string) => {
+  try {
+    return new URL(u).host || u;
+  } catch {
+    return u;
+  }
+};
 
 // No silent defaults outside dev: a runner that quietly dialled localhost with token "dev" would
 // look healthy while serving nobody.
@@ -38,6 +50,12 @@ if (!URL_FILE && (!url || !token)) {
 const mode = runnerMode(process.env);
 if ("error" in mode) {
   console.error(mode.error);
+  process.exit(1);
+}
+// More servers to serve (opt-in): absent, the runner is exactly what it always was.
+const upstreams = upstreamsDirFrom(process.env, CONFIG_DIR);
+if ("error" in upstreams) {
+  console.error(upstreams.error);
   process.exit(1);
 }
 // The runner's own token never leaves in an answer (a file view of /proc/self/environ, a shell's output).
@@ -75,6 +93,9 @@ const runner = createRunner({
   costsFile: join(DATA_DIR, "costs.json"),
   credentials,
   ...(endpoint ? { endpoint } : { url, token }),
+  // What the other servers' UIs call this one ("Also used by …").
+  primaryMeta: URL_FILE ? { kind: "desktop", label: "Tether desktop app" } : { kind: "cloud", label: hostOf(url) },
+  ...(upstreams.dir ? { upstreamsDir: upstreams.dir, upstreamsMax: upstreamsMaxFrom(process.env) } : {}),
   runnerId: config.runnerId,
   name: displayName(config),
   defaultName: displayName({ ...config, name: undefined }),
@@ -127,6 +148,27 @@ console.log(`Tether runner ${pkg.version}${buildStamp}: ${displayName(config)} (
 console.log(`harnesses: ${(await runner.harnesses()).map((h) => `${h.id} ${h.version}`).join(", ") || "none found"}`);
 await runner.start();
 if (runner.live.pausedAll()) console.log("paused (stopAll from the desktop app): nothing is sent until resumeAll");
+/** The discovery file (discovery.ts), only with extra upstreams on: how a desktop app finds this runner. */
+let discovery: string | undefined;
+if (upstreams.dir) {
+  console.log(`upstreams: ${runner.upstreams.describe()}; more from ${upstreams.dir}`);
+  try {
+    discovery = writeDiscovery({
+      runnerId: config.runnerId,
+      name: displayName(config),
+      pid: process.pid,
+      version: pkg.version,
+      protocol: PROTOCOL_VERSION,
+      configDir: CONFIG_DIR,
+      upstreamsDir: upstreams.dir,
+      multiHome: 1,
+      ...(serviceName() ? { service: serviceName() } : {}),
+      desktop: mode.desktop,
+    });
+  } catch (e) {
+    console.log(`couldn't write the discovery file (${(e as Error).message}): a desktop app on another computer won't find this runner by itself`);
+  }
+}
 
 let stopping = false;
 for (const sig of ["SIGINT", "SIGTERM"] as const)
@@ -139,6 +181,7 @@ for (const sig of ["SIGINT", "SIGTERM"] as const)
     stopping = true;
     console.log(`stopping (${sig})`);
     stopModules();
+    if (discovery) removeDiscovery(discovery);
     // Live sessions' harnesses are closed so they flush; a hung one doesn't hold the exit up.
     await Promise.race([runner.stop(), Bun.sleep(5000)]);
     process.exit(0);
