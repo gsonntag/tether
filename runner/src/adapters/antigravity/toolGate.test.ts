@@ -203,6 +203,18 @@ test("the socket: a wrong token is refused; a subagent's call goes to its sessio
   expect(sink.befores).toHaveLength(1);
 });
 
+test("the binary is asked again when it changed: a downgrade after the last check gets no gates", async () => {
+  process.env.FAKE_AGY_VERSION = "1.5.31";
+  expect(await gateArgs()).toEqual(["--add-dir", gateHookDir()]);
+  // The same binary: its answer is kept (no process each time).
+  process.env.FAKE_AGY_VERSION = "1.5.25";
+  expect(await gateArgs()).toEqual(["--add-dir", gateHookDir()]);
+  // Replaced in place (an update or a downgrade): asked again.
+  const bin = HARNESS_BINS.antigravity;
+  writeFileSync(bin, readFileSync(bin, "utf8") + "# replaced\n");
+  expect(await gateArgs()).toEqual([]);
+});
+
 test("an Antigravity before 1.5.30 gets no gate hooks: its calls run as before", async () => {
   process.env.FAKE_AGY_VERSION = "1.5.29";
   const dir = project();

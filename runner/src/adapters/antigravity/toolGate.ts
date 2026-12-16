@@ -18,7 +18,7 @@
 
 import { compareVersions } from "../../../../shared/harnessUpdates";
 import type { ToolKind } from "../../../../shared/transcript";
-import { versionNow } from "../detect";
+import { versionFresh } from "../detect";
 import { classifyTool } from "../toolKind";
 import { GateSocket, tokenIs, type GateAddress } from "../gateSocket";
 import { shq } from "../../terminal/hooks";
@@ -178,7 +178,8 @@ export const gatesFit = (version: string | null | undefined) => !!version && (co
 export async function gateArgs(version?: string | null): Promise<string[]> {
   const a = socket.open();
   if (!a) return [];
-  const v = version === undefined ? await versionNow("antigravity") : version;
+  // The binary this process will run, asked now if it changed since: a downgrade below 1.5.30 gets no gates.
+  const v = version === undefined ? await versionFresh("antigravity") : version;
   if (!gatesFit(v)) return [];
   try {
     installHook(gateHookDir(), gatesJson(a));

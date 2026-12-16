@@ -4,6 +4,7 @@
 import type { HarnessInfo } from "../../../shared/protocol";
 import type { HarnessId } from "../../../shared/transcript";
 import { parseVersion } from "../../../shared/harnessUpdates";
+import { realpathSync, statSync } from "node:fs";
 import { childEnv } from "../childEnv";
 
 export { parseVersion };
@@ -50,25 +51,42 @@ export async function detectHarnesses(bins = HARNESS_BINS, timeoutMs = 30_000): 
   return found.filter((h): h is HarnessInfo => !!h);
 }
 
-/** When a harness last gave no version to versionNow: not asked again for a minute. */
-const unknownAt = new Map<HarnessId, number>();
-
-/** A harness's version: as detected last, else asked now (null: not installed, or it didn't answer). */
-export async function versionNow(id: HarnessId, timeoutMs = 5_000): Promise<string | null> {
-  const known = lastSeen.get(id);
-  if (known) return known;
-  if (Date.now() - (unknownAt.get(id) ?? -Infinity) < 60_000) return null;
-  const v = await versionOf(HARNESS_BINS[id], timeoutMs);
-  if (typeof v !== "string") {
-    unknownAt.set(id, Date.now());
-    return null;
+/** The binary a harness runs as, by its real path, size and time changed: a new one (an update in place, a downgrade) changes it. */
+function binStamp(id: HarnessId): string | undefined {
+  const bin = HARNESS_BINS[id];
+  const path = bin.includes("/") ? bin : Bun.which(bin, { PATH: childEnv().PATH ?? process.env.PATH ?? "" });
+  if (!path) return undefined;
+  try {
+    const real = realpathSync(path);
+    const st = statSync(real);
+    return `${real}\0${st.size}\0${st.mtimeMs}`;
+  } catch {
+    return undefined;
   }
-  lastSeen.set(id, v);
+}
+
+const freshSeen = new Map<HarnessId, { stamp: string; version: string }>();
+
+/**
+ * A harness's version as the binary that will run says it now: asked again whenever the binary
+ * changed since (updated in place, replaced, downgraded), never taken from an earlier detection.
+ * For what an older version would get wrong (agy's hooks: `{}` denied a call before 1.5.30).
+ * Null: not installed, or it didn't answer.
+ */
+export async function versionFresh(id: HarnessId, timeoutMs = 5_000): Promise<string | null> {
+  const stamp = binStamp(id);
+  if (!stamp) return null;
+  const had = freshSeen.get(id);
+  if (had?.stamp === stamp) return had.version;
+  const v = await versionOf(HARNESS_BINS[id], timeoutMs);
+  if (typeof v !== "string") return null;
+  // Changed while it answered: not kept, so the next asks again.
+  if (binStamp(id) === stamp) freshSeen.set(id, { stamp, version: v });
   return v;
 }
 
 /** Tests: forget the versions seen. */
 export function forgetVersionsForTests() {
   lastSeen.clear();
-  unknownAt.clear();
+  freshSeen.clear();
 }
