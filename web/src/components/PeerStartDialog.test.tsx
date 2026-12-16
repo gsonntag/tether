@@ -31,6 +31,7 @@ test("what the person approves: who asks, where, on what, with what permissions 
   const html = renderToStaticMarkup(<PeerStartRequestView start={{ runner: { id: "runner-local", name: "Local" }, req: req({ title: "Site fix", effort: "high" }) }} />);
   expect(html).toContain("An agent on <strong>dev (runner-dev)</strong>, not you, asks to start a new session on <strong>Local (runner-local)</strong>");
   expect(html).toContain("“Fix the build” <code>claude:d1@runner-dev</code>");
+  expect(html).toContain("As dev says: Tether can check which computer asks, not which of its sessions.");
   expect(html).toContain("<code>/Users/me/site</code>");
   expect(html).toContain("Claude Code · opus · high effort");
   expect(html).toContain("acceptEdits mode: edits without asking, asks for commands");
@@ -51,6 +52,7 @@ test("an API key is called out; a long first message is cut until expanded; a wo
   expect(cut).not.toContain("x".repeat(PROMPT_PREVIEW + 1));
   expect(cut).toContain(`Show all (${long.length.toLocaleString()} characters)`);
   expect(cut).toContain("in a new worktree");
+  expect(cut).toContain("Show all to read the whole message before approving.");
   const all = renderToStaticMarkup(<PeerStartRequestView start={start} expanded onExpand={() => {}} />);
   expect(all).toContain(long);
   expect(all).toContain("Show less");
@@ -89,7 +91,9 @@ test("the dialog can always be left: Later, Escape and ignoring a computer, neve
   const src = require("node:fs").readFileSync(new URL("./PeerStartDialog.tsx", import.meta.url), "utf8");
   expect(src).toContain('label="Later"');
   expect(src).toContain("onOpenChange={(o) => !o && later()}");
-  expect(src).toContain("Ignore requests from");
+  expect(src).toContain("Ignore requests for");
+  // A long first message is read in full before Approve works.
+  expect(src).toContain("(first.req.prompt.length > PROMPT_PREVIEW && !readAll)");
 });
 
 test("a runner's list reaches the page only as checked: shape, sizes, no hidden characters", async () => {

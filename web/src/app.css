@@ -4489,6 +4489,12 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
   flex-direction: column;
   gap: 10px;
   min-width: 0;
+  /* The details scroll; the buttons below them always show, however short the window. */
+  overflow-y: auto;
+}
+.t-form > .t-peer-start {
+  flex-shrink: 1;
+  min-height: 80px;
 }
 .t-peer-start-facts {
   display: grid;
@@ -4513,7 +4519,8 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 }
 .t-peer-start-prompt {
   margin: 0;
-  max-height: 40vh;
+  flex-shrink: 0;
+  max-height: 30vh;
   overflow: auto;
   padding: 8px 10px;
   border: 1px solid var(--t-border, #3a3d45);

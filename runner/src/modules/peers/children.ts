@@ -817,6 +817,11 @@ export class Children {
     if (!wanted) this.release(id, "gone");
   }
 
+  /** A child its starter will never hear from (it took its request back while it was being made): no reports. */
+  forget(id: string) {
+    this.release(id, "gone");
+  }
+
   private release(id: string, why: NonNullable<Child["released"]>) {
     const c = this.kids[id];
     if (!c || c.released) return;

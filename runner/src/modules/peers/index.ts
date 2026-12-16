@@ -763,6 +763,11 @@ export class Peers {
     try {
       const made = await this.children.launch(plan, { id: fromId, title, depth, hops, via: true, remote: { runner: runner.id, computer, title: askerTitle, ...(ask ? { approved: true } : {}) } }, hint);
       if (made.isError || !made.id) return refuse(made.text);
+      // Taken back while it was being made: the person approved it, so it runs, but its starter was told nothing started.
+      if (ask && this.approvals.withdrawn(runner.id, ticket)) {
+        this.children.forget(made.id);
+        return refuse(`The request was withdrawn while it was being started: ${made.text.split("\n")[0]} It runs on its own and won't report to you.`);
+      }
       return { id: made.id, text: `${made.text}${ask ? " The person approved it." : ""}` };
     } catch (e) {
       return refuse(`Nothing was started: ${(e as Error).message}`);

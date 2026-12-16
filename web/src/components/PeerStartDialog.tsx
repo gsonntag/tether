@@ -77,6 +77,7 @@ export function PeerStartRequestView({ start, expanded = false, onExpand }: { st
         <dt>Asked by</dt>
         <dd>
           “{req.fromSession.title || "Untitled"}” <code>{req.fromSession.id}</code>
+          <div className="t-form-note">As {req.fromRunner.name || req.fromRunner.id} says: Tether can check which computer asks, not which of its sessions.</div>
         </dd>
         <dt>Folder</dt>
         <dd>
@@ -105,8 +106,9 @@ export function PeerStartRequestView({ start, expanded = false, onExpand }: { st
         {shown}
       </pre>
       {long && onExpand && <Button label={expanded ? "Show less" : `Show all (${req.prompt.length.toLocaleString()} characters)`} variant="secondary" size="sm" onClick={onExpand} />}
+      {long && !expanded && <p className="t-form-note">Show all to read the whole message before approving.</p>}
       {/* Its times are the other runner's clock: how long, not until when. */}
-      <p className="t-form-note">If you don't answer, it's declined by itself {minutes(req.expiresAt - req.at)} minutes after it was asked.</p>
+      <p className="t-form-note">If you don't answer, it's declined by itself {minutes(req.expiresAt - req.at)} minutes after it was asked. Later keeps it for now; Ignore hides requests for this computer until Tether restarts.</p>
     </div>
   );
 }
@@ -153,7 +155,7 @@ export function usePeerStartBannerDue(): boolean {
  * The person's yes or no to a start an agent on another of their computers asked for (SPEC §9a,
  * RunnerInfo.peerStarts): the Mac app only. One at a time, oldest first; the runner declines it by
  * itself when its time is up, and the list follows the runner's hello. Always easy to leave: Later
- * (or Escape) puts it in the banner; "Ignore requests from" hides that runner's until Tether restarts.
+ * (or Escape) puts it in the banner; "Ignore requests for" hides that runner's until Tether restarts.
  */
 export function PeerStartDialog() {
   const { shown } = useWaiting();
@@ -161,6 +163,8 @@ export function PeerStartDialog() {
   const [busy, setBusy] = useState<"approve" | "decline">();
   const [error, setError] = useState<string>();
   const [expanded, setExpanded] = useState(false);
+  // Read before approved: a long first message must be opened in full first (once is enough).
+  const [readAll, setReadAll] = useState(false);
   // A new request in the same place: its buttons wait a moment, so a click meant for the last one doesn't answer it.
   const [ready, setReady] = useState(false);
   const key = first?.key;
@@ -168,6 +172,7 @@ export function PeerStartDialog() {
     setBusy(undefined);
     setError(undefined);
     setExpanded(false);
+    setReadAll(false);
     setReady(false);
     const t = setTimeout(() => setReady(true), 800);
     return () => clearTimeout(t);
@@ -189,13 +194,13 @@ export function PeerStartDialog() {
     <Dialog isOpen onOpenChange={(o) => !o && later()} width={560} purpose="form">
       <DialogHeader title={`Start a session on ${computerName(first.runner)}?${shown.length > 1 ? ` (1 of ${shown.length})` : ""}`} onOpenChange={(o) => !o && later()} />
       <div className="t-form" style={{ padding: 16 }}>
-        <PeerStartRequestView start={first} expanded={expanded} onExpand={() => setExpanded((x) => !x)} />
+        <PeerStartRequestView start={first} expanded={expanded} onExpand={() => (setExpanded((x) => !x), setReadAll(true))} />
         {error && <div className="t-form-error">{error}</div>}
         <div className="t-dialog-actions">
-          <Button label={`Ignore requests from ${first.runner.name} until Tether restarts`} variant="secondary" size="sm" isDisabled={!!busy} onClick={mute} />
+          <Button label={`Ignore requests for ${first.runner.name}`} variant="secondary" size="sm" isDisabled={!!busy} onClick={mute} />
           <Button label="Later" variant="secondary" isDisabled={!!busy} onClick={later} />
           <Button label={busy === "decline" ? "Declining…" : "Decline"} variant="secondary" isDisabled={!!busy || !ready} onClick={() => void answer(false)} />
-          <Button label={busy === "approve" ? "Starting…" : "Approve and start"} variant="primary" isDisabled={!!busy || !ready} onClick={() => void answer(true)} />
+          <Button label={busy === "approve" ? "Starting…" : "Approve and start"} variant="primary" isDisabled={!!busy || !ready || (first.req.prompt.length > PROMPT_PREVIEW && !readAll)} onClick={() => void answer(true)} />
         </div>
       </div>
     </Dialog>

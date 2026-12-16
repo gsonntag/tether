@@ -486,6 +486,23 @@ describe("no laundering through the Mac", () => {
     expect(mac.created).toHaveLength(0);
   });
 
+  test("taken back while it was being made: it runs (the person approved it) but never reports to a starter told nothing started", async () => {
+    const mac = runner("runner-local", []);
+    const dev = runner("runner-dev", []);
+    net([mac, dev]);
+    const going = raw(dev, mac, "start", { ticket: "t8", from: { id: "claude:d1@runner-dev", title: "x", level: LEVELS.full }, harness: "claude", prompt: "p", project: "/p/app" });
+    await until(() => mac.peers.approvals.size === 1);
+    // The withdrawal lands while the session is being made.
+    const rename = (mac.peers as any).children.ctx.sessions.create;
+    (mac.peers as any).children.ctx.sessions.create = async (x: any) => {
+      mac.peers.approvals.cancel("runner-dev", "t8");
+      return rename(x);
+    };
+    mac.peers.approvals.answer(mac.peers.approvals.list("primary")[0]!.id, true, "primary");
+    expect(await going).toMatchObject({ refused: true, text: expect.stringContaining("withdrawn while it was being started") });
+    expect(mac.peers.children.of("claude:local1")?.released).toBe("gone");
+  });
+
   test("reports are taken only for a session this runner started there, from that runner", async () => {
     const mac = runner("runner-local", [row("claude:m1", "Mac work")]);
     const dev = runner("runner-dev", [row("claude:d1", "Dev work")]);

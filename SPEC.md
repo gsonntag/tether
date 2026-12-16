@@ -1473,11 +1473,13 @@ event (with the message's text) and the queued message's id from `SessionActions
   through only, plus a system notification while the window isn't in front. The Mac app's dialog
   (`PeerStartDialog.tsx`) names the asking computer (its name and runner id) and session, the
   folder (and worktree), harness, model and effort, mode with what it allows, the billing (an API
-  key called out) and the first message (cut at 400 characters, Show all). **Approve and start** or
+  key called out) and the first message (cut at 400 characters, Show all; Approve works on a longer
+  one only once it was shown in full). The asking session's name and id are its computer's word
+  (Tether checks which computer asks, not which of its sessions), and the dialog says so. **Approve and start** or
   **Decline** (`answerPeerStart`, owners only, and only from that server; the buttons wait 0.8 s for
   a newly shown request); no answer in 10 minutes declines. A runner's hello can say anything (a
   rogue host's), so the window keeps it small and easy to leave: **Later** (or Escape) puts the
-  requests in the banner (Review); **Ignore requests from <runner>** hides that runner's until Tether
+  requests in the banner (Review); **Ignore requests for <runner>** hides that runner's until Tether
   restarts; requests no runner could have (from itself, or "from the Mac" shown by a host: the Mac
   never asks) are left out; at most 3 per runner, ordered by when the window first saw them, gone
   after 12 minutes. The server takes `peerStarts` field by field (`shared/peerLink.ts`
@@ -1497,7 +1499,8 @@ event (with the message's text) and the queued message's id from `SessionActions
   default and the person's yes to the mode the dialog shows (with what the asker says of itself).
   The limits are held before anything waits (so requests side by side can't all pass), and given
   back when nothing reached the person; a request taken back just after the person's yes isn't
-  started. The folder rules for a confined starter (its own folder
+  started, and one taken back while its session was being made runs (the person approved it) but
+  never reports. The folder rules for a confined starter (its own folder
   only, a new worktree only from sandboxed or looser; a side chat is read only) hold for the Mac's
   starts on its hosts; the
   person's approval lifts them, not the mode's ceiling. Billing as for any `tether_start`. Hops and
