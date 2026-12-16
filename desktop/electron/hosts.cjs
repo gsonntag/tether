@@ -224,6 +224,8 @@ class HostManager extends EventEmitter {
       /** the tunnel: stopped, connecting, up, down (retrying) */
       tunnel: l.tunnelState,
       detail: l.detail || '',
+      /** why the last try to connect failed, while it keeps trying (cleared once up or stopped) */
+      failure: (l.tunnelState === 'connecting' || l.tunnelState === 'down') && l.tunnel?.failure ? l.tunnel.failure : null,
       steps: l.steps,
       os: h.os ?? null,
       osVersion: h.osVersion ?? null,
@@ -752,7 +754,10 @@ class HostManager extends EventEmitter {
     const h = this.host(id);
     this.patch(h, { connect: true });
     if (!h.setupDone) return this.setup(id);
-    this.tunnelFor(h).start();
+    // Already trying (Retry after a failed try): the next try starts now instead of after its wait.
+    const tunnel = this.tunnelFor(h);
+    if (!tunnel.wanted) tunnel.start();
+    else tunnel.retryNow();
     this.changed();
   }
 

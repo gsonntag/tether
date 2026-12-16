@@ -50,7 +50,8 @@ import { ChangesPane } from "./ChangesPane";
 import { PrChip, usePr } from "./PrChip";
 import { reviewSent } from "../reviewStore";
 import { connectHostOf } from "../hostConnect";
-import { hostOfRunner, useHosts } from "../desktop";
+import { hostOfRunner, hostWait, useHosts } from "../desktop";
+import { HostWaitPage } from "./HostWait";
 import { RateLimitRetry } from "./RateLimitRetry";
 
 /** A phone-sized page (the search panel covers it, SearchPanel.tsx): the session list is Home there. */
@@ -84,10 +85,11 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   const host = useHosts((s) => hostOfRunner(s.hosts, runnerId));
   const tried = useRef(false);
   useEffect(() => {
-    if (runnerOnline !== false || !host || tried.current) return;
+    // (A runner this page hasn't seen yet counts too: local mode doesn't remember runners across launches.)
+    if (runnerOnline || !linkOpen || !host || tried.current) return;
     tried.current = true;
     connectHostOf(runnerId);
-  }, [runnerOnline, host?.id]);
+  }, [runnerOnline, linkOpen, host?.id]);
   // ⌘J (or ⌃`) terminal, ⌘⇧G diff, ⌘⇧E files: each opens its panel, or closes it when it's showing.
   // Set below, once the session is open (the panels are defined there).
   const panelKeys = useRef<((e: KeyboardEvent) => void) | undefined>(undefined);
@@ -96,7 +98,10 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
   }, []);
-  const hostWait = runnerOnline === false && host ? (host.state === "attention" ? `${host.name} needs attention. Open it from the sidebar.` : `Connecting to ${host.name}…`) : undefined;
+  // Its host isn't here yet (connecting, unreachable, needs attention): what it waits for, not "offline".
+  // (A runner this page hasn't seen yet counts: Tether just opened and its host is still connecting.)
+  const wait = linkOpen && !runnerOnline ? hostWait(host, false) : undefined;
+  const hostWaitText = wait && host ? (wait.kind === "connecting" ? `Waiting for ${host.name} to connect…` : wait.title) : undefined;
   /** the runner has the git module (an older one doesn't: no Changes button) */
   const runnerGit = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.git);
   /** and its git actions (Commit, Push, Open PR, the PR chip) */
@@ -304,18 +309,24 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   const now = useNow();
 
   if (!view?.window || !view.state || !summary) {
+    if (wait && host)
+      return (
+        <PageFrame title={summary?.title}>
+          <HostWaitPage host={host} wait={wait} />
+        </PageFrame>
+      );
     if (view?.error)
       return (
         <PageFrame title={summary?.title}>
           <EmptyState
             title="Can't open this session"
-            description={hostWait ?? (runnerOnline === false ? "Its runner is offline. It opens here as soon as the runner is back." : view.error)}
+            description={runnerOnline === false ? "Its runner is offline. It opens here as soon as the runner is back." : view.error}
           />
         </PageFrame>
       );
     return (
       <PageFrame title={summary?.title}>
-        <Spinner size="lg" label={hostWait ?? (runnerOnline === false ? "Waiting for the runner…" : "Opening…")} />
+        <Spinner size="lg" label={runnerOnline === false ? "Waiting for the runner…" : "Opening…"} />
       </PageFrame>
     );
   }
@@ -506,7 +517,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     ],
   };
   const isChild = !!summary.parentSessionId;
-  const offline = !linkOpen ? "Reconnecting…" : runnerOnline === false ? (hostWait ?? "The runner is offline.") : undefined;
+  const offline = !linkOpen ? "Reconnecting…" : runnerOnline === false ? (hostWaitText ?? "The runner is offline.") : undefined;
   const starting = !inTerminal && !isChild ? startRow({ state, pending, label: HARNESS_LABELS[summary.harness], hasMessages: view.window.messages.length > 0 }) : undefined;
   const empty = !running && !starting && !pending.length && view.window.messages.length === 0 && !view.window.hasOlder && (
     <div className="t-empty-session">

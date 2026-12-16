@@ -2,6 +2,7 @@
 // (every tool kind, markdown, thinking, notices, a subagent, a 300-message session to page), and a
 // scripted streamed reply to every `send`. Dials a dev server like the real runner does.
 //   TETHER_URL=http://127.0.0.1:8791 bun scripts/fake-runner.ts [runnerId]
+// (TETHER_TOKEN: its token, for a local-mode server's runner-tokens.json; else "dev".)
 // ASK=1 adds a session that needs you; NO_ARCHIVE=1 answers setSessionArchived as a runner from before it;
 // NO_PIN=1 is a runner from before pinSession (no pin buttons);
 // NO_SPAWNED=1 one from before spawnedFamily (sessions an agent started don't show under it);
@@ -973,7 +974,7 @@ const MODELS_CODEX: ModelList = {
 
 const conn = new Connection({
   url,
-  token: "dev",
+  token: process.env.TETHER_TOKEN ?? "dev",
   hello: async () => ({
     id: runnerId,
     name: runnerName,
