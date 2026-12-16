@@ -28,8 +28,11 @@
 //                       left out is still there, and makes and verifies a backup of them. Stored keys
 //                       and Claude accounts stay unless --credentials is given too (which needs a
 //                       merge with --credentials). Moved sessions' history (modules/move: the
-//                       agents read it at that path) and codex-threads.json always stay.
-//                       Only a runner on the old folders stops it; tether-runner may run.
+//                       agents read it at that path), the checkpoints' index (modules/git/checkpoints)
+//                       and codex-threads.json always stay. Under modules/ only the files each module
+//                       writes there go; anything else there, or a session (its folder or worktree)
+//                       inside the old folders, stops it. Only a runner on the old folders stops it;
+//                       tether-runner may run.
 //
 // What is merged (it prints each decision):
 //   runner.json sessions   ids only in --from: copied (title, worktree, pins, archived, unread,
@@ -72,7 +75,8 @@
 // in the harness stores). The source folders are never changed by the merge.
 //
 // Safety: it refuses to run while a runner uses any of these folders (its process, found through
-// /proc, or the tether-runner / tether-desktop-runner user units active), checked again right before
+// /proc, or the tether-runner / tether-desktop-runner user unit active when its folders are among
+// them: tether-runner's from its runner.env, the desktop runner's ~/.tether), checked again right before
 // the first write. Every merged file is loaded first with the runner's own readers (runner.json,
 // credentials.json, costs.json, notices and command cards, short links) from a private temporary
 // copy; one that wouldn't load refuses the whole merge. Before writing, it copies --into (and
@@ -137,6 +141,8 @@ export interface Options {
   backupDir?: string;
   /** where a default folder came from (a runner.env), said at the top */
   defaultsFrom?: string[];
+  /** the home folder the units' folders are found from (unitFolders); the user's when absent */
+  home?: string;
 }
 
 /** A runner process as seen from outside: its pid and, when known, the folders it uses. */
@@ -205,7 +211,37 @@ const KEPT_FIELDS = ["name", "settings", "fallbackPresets", "lastFallbackOrder",
 
 // What a runner keeps in its folders (index.ts, credentials.ts, the modules): --remove-old deletes
 // only folders that hold nothing else.
-const CONFIG_NAMES = new Set(["runner.json", "endpoint.json", "notices.json", "shell-cards", "attachments", "modules", "hooks.sock", "codex-threads.json", "claude-windows.json", "antigravity-windows.json", "upstreams.d"]);
+// terminal-cost.key: the key the old runner's TUIs signed their cost reports with (terminal/hooks.ts);
+// those TUIs ended with it, and the joined runner has its own.
+const CONFIG_NAMES = new Set(["runner.json", "endpoint.json", "notices.json", "shell-cards", "attachments", "modules", "hooks.sock", "terminal-cost.key", "codex-threads.json", "claude-windows.json", "antigravity-windows.json", "upstreams.d"]);
+/**
+ * What each module keeps in its folder, CONFIG_DIR/modules/<name> (index.ts gives every module one,
+ * made at start, so most are empty): --remove-old removes these files (and their leftover temps) and
+ * refuses on anything else under modules/. links.json and children.json are merged (MERGED_CONFIG);
+ * the rest is the old runner's own or a cache: push.json (each device's subscription to that runner;
+ * a device subscribes to the joined runner itself), peers/secret and peers.sock (the old runner's
+ * peer key and socket), updates' auto.json and antigravity-compat.json (its update state), usage's
+ * cache.json, git's prs.json (PRs looked up again from gh). modules/move and modules/git/checkpoints
+ * stay where they are (KEPT_IN_PLACE).
+ */
+const MODULE_FILES: Record<string, Set<string>> = {
+  push: new Set(["push.json"]),
+  move: new Set(),
+  fork: new Set(),
+  sideChats: new Set(),
+  worktrees: new Set(),
+  peers: new Set(["children.json", "secret", "peers.sock"]),
+  updates: new Set(["auto.json", "antigravity-compat.json"]),
+  links: new Set(["links.json"]),
+  usage: new Set(["cache.json"]),
+  git: new Set(["prs.json"]),
+  files: new Set(),
+  search: new Set(),
+};
+/** Sockets among the runner's files; every other known name is a plain file (or, in CONFIG_NAMES/DATA_NAMES, a folder). */
+const SOCKETS = new Set(["hooks.sock", "peers.sock"]);
+/** Leftovers in a module's folder that go with it: a links file set aside as broken, git's agent-diff temporary folders (two index files). */
+const MODULE_LEFTOVERS: Record<string, RegExp> = { links: /^links\.json\.corrupt-\d+$/, git: /^agent-diff-[A-Za-z0-9]{6}$/ };
 const DATA_NAMES = new Set(["costs.json", "credentials.json", "claude-accounts", "codex-keys", "opencode-keys", "antigravity-usage", "fake-harness"]);
 /**
  * What --remove-old always leaves where it is, by path in the config folder: moved sessions' history
@@ -214,6 +250,7 @@ const DATA_NAMES = new Set(["costs.json", "credentials.json", "claude-accounts",
  */
 const KEPT_IN_PLACE: Record<string, string> = {
   "modules/move": "moved sessions' history: their agents were told this path",
+  "modules/git/checkpoints": "turn checkpoints' index of the merged sessions; the checkpoints themselves are refs in their repos",
   "codex-threads.json": "Codex threads' records, merged by thread id; kept for any not merged",
 };
 /** Stored keys and accounts: kept by --remove-old unless --credentials. */
@@ -224,13 +261,21 @@ const MERGED_DATA = ["costs.json", "credentials.json", "claude-accounts"];
 /** Named Azure keys a credentials file may hold: the runner refuses the whole file at AZURE_MAX_KEYS. */
 export const AZURE_NAMED_MAX = AZURE_MAX_KEYS - 1;
 /**
- * A runner's atomic writes leave `<name>.<pid>.tmp` or `<name>.tmp` after a crash: only for a file
- * the runner keeps there (`names`). Any other `*.tmp` is someone else's and is never removed.
+ * The file a leftover temp of a runner's atomic write belongs to (`<name>.tmp`, `<name>.<pid>.tmp`,
+ * `<name>.<uuid>.tmp` as in credentials.ts and costs.ts, `<name>.<12 hex>.tmp` as in terminal/hooks.ts),
+ * when `path` is a plain file and `<name>` one the runner keeps there (`names`); else undefined. Any
+ * other `*.tmp` is someone else's and is never removed.
  */
-const isTemp = (name: string, names: Set<string>) => {
-  const m = /^(.+?)\.(\d+\.)?tmp$/.exec(name);
-  return !!m && names.has(m[1]!);
-};
+export function tempOf(path: string, names: Set<string>): string | undefined {
+  const name = basename(path);
+  const m = /^(.+)\.(?:\d+|[0-9a-f]{12}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.tmp$/.exec(name) ?? /^(.+)\.tmp$/.exec(name);
+  if (!m || !names.has(m[1]!)) return undefined;
+  try {
+    return lstatSync(path).isFile() ? m[1] : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 // ---------------------------------------------------------------------------------------------------
 // Reading
@@ -449,18 +494,38 @@ export function freeBytes(path: string): number {
 export const realDeps: Deps = { processes: findRunnerProcesses, unitActive, now: Date.now, log: (l) => console.log(l), freeBytes };
 
 /**
- * Why it can't run now: a runner using one of the folders, or one of the two units active. `oldOnly`
- * (--remove-old, which never touches --into): only the old runner's folders and its unit count.
+ * The folders each unit's runner uses: tether-runner's are its runner.env's (~/.config/tether/runner.env:
+ * TETHER_CONFIG_DIR, else ~/.config/tether; TETHER_DATA_DIR, else its config folder); the desktop
+ * app's host runner, tether-desktop-runner, uses ~/.tether/config and ~/.tether/data (host-scripts.cjs).
+ */
+export function unitFolders(home: string): Record<string, string[]> {
+  const env = readEnvFile(join(home, ".config", "tether", "runner.env"));
+  const cfg = env.TETHER_CONFIG_DIR && isAbsolute(env.TETHER_CONFIG_DIR) ? env.TETHER_CONFIG_DIR : join(home, ".config", "tether");
+  const data = env.TETHER_DATA_DIR && isAbsolute(env.TETHER_DATA_DIR) ? env.TETHER_DATA_DIR : cfg;
+  return {
+    "tether-runner.service": [...new Set([cfg, data])],
+    "tether-desktop-runner.service": [join(home, ".tether", "config"), join(home, ".tether", "data")],
+  };
+}
+
+/**
+ * Why it can't run now: a runner process using one of the folders, or a unit active whose runner uses
+ * one of them (unitFolders). `oldOnly` (--remove-old, which never touches --into): only the old
+ * runner's folders count. Says what to stop, never how: the person stops their runner however it runs.
  */
 export function runningRefusals(o: Options, deps: Deps, oldOnly = false): string[] {
-  const dirs = new Set((oldOnly ? [o.from, o.fromData] : [o.from, o.fromData, o.into, o.intoData]).map(real));
+  const given = oldOnly ? [o.from, o.fromData] : [o.from, o.fromData, o.into, o.intoData];
+  const dirs = new Set(given.map(real));
   const out: string[] = [];
   for (const p of deps.processes()) {
     const uses = [p.configDir, p.dataDir].filter((d): d is string => !!d).map(real);
     if (!uses.length || uses.some((d) => dirs.has(d))) out.push(`a runner is running (pid ${p.pid}${uses.length ? `, using ${[...new Set(uses)].join(" and ")}` : ""}): stop it first`);
   }
-  for (const unit of oldOnly ? UNITS.filter((u) => u === "tether-desktop-runner.service") : UNITS)
-    if (deps.unitActive(unit)) out.push(`${unit} is active: stop it first (systemctl --user stop ${unit.replace(/\.service$/, "")})`);
+  const folders = unitFolders(o.home ?? homedir());
+  for (const unit of UNITS) {
+    const on = (folders[unit] ?? []).filter((d) => dirs.has(real(d)));
+    if (on.length && deps.unitActive(unit)) out.push(`${unit} is running on ${on.join(" and ")}: stop it first`);
+  }
   return out;
 }
 
@@ -665,13 +730,16 @@ export function planMerge(o: Options, deps: Deps): Plan {
   // What isn't merged ------------------------------------------------------------------------------
   const handled = new Set(["runner.json", "notices.json", "shell-cards", "attachments", "costs.json", "credentials.json", "claude-accounts", "codex-threads.json"]);
   const skipped: string[] = [];
-  const inPlace: string[] = [];
+  const inPlace: [string, string][] = [];
   for (const [dir, label] of [[o.from, ""], ...(real(o.fromData) !== real(o.from) && isDir(o.fromData) ? [[o.fromData, "data/"]] : [])] as [string, string][])
     for (const name of readdirSync(dir).sort()) {
       if (handled.has(name)) continue;
-      if (name === "modules") {
-        for (const m of readdirSync(join(dir, name)).sort()) if (m === "move" && dir === o.from) inPlace.push(join(dir, name, m));
-          else if (m !== "links" && m !== "peers") skipped.push(`${label}modules/${m}`);
+      if (name === "modules" && isDir(join(dir, name))) {
+        for (const m of readdirSync(join(dir, name)).sort()) {
+          const stays = dir === o.from ? Object.keys(KEPT_IN_PLACE).filter((k) => k === `modules/${m}` || k.startsWith(`modules/${m}/`)) : [];
+          for (const k of stays) if (existsSync(join(dir, k))) inPlace.push([join(dir, k), KEPT_IN_PLACE[k]!]);
+          if (m !== "links" && m !== "peers" && !stays.includes(`modules/${m}`)) skipped.push(`${label}modules/${m}`);
+        }
         for (const f of isDir(join(dir, name, "peers")) ? readdirSync(join(dir, name, "peers")) : []) if (f !== "children.json") skipped.push(`${label}modules/peers/${f}`);
         continue;
       }
@@ -683,7 +751,8 @@ export function planMerge(o: Options, deps: Deps): Plan {
   }
   if (inPlace.length) {
     say("");
-    say(`Not merged, and left where it is (--remove-old keeps it): ${inPlace.join(", ")} (moved sessions' history; the agents of those sessions were told this path and read it there)`);
+    say("Not merged, and left where it is (--remove-old keeps it):");
+    for (const [p, why] of inPlace) say(`  ${p} (${why})`);
   }
   if (!writes.length) {
     say("");
@@ -1566,30 +1635,84 @@ export function planRemoveOld(o: Options, deps: Deps): RemovePlan {
   const sameData = real(o.fromData) === real(o.from);
   const known = (dir: string) => (dir === o.from ? (sameData ? new Set([...CONFIG_NAMES, ...DATA_NAMES]) : CONFIG_NAMES) : DATA_NAMES);
   const kept: [string, string][] = [];
+  const notOurs = (p: string) => refusals.push(`${p} isn't the runner's: this folder holds something else, so nothing is removed`);
+  const linked = (p: string) => refusals.push(`${p} is a link: remove it yourself if you mean to`);
+  /** A known name is what the runner makes there: a socket (SOCKETS), else a file, or a folder where `folderOk`. */
+  const shaped = (p: string, name: string, folderOk: boolean) => {
+    const st = lstatSync(p);
+    return SOCKETS.has(name) ? st.isSocket() || st.isFile() : st.isFile() || (folderOk && st.isDirectory());
+  };
+  /**
+   * modules/: only the modules' own files (MODULE_FILES, MODULE_LEFTOVERS) go, file by file, then
+   * their folders if empty; anything else in it stops --remove-old. Moved sessions' history and the
+   * checkpoints' index stay where they are (KEPT_IN_PLACE).
+   */
+  const planModules = (modules: string) => {
+    if (!isDir(modules)) return void notOurs(modules);
+    for (const m of readdirSync(modules).sort()) {
+      const mp = join(modules, m);
+      if (lstatSync(mp).isSymbolicLink()) {
+        linked(mp);
+        continue;
+      }
+      if (KEPT_IN_PLACE[`modules/${m}`]) {
+        kept.push([mp, KEPT_IN_PLACE[`modules/${m}`]!]);
+        continue;
+      }
+      const files = Object.hasOwn(MODULE_FILES, m) ? MODULE_FILES[m]! : undefined;
+      if (!files || !isDir(mp)) {
+        notOurs(mp);
+        continue;
+      }
+      for (const f of readdirSync(mp).sort()) {
+        const p = join(mp, f);
+        const st = lstatSync(p);
+        const leftover = MODULE_LEFTOVERS[m]?.test(f) ? (m === "git" ? st.isDirectory() && readdirSync(p).every((x) => (x === "a" || x === "b") && lstatSync(join(p, x)).isFile()) : st.isFile()) : false;
+        if (st.isSymbolicLink()) linked(p);
+        else if (KEPT_IN_PLACE[`modules/${m}/${f}`]) kept.push([p, KEPT_IN_PLACE[`modules/${m}/${f}`]!]);
+        else if ((files.has(f) ? shaped(p, f, false) : !!tempOf(p, files)) || leftover) remove.push(p);
+        else notOurs(p);
+      }
+      thenEmpty.push(mp);
+    }
+    thenEmpty.push(modules);
+  };
   for (const dir of [o.from, ...(sameData ? [] : [o.fromData])]) {
     if (!isDir(dir)) continue;
     for (const name of readdirSync(dir).sort()) {
       const p = join(dir, name);
-      if (!known(dir).has(name) && !isTemp(name, known(dir))) {
-        refusals.push(`${p} isn't the runner's: this folder holds something else, so nothing is removed`);
-        continue;
-      }
       if (lstatSync(p).isSymbolicLink()) {
-        refusals.push(`${p} is a link: remove it yourself if you mean to`);
+        if (known(dir).has(name)) linked(p);
+        else notOurs(p);
         continue;
       }
-      if (CREDENTIAL_NAMES.has(name) && !o.credentials) kept.push([p, "stored keys or Claude accounts; --credentials removes them too"]);
+      // A leftover temp counts as the file it is of: a stored key's stays unless --credentials.
+      const of = known(dir).has(name) ? name : tempOf(p, known(dir));
+      if (!of || (of === name && !shaped(p, name, true))) {
+        notOurs(p);
+        continue;
+      }
+      if (CREDENTIAL_NAMES.has(of) && !o.credentials) kept.push([p, "stored keys or Claude accounts; --credentials removes them too"]);
       else if (dir === o.from && KEPT_IN_PLACE[name]) kept.push([p, KEPT_IN_PLACE[name]!]);
-      else if (dir === o.from && name === "modules" && isDir(join(p, "move"))) {
-        // modules/ goes but for moved sessions' history.
-        for (const m of readdirSync(p).sort()) {
-          if (KEPT_IN_PLACE[`modules/${m}`]) kept.push([join(p, m), KEPT_IN_PLACE[`modules/${m}`]!]);
-          else remove.push(join(p, m));
-        }
-      } else remove.push(p);
+      else if (dir === o.from && name === "modules") planModules(p);
+      else remove.push(p);
     }
     thenEmpty.push(dir);
   }
+  // A session working in the old folders would lose its folder with them.
+  const fromDirs = [...new Set([real(o.from), real(o.fromData)])];
+  const sessionLines = new Set<string>();
+  for (const c of [cfg, readJson(join(o.into, "runner.json"))])
+    for (const [id, s] of Object.entries<Json>(c?.sessions && typeof c.sessions === "object" ? c.sessions : {})) {
+      if (!s || typeof s !== "object") continue;
+      const paths: [string, unknown][] = [["projectPath", s.projectPath], ["pinned row's projectPath", s.pinnedRow?.projectPath], ["worktree", s.worktree?.path], ["worktree's repo", s.worktree?.repo]];
+      for (const [what, v] of paths) {
+        if (typeof v !== "string" || !isAbsolute(v)) continue;
+        const d = fromDirs.find((r) => within(canonical(v), r));
+        if (d) sessionLines.add(`session ${id}'s ${what} ${v} is inside ${d}: nothing is removed while a session works there`);
+      }
+    }
+  refusals.push(...sessionLines);
   lines.push(`Remove the old runner's state from ${[...new Set([o.from, o.fromData])].join(" and ")}:`);
   for (const p of remove) lines.push(`  remove  ${p}`);
   for (const [p, why] of kept) lines.push(`  keep    ${p} (${why})`);
@@ -1699,7 +1822,7 @@ export function readEnvFile(path: string): Record<string, string> {
 }
 
 export function parseArgs(argv: string[], home = homedir()): Options | { error: string } {
-  const o: Options = { from: join(home, ".tether", "config"), fromData: join(home, ".tether", "data"), into: join(home, ".config", "tether"), intoData: "", apply: false, credentials: false, removeOld: false };
+  const o: Options = { from: join(home, ".tether", "config"), fromData: join(home, ".tether", "data"), into: join(home, ".config", "tether"), intoData: "", apply: false, credentials: false, removeOld: false, home };
   let dry = false;
   const given = new Set<string>();
   const tilde = (v: string) => (v === "~" ? home : v.startsWith("~/") ? join(home, v.slice(2)) : resolve(v));

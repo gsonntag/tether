@@ -282,8 +282,9 @@ runs none of them for you, and the Mac app never updates or restarts `tether-run
    folders as its `runner.env` sets them (`TETHER_CONFIG_DIR`, `TETHER_DATA_DIR` in
    `~/.config/tether/runner.env`; `~/.config/tether` when it sets none). The dry run's first lines
    say which folders it took; if they aren't the ones in the runner's `config in …, data in …` log
-   line, give `--into <config folder> --into-data <data folder>`. It refuses while either runner
-   runs, and again right before its first write. Each merged file is first loaded with the runner's
+   line, give `--into <config folder> --into-data <data folder>`. It refuses while a runner runs on
+   these folders (its process, or its service when the folders are that service's), and again
+   right before its first write. Each merged file is first loaded with the runner's
    own readers; one that wouldn't load (say, more Azure keys than a runner reads) refuses the
    merge, or the part that can't go is left out and listed. `--apply` first copies the cloud
    runner's folders to `<config folder>.bak-merge-<time>` (the dry run says how big that is; it
@@ -305,8 +306,11 @@ runs none of them for you, and the Mac app never updates or restarts `tether-run
    Stored keys, Claude accounts and private Codex/OpenCode hosts stay unless you add
    `--credentials` (which needs a merge with `--credentials`, and refuses while one the cloud
    runner has otherwise, or a private host, is there). Moved sessions' history
-   (`~/.tether/config/modules/move`: the agents of sessions moved there were told that path) and
-   `codex-threads.json` always stay where they are. The cloud runner may keep running for this step.
+   (`~/.tether/config/modules/move`: the agents of sessions moved there were told that path), the
+   turn checkpoints' index (`modules/git/checkpoints`) and `codex-threads.json` always stay where
+   they are. Under `modules/` only the files each module writes there go; anything else there, or a
+   session whose folder or worktree is inside the old folders, stops it. The cloud runner may keep
+   running for this step.
 
 To go back, in this order:
 

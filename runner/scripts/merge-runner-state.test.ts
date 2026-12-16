@@ -356,7 +356,9 @@ describe("refusals", () => {
       units = new Set([unit]);
       out = [];
       expect(main(args(f, "--apply"), deps(), home)).toBe(1);
-      expect(said()).toContain(`${unit} is active: stop it first`);
+      expect(said()).toContain(`${unit} is running on`);
+      expect(said()).toContain(": stop it first");
+      expect(said()).not.toContain("systemctl");
     }
     expect(backups()).toEqual([]);
   });
@@ -711,14 +713,15 @@ describe("--remove-old", () => {
     out = [];
     units = new Set(["tether-desktop-runner.service"]);
     expect(main(args(f, "--remove-old", "--apply"), deps(), home)).toBe(1);
-    expect(said()).toContain("tether-desktop-runner.service is active");
+    expect(said()).toContain(`tether-desktop-runner.service is running on ${f.from} and ${f.fromData}: stop it first`);
+    expect(said()).not.toContain("systemctl");
     expect(existsSync(join(f.from, "runner.json"))).toBe(true);
   });
 });
 
 describe("pieces", () => {
   test("parseArgs: this layout by default, ~ expanded, unknown options and both modes refused", () => {
-    expect(parseArgs([], "/home/me")).toEqual({ from: "/home/me/.tether/config", fromData: "/home/me/.tether/data", into: "/home/me/.config/tether", intoData: "/home/me/.config/tether", apply: false, credentials: false, removeOld: false });
+    expect(parseArgs([], "/home/me")).toEqual({ from: "/home/me/.tether/config", fromData: "/home/me/.tether/data", into: "/home/me/.config/tether", intoData: "/home/me/.config/tether", apply: false, credentials: false, removeOld: false, home: "/home/me" });
     expect(parseArgs(["--into", "~/x", "--into-data", "~/y", "--apply"], "/home/me")).toMatchObject({ into: "/home/me/x", intoData: "/home/me/y", apply: true });
     expect(parseArgs(["--force"], "/home/me")).toEqual({ error: expect.stringContaining("unknown option --force") });
     expect(parseArgs(["--apply", "--dry-run"], "/home/me")).toEqual({ error: "--dry-run and --apply: pick one" });
@@ -979,7 +982,7 @@ describe("--remove-old: nothing unmerged goes (review round 2)", () => {
     procs = [{ pid: 12, command: "bun runner/src/index.ts", configDir: f.from, dataDir: f.fromData }];
     expect(main(args(f, "--remove-old"), deps(), home)).toBe(1);
     expect(said()).toContain("a runner is running (pid 12");
-    expect(said()).not.toContain("tether-runner.service is active");
+    expect(said()).not.toContain("tether-runner.service is running");
   });
 
   test("a runner on the old folders started while its backup was made: nothing removed", () => {
@@ -1313,16 +1316,18 @@ describe("--remove-old keeps what the merge doesn't carry; codex-threads.json me
     const f = noConflicts(fixture());
     const move = moved(f);
     expect(main(args(f, "--apply", "--credentials"), deps(), home)).toBe(0);
-    expect(said()).toContain(`Not merged, and left where it is (--remove-old keeps it): ${move} (moved sessions' history`);
+    expect(said()).toContain(`Not merged, and left where it is (--remove-old keeps it):\n  ${move} (moved sessions' history`);
     expect(said()).not.toMatch(/Not merged \(the old runner's own[^\n]*modules\/move/);
     rmSync(join(f.fromData, "codex-keys"), { recursive: true });
     out = [];
     expect(main(args(f, "--remove-old", "--credentials"), deps(), home)).toBe(0);
     const s = said();
     expect(s).toContain(`keep    ${move} (moved sessions' history: their agents were told this path)`);
-    expect(s).toContain(`remove  ${join(f.from, "modules", "links")}`);
-    expect(s).toContain(`remove  ${join(f.from, "modules", "peers")}`);
+    expect(s).toContain(`remove  ${join(f.from, "modules", "links", "links.json")}`);
+    expect(s).toContain(`remove  ${join(f.from, "modules", "peers", "children.json")}`);
+    expect(s).toContain(`remove  ${join(f.from, "modules", "push", "push.json")}`);
     expect(s).not.toContain(`remove  ${join(f.from, "modules")}\n`);
+    expect(s).not.toContain(`remove  ${join(f.from, "modules", "links")}\n`);
     out = [];
     expect(main(args(f, "--remove-old", "--apply", "--credentials"), deps(), home)).toBe(0);
     expect(said()).toContain("Removed (what is kept above stays where it is).");
@@ -1428,5 +1433,139 @@ withTemp((d) => {
     expect(dir.startsWith(tmp)).toBe(true);
     expect(existsSync(dir)).toBe(false);
     expect(readdirSync(tmp)).toEqual([]);
+  });
+});
+
+describe("--remove-old under modules/, sessions in the old folders, units by folder, temps (review round 5)", () => {
+  const merged = (more: string[] = []) => {
+    const f = noConflicts(fixture());
+    expect(main(args(f, "--apply", ...more), deps(), home)).toBe(0);
+    out = [];
+    return f;
+  };
+  const mod = (f: ReturnType<typeof fixture>, ...p: string[]) => join(f.from, "modules", ...p);
+
+  test("each module's own files (and their temps) go, file by file; checkpoints and moved history stay", () => {
+    const f = merged();
+    put(mod(f, "peers", "secret"), "ab".repeat(32));
+    put(mod(f, "peers", "children.json.tmp"), "{}");
+    put(mod(f, "updates", "auto.json"), { enabled: true });
+    put(mod(f, "updates", "antigravity-compat.json.4242.tmp"), "{}");
+    put(mod(f, "usage", "cache.json"), {});
+    put(mod(f, "git", "prs.json"), {});
+    put(mod(f, "git", "agent-diff-AbC123", "a"), "index");
+    put(mod(f, "links", "links.json.corrupt-1765000000000"), "{broken");
+    put(mod(f, "push", `push.json.${"0123abcd".repeat(1)}-0000-4000-8000-0123456789ab.tmp`), "{}");
+    put(mod(f, "git", "checkpoints", "s1.json"), { sessionId: "s1" });
+    mkdirSync(mod(f, "fork"));
+    mkdirSync(mod(f, "worktrees"));
+    put(mod(f, "move", "s1", "history.md"), "history");
+    expect(main(args(f, "--remove-old"), deps(), home)).toBe(0);
+    const s = said();
+    for (const p of [["peers", "secret"], ["peers", "children.json.tmp"], ["updates", "auto.json"], ["git", "prs.json"], ["git", "agent-diff-AbC123"], ["links", "links.json.corrupt-1765000000000"]]) expect(s).toContain(`remove  ${mod(f, ...p)}\n`);
+    expect(s).toContain(`keep    ${mod(f, "git", "checkpoints")} (turn checkpoints' index of the merged sessions; the checkpoints themselves are refs in their repos)`);
+    expect(s).toContain(`keep    ${mod(f, "move")} (moved sessions' history`);
+    out = [];
+    expect(main(args(f, "--remove-old", "--apply"), deps(), home)).toBe(0);
+    expect(readdirSync(mod(f)).sort()).toEqual(["git", "move"]);
+    expect(readdirSync(mod(f, "git"))).toEqual(["checkpoints"]);
+    expect(read(mod(f, "git", "checkpoints", "s1.json"))).toEqual({ sessionId: "s1" });
+    expect(readFileSync(mod(f, "move", "s1", "history.md"), "utf8")).toBe("history");
+  });
+
+  test("anything else under modules/ stops it: an unknown module folder, an unknown file in a known one, a file in modules/ itself", () => {
+    const cases: [string[], string][] = [
+      [["homeAgent", "workspace", "notes.md"], "homeAgent"],
+      [["push", "notes.txt"], "push/notes.txt"],
+      [["stray.txt"], "stray.txt"],
+      [["peers", "secret.bak"], "peers/secret.bak"],
+      [["git", "agent-diff-AbC123", "other"], "git/agent-diff-AbC123"],
+    ];
+    for (const [p, refused] of cases) {
+      const f = merged();
+      put(mod(f, ...p), "mine");
+      const before = tree(f.from);
+      expect(main(args(f, "--remove-old", "--apply"), deps(), home)).toBe(1);
+      expect(said()).toContain(`${mod(f, ...refused.split("/"))} isn't the runner's`);
+      expect(tree(f.from)).toEqual(before);
+      rmSync(root, { recursive: true, force: true });
+      mkdirSync(home, { recursive: true });
+      out = [];
+    }
+  });
+
+  test("a session whose folder or worktree is inside the old folders stops it", () => {
+    const f = merged();
+    const cfg = read(join(f.into, "runner.json"));
+    cfg.sessions.inOld = { projectPath: join(f.from, "modules", "homeAgent", "workspace"), at: NOW };
+    cfg.sessions.wtInData = { projectPath: "/home/me/p", worktree: { path: join(f.fromData, "wt"), branch: "b", repo: "/home/me/p" }, at: NOW };
+    put(join(f.into, "runner.json"), cfg);
+    expect(main(args(f, "--remove-old", "--apply"), deps(), home)).toBe(1);
+    const s = said();
+    expect(s).toContain(`session inOld's projectPath ${join(f.from, "modules", "homeAgent", "workspace")} is inside ${f.from}: nothing is removed while a session works there`);
+    expect(s).toContain(`session wtInData's worktree ${join(f.fromData, "wt")} is inside ${f.fromData}`);
+    expect(existsSync(join(f.from, "runner.json"))).toBe(true);
+  });
+
+  test("tether-runner's unit counts only when --into is its folder (its runner.env's, else ~/.config/tether); nothing printed names systemctl", () => {
+    const f = fixture();
+    const cloud = join(root, "cloud");
+    cpSync(f.into, cloud, { recursive: true });
+    const asked: string[] = [];
+    const fake = (): Deps => ({ ...deps(), unitActive: (u) => (asked.push(u), u === "tether-runner.service") });
+    const elsewhere = ["--from", f.from, "--from-data", f.fromData, "--into", cloud];
+    expect(main(elsewhere, fake(), home)).toBe(0);
+    expect(asked).not.toContain("tether-runner.service");
+    // The default folder: refused.
+    out = [];
+    expect(main(args(f), fake(), home)).toBe(1);
+    expect(said()).toContain(`tether-runner.service is running on ${f.into}: stop it first`);
+    // runner.env names the other folder as the runner's: now that one is its.
+    put(join(home, ".config", "tether", "runner.env"), `TETHER_CONFIG_DIR=${cloud}\n`);
+    out = [];
+    expect(main(elsewhere, fake(), home)).toBe(1);
+    expect(said()).toContain(`tether-runner.service is running on ${cloud}: stop it first`);
+    expect(said()).not.toContain("systemctl");
+  });
+
+  test("tether-desktop-runner's unit counts only for ~/.tether's folders", () => {
+    const f = fixture();
+    const old = join(root, "old");
+    cpSync(f.from, join(old, "config"), { recursive: true });
+    cpSync(f.fromData, join(old, "data"), { recursive: true });
+    units = new Set(["tether-desktop-runner.service"]);
+    expect(main(["--from", join(old, "config"), "--from-data", join(old, "data"), "--into", f.into], deps(), home)).toBe(0);
+    out = [];
+    expect(main(args(f), deps(), home)).toBe(1);
+    expect(said()).toContain(`tether-desktop-runner.service is running on ${f.from} and ${f.fromData}: stop it first`);
+  });
+
+  test("temps: only plain files, of the runner's own files, in the forms it writes; a stored key's temp stays unless --credentials", () => {
+    const f = merged(["--credentials"]);
+    rmSync(join(f.fromData, "codex-keys"), { recursive: true });
+    const uuid = "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0";
+    put(join(f.fromData, `credentials.json.${uuid}.tmp`), "{}");
+    put(join(f.fromData, `costs.json.${uuid}.tmp`), "{}");
+    put(join(f.from, "terminal-cost.key"), "k");
+    put(join(f.from, "terminal-cost.key.0a1b2c3d4e5f.tmp"), "k");
+    put(join(f.from, "runner.json.4242.tmp"), "{}");
+    expect(main(args(f, "--remove-old"), deps(), home)).toBe(0);
+    let s = said();
+    expect(s).toContain(`keep    ${join(f.fromData, `credentials.json.${uuid}.tmp`)} (stored keys`);
+    for (const p of [join(f.fromData, `costs.json.${uuid}.tmp`), join(f.from, "terminal-cost.key.0a1b2c3d4e5f.tmp"), join(f.from, "runner.json.4242.tmp")]) expect(s).toContain(`remove  ${p}\n`);
+    out = [];
+    expect(main(args(f, "--remove-old", "--credentials"), deps(), home)).toBe(0);
+    expect(said()).toContain(`remove  ${join(f.fromData, `credentials.json.${uuid}.tmp`)}\n`);
+    // Not a plain file, or not a form the runner writes: someone else's.
+    for (const [p, dir] of [[join(f.from, "runner.json.tmp"), true], [join(f.from, "runner.json.xyz.tmp"), false], [join(f.from, "notes.json.4242.tmp"), false]] as const) {
+      if (dir) mkdirSync(p);
+      else put(p, "x");
+      out = [];
+      expect(main(args(f, "--remove-old", "--apply"), deps(), home)).toBe(1);
+      s = said();
+      expect(s).toContain(`${p} isn't the runner's`);
+      rmSync(p, { recursive: true });
+    }
+    expect(existsSync(join(f.from, "runner.json"))).toBe(true);
   });
 });
