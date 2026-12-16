@@ -32,8 +32,11 @@ import { OWNER_RUNNER_TOKEN } from "./runnerIds";
 export const LOCAL_KEY_COOKIE = "tether_local_key";
 /** The token file's name for the app's main process. */
 export const APP_TOKEN_NAME = "app";
-/** A runner token's name in local mode: a runner id, no ":" (runnerIds.ts); never `app` or `runner`. */
-const RUNNER_NAME = /^[A-Za-z0-9._-]{1,80}$/;
+/**
+ * A runner token's name in local mode: a runner id, no ":" (runnerIds.ts), starting with a letter or
+ * digit (never ".", "..", a leading dot or dash); never `app` or `runner`.
+ */
+const RUNNER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const RESERVED_NAMES = new Set([APP_TOKEN_NAME, OWNER_RUNNER_TOKEN]);
 /** Whether a token file entry's name may be a runner token in local mode. */
 export const localRunnerName = (name: string) => RUNNER_NAME.test(name) && !RESERVED_NAMES.has(name);
@@ -61,6 +64,8 @@ export function cookieValue(header: string | null, name: string): string | undef
  * The token file, read again whenever it changes (its size, mtime or inode). Unreadable, malformed,
  * or readable by others: no tokens, so every runner and the app client are refused until it's fixed.
  */
+// Names in the file that aren't runner tokens (today only "app") must be in RESERVED_NAMES above, or
+// localRunnerName would take them as a runner token named after that runner id.
 export class TokenFile {
   private stamp = "";
   private tokens = new Map<string, string>();
