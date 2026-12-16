@@ -1933,11 +1933,41 @@ that overlapped or was late, or past a turn's last point (`stepsCut`, `stepsBudg
 end. Each such file goes back as it was just before the first of them changed it (or is removed when
 it wasn't there; a file a later point couldn't take, too big, counts as changed); every other file,
 the person's edits before the step or since among them, stays as it is now. Its undo, as a turn's,
-puts back every file it touched. Its own checkpoint names the step (`toStep`, `toLabel`, `toPoint`),
-and what the points its files come from left out is left alone, never removed. Each restore (and undo) is recorded for the
-session's next message to tell the agent which files went back to before which step (decision 8;
-the files only, the conversation isn't rewound). Runners whose hello says `checkpointSteps: true`
-have all this; a browser that doesn't ask for steps sees turns as before.
+puts back every file it touched. Its own checkpoint names the step (`toStep`, `toLabel`, `toName`, `toPoint`),
+and what the points its files come from left out is left alone, never removed. Runners whose hello says `checkpointSteps: true`
+have all this (the server passes the flag on); a browser that doesn't ask for steps sees turns as before.
+
+**The note to the agent** (decision 8). Each restore (and undo) keeps a note: the turn, the step, its
+tool and label, its point, and the paths it wrote or removed. The next message the person sends to
+the session (typed, or from their queue) goes to the harness with one line in front, tagged
+`[Tether: files restored]`: "Files were restored to how they were before your Bash call "npm test"
+(turn 3, step 2): a.ts, b.ts. Only files changed; this conversation wasn't rewound, so read a file
+again before you edit it." (after the call before, for Codex's points; before turn N, for a turn's;
+"A file restore (to …) was undone" for an undo; ten paths, the rest counted; one line whatever the
+paths hold). The core asks for such lines right before a message goes to the harness (send notes,
+`core/sendNotes.ts`, which the checkpoints module answers) and puts them in the message's own text,
+so the transcript, live and as the harness stores it, holds what the agent got, on every device.
+The note is taken only once the harness took the message: a send that fails or is cancelled leaves
+it for the next. Tether's own sends, retries, continues and fallback hops carry none (a retry resends
+the text that has it). A newer restore replaces an unsent note. The transcript shows the line
+quietly over the message, never as part of it; the turn's label, titles and the pending copy's match
+leave it out; text a person types that starts with the tag is defanged as Tether's markers are.
+
+**In the UI.** Diff → Turn lists the picked turn's steps under the picker: Whole turn, then each call
+(its number, the tool's name and what it did — "Edit src/a.ts", "Bash npm test" — the files it
+changed; a subagent's marked), with "Changed outside the agent · N files" between calls (and after
+the last) and late, outside and overlapped as small flags. Picking a step shows its diff; the button
+becomes **Restore files to before this step** (`point: "before"`) or **Restore files to after the
+previous step** (`afterPrevious`); a step with `overlap` has no button but "No restore to this step",
+whose tooltip says why (Whole turn still restores the turn). Restores are refused while anything
+runs, said under the button as for turns; the restore is then the newest checkpoint, labelled
+"Restored to before turn 3 · step 2 (Bash npm test)", with **Undo restore**. On a phone the list
+scrolls inside the bar. Tool cards of calls that may change files have a ⋯ (with a mouse only on
+hover or focus, on touch always; none while the call runs, on a subagent's or side chat's
+transcript, for a view-only share, or on an older runner): opening it asks `toolCheckpoint` (no
+fetch per card), then offers **Show changes** (Diff → Turn on that step) and the restore worded as
+above (disabled with the reason while something runs; "No restore to this step" for an overlap).
+A restore from a card says on the card what it did, with **Undo**.
 
 Steps live and die with their turn (14 days, 200 turns). At most 100 per turn (later calls have no
 point of their own, and the turn says so, `stepsCut`) and 2,000 per session: past that the oldest

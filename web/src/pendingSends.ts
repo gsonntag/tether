@@ -6,6 +6,7 @@
 import type { Attachment } from "../../shared/attachments";
 import type { Ops } from "../../shared/protocol";
 import type { LiveState, Msg } from "../../shared/transcript";
+import { splitRestoreNote } from "../../shared/restoreNote";
 
 export interface PendingSend {
   clientId: string;
@@ -20,11 +21,13 @@ export interface PendingSend {
   after?: string;
 }
 
+// Without a restore's line for the agent (shared/restoreNote.ts): the runner put it in front.
 const textOf = (m: Msg) =>
-  m.parts
-    .flatMap((p) => (p.type === "text" ? [p.text] : []))
-    .join("")
-    .trim();
+  splitRestoreNote(
+    m.parts
+      .flatMap((p) => (p.type === "text" ? [p.text] : []))
+      .join(""),
+  ).text.trim();
 
 /**
  * The copies still to show: those whose message hasn't come. A message is theirs by its clientId;

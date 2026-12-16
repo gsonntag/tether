@@ -39,6 +39,7 @@ import { join } from "node:path";
 import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { CHECKPOINT_TTL_MS, CHECKPOINTS_MAX, RESTORE_NOTE_PATHS, STEP_BUDGET_MS, STEP_WAIT_MS, STEPS_PER_SESSION, STEPS_PER_TURN, stepWanted, type CheckpointInfo, type CheckpointList, type CheckpointStep, type OtherSession, type RestoreNote, type RestoreResult, type ToolCheckpoint } from "../../../../shared/checkpoints";
 import type { GitDiff } from "../../../../shared/gitDiff";
+import { restoreNoteLine, splitRestoreNote } from "../../../../shared/restoreNote";
 import { waitingNow } from "../../../../shared/schedule";
 import type { Msg, SessionSummary } from "../../../../shared/transcript";
 import type { ModuleContext, SessionLook } from "..";
@@ -338,7 +339,9 @@ export class Checkpoints {
   message(sessionId: string, msg: Msg) {
     let t = this.turns.get(sessionId);
     if (!t || msg.role !== "user" || msg.origin || msg.localCommand) return;
-    const text = msg.parts.find((p) => p.type === "text")?.text?.trim().replace(/\s+/g, " ");
+    // A restore's line for the agent (decision 8) isn't what the message asks.
+    const raw = msg.parts.find((p) => p.type === "text")?.text;
+    const text = raw === undefined ? undefined : splitRestoreNote(raw).text.trim().replace(/\s+/g, " ");
     if (!text) return;
     const prompt = text.length > PROMPT_MAX ? `${text.slice(0, PROMPT_MAX - 1)}…` : text;
     if (t.msgId) {
@@ -837,15 +840,22 @@ export class Checkpoints {
     return this.store.get(sessionId)?.note;
   }
 
-  /** The note, taken: the message that tells the agent is going out (R2). */
-  takeRestoreNote(sessionId: string): RestoreNote | undefined {
+  /** The note, taken: the message that tells the agent went (core/sendNotes.ts). `checkpointId`: only that restore's (a newer one stays). */
+  takeRestoreNote(sessionId: string, checkpointId?: string): RestoreNote | undefined {
     const sc = this.store.get(sessionId);
     const note = sc?.note;
-    if (sc && note) {
+    if (sc && note && (checkpointId === undefined || note.checkpointId === checkpointId)) {
       delete sc.note;
       this.store.put(sc);
     }
     return note;
+  }
+
+  /** The restore note as the line in front of the person's next message, taken once that went. */
+  sendNote(sessionId: string): { line: string; sent(): void } | undefined {
+    const note = this.restoreNote(sessionId);
+    if (!note) return undefined;
+    return { line: restoreNoteLine(note), sent: () => void this.takeRestoreNote(sessionId, note.checkpointId) };
   }
 
   /** Why a commit in `root` can't run now (commitBlockedWhy), from this session and the repo's others. */
@@ -997,7 +1007,7 @@ export class Checkpoints {
         open: true,
         to: target.id,
         toN: target.n,
-        ...(step ? { toStep: step.id, toLabel: step.label, toPoint: step.point } : {}),
+        ...(step ? { toStep: step.id, toLabel: step.label, toName: step.name, toPoint: step.point } : {}),
         ...(u.left ? { left: u.left, leftCount: u.leftCount } : {}),
         ...(u.noUntracked ? { noUntracked: true as const } : {}),
         ...(u.raw ? { raw: u.raw } : {}),
@@ -1025,7 +1035,7 @@ export class Checkpoints {
         at: this.now(),
         ...(target.kind === "restore" ? { undo: true as const } : {}),
         ...(target.kind === "turn" ? { toN: target.n } : target.toN !== undefined ? { toN: target.toN } : {}),
-        ...(step ? { toStep: step.id, toLabel: step.label, toPoint: step.point } : target.kind === "restore" && target.toStep ? { toStep: target.toStep, ...(target.toLabel ? { toLabel: target.toLabel } : {}), ...(target.toPoint ? { toPoint: target.toPoint } : {}) } : {}),
+        ...(step ? { toStep: step.id, toLabel: step.label, toName: step.name, toPoint: step.point } : target.kind === "restore" && target.toStep ? { toStep: target.toStep, ...(target.toLabel ? { toLabel: target.toLabel } : {}), ...(target.toName ? { toName: target.toName } : {}), ...(target.toPoint ? { toPoint: target.toPoint } : {}) } : {}),
         paths: done.restored.paths,
         count: done.restored.count,
       };
@@ -1058,6 +1068,8 @@ export function startCheckpoints(ctx: ModuleContext): { checkpoints: Checkpoints
     ctx.bus.on("toolCall", ({ sessionId, tool }) => tool.status !== "running" && c.toolEnded(sessionId, tool.id)),
     // Steps: a point before each file-changing call (the core waits for it, capped).
     ...(ctx.gates ? [ctx.gates.onBefore((g) => c.beforeTool(g)), ctx.gates.onAfter((g) => c.afterTool(g))] : []),
+    // After a restore, the person's next message tells the agent which files went back (decision 8).
+    ...(ctx.sendNotes ? [ctx.sendNotes.on((sessionId) => c.sendNote(sessionId))] : []),
   ];
   ctx.ops.register("checkpoints", ({ sessionId }) => c.list(sessionId));
   ctx.ops.register("checkpointSteps", ({ sessionId, checkpointId }) => {

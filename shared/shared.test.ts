@@ -67,6 +67,10 @@ describe("wire", () => {
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, git: "yes" } })) as any).runner.git).toBeUndefined();
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, gitActions: true } })) as any).runner.gitActions).toBe(true);
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, gitActions: 1 } })) as any).runner.gitActions).toBeUndefined();
+    // Checkpoint steps (an older runner has none: the web shows turns only).
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, checkpointSteps: true } })) as any).runner.checkpointSteps).toBe(true);
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, checkpointSteps: "yes" } })) as any).runner.checkpointSteps).toBeUndefined();
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner })) as any).runner.checkpointSteps).toBeUndefined();
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, files: true } })) as any).runner.files).toBe(true);
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, files: "yes" } })) as any).runner.files).toBeUndefined();
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, pinning: true } })) as any).runner.pinning).toBe(true);

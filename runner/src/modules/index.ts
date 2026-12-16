@@ -7,6 +7,7 @@ import type { EventBus } from "../core/bus";
 import type { CoreEvents } from "../core/events";
 import type { OpRegistry } from "../core/ops";
 import type { ToolGates } from "../core/toolGates";
+import type { SendNotes } from "../core/sendNotes";
 import type { Adapter, StartOpts } from "../core/adapter";
 import type { BillingSource, SourceChoices } from "../../../shared/credentials";
 import type { ForkedFrom } from "../../../shared/fork";
@@ -182,6 +183,8 @@ export interface ModuleContext {
   peerLink?: PeerPort;
   /** harnesses' tool calls, before (awaited, capped) and after (core/toolGates.ts): the checkpoints' steps */
   gates?: ToolGates;
+  /** a line in front of the person's next message to a session, for the agent (core/sendNotes.ts): the checkpoints' restore note */
+  sendNotes?: SendNotes;
 }
 
 export interface Module {

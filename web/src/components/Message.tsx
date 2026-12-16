@@ -12,7 +12,7 @@ import { Markdown } from "./Markdown";
 import { hardBreaks } from "../breaks";
 import { checked } from "../parts";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { CheckCircleIcon, CheckIcon, DocumentDuplicateIcon, ExclamationTriangleIcon, InformationCircleIcon, PaperClipIcon, StopCircleIcon, XCircleIcon } from "@heroicons/react/24/outline";
+import { ArrowUturnLeftIcon, CheckCircleIcon, CheckIcon, DocumentDuplicateIcon, ExclamationTriangleIcon, InformationCircleIcon, PaperClipIcon, StopCircleIcon, XCircleIcon } from "@heroicons/react/24/outline";
 import { Spinner } from "@astryxdesign/core/Spinner";
 import { HARNESS_LABELS } from "../../../shared/transcript";
 import type { TurnState } from "../turns";
@@ -20,6 +20,7 @@ import { HarnessGlyph } from "./SessionRow";
 import { formatSize, isImageType, splitAttachments, type Attachment } from "../../../shared/attachments";
 import type { Msg, Part } from "../../../shared/transcript";
 import { fromTexted, TEXTED_VIA, undefang, type TextedKind } from "../../../shared/fromTether";
+import { splitRestoreNote } from "../../../shared/restoreNote";
 import { useFullParts, useRowState, useSessionCtx } from "./sessionContext";
 import { ShellCard, ShellSent } from "./ShellCard";
 import { ToolCard } from "./ToolCard";
@@ -299,11 +300,20 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
     // Texted in (shared/fromTether.ts FROM_IMESSAGE, FROM_DISCORD): the person's own words, marked.
     const via = msg.origin && Object.hasOwn(TEXTED_VIA, msg.origin.kind) ? (msg.origin.kind as TextedKind) : parts.flatMap((p) => (p.type === "text" ? [fromTexted(p.text)?.kind] : [])).find(Boolean);
     const texted = !!via;
-    const shownParts = parts.map((p) => {
+    // After a restore, the message went with a line for the agent in front (shared/restoreNote.ts):
+    // shown over the message, quietly, as the agent got it.
+    let restoreNote: string | undefined;
+    const shownParts = parts.map((p, i) => {
       if (p.type !== "text") return p;
+      let text = p.text;
+      if (i === parts.findIndex((x) => x.type === "text")) {
+        const n = splitRestoreNote(text);
+        restoreNote = n.note;
+        text = n.text;
+      }
       // What a person typed that began like one of Tether's own messages carries an invisible mark
       // (shared/fromTether.ts defang): never shown, never copied.
-      const split = splitAttachments(texted ? (fromTexted(p.text)?.text ?? p.text) : undefang(p.text));
+      const split = splitAttachments(texted ? (fromTexted(text)?.text ?? text) : undefang(text));
       files.push(...split.files);
       return { ...p, text: split.text };
     });
@@ -314,6 +324,12 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
         {via && (
           <div className="t-msg-meta">
             <span className="t-via">via {TEXTED_VIA[via]}</span>
+          </div>
+        )}
+        {restoreNote && (
+          <div className="t-restore-note" title="Tether told the agent this with your message">
+            <ArrowUturnLeftIcon aria-hidden />
+            <span>{restoreNote}</span>
           </div>
         )}
         {shownParts.map((p, i) =>

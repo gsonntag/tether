@@ -4,7 +4,12 @@
 //   TETHER_URL=http://127.0.0.1:8791 bun scripts/fake-runner.ts [runnerId]
 // ASK=1 adds a session that needs you; NO_ARCHIVE=1 answers setSessionArchived as a runner from before it;
 // NO_PIN=1 is a runner from before pinSession (no pin buttons);
-// NO_SPAWNED=1 one from before spawnedFamily (sessions an agent started don't show under it).
+// NO_SPAWNED=1 one from before spawnedFamily (sessions an agent started don't show under it);
+// NO_STEPS=1 one from before checkpoint steps (turns only, no ⋯ on tool cards).
+//
+// Checkpoint steps (claude:steps-1, codex:steps-2): a turn's steps in Diff → Turn, a diff per step,
+// the tool cards' ⋯ (toolCheckpoint), a restore to a step with its undo, and the line for the agent
+// in front of the next message sent (as the runner's checkpoints module and core/sendNotes.ts do).
 //
 // Canned screens for the redesign screenshots (scripts/redesign-shots.mjs): a busy session with tool
 // cards (claude:busy-1), requests (claude:request-1: a command to approve and a subagent's question),
@@ -14,7 +19,8 @@
 // with canned output), and every Settings page. Nothing here runs a harness, git or a shell.
 
 import { Connection } from "../runner/src/core/connection";
-import type { CheckpointInfo, CheckpointList } from "../shared/checkpoints";
+import type { CheckpointInfo, CheckpointList, CheckpointStep, RestoreNote, ToolCheckpoint } from "../shared/checkpoints";
+import { restoreNoteLine, withRestoreNote } from "../shared/restoreNote";
 import type { HarnessCommand } from "../shared/commands";
 import type { AccountSource, BillingSource, CredentialStatus, SourceChoices } from "../shared/credentials";
 import type { FallbackChain, FallbackPreset, FallbackSetup } from "../shared/fallbackChain";
@@ -130,6 +136,70 @@ add({ id: childId, title: "Count lines in the repo", projectPath: P, parentSessi
   asst([{ type: "thinking", text: "" }, tool("Bash", "shell", { command: "wc -l src/*.ts | tail -1" }, "  1284 total")]),
   asst([{ type: "text", text: "There are **1,284** lines across 23 files." }]),
 ]);
+
+// Checkpoint steps: a finished turn with an edit, a command and a write (Claude: a point before each),
+// and a Codex turn whose points are after each call, the second overlapping another.
+const stepTools = {
+  edit: tool("Edit", "edit", { file_path: `${P}/src/auth.ts`, old_string: "  if (expired(session)) return null;", new_string: "  if (expired(session)) refresh(session);" }, "The file was updated."),
+  bash: tool("Bash", "shell", { command: "bun test src/auth.test.ts > test-output.txt", description: "Run the auth tests" }, "(no output)"),
+  write: tool("Write", "write", { file_path: `${P}/src/refresh.ts`, content: "export function refresh(s: Session) {\n  s.expires = Date.now() + 3600_000;\n}\n" }, "File created."),
+  cx1: tool("shell", "shell", { command: "sed -i 's/return null/refresh(session)/' src/auth.ts" }, ""),
+  cx2: tool("shell", "shell", { command: "bun test > test-output.txt" }, ""),
+};
+add({ id: "claude:steps-1", title: "Refresh expired sessions instead of logging out", projectPath: P, updatedAt: now - 90_000 }, [
+  user("People get logged out mid-checkout when their session expires. Refresh it instead.", now - 4 * 60_000),
+  asst([
+    { type: "text", text: "The expiry check in `login` returns `null`. I'll refresh the session there instead, add the helper, and run the tests." },
+    stepTools.edit,
+    stepTools.bash,
+    stepTools.write,
+    { type: "text", text: "Done: `login` refreshes an expired session (`src/refresh.ts`), and the auth tests pass." },
+  ], now - 3 * 60_000),
+]);
+add({ id: "codex:steps-2", title: "Same fix on Codex", projectPath: P, harness: "codex", updatedAt: now - 100_000 }, [
+  user("Refresh expired sessions instead of logging out.", now - 5 * 60_000),
+  asst([stepTools.cx1, stepTools.cx2, { type: "text", text: "Patched `login` and ran the tests." }], now - 4 * 60_000),
+]);
+/** Per session: its checkpoints (newest first), the turn's steps, and the restore note waiting for the next message. */
+const STEP_CPS: Record<string, { cps: CheckpointInfo[]; steps: Record<string, CheckpointStep[]>; note?: RestoreNote }> = {
+  "claude:steps-1": {
+    cps: [
+      { id: "2", n: 2, kind: "turn", at: now - 4 * 60_000, endedAt: now - 3 * 60_000, prompt: "People get logged out mid-checkout when their session expires. Refresh it instead.", files: 3, steps: 3 },
+      { id: "1", n: 1, kind: "turn", at: now - 60 * 60_000, endedAt: now - 58 * 60_000, prompt: "Where do sessions get their expiry time?", files: 0 },
+    ],
+    steps: {
+      "2": [
+        { id: "2.1", k: 1, toolId: stepTools.edit.id, name: "Edit", kind: "edit", label: "src/auth.ts", at: now - 4 * 60_000 + 20_000, files: 1, point: "before", targeted: true },
+        { id: "2.2", k: 2, toolId: stepTools.bash.id, name: "Bash", kind: "shell", label: "bun test src/auth.test.ts > test-output.txt", at: now - 4 * 60_000 + 40_000, files: 1, point: "before", gapBefore: 1 },
+        { id: "2.3", k: 3, toolId: stepTools.write.id, name: "Write", kind: "write", label: "src/refresh.ts", at: now - 4 * 60_000 + 60_000, files: 1, point: "before", targeted: true },
+      ],
+    },
+  },
+  "codex:steps-2": {
+    cps: [{ id: "1", n: 1, kind: "turn", at: now - 5 * 60_000, endedAt: now - 4 * 60_000, prompt: "Refresh expired sessions instead of logging out.", files: 2, steps: 2 }],
+    steps: {
+      "1": [
+        { id: "1.1", k: 1, toolId: stepTools.cx1.id, name: "shell", kind: "shell", label: "sed -i 's/return null/refresh(session)/' src/auth.ts", at: now - 5 * 60_000 + 20_000, files: 1, point: "afterPrevious" },
+        { id: "1.2", k: 2, toolId: stepTools.cx2.id, name: "shell", kind: "shell", label: "bun test > test-output.txt", at: now - 5 * 60_000 + 40_000, files: 1, point: "afterPrevious", overlap: true },
+      ],
+    },
+  },
+};
+const DIFF_OUTPUT = diffFile("test-output.txt", "added", [hunk(0, 1, "", ["+bun test v1.4.2", "+", "+src/auth.test.ts:", "+✓ login refreshes an expired session [2.4ms]", "+", "+ 3 pass", "+ 0 fail"])]);
+function stepDiff(sessionId: string, checkpoint: string | undefined, step: string | undefined): GitDiff | undefined {
+  const sc = STEP_CPS[sessionId];
+  if (!sc) return undefined;
+  const cp = sc.cps.find((c) => c.id === (checkpoint ?? sc.cps[0]!.id));
+  const base = { scope: "turn" as const, state: "ok" as const, root: P, branch: "fix/session-expiry" };
+  if (!cp) return { ...base, state: "noBase", files: [], added: 0, removed: 0 };
+  const st = step ? sc.steps[cp.id]?.find((x) => x.id === step) : undefined;
+  const label = cp.kind === "restore" ? "restore" : `turn ${cp.n}`;
+  const files = st
+    ? st.label.includes("auth.ts") ? [DIFF_AUTH] : st.label.includes("refresh") ? [DIFF_REFRESH] : [DIFF_OUTPUT]
+    : cp.kind === "restore" ? [DIFF_OUTPUT, DIFF_REFRESH].map((f) => ({ ...f, status: "deleted" as const, added: 0, removed: f.added, hunks: f.hunks?.map((h) => ({ ...h, header: `@@ -1,${h.newLines} +0,0 @@`, oldStart: 1, oldLines: h.newLines, newStart: 0, newLines: 0, lines: h.lines.map((l) => `-${l.slice(1)}`) })) }))
+    : cp.files ? [DIFF_AUTH, DIFF_OUTPUT, DIFF_REFRESH] : [];
+  return { ...base, checkpoint: cp.id, base: st ? `${label} · step ${st.k}: ${st.point === "afterPrevious" ? "after the previous step" : "before"} → after` : `${label}: before → after`, files, added: files.reduce((n, f) => n + f.added, 0), removed: files.reduce((n, f) => n + f.removed, 0) };
+}
 
 // A lead session with subagents (one running) and sessions its agent started with tether_start
 // (SPEC §6a): ordinary sessions in the lists, under the lead too (spawnedFamily).
@@ -910,6 +980,7 @@ const conn = new Connection({
     shared: [{ email: "sam@example.com", access: "drive" }, { email: "lee@example.com", access: "view" }],
     ...(process.env.NO_PIN ? {} : { pinning: true }),
     ...(process.env.NO_SPAWNED ? {} : { spawnedFamily: true }),
+    ...(process.env.NO_STEPS ? {} : { checkpointSteps: true }),
   }),
   onDetach: (ids) => ids.forEach((a) => attaches.delete(a)),
   onRpc: async (op, args) => {
@@ -1066,8 +1137,13 @@ async function handle(op: string, a: any): Promise<unknown> {
       upsert(s);
       return { sessionId: s.summary.id };
     }
-    case "send":
-      return send(get(a.sessionId), a.text);
+    case "send": {
+      // After a restore, the line for the agent goes in front (the runner's core/sendNotes.ts).
+      const sc = STEP_CPS[a.sessionId];
+      const note = sc?.note;
+      if (sc) sc.note = undefined;
+      return send(get(a.sessionId), a.text, note ? withRestoreNote(restoreNoteLine(note), a.text) : undefined);
+    }
     case "interrupt": {
       const s = get(a.sessionId);
       s.timers.splice(0).forEach(clearTimeout);
@@ -1294,17 +1370,50 @@ async function handle(op: string, a: any): Promise<unknown> {
     case "gitDiff":
       get(a.sessionId);
       await Bun.sleep(150);
-      return gitDiff(a.scope, a.checkpoint);
+      return (a.scope === "turn" ? stepDiff(a.sessionId, a.checkpoint, process.env.NO_STEPS ? undefined : a.step) : undefined) ?? gitDiff(a.scope, a.checkpoint);
     case "gitStatus":
       get(a.sessionId);
       return GIT_STATUS;
     case "checkpoints": {
       const s = get(a.sessionId);
-      const list: CheckpointList = { state: "ok", root: P, checkpoints: CHECKPOINTS, others: [], ...(s.state.status !== "idle" ? { blocked: "Claude is working: stop it to restore." } : {}) };
+      const sc = STEP_CPS[a.sessionId];
+      const cps = sc ? (process.env.NO_STEPS ? sc.cps.map(({ steps: _s, ...c }) => c) : sc.cps) : CHECKPOINTS;
+      const list: CheckpointList = { state: "ok", root: P, checkpoints: cps, others: [], ...(s.state.status !== "idle" ? { blocked: "The session is working. Wait for its turn to finish, or stop it." } : {}) };
       return list;
     }
-    case "restoreCheckpoint":
-      throw new Error("The fake runner can't restore files.");
+    case "checkpointSteps":
+    case "toolCheckpoint": {
+      if (process.env.NO_STEPS) throw new Error(`fake runner doesn't know ${op}`);
+      const s = get(a.sessionId);
+      const sc = STEP_CPS[a.sessionId];
+      if (op === "checkpointSteps") return { steps: sc?.steps[a.checkpointId] ?? [] };
+      for (const c of sc?.cps ?? []) {
+        const step = sc!.steps[c.id]?.find((x) => x.toolId === a.toolId);
+        if (step) return { checkpointId: c.id, step, ...(s.state.status !== "idle" ? { blocked: "The session is working. Wait for its turn to finish, or stop it." } : {}) } satisfies ToolCheckpoint;
+      }
+      return null;
+    }
+    case "restoreCheckpoint": {
+      const s = get(a.sessionId);
+      const sc = STEP_CPS[a.sessionId];
+      if (!sc) throw new Error("The fake runner can't restore files.");
+      if (s.state.status !== "idle") throw new Error("The session is working. Wait for its turn to finish, or stop it.");
+      const target = sc.cps.find((c) => c.id === a.checkpointId);
+      const step = a.step ? sc.steps[a.checkpointId]?.find((x) => x.id === a.step) : undefined;
+      if (!target || (a.step && !step)) throw new Error("That checkpoint is gone.");
+      if (step?.overlap) throw new Error("This step ran alongside other calls, so there's no clean point to restore to. Restore the whole turn instead.");
+      await Bun.sleep(300);
+      const nextN = Math.max(...sc.cps.map((c) => c.n)) + 1;
+      const paths = ["test-output.txt", "src/refresh.ts"];
+      const of = target.kind === "restore" ? target : undefined;
+      const rec: CheckpointInfo = {
+        id: String(nextN), n: nextN, kind: "restore", at: Date.now(), endedAt: Date.now(), files: 2, to: target.id, toN: of ? of.toN : target.n,
+        ...(step ? { toStep: step.id, toLabel: step.label, toName: step.name, toPoint: step.point } : of?.toStep ? { toStep: of.toStep, toLabel: of.toLabel, toName: of.toName, toPoint: of.toPoint } : {}),
+      };
+      sc.cps.unshift(rec);
+      sc.note = { checkpointId: rec.id, at: Date.now(), ...(of ? { undo: true as const } : {}), toN: rec.toN, ...(rec.toStep ? { toStep: rec.toStep, toLabel: rec.toLabel, toName: rec.toName, toPoint: rec.toPoint } : {}), paths, count: paths.length };
+      return { checkpoint: rec, written: of ? 2 : 0, removed: of ? 0 : 2, skipped: [] };
+    }
     case "gitPr":
       get(a.sessionId);
       return { ...PR, at: Date.now() };
@@ -1492,7 +1601,8 @@ async function handle(op: string, a: any): Promise<unknown> {
 }
 
 /** A scripted turn: thinking and text streamed as deltas, a shell call, and a subagent. */
-function send(s: Sess, text: string) {
+/** `sent`: the message as it went to the harness (a restore's line in front), when it isn't `text`. */
+function send(s: Sess, text: string, sent?: string) {
   if (s.state.status === "running") throw new Error("Claude is working; stop it first.");
   if (s.summary.id === "claude:fail-1") {
     emit(s, { type: "msg", isNew: true, msg: failure(`Couldn't start Claude Code: ${FAILS}`, Date.now()) });
@@ -1500,7 +1610,7 @@ function send(s: Sess, text: string) {
   }
   const at = (ms: number, f: () => void) => s.timers.push(setTimeout(f, ms));
   if (s.summary.title === "New session") s.summary.title = text.slice(0, 80);
-  emit(s, { type: "msg", isNew: true, msg: user(text, Date.now()) });
+  emit(s, { type: "msg", isNew: true, msg: user(sent ?? text, Date.now()) });
   emit(s, { type: "state", state: { status: "running", mode: "live" } });
   upsert(s);
   const m: Msg = { id: id("a"), role: "assistant", ts: Date.now(), model: "claude-haiku-5-5", streaming: true, parts: [] };

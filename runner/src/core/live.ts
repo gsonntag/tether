@@ -44,6 +44,7 @@ import { chosenOf, type SessionCore } from "./sessions";
 import { Transcript } from "./transcript";
 import { RetryControl } from "./retryControl";
 import { lockWorktree } from "./worktreeLock";
+import type { SendNote } from "./sendNotes";
 
 /** How a message is sent (LiveControl.send). */
 type SendOpts = {
@@ -58,6 +59,14 @@ type SendOpts = {
   clientId?: string;
   beforeEnqueue?: SendHooks["beforeEnqueue"];
   provisional?: boolean;
+};
+
+/** A message the person sent (typed, or from their queue): not Tether's own, nor one sent again. */
+const personSend = (o: SendOpts) => !o.tether && !o.continued && !o.retryId && !o.fallback && !o.hopId && !o.continuedFallback && !o.provisional;
+/** The notes' lines in front of the text (the lines alone when there's no text). */
+const withNotes = (notes: SendNote[], text: string) => {
+  const lines = notes.map((n) => n.line).join("\n");
+  return text.trim() ? `${lines}\n\n${text}` : lines;
 };
 
 /** A step-specific problem (permission rejection, signed-out account, pre-turn start failure) that backs off the step instead of cancelling the chain (R2). */
@@ -606,13 +615,18 @@ export class LiveControl {
       const shown: StartOpts = { ...(s.state.model ? { model: s.state.model } : {}), ...(s.state.effort ? { effort: s.state.effort } : {}), ...(s.state.permissionMode ? { permissionMode: s.state.permissionMode } : {}) };
       this.checkCredential(s);
       if (o.retryId && (s.retry?.id !== o.retryId || s.retrySuppressed || s.retry.fingerprint !== this.retryIdentity(s).fingerprint)) throw new SendCancelled();
-      s.lastSend = { text, attachments, ...(o.tether ? { tether: true } : {}) };
+      // A module's line for the agent (a restore's, core/sendNotes.ts) goes in front of a message the
+      // person sent; one that resends a message (a retry, a hop) already has it in its text.
+      const notes = personSend(o) ? this.core.o.sendNotes?.pending(id) : undefined;
+      const out = notes ? withNotes(notes, text) : text;
+      s.lastSend = { text: out, attachments, ...(o.tether ? { tether: true } : {}) };
       s.retrySuppressed = false;
       s.turnActed = false;
       s.limitHit = undefined;
       s.rateHit = undefined;
       s.clientId = o.clientId;
-      await d.send(withAttachments(text, attachments), attachments, shown, o.beforeEnqueue ? { beforeEnqueue: o.beforeEnqueue } : undefined);
+      await d.send(withAttachments(out, attachments), attachments, shown, o.beforeEnqueue ? { beforeEnqueue: o.beforeEnqueue } : undefined);
+      if (notes) this.core.o.sendNotes!.sent(notes, id);
       s.fresh = false;
       if (this.core.o.prefs.get(id).blank) this.core.o.prefs.set(id, { blank: undefined });
       if (o.continued) this.core.log(`${id}: continued the turn the restart cut off`);
