@@ -39,14 +39,14 @@ Built on the Mac, the app is signed ad hoc and opens without a Gatekeeper warnin
 (`node scripts/package.mjs darwin-arm64`) and copied over, it needs
 `xattr -cr Tether.app && codesign --force --deep -s - Tether.app` on the Mac first.
 
-**First run.** The window opens on **Local**, this Mac's runner, with the agent sessions already on
-this Mac. To work on another machine, use **Add host** over
-the sidebar's runner list with its ssh alias or `user@host` ([SSH hosts](#desktop-app)).
+**First run.** The window opens on **Local**, this Mac's runner, with the agent sessions already
+on this Mac. To work on another machine, use **Add host** over the sidebar's runner list with its
+ssh alias or `user@host` ([SSH hosts](#desktop-app)).
 
-**Updating.** `git pull`, then run the same build steps. Quit Tether: if sessions are working it
-asks, and **Keep running in background** leaves them going. Replace the app in `/Applications` and
-open it again: it catches up, and restarts the Local runner only if the runner itself changed (a
-turn in progress continues).
+**Updating.** `git pull`, then the install and build steps again. Quit Tether: if sessions are
+working it asks, and **Keep running in background** leaves them going. Replace the app
+(`rm -rf /Applications/Tether.app`, then the `mv`) and open it again: it catches up, and restarts
+the Local runner only if the runner itself changed (a turn in progress continues).
 
 - [Run the Mac app](#run-the-mac-app)
 - [Features](#features)
