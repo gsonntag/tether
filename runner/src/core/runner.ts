@@ -14,7 +14,7 @@ import { AzureCredentialCopy } from "../azureCredentialCopy";
 import { CostLedger } from "../costs";
 import type { SessionCost } from "../../../shared/costs";
 import { testAzure } from "../adapters/codex/upstream";
-import { PROTOCOL_VERSION, type HarnessInfo, type RunnerBuild, type RunnerInfo } from "../../../shared/protocol";
+import { PROTOCOL_VERSION, type AzureCopyRequest, type HarnessInfo, type RunnerBuild, type RunnerInfo } from "../../../shared/protocol";
 import { parseSessionId, sessionId } from "../../../shared/ids";
 import type { ForkedFrom } from "../../../shared/fork";
 import type { SessionPrefs } from "../config";
@@ -24,7 +24,8 @@ import type { HarnessId, Msg, RequestAnswer } from "../../../shared/transcript";
 import type { Adapter, StartOpts } from "./adapter";
 import { RequestBroker, type PolicyStep } from "./broker";
 import { EventBus } from "./bus";
-import { Connection, type ConnectionOptions } from "./connection";
+import type { ConnectionOptions } from "./connection";
+import { INTERNAL, PRIMARY, Upstreams, type UpstreamMeta } from "./upstreams";
 import type { Endpoint } from "./endpoint";
 import { PeerPort } from "./peerPort";
 import type { CoreEvents } from "./events";
@@ -54,6 +55,17 @@ export interface RunnerOptions {
   token?: string;
   /** where to dial, read again before every dial (TETHER_URL_FILE, endpoint.ts) */
   endpoint?: () => Endpoint;
+  /** what the other upstreams' UIs call the one above (hello.upstreams); a cloud app by default */
+  primaryMeta?: UpstreamMeta;
+  /**
+   * Opt-in: a folder of more servers to serve, one endpoint file each (TETHER_UPSTREAMS_DIR,
+   * upstreams.ts). Absent: the one above only, as runners always were.
+   */
+  upstreamsDir?: string;
+  /** the most extra upstreams (TETHER_UPSTREAMS_MAX) */
+  upstreamsMax?: number;
+  /** how often the folder is read again (tests) */
+  upstreamsScanMs?: number;
   runnerId: string;
   name: string;
   /** the name a blank rename goes back to (the hostname, or a friendly one); `name` when absent */
@@ -104,7 +116,8 @@ export function createRunner(o: RunnerOptions) {
   let harnesses = o.detectHarnesses();
   let name = o.name;
   let currentBuild: RunnerBuild | undefined = o.build;
-  const helloInfo = async (): Promise<Omit<RunnerInfo, "connectedAt">> => ({
+  /** What hello says to upstream `u`: the same for every server, but for who else this runner serves. */
+  const helloInfo = async (u: string = PRIMARY): Promise<Omit<RunnerInfo, "connectedAt">> => ({
     id: o.runnerId,
     name,
     hostname: hostname(),
@@ -130,27 +143,39 @@ export function createRunner(o: RunnerOptions) {
     ...(azureCopy ? { azureCopyKey: azureCopy.publicKey } : {}),
     // The relay shows the runner to these people (shared/access.ts) and only its owners see the list.
     ...(prefs.shared().length ? { shared: prefs.shared() } : {}),
+    // Owners only, as `shared` is (the relay strips it for anyone else).
+    ...(up.multiHome && up.list(u).length ? { upstreams: up.list(u) } : {}),
   });
 
-  const conn = new Connection({
-    ...(o.endpoint ? { endpoint: o.endpoint } : { url: o.url, token: o.token }),
-    log: o.log,
+  // The servers this runner serves (upstreams.ts): the primary, and opt-in, more from a folder.
+  const up = new Upstreams({
+    primary: { ...(o.endpoint ? { endpoint: o.endpoint } : { url: o.url, token: o.token }), meta: o.primaryMeta ?? { kind: "cloud", label: "Tether" } },
+    ...(o.upstreamsDir ? { dir: o.upstreamsDir } : {}),
+    ...(o.upstreamsMax !== undefined ? { max: o.upstreamsMax } : {}),
+    ...(o.upstreamsScanMs !== undefined ? { scanMs: o.upstreamsScanMs } : {}),
+    log: o.log!,
     hello: helloInfo,
-    onRpc: (op, args, loginOwner) => ops.handle(op, args, loginOwner),
-    onAzureCopy: azureCopy && ((request) => azureCopy.handle(request, () => live.credentialsChanged())),
-    onDetach: (ids) => terminal?.detach(ids),
-    onUnwatched: (sessionIds) => bus.emit("unwatched", { sessionIds }),
-    // The server forgot every route with the old connection, so after a reconnect nobody watches
-    // anything until browsers subscribe again: the core stops tails on `disconnected`.
-    onState: (connected, push) => (connected ? bus.emit("connected", { push }) : bus.emit("disconnected", {})),
-    onViewers: (sessions) => bus.emit("viewers", { sessions }),
-    onPeerRunners: (list) => peerPort.gotRunners(list),
-    onPeer: (from, m) => peerPort.gotFrame(from, m),
-    ...o.connection,
+    ...(o.connection ? { connection: o.connection } : {}),
+    events: {
+      onRpc: (u, op, args, loginOwner) => ops.handle(op, args, loginOwner, u),
+      ...(azureCopy ? { onAzureCopy: (_u: string, request: AzureCopyRequest) => azureCopy.handle(request, () => live.credentialsChanged()) } : {}),
+      onDetach: (u, ids) => terminal?.detach(ids, u),
+      onUnwatched: (upstream, sessionIds) => bus.emit("unwatched", { upstream, sessionIds }),
+      // That server forgot every route with the old connection, so after a reconnect none of its
+      // browsers watch anything until they subscribe again: the core stops tails nobody else watches.
+      onState: (upstream, connected, push) => (connected ? bus.emit("connected", { upstream, push }) : bus.emit("disconnected", { upstream })),
+      onViewers: (upstream, sessions) => bus.emit("viewers", { upstream, sessions }),
+      onPeerRunners: (u, list) => peerPort.gotRunners(u, list),
+      onPeer: (u, from, m) => peerPort.gotFrame(u, from, m),
+    },
   });
-  // The server forgets the runners it can reach with the connection: none until it says again.
-  bus.on("disconnected", () => peerPort.gotRunners([]));
-  const peerPort = new PeerPort((m) => conn.send(m));
+  // A server forgets the runners it can reach with the connection: none through it until it says again.
+  bus.on("disconnected", ({ upstream }) => peerPort.gotRunners(upstream, []));
+  const peerPort = new PeerPort((u, m) => up.sendTo(u, m));
+  /** Hello again to every server (what browsers see of this runner changed). */
+  const helloAll = async () => {
+    await Promise.all(up.ids().filter((u) => up.connected(u)).map(async (u) => up.sendTo(u, { t: "hello", runner: await helloInfo(u) })));
+  };
 
   const prefs = new Prefs(o.prefsFile);
   readRunnerSettingsFrom(() => prefs.settings());
@@ -163,7 +188,8 @@ export function createRunner(o: RunnerOptions) {
     costs,
     adapters: o.adapters ?? [],
     bus,
-    send: (m) => conn.send(m),
+    send: (m) => up.sendAll(m),
+    sendTo: (u, m) => up.sendTo(u, m),
     epoch,
     prefs,
     notices: o.noticesFile ? new NoticeStore(o.noticesFile) : undefined,
@@ -234,13 +260,15 @@ export function createRunner(o: RunnerOptions) {
     prefs.setName(typed);
     name = typed || o.defaultName || o.name;
     // A repeated hello on the same connection just updates what the browsers see.
-    conn.send({ t: "hello", runner: await helloInfo() });
+    await helloAll();
     return { name };
   });
-  // Owners only: the relay refuses it from anyone else (shared/access.ts MANAGE_OPS).
+  // Owners only: the relay refuses it from anyone else (shared/access.ts MANAGE_OPS). Taken from
+  // every upstream: each connected server has full owner rights (decision 11, README), so a joined
+  // app's owner may change who the runner is shared with, as its own server's owner may.
   ops.register("setRunnerAccess", async (a) => {
     const people = prefs.setShared(a?.people);
-    conn.send({ t: "hello", runner: await helloInfo() });
+    await helloAll();
     return { people };
   });
   registerSessionOps(ops, core, live);
@@ -253,8 +281,8 @@ export function createRunner(o: RunnerOptions) {
           core,
           live,
           tmux: t.tmux ?? new Tmux({ wrapStart: systemdScopeWrap(TMUX_SOCKET) }),
-          send: (m) => conn.send(m),
-          buffered: () => conn.buffered(),
+          // Each attach's frames and backpressure are its own server's.
+          sinkFor: (u) => ({ send: (m) => up.sendTo(u, m), buffered: () => up.buffered(u) }),
           hookSocket: t.hookSocket ?? null,
           spawn: t.spawn,
           pollMs: t.pollMs,
@@ -265,9 +293,14 @@ export function createRunner(o: RunnerOptions) {
       : undefined;
   registerTerminalOps(ops, terminal);
   // The desktop app's quit dialog (stopAll.ts); owners only (shared/access.ts MANAGE_OPS).
-  const helloAgain = () => void helloInfo().then((runner) => conn.send({ t: "hello", runner }));
-  ops.register("stopAll", () => stopAll({ core, live, shellRuns, terminal, onPause: helloAgain, log: o.log }));
-  ops.register("resumeAll", () => resumeAll({ core, live, onPause: helloAgain, log: o.log }));
+  const helloAgain = () => void helloAll();
+  // The pause is the primary's (the desktop app that runs this runner): another upstream (a Mac
+  // joined as a guest, or the web app) may not stop or resume everything here.
+  const primaryOnly = (ctx: { upstream: string }, what: string) => {
+    if (ctx.upstream !== PRIMARY && ctx.upstream !== INTERNAL) throw new Error(`${what} is only taken from this runner's own server, not from another app connected to it.`);
+  };
+  ops.register("stopAll", (_a, ctx) => (primaryOnly(ctx, "Stop all"), stopAll({ core, live, shellRuns, terminal, onPause: helloAgain, log: o.log })));
+  ops.register("resumeAll", (_a, ctx) => (primaryOnly(ctx, "Resume all"), resumeAll({ core, live, onPause: helloAgain, log: o.log })));
 
   /** how to fork (modules/index.ts ForkOptions) */
   type ForkOptions = { messageId?: string; permissionMode?: string; title?: string; sideOf?: string };
@@ -287,7 +320,7 @@ export function createRunner(o: RunnerOptions) {
     const before = JSON.stringify(await harnesses);
     harnesses = o.detectHarnesses();
     // A repeated hello on the same connection just updates what the browsers see.
-    if (JSON.stringify(await harnesses) !== before) conn.send({ t: "hello", runner: await helloInfo() });
+    if (JSON.stringify(await harnesses) !== before) await helloAll();
   }, o.harnessCheckMs ?? 60_000);
   timer.unref?.();
 
@@ -299,7 +332,7 @@ export function createRunner(o: RunnerOptions) {
       const next = await o.detectBuild!().catch(() => undefined);
       if (next && JSON.stringify(next) !== before) {
         currentBuild = next;
-        conn.send({ t: "hello", runner: await helloInfo() });
+        await helloAll();
       }
     };
     void refreshBuild();
@@ -310,7 +343,8 @@ export function createRunner(o: RunnerOptions) {
   return {
     bus,
     ops,
-    conn,
+    /** the servers it serves (upstreams.ts) */
+    upstreams: up,
     epoch,
     core,
     live,
@@ -329,7 +363,8 @@ export function createRunner(o: RunnerOptions) {
       },
       loaded: () => [...core.sessions.values()].map(lookAt),
       viewersOf: (id: string) => live.read.viewersOf(id),
-      notifyApp: (n: AppNotice) => void conn.send({ t: "notify", n }),
+      // Every server: only desktop apps' show it (the cloud's relay ignores it), each its own.
+      notifyApp: (n: AppNotice) => void up.sendAll({ t: "notify", n }),
       apiCost: (id: string) => (costs.has(id) || prefs.get(id).metered ? costs.get(id) : undefined),
       hiddenFolder: (path: string) => core.hidden(path),
       peerLink: peerPort,
@@ -486,7 +521,7 @@ export function createRunner(o: RunnerOptions) {
       // A worktree setup a restart cut off: failed, so what's sent waits for Re-run setup or Send anyway.
       for (const id of live.queue.setupsCutOff()) live.read.set(id, { failure: "The worktree's setup was cut off by a runner restart. What you send waits: re-run the setup, or send anyway." });
       void rejoined.finally(async () => { await live.restoreRetries(); await live.queue.restore(); live.restoreFallbackTimers(); });
-      conn.start();
+      up.start();
     },
     /** Closes live sessions (their harnesses flush), then the connection. */
     stop: async () => {
@@ -500,7 +535,7 @@ export function createRunner(o: RunnerOptions) {
       live.attachments.stop();
       await live.closeAll().catch(() => {});
       core.o.prefs.flush();
-      conn.stop();
+      up.stop();
       await shells;
     },
   };

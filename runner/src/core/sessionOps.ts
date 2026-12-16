@@ -92,7 +92,7 @@ export function registerSessionOps(ops: OpRegistry, core: SessionCore, live: Liv
   ops.register("listSessions", (a) =>
     core.listSessions({ projectPath: optStr(a.projectPath), parentSessionId: optStr(a.parentSessionId), sideOf: optStr(a.sideOf), query: optStr(a.query), limit: optNum(a.limit) }),
   );
-  ops.register("subscribe", (a) => core.subscribe(str(a.sessionId, "sessionId"), optNum(a.limit)));
+  ops.register("subscribe", (a, ctx) => core.subscribe(str(a.sessionId, "sessionId"), optNum(a.limit), ctx.upstream));
   ops.register("history", async (a) => core.history(await core.open(str(a.sessionId, "sessionId")), str(a.before, "before"), optNum(a.limit)));
   const exports = new Map<string, { sessionId: string; name: string; text: string; timer: ReturnType<typeof setTimeout> }>();
   ops.register("exportTranscript", async (a) => {

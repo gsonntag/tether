@@ -18,17 +18,18 @@ export function registerTerminalOps(ops: OpRegistry, control: TerminalControl | 
     if (!control) throw new Error(NO_TMUX);
     return control;
   };
-  ops.register("openTerminal", (a) =>
-    need().open({ sessionId: optStr(a.sessionId), shellId: optStr(a.shellId), attachId: str(a.attachId, "attachId"), cols: num(a.cols, 80), rows: num(a.rows, 24), stop: a.stop === true, reattach: a.reattach === true, ...(typeof a.type === "string" ? { type: a.type } : {}), ...(typeof a.typeId === "string" && a.typeId ? { typeId: a.typeId } : {}) }),
+  // An attach is the server's that opened it (core/upstreams.ts): only that server reaches it.
+  ops.register("openTerminal", (a, ctx) =>
+    need().open({ sessionId: optStr(a.sessionId), shellId: optStr(a.shellId), attachId: str(a.attachId, "attachId"), cols: num(a.cols, 80), rows: num(a.rows, 24), stop: a.stop === true, reattach: a.reattach === true, upstream: ctx.upstream, ...(typeof a.type === "string" ? { type: a.type } : {}), ...(typeof a.typeId === "string" && a.typeId ? { typeId: a.typeId } : {}) }),
   );
-  ops.register("terminalText", (a) => need().text(str(a.attachId, "attachId")));
-  ops.register("closeTerminal", (a) => (control?.detach([str(a.attachId, "attachId")]), null));
-  ops.register("terminalInput", (a) => {
+  ops.register("terminalText", (a, ctx) => need().text(str(a.attachId, "attachId"), ctx.upstream));
+  ops.register("closeTerminal", (a, ctx) => (control?.detach([str(a.attachId, "attachId")], ctx.upstream), null));
+  ops.register("terminalInput", (a, ctx) => {
     if (typeof a.data !== "string") throw new Error("data is required.");
-    need().input(str(a.attachId, "attachId"), a.data, { ...(typeof a.leave === "boolean" ? { leave: a.leave } : {}), swipe: a.swipe === true });
+    need().input(str(a.attachId, "attachId"), a.data, { ...(typeof a.leave === "boolean" ? { leave: a.leave } : {}), swipe: a.swipe === true }, ctx.upstream);
     return null;
   });
-  ops.register("terminalResize", (a) => (need().resize(str(a.attachId, "attachId"), num(a.cols, 80), num(a.rows, 24)), null));
+  ops.register("terminalResize", (a, ctx) => (need().resize(str(a.attachId, "attachId"), num(a.cols, 80), num(a.rows, 24), ctx.upstream), null));
   ops.register("endTerminal", async (a) => (await need().end(str(a.sessionId, "sessionId")), null));
   ops.register("listShells", async (a) => ({ shells: control ? await control.listShells(str(a.projectPath, "projectPath")) : [] }));
   ops.register("newShell", (a) => need().newShell(str(a.projectPath, "projectPath"), num(a.cols, 80), num(a.rows, 24)));

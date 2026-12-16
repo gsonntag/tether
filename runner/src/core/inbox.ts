@@ -9,14 +9,17 @@ import type { SessionSummary } from "../../../shared/transcript";
 import type { SessionCore } from "./sessions";
 
 export class ReadState {
-  /** which devices look at which sessions now (from the app) */
-  private viewers: Record<string, string[]> = {};
+  /**
+   * Which devices look at which sessions now, per server (upstreams.ts): each says only its own, and
+   * the union counts, so looking on one app marks a session read and holds back the other's push.
+   */
+  private viewers = new Map<string, Record<string, string[]>>();
 
   constructor(private core: SessionCore) {
     const bus = core.o.bus;
     core.book.decorate = (s) => this.decorate(s);
-    bus.on("viewers", ({ sessions }) => {
-      this.viewers = sessions;
+    bus.on("viewers", ({ upstream, sessions }) => {
+      this.viewers.set(upstream, sessions);
       // Looking at a subagent is looking at its main session too (as notifications count it).
       const seen = new Set(Object.keys(sessions));
       for (const id of Object.keys(sessions)) {
@@ -25,7 +28,7 @@ export class ReadState {
       }
       for (const id of seen) if (this.core.o.prefs.get(id).unread) this.set(id, false);
     });
-    bus.on("disconnected", () => (this.viewers = {}));
+    bus.on("disconnected", ({ upstream }) => void this.viewers.delete(upstream));
     bus.on("turnStarted", ({ sessionId }) => {
       if (this.core.o.prefs.get(sessionId).unread) this.set(sessionId, false);
     });
@@ -41,8 +44,11 @@ export class ReadState {
 
   /** Devices looking at this session (or one of its subagents) right now. */
   viewersOf(sessionId: string): string[] {
-    const out = new Set(this.viewers[sessionId] ?? []);
-    for (const [id, devices] of Object.entries(this.viewers)) if (this.core.sessions.get(id)?.summary.parentSessionId === sessionId) devices.forEach((d) => out.add(d));
+    const out = new Set<string>();
+    for (const sessions of this.viewers.values()) {
+      for (const d of sessions[sessionId] ?? []) out.add(d);
+      for (const [id, devices] of Object.entries(sessions)) if (this.core.sessions.get(id)?.summary.parentSessionId === sessionId) devices.forEach((d) => out.add(d));
+    }
     return [...out];
   }
 

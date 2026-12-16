@@ -22,6 +22,11 @@ export function readUrlFile(path: string): Endpoint {
   } catch (e: any) {
     throw new Error(`can't read ${path} (${e?.code ?? "unreadable"})`);
   }
+  return parseUrlFile(text, path);
+}
+
+/** An endpoint file's text as an endpoint; throws (with a message safe to log, naming `path`) when it can't be used. */
+export function parseUrlFile(text: string, path: string): Endpoint {
   let v: unknown;
   try {
     v = JSON.parse(text);

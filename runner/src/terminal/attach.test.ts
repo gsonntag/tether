@@ -69,7 +69,7 @@ test("output is coalesced into frames for that attach only; input and resize rea
   expect(p.written).toEqual(["ls\r"]);
   a.resize("a1", 40, 0);
   expect(p.sizes.at(-1)).toEqual([40, 24]);
-  expect(a.of("t-x")).toEqual(["a1"]);
+  expect(a.of("t-x").map((x) => x.id)).toEqual(["a1"]);
   expect(() => a.input("nope", new Uint8Array())).toThrow(/isn't attached/);
 });
 
@@ -103,7 +103,7 @@ test("a session that is gone ends every attach of it, with a reason", () => {
     { t: "termEnd", attachId: "a1", reason: "exited" },
     { t: "termEnd", attachId: "a2", reason: "exited" },
   ]);
-  expect(a.of("t-y")).toEqual(["a3"]);
+  expect(a.of("t-y").map((x) => x.id)).toEqual(["a3"]);
 });
 
 test("an attach whose connection falls far behind ends instead of dropping output", async () => {

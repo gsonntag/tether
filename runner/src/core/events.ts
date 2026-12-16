@@ -36,14 +36,17 @@ export interface CoreEvents {
   /** archiving's worktree cleanup decided (worktrees module): removed, or kept and why; neither: it had none to clean up */
   worktreeCleaned: { sessionId: string; removed?: boolean; why?: string };
   error: { sessionId?: string; message: string };
-  /** the last browser watching these sessions went away */
-  unwatched: { sessionIds: string[] };
-  /** the app accepted this runner (after every reconnect); `push`: the app's VAPID keys */
-  connected: { push?: PushKeys };
-  /** which devices look at which sessions right now (presence, from the app) */
-  viewers: { sessions: Record<string, string[]> };
-  /** the connection to the app is gone; the server forgot every subscription with it */
-  disconnected: {};
+  // The connection events name their upstream: the server they're about (core/upstreams.ts;
+  // `primary` for the runner's one TETHER_URL or TETHER_URL_FILE). Each server keeps its own
+  // subscriptions, attaches and presence, so one going away never touches another's.
+  /** the last browser of that server watching these sessions went away */
+  unwatched: { upstream: string; sessionIds: string[] };
+  /** a server accepted this runner (after every reconnect); `push`: the app's VAPID keys */
+  connected: { upstream: string; push?: PushKeys };
+  /** which of that server's devices look at which sessions right now (presence) */
+  viewers: { upstream: string; sessions: Record<string, string[]> };
+  /** the connection to that server is gone; it forgot every subscription with it */
+  disconnected: { upstream: string };
 }
 
 export type CoreEventName = keyof CoreEvents;

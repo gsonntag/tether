@@ -89,6 +89,6 @@ test("with no server at all, a turn runs to its end, the queue goes after it and
   await until(() => sent().includes("at its time"), 10_000);
   expect(sent()).toEqual(["slow work", "after it", "at its time"]);
   // Never connected the whole time; what it would have told browsers just isn't sent.
-  expect(r.conn.connected).toBe(false);
-  expect(r.conn.send({ t: "ping" })).toBe(false);
+  expect(r.upstreams.connected()).toBe(false);
+  expect(r.upstreams.sendAll({ t: "ping" })).toBe(false);
 }, 30_000);

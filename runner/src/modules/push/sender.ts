@@ -23,10 +23,12 @@ export function postPush(endpoint: string, headers: Record<string, string>, body
   });
 }
 import type { PushKeys, PushPayload } from "../../../../shared/protocol";
-import type { PushSub } from "./store";
+import { subUpstream, type PushSub } from "./store";
+import { PRIMARY } from "../../core/upstreams";
 
 export interface Sender {
-  ready(): boolean;
+  /** keys from `upstream`, or (none given) from any server */
+  ready(upstream?: string): boolean;
   /** true when the push service says the subscription is gone (drop it) */
   send(sub: PushSub, payload: PushPayload, throwErrors?: boolean): Promise<boolean>;
 }
@@ -52,8 +54,6 @@ export function topicOf(key: string) {
 }
 
 export class PushSender implements Sender {
-  private keys?: PushKeys;
-
   constructor(
     /** the app's URL now (a getter: TETHER_URL_FILE may change it) */
     private appUrlNow: string | (() => string),
@@ -64,17 +64,31 @@ export class PushSender implements Sender {
     private dev = false,
   ) {}
 
-  setKeys(k: PushKeys | undefined) {
-    if (k) this.keys = k;
+  /**
+   * The VAPID keys each server sent in its welcome (core/upstreams.ts: `primary`, or an extra
+   * upstream's id). A browser's subscription is made with one server's public key, and its push
+   * service refuses a push signed with any other (403), so each subscription is sent with the keys
+   * of the upstream it came through (PushSub.upstream; the primary for subscriptions from before
+   * upstreams). The same upstream may send new keys (a rotation); one without keys changes nothing.
+   */
+  private keys = new Map<string, PushKeys>();
+
+  setKeys(k: PushKeys | undefined, upstream: string = PRIMARY) {
+    if (k) this.keys.set(upstream, k);
   }
 
-  ready() {
-    return !!this.keys;
+  /** Keys from `upstream`, or (none given) from any server. */
+  ready(upstream?: string) {
+    return upstream === undefined ? this.keys.size > 0 : this.keys.has(upstream);
   }
 
   async send(sub: PushSub, payload: PushPayload, throwErrors = false): Promise<boolean> {
-    const k = this.keys;
-    if (!k) return false;
+    const k = this.keys.get(subUpstream(sub));
+    if (!k) {
+      // Its server hasn't connected since the runner started (or never sends keys): nothing to sign with.
+      if (throwErrors) throw new Error("The server this device subscribed through has no push keys yet (TETHER_VAPID_PUBLIC_KEY, TETHER_VAPID_PRIVATE_KEY).");
+      return false;
+    }
     let status: number;
     let why = "";
     const refused = await this.vet(sub.endpoint);

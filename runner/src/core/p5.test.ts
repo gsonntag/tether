@@ -697,13 +697,13 @@ describe("read state", () => {
     const row = () => core.book.get("claude:s1")!;
     expect(row().unread).toBe("finished");
     // Someone opens it (presence).
-    bus.emit("viewers", { sessions: { "claude:s1": ["phone"] } });
+    bus.emit("viewers", { upstream: "primary", sessions: { "claude:s1": ["phone"] } });
     expect(row().unread).toBeUndefined();
     // Looking at it while it finishes: never unread.
     await live.send("claude:s1", "again");
     end();
     expect(row().unread).toBeUndefined();
-    bus.emit("viewers", { sessions: {} });
+    bus.emit("viewers", { upstream: "primary", sessions: {} });
     await live.send("claude:s1", "fails");
     end(driver(), "Rate limited");
     expect(row()).toMatchObject({ unread: "failed", failure: "Rate limited" });
@@ -1185,7 +1185,7 @@ describe("read state", () => {
     end();
     expect(core.book.get("claude:s1")?.unread).toBe("finished");
     await core.open("claude:s1/k");
-    bus.emit("viewers", { sessions: { "claude:s1/k": ["phone"] } });
+    bus.emit("viewers", { upstream: "primary", sessions: { "claude:s1/k": ["phone"] } });
     expect(core.book.get("claude:s1")?.unread).toBeUndefined();
   });
 

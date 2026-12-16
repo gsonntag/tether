@@ -34,13 +34,16 @@ import { Session } from "./session";
 import { PIN_SNAPSHOT_MS, PinnedRows } from "./pinnedRows";
 import { RECENT_MS, SummaryBook } from "./summaries";
 import { diffTranscripts, Transcript } from "./transcript";
+import { PRIMARY } from "./upstreams";
 
 export interface CoreOptions {
   costs?: CostLedger;
   adapters: Adapter[];
   bus: EventBus<CoreEvents>;
-  /** sends to the app (the connection caps events, shared/limits.ts) */
+  /** sends to every server (upstreams.ts; the connection caps events, shared/limits.ts) */
   send: (m: RunnerToServer) => boolean;
+  /** sends to one server (a session's events go only to those watching it); `send` when absent */
+  sendTo?: (upstream: string, m: RunnerToServer) => boolean;
   /** this runner process's summary epoch */
   epoch: string;
   prefs: Prefs;
@@ -122,8 +125,11 @@ export class SessionCore {
   readonly sessions = new Map<string, Session>();
   /** each harness/source's latest plan limits report, with optional confirmed identity (R5'/G4) */
   private plans = new Map<string, { plan: PlanUsage; identity?: PlanIdentity }>();
-  /** sessions at least one browser has subscribed to (since the last connect) */
-  readonly watched = new Set<string>();
+  /**
+   * Sessions at least one browser has subscribed to, with the upstreams (servers, upstreams.ts)
+   * those browsers came through, since each one's last connect. `watched.has(id)`: anyone watches.
+   */
+  readonly watched = new Map<string, Set<string>>();
   readonly book: SummaryBook;
   private pinnedRows: PinnedRows;
   /** the last seq of sessions no longer in memory: numbering goes on from there */
@@ -146,10 +152,12 @@ export class SessionCore {
     this.hide = hidePattern(o.hideProjects);
     this.book = new SummaryBook(o.epoch, (summary) => void o.send({ t: "summary", summary }), this.now);
     this.pinnedRows = new PinnedRows(o.adapters, (id) => o.prefs.get(id).projectPath, (id) => this.pinSnapshot(id), this.now);
-    o.bus.on("unwatched", ({ sessionIds }) => sessionIds.forEach((id) => this.unwatch(id)));
-    o.bus.on("disconnected", () => [...this.watched].forEach((id) => this.unwatch(id)));
+    o.bus.on("unwatched", ({ upstream, sessionIds }) => sessionIds.forEach((id) => this.unwatch(id, upstream)));
+    // That server forgot every subscription with the connection; the others' stay.
+    o.bus.on("disconnected", ({ upstream }) => [...this.watched].forEach(([id, by]) => by.has(upstream) && this.unwatch(id, upstream)));
     this.book.hidden = (id) => this.replaced(id);
-    o.bus.on("connected", () => this.book.announce());
+    // The whole list to the server that just connected (announce doesn't bump seq: the others' stay in step).
+    o.bus.on("connected", ({ upstream }) => this.book.announce((u) => void this.sendTo(upstream, { t: "summary", summary: u })));
     // Load persisted identity-tagged plan windows at startup so fallback checks work before any session opens (G4).
     for (const a of o.adapters) {
       const stored = a.storedPlans?.();
@@ -506,16 +514,23 @@ export class SessionCore {
     return s.loading;
   }
 
-  /** Sends a numbered event to the app when someone watches the session. */
+  /** Sends a numbered event to the servers whose browsers watch the session. */
   readonly out = (sessionId: string, seq: number, event: SessionEvent) => {
-    if (this.watched.has(sessionId)) this.o.send({ t: "event", sessionId, seq, event });
+    for (const u of this.watched.get(sessionId) ?? []) this.sendTo(u, { t: "event", sessionId, seq, event });
   };
+
+  private sendTo(upstream: string, m: RunnerToServer): boolean {
+    return this.o.sendTo ? this.o.sendTo(upstream, m) : this.o.send(m);
+  }
 
   // ---------------- watching ----------------
 
-  async subscribe(id: string, limit = TRANSCRIPT_PAGE): Promise<SessionSnapshot> {
+  /** A browser of server `upstream` (upstreams.ts) subscribes: the snapshot, and events from now on. */
+  async subscribe(id: string, limit = TRANSCRIPT_PAGE, upstream: string = PRIMARY): Promise<SessionSnapshot> {
     // Watched from the start, so no event between the snapshot and the answer is lost.
-    this.watched.add(id);
+    const by = this.watched.get(id) ?? new Set<string>();
+    by.add(upstream);
+    this.watched.set(id, by);
     this.cancelEvict(id);
     try {
       const s = await this.open(id);
@@ -527,8 +542,8 @@ export class SessionCore {
       return s.snapshot(Math.max(1, Math.min(limit | 0 || TRANSCRIPT_PAGE, 200)));
     } catch (e) {
       // The relay drops the route of a failed subscribe and says `unwatched` only if it ever
-      // succeeded: forget it here.
-      this.unwatch(id);
+      // succeeded: forget it here (for that server: another's may still watch).
+      this.unwatch(id, upstream);
       throw e;
     }
   }
@@ -631,8 +646,16 @@ export class SessionCore {
     this.notices.set(s.id, kept);
   }
 
-  /** Nobody watches it any more: stop tailing, and drop it from memory after a while. */
-  unwatch(id: string) {
+  /**
+   * Server `upstream`'s browsers don't watch it any more (none given: nobody's do). When no server's
+   * do: stop tailing, and drop it from memory after a while.
+   */
+  unwatch(id: string, upstream?: string) {
+    const by = this.watched.get(id);
+    if (upstream !== undefined && by) {
+      by.delete(upstream);
+      if (by.size) return;
+    }
     this.watched.delete(id);
     const s = this.sessions.get(id);
     if (!s) return;
