@@ -18,8 +18,20 @@ test("the server's commands and the rest go to OpenCode; /plan is its plan agent
   expect(route("plan")).toEqual({ plan: true });
 });
 
-test("its TUI's own commands need the terminal: they never reach the model as text", () => {
-  for (const n of ["undo", "redo", "compact", "sessions", "themes", "diff", "export"]) expect(route(n)).toEqual({ terminal: true });
+test("its own /undo /redo are its server's; /compact /summarize go to the driver; its other TUI-only ones need the terminal", () => {
+  expect(route("undo")).toEqual({ harness: "undo" });
+  expect(route("redo")).toEqual({ harness: "redo" });
+  for (const n of ["compact", "summarize"]) expect(route(n)).toBeUndefined();
+  for (const n of ["themes", "timeline", "connect", "editor"]) expect(route(n)).toEqual({ terminal: true });
+});
+
+test("Tether's equivalents, by OpenCode's names too: /sessions /continue, /fork, /copy, /export, /diff, /status", () => {
+  for (const n of ["resume", "sessions", "continue"]) expect(route(n)).toEqual({ act: "sessions" });
+  expect(route("fork")).toEqual({ fork: true });
+  expect(route("copy")).toEqual({ copy: 1 });
+  expect(route("export")).toEqual({ act: "export" });
+  expect(route("diff")).toEqual({ act: "diff" });
+  expect(route("status")).toEqual({ status: true });
 });
 
 test("its TUI's commands are commands (they wait for a running turn); paths and prose aren't", () => {

@@ -39,9 +39,14 @@ export function isTuiCommand(text: string, terminal: ReadonlySet<string> = new S
   return !!c && (TUI_ONLY.has(c.name) || TERMINAL_ONLY.has(c.name) || terminal.has(c.name));
 }
 
-/** Tether's own commands; /clear (and Claude Code's /new, /reset) never reach Claude Code, so its conversation never changes under Tether. */
+/**
+ * Tether's own commands (SPEC §9 Commands); /clear (and Claude Code's /new, /reset) never reach
+ * Claude Code, so its conversation never changes under Tether. /usage (its /cost, /stats) is
+ * Tether's Usage page, /login and /logout its settings; /ultrareview and /usage-credits are asked
+ * about first.
+ */
 export function claudeCommandRoute(name: string, args: string): CommandRoute | undefined {
-  return TERMINAL_ONLY.has(name) ? { terminal: true } : tetherRoute(name, args, TETHER_NAMES.claude);
+  return tetherRoute(name, args, TETHER_NAMES.claude) ?? (TERMINAL_ONLY.has(name) ? { terminal: true } : undefined);
 }
 
 export { needsTerminal };

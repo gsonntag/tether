@@ -1,6 +1,7 @@
 // The transcript and live state of a session, as every harness is shown (SPEC §5). Adapters
 // translate their harness's own store and stream into these shapes; the UI renders only these.
 
+import type { NoticeAction } from "./commands";
 import type { FallbackChain } from "./fallbackChain";
 import type { Attachment } from "./attachments";
 import type { ForkedFrom } from "./fork";
@@ -164,6 +165,10 @@ export interface Msg {
   scheduledFor?: number;
   /** notice: a session it points to ("Open it") */
   link?: { sessionId: string; label: string };
+  /** notice: what the page does for it (a command's answer the browser carries out, SPEC §9 Commands): its button */
+  action?: NoticeAction;
+  /** notice: the browser's id for the send that asked for `action` (protocol send `clientId`): that page does it at once */
+  actionFor?: string;
   /** assistant: the turn ended in this error */
   error?: string;
   streaming?: boolean;
@@ -284,6 +289,8 @@ export interface QueuedMessage {
   truncated?: number;
   /** a `!` command's output on its way to the agent: the command, and its card's message id */
   shell?: { command: string; cardId: string };
+  /** a command Tether asked about first and you ran (answerCommand): it goes to the harness as typed */
+  confirmed?: true;
   /**
    * Scheduled (SPEC §9 Scheduled sends): it goes at this time (ms, UTC), apart from the rest of the
    * queue: it neither waits for the other messages nor holds them. Kept once due, until it goes.

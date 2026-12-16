@@ -14,9 +14,21 @@ test("Tether's own on Antigravity: /model, /effort, /rename, /mode and /permissi
 });
 
 test("/plan is agy's own planning workflow: it goes to agy, as its workflows and skills do", () => {
-  for (const n of ["plan", "goal", "compact", "usage", "grill-me"]) expect(route(n, "x")).toBeUndefined();
+  for (const n of ["plan", "goal", "compact", "grill-me"]) expect(route(n, "x")).toBeUndefined();
 });
 
-test("agy's TUI commands ACP doesn't advertise need the terminal (they'd reach the model as text)", () => {
-  for (const n of ["diff", "copy", "resume", "switch", "rewind", "undo", "fork", "branch", "context", "credits", "theme"]) expect(route(n)).toEqual({ terminal: true });
+test("agy's TUI commands ACP doesn't advertise and Tether has no equivalent for need the terminal", () => {
+  for (const n of ["context", "theme", "artifact", "projects", "mcp"]) expect(route(n)).toEqual({ terminal: true });
+});
+
+test("Tether's equivalents, by agy's names too: /fork /branch, /resume /switch, /rewind /undo, /usage /quota /credits, /copy, /diff", () => {
+  for (const n of ["fork", "branch"]) expect(route(n)).toEqual({ fork: true });
+  for (const n of ["resume", "switch"]) expect(route(n)).toEqual({ act: "sessions" });
+  for (const n of ["rewind", "undo"]) expect(route(n)).toEqual({ act: "turn" });
+  for (const n of ["usage", "quota", "credits"]) expect(route(n)).toEqual({ act: "usage" });
+  expect(route("copy", "2")).toEqual({ copy: 2 });
+  expect(route("diff")).toEqual({ act: "diff" });
+  expect(route("btw", "why")).toEqual({ act: "side", arg: "why" });
+  expect(route("status")).toEqual({ status: true });
+  expect(route("logout")).toEqual({ act: "login" });
 });

@@ -415,3 +415,40 @@ test("a subagent that appeared during a gap gets the same check; the check follo
   expect(String(sink.lastWith("error")?.error)).toMatch(/plugin/);
   await d.close();
 });
+
+test("/compact is OpenCode's summarize with the session's model, shown as your command; never prompt text", async () => {
+  const { d, sink } = await open("ses_c1");
+  await d.send("/compact", [], {});
+  await until(() => fake.posted("/summarize").length === 1);
+  expect(fake.posted("/summarize")[0]!.body).toEqual({ providerID: "fake", modelID: "fake-model" });
+  expect(fake.posted("/prompt_async")).toHaveLength(0);
+  expect(sink.t.newest(10).messages.at(-1)).toMatchObject({ role: "user", localCommand: true, parts: [{ type: "text", text: "/compact" }] });
+  expect(sink.status).toBe("running");
+  fake.push({ type: "session.idle", properties: { sessionID: "ses_c1" } });
+  await until(() => sink.status === "idle");
+  // A pinned model is the one it compacts with; /summarize is the same.
+  await d.send("/summarize", [], { model: "fake/fake-two" });
+  await until(() => fake.posted("/summarize").length === 2);
+  expect(fake.posted("/summarize")[1]!.body).toEqual({ providerID: "fake", modelID: "fake-two" });
+  await d.close();
+});
+
+test("/undo and /redo walk OpenCode's revert point a prompt at a time, as its TUI does", async () => {
+  const { d } = await open("ses_u1");
+  const user = (id: string, text: string) => ({ info: { id, role: "user" }, parts: [{ id: `prt_${id}`, type: "text", text }] });
+  const reply = (id: string) => ({ info: { id, role: "assistant" }, parts: [] });
+  fake.messages.set("ses_u1", [user("msg_01", "first ask"), reply("msg_02"), user("msg_03", "second ask"), reply("msg_04")]);
+  expect(await d.command("redo")).toBe("Nothing to redo.");
+  expect(await d.command("undo")).toContain("before “second ask”");
+  expect(fake.sessions.get("ses_u1").revert).toEqual({ messageID: "msg_03" });
+  expect(await d.command("undo")).toContain("before “first ask”");
+  expect(fake.sessions.get("ses_u1").revert).toEqual({ messageID: "msg_01" });
+  expect(await d.command("undo")).toBe("Nothing to undo.");
+  expect(await d.command("redo")).toBe("Redid up to before “second ask”. /redo again for the rest.");
+  expect(fake.sessions.get("ses_u1").revert).toEqual({ messageID: "msg_03" });
+  expect(await d.command("redo")).toBe("Redid everything that was undone.");
+  expect(fake.sessions.get("ses_u1").revert).toBeUndefined();
+  expect(fake.posted("/unrevert")).toHaveLength(1);
+  expect(fake.posted("/prompt_async")).toHaveLength(0);
+  await d.close();
+});

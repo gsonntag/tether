@@ -1102,6 +1102,34 @@ Tether answers some itself, the same on each harness (`Adapter.commandRoute`, `t
 | `/mode [name]` | the permission mode, by its id or its name (`/mode accept edits`, `/mode acceptEdits`); bare, it says the mode; a name that isn't offered says so and lists the modes |
 | `/plan [text]` | Plan mode on; bare when already in it, says so. With text: Plan mode on, then the text goes as a message of its own. A harness with no Plan mode says so and sends nothing |
 | `/clear [name]`, `/new [name]` | a new session in the same folder with the same harness, source, model, effort and mode (a source change or deployment still waiting for the next send: that one), started at once, named by the argument's first line if given; the page that sent it opens it (the old session's `continuedIn`, with `continuedBy` naming that send), every other view keeps the notice's **Open it** link. The old one stays as it was. In a worktree the new session is one more of its users |
+| `/fork`, `/branch` | a fork of the whole session (its finished turns, as the session menu's Fork); a notice "Forked into a new session." with **Open it**, and the page that sent it opens the fork |
+| `/status` | a notice, a line each: the harness and its version, model, effort, mode, source, folder (Codex's `/pwd`: the folder alone), context in use |
+| `/diff` | opens Diff |
+| `/rewind` | opens Diff in its Turn scope, where Restore puts the files back to before a turn |
+| `/copy [n]` | copies what the reply's Copy copies, from the reply that ends the last finished turn (`n`: that many turns back); none says so |
+| `/export` | downloads the transcript as Markdown (`exportTranscript`, shared/export.ts): who said what, tool calls in a line with their output fenced and cut past 4000 characters, thinking left out; named after the title and the date |
+| `/resume [words]` | the sessions: with words, the search panel on them; bare, Home on a phone and the search panel elsewhere |
+| `/usage`, `/credits` | opens Settings → Usage |
+| `/login`, `/logout` | opens Settings → Credentials at the session's harness, where it signs in and out (decision 1: never typed into a terminal) |
+| `/btw [question]`, `/side [question]` | a side chat (§16a); the page catches `/btw` before it's sent, and the runner answers either when it reaches it |
+
+**What the page does.** `/diff`, `/rewind`, `/copy`, `/export`, `/resume`, `/usage`, `/login`, `/btw`
+and `/fork` answer with a notice that carries an action (`Msg.action`) and a button for it (Open
+Diff, Copy, Download, …). The page that sent the command does it at once: the notice names that
+send's `clientId` (`Msg.actionFor`, as `/clear` opens the new session through `continuedIn`), and
+only that page knows it, so another device viewing the session sees the button and nothing opens
+there. A button says how it went (Copied, Couldn't copy, Downloaded). The clipboard and a download
+may need a tap where the browser wants one; the button is there for that.
+
+**Answered at once, even mid-turn.** `/diff`, `/rewind`, `/copy`, `/export`, `/resume`, `/usage`,
+`/login`, `/btw`, `/status` and the questions below change nothing and reach no harness: sent while a
+turn runs (Steer, or Queue), they're answered now and the turn goes on. The rest wait for the turn.
+
+**Asked first (decision 4).** Claude's `/ultrareview` (about $5–25 a run) and `/usage-credits`
+(`/extra-usage`, billed) answer with a notice saying what it costs, "Run it?", with **Run** and
+**Cancel** (`answerCommand`). Run sends the command to Claude Code as typed (queued if a turn runs,
+and not asked again); Cancel sends nothing. Either is answered once, for every device: the notice
+then says Ran. or Cancelled. A command sent by an agent (`tether_send`) isn't asked about.
 
 Each harness's own names for them, from its TUI:
 
@@ -1111,21 +1139,35 @@ Each harness's own names for them, from its TUI:
 | `/plan` | Plan mode | Plan mode (collaboration mode plan, read-only) | not Tether's: agy's own planning workflow, sent to agy | Plan mode (its plan agent) |
 | `/clear` `/new` | also `/reset` | | | |
 | `/model` `/effort` | | | | also `/models` `/mo`, `/variants` |
+| `/resume` | | | also `/switch` | also `/sessions`, `/continue` |
+| `/rewind` | | | also `/undo` | not Tether's: `/undo` `/redo` are OpenCode's, below |
+| `/usage` | also `/cost`, `/stats` | | also `/quota` (ACP lists `/usage`; Tether's page instead) | |
+| `/btw` | | `/side` | | |
+
+**OpenCode's own, through its server.** `/compact` (`/summarize`) is its server's summarize with
+the session's model (the one pinned, else its last, else OpenCode's default): a turn of its own,
+shown as your command, then "Conversation compacted". `/undo` and `/redo` work as its TUI's: undo
+reverts to before the last prompt not yet undone (the files, through OpenCode's snapshots, and the
+conversation from there), redo moves that point forward a prompt and past the last one takes the
+revert back; a notice says which prompt ("Undid back to before “…”"). The messages undone stay in
+the chat until your next message, which drops them for good; refused while a turn runs.
 
 `/clear` never reaches Claude Code: through the SDK it reset the conversation in the same process
 under a new id, which the Tether session didn't follow, so later turns went to a store file the
 session didn't name. A TUI's own `/clear` is the terminal's (§8: the session follows it there).
 
 Commands that change the account or global config, and TUI screens, say "/name needs the
-terminal." in one line: Claude's `/config`, `/login`, `/logout`, `/install`, `/plugin`, which
-never reach it from the chat, and whatever Claude Code itself refuses ("isn't available in this
-environment", worded the same); on Codex the TUI's commands the app-server has no call for
-(`/init` too: Tether doesn't copy the TUI's AGENTS.md prompt); on Antigravity its TUI commands that
-ACP doesn't advertise (`/diff`, `/resume`, `/rewind`, …); on OpenCode its TUI's own commands that
-aren't the server's (`/undo`, `/compact`, …). Without this they would reach the model as text. A
-name the harness itself lists wins over this (an OpenCode custom command or skill called `/status`,
+terminal." in one line: Claude's `/config`, `/install`, `/plugin`, which never reach it from the
+chat, and whatever Claude Code itself refuses ("isn't available in this environment", worded the
+same); on Codex the TUI's commands the app-server has no call for and Tether has no equivalent of
+(`/init` too, decision 5: Tether doesn't copy the TUI's AGENTS.md prompt; `/archive`, `/worktree`,
+`/mcp`, `/ps`, …); on Antigravity its TUI commands that ACP doesn't advertise (`/context`,
+`/theme`, …); on OpenCode its TUI's own commands that aren't the server's (`/themes`, `/timeline`,
+…). Without this they would reach the model as text. A
+name the harness itself lists wins over this (an OpenCode custom command or skill called `/debug`,
 an agy workflow called `/context`): it goes to the harness. The menu's Tether rows carry the
-harness's own names for them as aliases (`/permissions`, `/models`, `/reset`), so typing those finds them.
+harness's own names for them as aliases (`/permissions`, `/models`, `/reset`, `/branch`, `/quota`),
+so typing those finds them.
 
 While only background work runs (a background subagent or task keeps the session running), the main
 agent is free: Tether's own commands are answered then too, sent or from the queue, and never
@@ -1138,7 +1180,7 @@ turn while a goal is open. After 9 refusals in a row Claude Code ends the turn i
 says so.
 
 **While a turn runs** a command follows the queue, whichever way it was sent (`steer` queues it):
-it can't be part of a running turn. That includes the TUI's own commands a harness doesn't list
+it can't be part of a running turn (but see "Answered at once" above). That includes the TUI's own commands a harness doesn't list
 (Claude Code's built-ins its SDK leaves out, such as `/diff` or `/resume`, and the init message's
 `terminal_slash_commands`; OpenCode's TUI commands, such as `/undo`): they wait for the turn too,
 instead of reaching the model as text. On a harness that can't steer (Antigravity) a command typed

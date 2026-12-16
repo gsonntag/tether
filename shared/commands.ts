@@ -46,6 +46,30 @@ export function menuPick(c: HarnessCommand, text: string, key: "Enter" | "Tab" |
 
 export const needsTerminal = (name: string) => `/${name} needs the terminal.`;
 
+/**
+ * What a notice asks the page to do (SPEC §9 Commands): its button, and what the page that sent the
+ * command does at once (Msg.actionFor). Tether's answer to a command the browser carries out.
+ */
+export type NoticeAction =
+  /** open Diff; `turn`: in its Turn scope (/rewind, /undo) */
+  | { kind: "diff"; scope?: "turn" }
+  /** Settings → Usage */
+  | { kind: "usage" }
+  /** the session list: the search panel on `query`, else Home on a phone and the search panel elsewhere */
+  | { kind: "sessions"; query?: string }
+  /** copy a reply: the parts Copy takes from message `msgId` */
+  | { kind: "copy"; msgId: string; parts: number[] }
+  /** download the transcript as Markdown (exportTranscript) */
+  | { kind: "export" }
+  /** Settings → Credentials, at the session's harness: signing in and out */
+  | { kind: "login" }
+  /** a side chat beside the session, asked `question` */
+  | { kind: "side"; question?: string }
+  /** open the session the notice links to (Msg.link): a fork */
+  | { kind: "open" }
+  /** a command that costs money, asked first: Run sends `text` to the harness as typed; `answer` once answered */
+  | { kind: "confirm"; text: string; answer?: "run" | "cancel" };
+
 /** What the core does itself with a typed command, instead of passing it on (Adapter.commandRoute). */
 export type CommandRoute =
   /** one of Tether's own controls; no value: says what it's set to */
@@ -54,8 +78,25 @@ export type CommandRoute =
   | { plan: true; then?: string }
   /** a new session in the same folder with the same settings, opened; the old one stays (`title`: its name) */
   | { fresh: true; title?: string }
+  /** a fork of the whole session (its finished turns), opened */
+  | { fork: true }
+  /** a notice with the session's harness, model, effort, mode, source, folder and context */
+  | { status: true }
+  /** a notice with the folder */
+  | { folder: true }
+  /** the browser does it: a notice with the action, done at once by the page that sent the command */
+  | { act: "diff" | "turn" | "usage" | "sessions" | "export" | "login" | "side"; arg?: string }
+  /** copy the reply that ends the `copy`th finished turn back (1: the last) */
+  | { copy: number }
+  /** asked first (decision 4): `confirm` says what it costs; Run sends the command to the harness as typed */
+  | { confirm: string }
+  /** the harness's own call for it (Driver.command), with no turn: OpenCode's /undo and /redo */
+  | { harness: "undo" | "redo" }
   /** only the harness's TUI can do it */
   | { terminal: true };
+
+/** A route the core answers at once, even while a turn runs: it neither changes the session nor reaches the harness. */
+export const instantRoute = (r: CommandRoute) => "act" in r || "copy" in r || "status" in r || "folder" in r || "confirm" in r;
 
 /** The names a harness gives Tether's own commands beside the shared ones (OpenCode's /models is /model). */
 export interface TetherNames {
@@ -67,10 +108,27 @@ export interface TetherNames {
   fresh?: string[];
   /** /plan is Plan mode. Not where /plan is the harness's own (Antigravity's planning workflow). */
   plan?: boolean;
+  /** the session list: /resume, and the harness's names (agy's /switch, OpenCode's /sessions) */
+  resume?: string[];
+  /** a fork: /fork and /branch, and others */
+  fork?: string[];
+  /** Diff's Turn scope: /rewind, and /undo where the harness's undo is the files' (agy) */
+  turn?: string[];
+  /** the Usage page: /usage and /credits, and others (Claude's /cost, /stats) */
+  usage?: string[];
+  /** commands that cost money, asked first: name → what to say */
+  confirm?: Record<string, string>;
+  /** names that stay the harness's: Tether doesn't answer them (OpenCode's own /undo) */
+  own?: string[];
 }
 
-/** Tether's own commands, the same on every harness (SPEC §9 Commands): /model, /effort, /rename, /mode, /plan, /clear, /new. */
+/**
+ * Tether's own commands, the same on every harness (SPEC §9 Commands): /model, /effort, /rename,
+ * /mode, /plan, /clear, /new, /fork, /resume, /copy, /diff, /rewind, /export, /usage, /status,
+ * /login, /logout, /btw.
+ */
 export function tetherRoute(name: string, args: string, names: TetherNames = {}): CommandRoute | undefined {
+  if (names.own?.includes(name)) return undefined;
   const is = (base: string[], more: string[] = []) => base.includes(name) || more.includes(name);
   const word = args ? { value: args.split(/\s+/)[0] } : {};
   if (is(["model"], names.model)) return { setting: "model", ...word };
@@ -81,23 +139,52 @@ export function tetherRoute(name: string, args: string, names: TetherNames = {})
   // The name is the argument's first line.
   const title = args.split(/\r?\n/)[0]!.trim();
   if (is(["clear", "new"], names.fresh)) return { fresh: true, ...(title ? { title } : {}) };
+  if (is(["fork", "branch"], names.fork)) return { fork: true };
+  if (is(["resume"], names.resume)) return { act: "sessions", ...(args ? { arg: args } : {}) };
+  if (name === "copy") return { copy: /^\d+$/.test(args) ? Math.max(1, Number(args)) : 1 };
+  if (name === "diff") return { act: "diff" };
+  if (is(["rewind"], names.turn)) return { act: "turn" };
+  if (name === "export") return { act: "export" };
+  if (is(["usage", "credits"], names.usage)) return { act: "usage" };
+  if (name === "status") return { status: true };
+  if (name === "login" || name === "logout") return { act: "login" };
+  if (name === "btw" || name === "side") return { act: "side", ...(args ? { arg: args } : {}) };
+  const cost = names.confirm?.[name];
+  if (cost) return { confirm: cost };
   return undefined;
 }
+
+/** What the commands that cost money cost, asked before they run (decision 4): Claude Code's. */
+const CLAUDE_CONFIRM: Record<string, string> = {
+  ultrareview: "/ultrareview runs a cloud review that costs about $5–25 on your account.",
+  "usage-credits": "/usage-credits manages extra usage, which is billed to your account.",
+  "extra-usage": "/extra-usage manages extra usage, which is billed to your account.",
+};
 
 /**
  * Each harness's names for Tether's own commands (SPEC §9 Commands, the second table): its
  * adapter's commandRoute, the menu's aliases (withTetherCommands), and a draft's.
  */
 export const TETHER_NAMES: Record<HarnessId, TetherNames> = {
-  claude: { mode: ["permissions"], plan: true, fresh: ["reset"] },
+  claude: { mode: ["permissions"], plan: true, fresh: ["reset"], usage: ["cost", "stats"], confirm: CLAUDE_CONFIRM },
   codex: { mode: ["permissions"], plan: true },
   // Not /plan: agy's own planning workflow, which it runs.
-  antigravity: { mode: ["permissions"] },
-  opencode: { model: ["models", "mo"], effort: ["variants"], mode: ["agents"], plan: true },
+  antigravity: { mode: ["permissions"], resume: ["switch"], turn: ["undo"], usage: ["quota"] },
+  opencode: { model: ["models", "mo"], effort: ["variants"], mode: ["agents"], plan: true, resume: ["sessions", "continue"] },
 };
 
-/** Which TetherNames list holds a menu row's other names. */
-const ALIASES_OF: Record<string, keyof TetherNames> = { model: "model", effort: "effort", mode: "mode", clear: "fresh" };
+/** A menu row's other names: the shared ones that have no row of their own, and which TetherNames list holds the harness's. */
+const ALIASES_OF: Record<string, [keyof TetherNames | undefined, string[]]> = {
+  model: ["model", []],
+  effort: ["effort", []],
+  mode: ["mode", []],
+  clear: ["fresh", []],
+  fork: ["fork", ["branch"]],
+  resume: ["resume", []],
+  rewind: ["turn", []],
+  usage: ["usage", ["credits"]],
+  login: [undefined, ["logout"]],
+};
 
 /** Tether's own commands as the menu shows them, where the harness's route makes them Tether's. */
 const TETHER_COMMANDS: HarnessCommand[] = [
@@ -108,6 +195,17 @@ const TETHER_COMMANDS: HarnessCommand[] = [
   { name: "rename", description: "Rename the session", args: "<title>" },
   { name: "clear", description: "A new session here with the same settings (this one stays)", args: "[name]" },
   { name: "new", description: "A new session here with the same settings (this one stays)", args: "[name]" },
+  { name: "fork", description: "Fork this session and open the fork" },
+  { name: "status", description: "Harness, model, effort, mode, source, folder and context" },
+  { name: "diff", description: "Open Diff" },
+  { name: "rewind", description: "Diff's Turn scope: restore files to before a turn" },
+  { name: "undo", description: "Undo the last turn: its files and messages (/redo brings them back)" },
+  { name: "redo", description: "Bring back what /undo took" },
+  { name: "copy", description: "Copy the last reply; /copy 2, the one before", args: "[n]" },
+  { name: "export", description: "Download the transcript as Markdown" },
+  { name: "resume", description: "Find another session", args: "[words]" },
+  { name: "usage", description: "Open Usage" },
+  { name: "login", description: "Sign in or out in Tether's settings" },
 ];
 
 /**
@@ -115,15 +213,16 @@ const TETHER_COMMANDS: HarnessCommand[] = [
  * without the rows they replace (Claude Code's own /clear, say, which Tether no longer sends).
  */
 export function withTetherCommands(list: HarnessCommand[], route: (name: string, args: string) => CommandRoute | undefined, names: TetherNames = {}): HarnessCommand[] {
+  // Asked first, it's still the harness's command: its row stays.
   const own = (name: string) => {
     const r = route(name, "x");
-    return !!r && !("terminal" in r);
+    return !!r && !("terminal" in r) && !("confirm" in r);
   };
   const rows = new Set(TETHER_COMMANDS.map((c) => c.name));
   // The harness's own names for them (/permissions, /models, /reset), as the menu searches aliases.
   const aliases = (name: string) => {
-    const key = ALIASES_OF[name];
-    const more = key ? ((names[key] as string[] | undefined) ?? []).filter((n) => !rows.has(n) && own(n)) : [];
+    const [key, base] = ALIASES_OF[name] ?? [undefined, []];
+    const more = [...base, ...((key ? (names[key] as string[] | undefined) : undefined) ?? [])].filter((n) => !rows.has(n) && own(n));
     return more.length ? { aliases: more } : {};
   };
   const ours = TETHER_COMMANDS.filter((c) => own(c.name)).map((c) => ({ ...c, ...aliases(c.name) }));

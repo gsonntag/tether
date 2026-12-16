@@ -2,9 +2,11 @@
 // Branches only on what the adapter says, never on the harness.
 
 import { randomUUID } from "node:crypto";
-import { findMode, needsTerminal, parseCommand, TETHER_NAMES, withTetherCommands, type CommandRoute, type HarnessCommand } from "../../../shared/commands";
+import { findMode, instantRoute, needsTerminal, parseCommand, TETHER_NAMES, withTetherCommands, type CommandRoute, type HarnessCommand, type NoticeAction } from "../../../shared/commands";
+import { replyBack } from "../../../shared/copyReply";
 import { modelLabel } from "../../../shared/labels";
-import type { ModelList, Msg } from "../../../shared/transcript";
+import { HARNESS_LABELS, type ModelList, type Msg } from "../../../shared/transcript";
+import type { Driver } from "./adapter";
 import type { Session } from "./session";
 import type { SessionCore } from "./sessions";
 
@@ -18,9 +20,19 @@ export interface CommandHost {
   fresh(s: Session, title?: string): Promise<string>;
   /** a turn's worth of status change, so the queue moves on */
   status(s: Session, status: "running" | "idle"): void;
+  /** /fork: a fork of the whole session (the fork module's); its id */
+  fork(s: Session): Promise<string>;
+  /** the session's process, started if it isn't (a `harness` route's call) */
+  driver(s: Session): Promise<Driver>;
+  /** /status: the source it runs on, as the header names it, and the harness's version */
+  source(s: Session): string;
+  version?(s: Session): Promise<string | undefined>;
 }
 
 const said = (text: string, level: Msg["level"] = "info"): Msg => ({ id: `n-${randomUUID()}`, role: "notice", level, ts: Date.now(), parts: [{ type: "text", text }] });
+const acting = (text: string, action: NoticeAction): Msg => ({ ...said(text), action });
+/** 12345 → "12k" */
+const kilo = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 
 export class Commands {
   /** each session's names in the harness's last list for its menu (with no process to ask: lists) */
@@ -58,37 +70,66 @@ export class Commands {
     return !!this.route(s, text);
   }
 
+  /** Answered at once, even while a turn runs (instantRoute): it changes nothing and reaches no harness. */
+  instant(s: Session, text: string) {
+    const r = this.route(s, text);
+    return !!r && instantRoute(r.route);
+  }
+
   /**
    * Answers a text that's `routed`: nothing goes to the harness. `then`: a message to send now, as
    * typed after /plan, once Plan mode is on.
    */
-  async run(s: Session, text: string): Promise<{ then?: string } | undefined> {
+  async run(s: Session, text: string, o: { clientId?: string } = {}): Promise<{ then?: string } | undefined> {
     const r = this.route(s, text);
     if (!r) return;
     const { name, route } = r;
+    // The page that sent it does the notice's action at once (Msg.actionFor).
+    const sender = o.clientId ?? s.clientId;
+    // An instant one during a turn leaves the session's status alone. Otherwise it's a turn's
+    // worth of status change, so the queue moves on.
+    const instant = instantRoute(route);
+    const toggle = s.state.status === "idle";
     await this.h.core.load(s);
-    // Running while it's answered, so nothing else starts meanwhile; not when background work keeps
-    // it running already (its status isn't the command's to end).
-    const idle = s.state.status === "idle";
-    if (idle) this.h.status(s, "running");
-    // The page that sent it (the command's message takes the id below): the one that follows /clear.
-    const by = s.clientId ?? "";
-    s.apply({ type: "msg", msg: { id: randomUUID(), role: "user", ts: Date.now(), localCommand: true, parts: [{ type: "text", text: text.trim() }] } });
+    // Running while it's answered, so nothing else starts meanwhile: only from idle (an instant one
+    // during a turn, or one beside background work, leaves the status alone).
+    if (toggle) this.h.status(s, "running");
+    // The page that sent it: the one that follows /clear (continuedBy).
+    const by = sender ?? "";
+    s.apply({ type: "msg", msg: { id: randomUUID(), role: "user", ts: Date.now(), localCommand: true, parts: [{ type: "text", text: text.trim() }], ...(o.clientId && instant ? { clientId: o.clientId } : {}) } });
     let then: string | undefined;
     try {
-      const out = await this.answer(s, name, route);
-      if (out.msg) s.apply({ type: "msg", msg: out.msg });
+      const out = await this.answer(s, name, route, text.trim());
+      if (out.msg) s.apply({ type: "msg", msg: out.msg.action && sender && out.msg.action.kind !== "confirm" ? { ...out.msg, actionFor: sender } : out.msg });
       if (out.fresh) s.setState({ continuedIn: out.fresh, continuedBy: by });
       then = out.then;
     } catch (e) {
       s.apply({ type: "msg", msg: said((e as Error)?.message ?? String(e), "error") });
     }
-    if (idle) this.h.status(s, "idle");
+    if (toggle) this.h.status(s, "idle");
     return then ? { then } : undefined;
   }
 
-  private async answer(s: Session, name: string, route: CommandRoute): Promise<{ msg?: Msg; then?: string; fresh?: string }> {
+  private async answer(s: Session, name: string, route: CommandRoute, text: string): Promise<{ msg?: Msg; then?: string; fresh?: string }> {
     if ("terminal" in route) return { msg: said(needsTerminal(name)) };
+    if ("act" in route) return { msg: this.act(s, route.act, route.arg) };
+    if ("copy" in route) {
+      const hit = replyBack(s.transcript?.messages as Msg[] ?? [], route.copy, s.state.status !== "idle");
+      if (!hit) return { msg: said(route.copy > 1 ? `There aren't ${route.copy} finished replies to copy.` : "No finished reply to copy yet.", "warning") };
+      return { msg: acting(route.copy > 1 ? `Copying the reply ${route.copy} turns back.` : "Copying the last reply.", { kind: "copy", ...hit }) };
+    }
+    if ("status" in route) return { msg: await this.status(s) };
+    if ("folder" in route) return { msg: said(`Folder: ${s.summary.projectPath}`) };
+    if ("confirm" in route) return { msg: acting(`${route.confirm} Run it?`, { kind: "confirm", text }) };
+    if ("fork" in route) {
+      const id = await this.h.fork(s);
+      return { msg: { ...acting("Forked into a new session.", { kind: "open" }), link: { sessionId: id, label: "Open it" } } };
+    }
+    if ("harness" in route) {
+      const d = await this.h.driver(s);
+      if (!d.command) return { msg: said(needsTerminal(name)) };
+      return { msg: said(await d.command(route.harness, parseCommand(text)?.args ?? "")) };
+    }
     if ("plan" in route) return this.plan(s, route.then);
     if ("fresh" in route) {
       // The old session stays as it is; views follow continuedIn to the new one (SessionView).
@@ -96,6 +137,45 @@ export class Commands {
       return { msg: { ...said("Started a new session with the same settings."), link: { sessionId: id, label: "Open it" } }, fresh: id };
     }
     return { msg: await this.setting(s, route.setting, route.value) };
+  }
+
+  /** A notice whose action the browser carries out (SPEC §9 Commands). */
+  private act(s: Session, what: Extract<CommandRoute, { act: string }>["act"], arg?: string): Msg {
+    switch (what) {
+      case "diff":
+        return acting("Opening Diff.", { kind: "diff" });
+      case "turn":
+        return acting("Opening Diff's Turn scope: restore the files to before a turn there.", { kind: "diff", scope: "turn" });
+      case "usage":
+        return acting("Opening Usage.", { kind: "usage" });
+      case "sessions":
+        return acting(arg ? `Searching the sessions for “${arg}”.` : "Opening the sessions.", { kind: "sessions", ...(arg ? { query: arg } : {}) });
+      case "export":
+        return acting("The transcript, as Markdown.", { kind: "export" });
+      case "login":
+        return acting(`Signing in and out is in Tether's settings: Credentials, ${HARNESS_LABELS[s.summary.harness]}.`, { kind: "login" });
+      case "side":
+        return acting("Opening a side chat.", { kind: "side", ...(arg ? { question: arg } : {}) });
+    }
+  }
+
+  /** /status: what the session runs with, a line each. */
+  private async status(s: Session): Promise<Msg> {
+    const list = await this.h.models(s).catch(() => undefined);
+    const label = (opts: { id: string; label: string }[] | undefined, id?: string) => (id ? (opts?.find((o) => o.id === id)?.label ?? id) : "Default");
+    const version = await this.h.version?.(s).catch(() => undefined);
+    const st = s.state;
+    const ctx = st.context && st.context.total > 0 ? `${kilo(st.context.used)} of ${kilo(st.context.total)} tokens (${Math.round((st.context.used / st.context.total) * 100)}%)` : "not known yet";
+    const lines = [
+      `Harness: ${HARNESS_LABELS[s.summary.harness]}${version ? ` ${version}` : ""}`,
+      `Model: ${modelLabel(st.model, list?.models, st.modelResolved)}`,
+      `Effort: ${label(list?.efforts, st.effort)}`,
+      `Mode: ${label(list?.permissionModes, st.permissionMode)}`,
+      `Source: ${this.h.source(s)}`,
+      `Folder: \`${s.summary.projectPath}\``,
+      `Context: ${ctx}`,
+    ];
+    return said(`**Status**\n\n${lines.map((l) => `- ${l}`).join("\n")}`);
   }
 
   /** /plan: Plan mode on; bare and already on, it says so. With text, the text goes once it's on. */

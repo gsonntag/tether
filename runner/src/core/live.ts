@@ -16,7 +16,7 @@ import { realpathSync } from "node:fs";
 import { CredentialStore, redact, redactValue, type CredentialSnapshot } from "../credentials";
 import type { ClaudeAccounts } from "../adapters/claude/accounts";
 import { azureBlockReason, azureBlocksAnthropic } from "../../../shared/azurePolicy";
-import { hasSourceModels, isAccountSource, isCredentialSource, isSubscriptionSource, type AccountSource, isBillingSource, resolveSourceModel, type BillingSource, type CredentialSource, type SourceChoices, type SourceOption } from "../../../shared/credentials";
+import { hasSourceModels, sourceLabel, isAccountSource, isCredentialSource, isSubscriptionSource, type AccountSource, isBillingSource, resolveSourceModel, type BillingSource, type CredentialSource, type SourceChoices, type SourceOption } from "../../../shared/credentials";
 import { addSideCost, type CostLedger } from "../costs";
 import type { SessionCost } from "../../../shared/costs";
 import { withAttachments, type Attachment } from "../../../shared/attachments";
@@ -57,6 +57,8 @@ type SendOpts = {
   clientId?: string;
   beforeEnqueue?: SendHooks["beforeEnqueue"];
   provisional?: boolean;
+  /** a command Tether asked about first, confirmed (answerCommand): it goes to the harness */
+  confirmed?: boolean;
 };
 
 /** A step-specific problem (permission rejection, signed-out account, pre-turn start failure) that backs off the step instead of cancelling the chain (R2). */
@@ -207,7 +209,7 @@ export class LiveControl {
       beforePlan: (id) => core.o.prefs.get(id).beforePlan,
     });
     this.queue = new MessageQueue(core, {
-      send: (id, text, attachments) => this.send(id, text, attachments, { queued: true }),
+      send: (id, text, attachments, q) => this.send(id, text, attachments, { queued: true, ...(q?.confirmed ? { confirmed: true } : {}) }),
       waiting: (id) => this.restartWaits.has(id),
       paused: (id) => {
         const s = core.sessions.get(id);
@@ -217,7 +219,19 @@ export class LiveControl {
       handoffWait: (id) => this.handoffWaits.get(id)?.promise,
     });
     this.read = new ReadState(core);
-    this.commands = new Commands({ core, models: (s) => this.listModels(s.summary.harness, s.id), setModel: (id, m) => this.setModel(id, m), setEffort: (id, e) => this.setEffort(id, e), setPermissionMode: (id, m) => this.setPermissionMode(id, m), fresh: (s, title) => this.freshSession(s, title), status: (s, st) => this.status(s, st) });
+    this.commands = new Commands({
+      core,
+      models: (s) => this.listModels(s.summary.harness, s.id),
+      setModel: (id, m) => this.setModel(id, m),
+      setEffort: (id, e) => this.setEffort(id, e),
+      setPermissionMode: (id, m) => this.setPermissionMode(id, m),
+      fresh: (s, title) => this.freshSession(s, title),
+      status: (s, st) => this.status(s, st),
+      fork: (s) => (this.forker ? this.forker(s.id) : Promise.reject(new Error("This runner can't fork sessions."))),
+      driver: (s) => this.ensureDriver(s, false, true),
+      source: (s) => s.state.billing?.label ?? sourceLabel(s.summary.harness, this.sourceOf(s)),
+      version: async (s) => this.harnessVersion?.(s.summary.harness),
+    });
     this.attachments = new AttachmentStore(opts.attachmentsDir ?? "/nonexistent-tether-attachments");
     AttachmentStore.current = this.attachments;
     const bus = core.o.bus;
@@ -517,14 +531,15 @@ export class LiveControl {
     }
     // A command Tether answers itself (the model, the terminal's): no turn. Also while only
     // background work runs: the main agent is free, and the command must never be steered to the
-    // harness as text below.
-    if ((s.state.status === "idle" || s.driver?.onlyBackground?.()) && !s.sending && !o.tether && !o.continued && this.commands.routed(s, text)) {
+    // harness as text below. One asked about first and confirmed (answerCommand) goes to the
+    // harness as typed.
+    if ((s.state.status === "idle" || s.driver?.onlyBackground?.()) && !s.sending && !o.tether && !o.continued && !o.confirmed && this.commands.routed(s, text)) {
       const me = {};
       s.sending = me;
       s.clientId = o.clientId;
       let then: string | undefined;
       try {
-        then = (await this.commands.run(s, text))?.then;
+        then = (await this.commands.run(s, text, { clientId: o.clientId }))?.then;
       } finally {
         s.sending = undefined;
       }
@@ -925,7 +940,7 @@ export class LiveControl {
    * A message into the running turn (capabilities.canSteer), or into a subagent's own turn
    * (capabilities.subagents.steer "direct"). It can't be taken back once the harness has it.
    */
-  async steer(id: string, text: string, attachments: Attachment[] = []) {
+  async steer(id: string, text: string, attachments: Attachment[] = [], { clientId }: { clientId?: string } = {}) {
     if (!text?.trim() && !attachments.length) throw new Error("Type a message first.");
     if (text.length > MESSAGE_TEXT_MAX) throw new Error("That message is too long.");
     this.sideCommand(id, text);
@@ -951,6 +966,8 @@ export class LiveControl {
       if (!out) throw new Error(PAUSED_TEXT);
       return out;
     }
+    // Diff, Copy, Usage, /status and the like: answered now, the turn goes on (SPEC §9 Commands).
+    if (!parentId && s.state.status !== "idle" && this.commands.instant(s, text)) return void (await this.commands.run(s, text, { clientId }));
     if (!s.capabilities.canSteer) {
       // A command waits for the turn, as in the queue (SPEC §9 Commands), steering or not.
       if (s.state.status !== "idle" && (await this.commands.isCommand(s, text))) return void (await this.queue.add(id, text, attachments));
@@ -1961,6 +1978,34 @@ export class LiveControl {
   }
 
   /** Makes the thread a source change goes to, on the move module's export and import. */
+  /** the fork module's whole-session fork (runner.ts), for /fork */
+  forker?: (id: string) => Promise<string>;
+  /** the installed version of a harness, for /status (runner.ts) */
+  harnessVersion?: (harness: HarnessId) => Promise<string | undefined>;
+
+  /**
+   * Run or Cancel on a command Tether asked about first (SPEC §9 Commands, decision 4): the notice
+   * says which, once; Run sends the command as typed, past the question, as a send would.
+   */
+  async answerCommand(id: string, msgId: string, run: boolean, clientId?: string) {
+    const s = await this.core.open(id);
+    await this.core.load(s);
+    const m = s.transcript?.get(msgId) ?? s.overlay.find((n) => n.msg.id === msgId)?.msg;
+    const a = m?.action;
+    if (!m || a?.kind !== "confirm") throw new Error("That question isn't in this session.");
+    if (a.answer) throw new Error(a.answer === "run" ? "It already ran." : "It was cancelled.");
+    const answered: Msg = { ...m, action: { ...a, answer: run ? "run" : "cancel" } };
+    if (s.transcript?.get(msgId)) s.apply({ type: "msg", msg: answered });
+    const i = s.overlay.findIndex((n) => n.msg.id === msgId);
+    if (i >= 0) s.overlay[i] = { ...s.overlay[i]!, msg: answered };
+    this.core.notices.update(s.id, answered);
+    this.core.notices.flush();
+    if (!run) return;
+    // Busy: it waits its turn in the queue, and goes as confirmed then (queue item `confirmed`).
+    if (s.state.status !== "idle" || s.sending) return void (await this.queue.add(id, a.text, [], { confirmed: true }));
+    await this.send(id, a.text, [], { confirmed: true, ...(clientId ? { clientId } : {}) });
+  }
+
   carrier?: (id: string, source: BillingSource, model?: string, settings?: StartOpts, extra?: { provisional?: boolean }) => Promise<string>;
   fallbackMover?: (id: string, harness: HarnessId, source: BillingSource, settings: StartOpts, extra?: { archiveOnly?: boolean }) => Promise<{ sessionId: string; history?: string; after?: string; native?: boolean }>;
   fallbackArchive?: (from: string, to: string, after?: string) => Promise<string>;

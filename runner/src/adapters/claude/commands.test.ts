@@ -39,7 +39,7 @@ describe("the list", () => {
 });
 
 test("what stays out of the chat's reach", () => {
-  for (const n of ["config", "login", "logout", "install", "plugin"]) expect(claudeCommandRoute(n, "")).toEqual({ terminal: true });
+  for (const n of ["config", "install", "plugin"]) expect(claudeCommandRoute(n, "")).toEqual({ terminal: true });
   expect(claudeCommandRoute("model", "haiku")).toEqual({ setting: "model", value: "haiku" });
   expect(claudeCommandRoute("compact", "")).toBeUndefined();
 });
@@ -53,6 +53,27 @@ test("Tether's own: /plan is Plan mode, /mode and /permissions the mode, /clear 
   expect(claudeCommandRoute("clear", "Part two")).toEqual({ fresh: true, title: "Part two" });
   expect(claudeCommandRoute("effort", "high")).toEqual({ setting: "effort", value: "high" });
   expect(claudeCommandRoute("rename", "x")).toEqual({ setting: "title", value: "x" });
+});
+
+test("Tether's equivalents: /fork /branch, /resume, /copy [n], /diff, /rewind, /export, /usage /cost /stats, /status, /login /logout, /btw", () => {
+  for (const n of ["fork", "branch"]) expect(claudeCommandRoute(n, "")).toEqual({ fork: true });
+  expect(claudeCommandRoute("resume", "auth bug")).toEqual({ act: "sessions", arg: "auth bug" });
+  expect(claudeCommandRoute("copy", "")).toEqual({ copy: 1 });
+  expect(claudeCommandRoute("copy", "3")).toEqual({ copy: 3 });
+  expect(claudeCommandRoute("diff", "")).toEqual({ act: "diff" });
+  expect(claudeCommandRoute("rewind", "")).toEqual({ act: "turn" });
+  expect(claudeCommandRoute("export", "out.md")).toEqual({ act: "export" });
+  for (const n of ["usage", "cost", "stats", "credits"]) expect(claudeCommandRoute(n, "")).toEqual({ act: "usage" });
+  expect(claudeCommandRoute("status", "")).toEqual({ status: true });
+  for (const n of ["login", "logout"]) expect(claudeCommandRoute(n, "")).toEqual({ act: "login" });
+  expect(claudeCommandRoute("btw", "why?")).toEqual({ act: "side", arg: "why?" });
+  // Claude Code has no /undo of its own: it goes to Claude Code (which refuses it).
+  expect(claudeCommandRoute("undo", "")).toBeUndefined();
+});
+
+test("/ultrareview and /usage-credits (/extra-usage) are asked about first (decision 4)", () => {
+  for (const n of ["ultrareview", "usage-credits", "extra-usage"]) expect(claudeCommandRoute(n, "")).toMatchObject({ confirm: expect.stringContaining("account") });
+  expect((claudeCommandRoute("ultrareview", "") as { confirm: string }).confirm).toContain("$5–25");
 });
 
 test("a TUI-only command is a command (it waits for a running turn), whatever Claude Code's own list says", () => {

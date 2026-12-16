@@ -269,6 +269,12 @@ export interface Ops {
    * (shared/limits.ts `partChunk`).
    */
   fullPart: { args: { sessionId: string; msgId: string; part: number; offset?: number }; result: PartChunk };
+  /**
+   * `/export` (SPEC §9 Commands): the session's transcript as Markdown (shared/export.ts), in slices
+   * of at most about 1 MB: ask again with the `exportId` from `offset + chunk.length` until `done`.
+   * A file is kept a minute for its slices.
+   */
+  exportTranscript: { args: { sessionId: string; exportId?: string; offset?: number }; result: { exportId: string; name: string; chunk: string; done: boolean } };
   /** an older page of a transcript: up to `limit` messages before the message `before` */
   history: { args: { sessionId: string; before: string; limit?: number }; result: { messages: Msg[]; hasOlder: boolean } };
   /** stop receiving a session's events (answered by the server) */
@@ -408,17 +414,23 @@ export interface Ops {
   searchTranscripts: { args: { query: string; limit?: number }; result: { hits: TranscriptHit[]; partial?: boolean } };
   send: { args: { sessionId: string; text: string; attachments?: Attachment[]; stop?: boolean; clientId?: string }; result: null };
   /**
+   * Run or Cancel on a command Tether asked about first (SPEC §9 Commands, a notice with a
+   * `confirm` action): Run sends it to the harness as typed (as a send would: queued while a turn
+   * runs). Answered once; the notice says which.
+   */
+  answerCommand: { args: { sessionId: string; msgId: string; run: boolean; clientId?: string }; result: null };
+  /**
    * A message into the running turn (capabilities.canSteer); on a subagent, into its own turn
    * (subagents.steer "direct"), or passed on by the main agent (subagents.steer "via-parent", SPEC
    * §6a). It can't be taken back once the harness has it.
    */
-  steer: { args: { sessionId: string; text: string; attachments?: Attachment[] }; result: null };
+  steer: { args: { sessionId: string; text: string; attachments?: Attachment[]; clientId?: string }; result: null };
   /**
    * Queues a message to go out after the running turn, one per turn (SPEC §9). On an idle session
    * whose queue isn't held, it goes out now. `at` (ms, UTC): scheduled, it goes at that time
    * instead (SPEC §9 Scheduled sends).
    */
-  queue: { args: { sessionId: string; text: string; attachments?: Attachment[]; at?: number }; result: { id: string } };
+  queue: { args: { sessionId: string; text: string; attachments?: Attachment[]; at?: number; clientId?: string }; result: { id: string } };
   /**
    * A waiting message's time: `at` (ms, UTC) schedules it (or gives a scheduled one a new time);
    * null sends it now (as soon as the session is free, ahead of the rest of the queue; `asap`).

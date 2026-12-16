@@ -29,6 +29,9 @@ import { copyText } from "../clipboard";
 import { replyText, replyTextParts } from "../copyReply";
 import { fetchFullPart } from "../../../shared/limits";
 import { rpc } from "../connection";
+import { failedSend } from "../store";
+import { doneLabel, useActionResult } from "../noticeActions";
+import type { NoticeAction } from "../../../shared/commands";
 import { resetTime } from "../../../shared/labels";
 import { localizeUsageLimitRetry } from "../usageLimitTime";
 
@@ -174,6 +177,50 @@ function CopyReply({ msgId, parts, full }: { msgId: string; parts: Part[]; full:
   );
 }
 
+/**
+ * A command's answer the page carries out (SPEC §9 Commands): its button, which says how it went
+ * (Copied); a question first (decision 4): Run and Cancel, then which it was.
+ */
+export function NoticeActionButtons({ msg, action }: { msg: Msg; action: NoticeAction }) {
+  const { runnerId, sessionId, act } = useSessionCtx();
+  const result = useActionResult(msg.id);
+  const [answering, setAnswering] = useState(false);
+  if (action.kind === "confirm") {
+    if (action.answer) return <span className="t-notice-answer"> {action.answer === "run" ? "Ran." : "Cancelled."}</span>;
+    const answer = async (run: boolean) => {
+      setAnswering(true);
+      try {
+        await rpc(runnerId, "answerCommand", { sessionId, msgId: msg.id, run });
+      } catch (e) {
+        failedSend(runnerId, sessionId, (e as Error).message);
+      } finally {
+        setAnswering(false);
+      }
+    };
+    return (
+      <span className="t-notice-actions">
+        {" "}
+        <button type="button" className="t-link" disabled={answering} onClick={() => void answer(true)}>
+          Run
+        </button>
+        {" · "}
+        <button type="button" className="t-link" disabled={answering} onClick={() => void answer(false)}>
+          Cancel
+        </button>
+      </span>
+    );
+  }
+  if (!act) return null;
+  return (
+    <>
+      {" "}
+      <button type="button" className={`t-link${result === "failed" ? " failed" : ""}`} disabled={result === "busy"} onClick={() => act(msg)}>
+        {doneLabel(action, result)}
+      </button>
+    </>
+  );
+}
+
 /** A branch forking off (Heroicons has none), in its outline style. */
 function ForkIcon() {
   return (
@@ -228,6 +275,7 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
               </button>
             </>
           )}
+          {msg.action && msg.action.kind !== "open" && <NoticeActionButtons msg={msg} action={msg.action} />}
         </span>
       </div>
     );

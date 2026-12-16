@@ -1,6 +1,6 @@
 import { createContext, useContext, useState } from "react";
 import { fetchFullPart } from "../../../shared/limits";
-import type { Part } from "../../../shared/transcript";
+import type { Msg, Part } from "../../../shared/transcript";
 import { rpc } from "../connection";
 import { partRev, RowStore } from "../rowStore";
 
@@ -26,6 +26,8 @@ export const SessionCtx = createContext<{
   modelName?: (id: string) => string;
   /** the model and effort a message sent now runs with ("Haiku 5.5 · High"), for your newest message */
   settings?: string;
+  /** a notice's action (a command's answer, SPEC §9 Commands): its button does it */
+  act?: (msg: Msg) => void;
 }>({ runnerId: "", sessionId: "" });
 export const useSessionCtx = () => useContext(SessionCtx);
 

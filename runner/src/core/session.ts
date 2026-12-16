@@ -163,7 +163,7 @@ export class Session {
     // The same error again, right after itself: one row is enough (a send's failure says so elsewhere).
     if (e.type === "msg" && !this.transcript.get(e.msg.id) && repeatsError(this.transcript.messages.at(-1), e.msg)) return null;
     // The person's message for a send from a browser: tagged so its optimistic copy gives way.
-    if (this.clientId && e.type === "msg" && e.msg.role === "user" && !e.msg.origin && !e.msg.shell && !e.msg.relay && !this.transcript.get(e.msg.id)) {
+    if (this.clientId && e.type === "msg" && e.msg.role === "user" && !e.msg.clientId && !e.msg.origin && !e.msg.shell && !e.msg.relay && !this.transcript.get(e.msg.id)) {
       e = { ...e, msg: { ...e.msg, clientId: this.clientId } };
       this.clientId = undefined;
     }

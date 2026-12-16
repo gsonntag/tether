@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { findMode, TETHER_NAMES, withTetherCommands, menuMatches, menuPick, menuQuery, parseCommand, tetherRoute, type HarnessCommand } from "./commands";
+import { findMode, instantRoute, TETHER_NAMES, withTetherCommands, menuMatches, menuPick, menuQuery, parseCommand, tetherRoute, type HarnessCommand } from "./commands";
 
 const list: HarnessCommand[] = [
   { name: "posthog:compact-thing", description: "" },
@@ -103,7 +103,7 @@ describe("Tether's own commands in the menu", () => {
   const route = (n: string, a: string) => tetherRoute(n, a, { mode: ["permissions"], plan: true, fresh: ["reset"] });
   test("first, where the harness's route makes them Tether's; the rows they replace go", () => {
     const menu = withTetherCommands(claude, route);
-    expect(menu.map((c) => c.name)).toEqual(["model", "effort", "mode", "plan", "rename", "clear", "new", "compact"]);
+    expect(menu.map((c) => c.name)).toEqual(["model", "effort", "mode", "plan", "rename", "clear", "new", "fork", "status", "diff", "rewind", "copy", "export", "resume", "usage", "login", "compact"]);
     expect(menu.find((c) => c.name === "clear")!.description).toContain("new session");
   });
   test("not /plan where it isn't Tether's, nor what needs the terminal", () => {
@@ -136,5 +136,50 @@ describe("review round 2", () => {
     expect(rows.find((c) => c.name === "model")?.aliases).toBeUndefined();
     // A name the route doesn't make Tether's isn't an alias.
     expect(withTetherCommands([], (n, a) => tetherRoute(n, a), names).find((c) => c.name === "mode")?.aliases).toBeUndefined();
+  });
+  test("the aliases of the equivalents: /branch, /credits, /logout, and a harness's own", () => {
+    const names = TETHER_NAMES.antigravity;
+    const rows = withTetherCommands([], (n, a) => tetherRoute(n, a, names), names);
+    expect(rows.find((c) => c.name === "fork")?.aliases).toEqual(["branch"]);
+    expect(rows.find((c) => c.name === "usage")?.aliases).toEqual(["credits", "quota"]);
+    expect(rows.find((c) => c.name === "login")?.aliases).toEqual(["logout"]);
+    expect(rows.find((c) => c.name === "resume")?.aliases).toEqual(["switch"]);
+    expect(rows.find((c) => c.name === "rewind")?.aliases).toEqual(["undo"]);
+  });
+});
+
+describe("Tether's equivalents (SPEC §9 Commands)", () => {
+  test("the same names on every harness", () => {
+    expect(tetherRoute("fork", "")).toEqual({ fork: true });
+    expect(tetherRoute("branch", "")).toEqual({ fork: true });
+    expect(tetherRoute("resume", "the auth bug")).toEqual({ act: "sessions", arg: "the auth bug" });
+    expect(tetherRoute("copy", "")).toEqual({ copy: 1 });
+    expect(tetherRoute("copy", "2")).toEqual({ copy: 2 });
+    expect(tetherRoute("copy", "0")).toEqual({ copy: 1 });
+    expect(tetherRoute("copy", "words")).toEqual({ copy: 1 });
+    expect(tetherRoute("diff", "")).toEqual({ act: "diff" });
+    expect(tetherRoute("rewind", "")).toEqual({ act: "turn" });
+    expect(tetherRoute("export", "x.md")).toEqual({ act: "export" });
+    for (const n of ["usage", "credits"]) expect(tetherRoute(n, "")).toEqual({ act: "usage" });
+    expect(tetherRoute("status", "")).toEqual({ status: true });
+    for (const n of ["login", "logout"]) expect(tetherRoute(n, "")).toEqual({ act: "login" });
+    for (const n of ["btw", "side"]) expect(tetherRoute(n, "why?")).toEqual({ act: "side", arg: "why?" });
+    expect(tetherRoute("undo", "")).toBeUndefined();
+  });
+  test("a harness's own names for them, the ones it keeps, and the ones asked about first", () => {
+    const names = { resume: ["switch"], turn: ["undo"], usage: ["quota"], confirm: { ultrareview: "It costs." }, own: ["diff"] };
+    expect(tetherRoute("switch", "", names)).toEqual({ act: "sessions" });
+    expect(tetherRoute("undo", "", names)).toEqual({ act: "turn" });
+    expect(tetherRoute("quota", "", names)).toEqual({ act: "usage" });
+    expect(tetherRoute("ultrareview", "", names)).toEqual({ confirm: "It costs." });
+    expect(tetherRoute("diff", "", names)).toBeUndefined();
+  });
+  test("answered at once even mid-turn: only what changes nothing and reaches no harness", () => {
+    for (const r of [{ act: "diff" }, { copy: 1 }, { status: true }, { folder: true }, { confirm: "x" }] as const) expect(instantRoute(r)).toBe(true);
+    for (const r of [{ fork: true }, { fresh: true }, { plan: true }, { setting: "model" }, { harness: "undo" }, { terminal: true }] as const) expect(instantRoute(r)).toBe(false);
+  });
+  test("a command asked about first keeps its own row in the menu", () => {
+    const menu = withTetherCommands([{ name: "ultrareview", description: "Cloud review" }], (n, a) => tetherRoute(n, a, { confirm: { ultrareview: "It costs." } }));
+    expect(menu.find((c) => c.name === "ultrareview")).toEqual({ name: "ultrareview", description: "Cloud review" });
   });
 });

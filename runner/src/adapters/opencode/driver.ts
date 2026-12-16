@@ -6,7 +6,7 @@
 // joins that turn at its next step (OpenCode queues it into the running loop): that's steering.
 // The server outlives the runner: a runner that starts again joins a running turn and watches it.
 
-import { isTuiCommand } from "./commands";
+import { isCompact, isTuiCommand } from "./commands";
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { MODES_PLUGIN, PLUGIN } from "./paths";
@@ -634,12 +634,16 @@ export class OcDriver implements Driver {
     if (this.host && pin.model) this.assertHostModel(pin.model.modelID, pin.variant);
     const command = this.readOnly ? undefined : parseCommand(text);
     const isCmd = command ? await this.serverCommand(text) : false;
+    // /compact (/summarize): the server's summarize, a turn of its own (SPEC §9 Commands).
+    const compact = !!command && !isCmd && isCompact(command.name);
     // One of the TUI's own (the core answers these): never prompt text for the model.
-    if (command && !isCmd && isTuiCommand(text)) throw new Error(needsTerminal(command.name));
+    if (command && !isCmd && !compact && isTuiCommand(text)) throw new Error(needsTerminal(command.name));
+    const compactWith = compact ? await this.compactModel(pin.model) : undefined;
+    if (compact && !compactWith) throw new Error("OpenCode has no model to compact with. Pick a model first.");
     if (hooks?.beforeEnqueue && !hooks.beforeEnqueue()) throw new SendCancelled();
     const messageID = ocId("msg");
     const { send, shown: parts, origin } = this.parts(text, attachments);
-    this.stream.prompt(messageID, parts, origin, isCmd);
+    this.stream.prompt(messageID, parts, origin, isCmd || compact);
     this.flush();
     this.sentAt = Date.now();
     this.stopping = false;
@@ -647,7 +651,10 @@ export class OcDriver implements Driver {
     this.sink.state({ status: "running", error: undefined });
     const { mode: _m, ...pins } = pin;
     try {
-      if (isCmd && command) {
+      if (compactWith) {
+        // It answers once the summary is written: the turn's events show it meanwhile.
+        void this.c.req("POST", `/session/${this.nativeId}/summarize`, { ...this.dir, body: { providerID: compactWith.providerID, modelID: compactWith.modelID }, timeoutMs: 0 }).catch((e) => this.failed(e));
+      } else if (isCmd && command) {
         // A command runs as OpenCode's own (its template, its agent); its model as "<provider>/<model>".
         void this.c
           .req("POST", `/session/${this.nativeId}/command`, { ...this.dir, body: { messageID, command: command.name, arguments: command.args, agent: pins.agent, ...(pins.model ? { model: `${pins.model.providerID}/${pins.model.modelID}` } : {}), ...(pins.variant ? { variant: pins.variant } : {}), ...(send.length > 1 ? { parts: send.slice(1) } : {}) }, timeoutMs: 0 })
@@ -662,6 +669,49 @@ export class OcDriver implements Driver {
     }
     hooks?.onEnqueued?.();
     this.watchStart(messageID);
+  }
+
+  /** The model /compact summarizes with: the one pinned, else the session's last, else OpenCode's default. */
+  private async compactModel(pinned?: { providerID: string; modelID: string }): Promise<{ providerID: string; modelID: string } | undefined> {
+    if (pinned) return pinned;
+    const info = await this.c.req<any>("GET", `/session/${this.nativeId}`, this.dir).catch(() => undefined);
+    if (typeof info?.model?.providerID === "string" && typeof info.model.id === "string") return { providerID: info.model.providerID, modelID: info.model.id };
+    const def = (await fetchModels(this.c, this.projectPath).catch(() => undefined))?.defaultModel;
+    return def ? splitModel(def) : undefined;
+  }
+
+  /**
+   * /undo and /redo (SPEC §9 Commands), as OpenCode's TUI does them: undo reverts to before the last
+   * prompt not yet undone (its files, through OpenCode's snapshots, and the conversation after it);
+   * redo moves that point forward a prompt, and past the last one takes the revert back. The
+   * messages undone stay until the next prompt, which drops them for good.
+   */
+  async command(name: "undo" | "redo"): Promise<string> {
+    if (this.busyNow) throw new Error("OpenCode is working. Wait for the turn to end.");
+    const sid = this.nativeId;
+    const info = await this.c.req<any>("GET", `/session/${sid}`, this.dir);
+    const list = await this.c.req<{ info: { id: string; role: string }; parts?: OcPart[] }[]>("GET", `/session/${sid}/message`, this.dir);
+    // Your prompts, not a compaction's own marker.
+    const prompts = (Array.isArray(list) ? list : []).filter((m) => m?.info?.role === "user" && typeof m.info.id === "string" && !(m.parts ?? []).some((p) => p?.type === "compaction"));
+    const at: string | undefined = info?.revert?.messageID;
+    const quote = (m: (typeof prompts)[number]) => {
+      const t = (m.parts ?? []).flatMap((p) => (p?.type === "text" && !(p as any).synthetic && typeof (p as any).text === "string" ? [(p as any).text as string] : [])).join(" ").replace(/\s+/g, " ").trim();
+      return t ? `“${t.length > 60 ? `${t.slice(0, 59).trimEnd()}…` : t}”` : "that message";
+    };
+    if (name === "undo") {
+      const m = prompts.findLast((x) => !at || x.info.id < at);
+      if (!m) return "Nothing to undo.";
+      await this.c.req("POST", `/session/${sid}/revert`, { ...this.dir, body: { messageID: m.info.id } });
+      return `Undid back to before ${quote(m)}: its file changes and the conversation from there. /redo brings them back; your next message makes it final.`;
+    }
+    if (!at) return "Nothing to redo.";
+    const next = prompts.find((x) => x.info.id > at);
+    if (!next) {
+      await this.c.req("POST", `/session/${sid}/unrevert`, this.dir);
+      return "Redid everything that was undone.";
+    }
+    await this.c.req("POST", `/session/${sid}/revert`, { ...this.dir, body: { messageID: next.info.id } });
+    return `Redid up to before ${quote(next)}. /redo again for the rest.`;
   }
 
   /** A key's host offers only its provider's models: another is refused before anything goes out. */

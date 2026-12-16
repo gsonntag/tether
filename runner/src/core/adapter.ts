@@ -187,6 +187,8 @@ export interface Driver {
   isCommand?(text: string): Promise<boolean>;
   /** the harness's last list of commands has this name (a custom command, a skill): a TUI-only name's terminal route doesn't hide it */
   lists?(name: string): boolean;
+  /** a command route's own call in the harness (CommandRoute `harness`: OpenCode's /undo, /redo), no turn; what it did, in a line */
+  command?(name: "undo" | "redo", args: string): Promise<string>;
   /** a turn is running in the harness right now (one another client started, found on joining) */
   turnRunning?(): boolean;
   /** work still running after the turn (background subagents, shells): the session isn't idle-closed */
