@@ -1691,8 +1691,16 @@ text, since a short 429 has the same code. The reset is the signal's `resetsAt`,
 fullest window a fresh read shows at 100%.
 
 The original message is replayed after a switch if Tether sent it and the turn did not run a tool
-or take a steer. The chat asks for a new message when replay would be unsafe. A terminal or ongoing
-background work blocks switching.
+or take a steer. A turn that did act isn't replayed, since that could repeat its work. The step it
+switched to gets Tether's continue instead (`FALLBACK_CONTINUE_TEXT`, marked as Tether's): the plan
+ran out mid-turn, carry on from where it stopped, and check the files and any command it was running
+first. The notice says "The turn already acted, so Tether asked it to continue where it stopped."
+This goes the same way as a replay, whether in place, as a Codex carry or as a return to an earlier
+thread (with its archive line after the continue). A move sends its own "Continue the task where it
+stopped". If that continue also runs out, the chain goes on down in the same way until it reaches
+the end. The person's own message wins: if one waits in an unheld queue when the hop starts, no
+continue is sent, and that message goes next. A held queue stays held. With nothing Tether sent in
+that turn, the chat asks for a new message. A terminal or ongoing background work blocks switching.
 
 On Claude (`capabilities.sourceSwitch`) the next message's process start takes the new source.
 Settings → Accounts can sign in to additional Claude subscriptions. The primary login stays in

@@ -128,6 +128,13 @@ export const AUTO_CONTINUE_MAX = 5;
 export const AUTO_CONTINUE_TEXT = `${FROM_TETHER}Tether: continue after restart. The runner restarted mid-turn; carry on where you left off, and check whether any command you were running finished.`;
 
 /**
+ * What Tether tells the agent on the fallback chain's next step when the plan ran out in a turn that
+ * had already acted (ran a tool, took a steer). Resending the message could do that work twice, so
+ * the agent is asked to carry on from where it stopped instead (SPEC §10).
+ */
+export const FALLBACK_CONTINUE_TEXT = `${FROM_TETHER}Tether: continue the task where it stopped. The plan ran out mid-turn and Tether switched to the next step of the fallback chain. Carry on from where you left off: first check the state of the files and whether any command you were running finished, and don't redo what is already done.`;
+
+/**
  * What Tether tells the agent after a restart stopped its subagents (the runner's restart ends Claude
  * Code, and every subagent in it). `turnCut`: the main turn was cut off too.
  */
@@ -3022,14 +3029,14 @@ export class LiveControl {
     settings: StartOpts;
     progress: FallbackProgress;
     sourceModel?: string;
+    /** what goes to the returning thread: the message to resend, Tether's continue, or nothing */
     sent: Session["lastSend"];
-    acted: boolean;
     waking: boolean;
     returning: boolean;
     onSay: (text: string) => void;
     onCommitted: () => void;
   }): Promise<boolean> {
-    const { origin: s, hopId, chain, index, step, settings, progress, sourceModel, sent, acted, waking, returning, onSay, onCommitted } = params;
+    const { origin: s, hopId, chain, index, step, settings, progress, sourceModel, sent, waking, returning, onSay, onCommitted } = params;
     const previous = progress.steps[index];
     if (!previous?.sessionId || previous.sessionId === s.id || !this.fallbackArchive) return false;
     const prefs = this.core.o.prefs;
@@ -3049,7 +3056,9 @@ export class LiveControl {
     const note = `Another agent worked on this; read ${file} and continue.`;
     // A restore's line for the agent (shared/restoreNote.ts) stays first, where readers look for it.
     const noted = sent ? splitRestoreNote(sent.text) : undefined;
-    const prompt = sent && !acted ? (noted?.note !== undefined ? withRestoreNote(`${RESTORE_NOTE_TAG} ${noted.note}`, `${note}\n\n${noted.text}`) : `${note}\n\n${sent.text}`) : undefined;
+    // Tether's continue keeps its marker in front, where readers look for it.
+    const prompt = !sent ? undefined : sent.text === FALLBACK_CONTINUE_TEXT ? `${sent.text}\n\n${note}`
+      : noted?.note !== undefined ? withRestoreNote(`${RESTORE_NOTE_TAG} ${noted.note}`, `${note}\n\n${noted.text}`) : `${note}\n\n${sent.text}`;
     const wasRebuilt = old.rebuilt;
     this.core.pin(old);
     try {
@@ -3489,6 +3498,16 @@ export class LiveControl {
         const settings = { model: step.model, effort: step.effort, permissionMode: step.permissionMode ?? catalog.defaultMode };
         const needsReturn = index < start && progress.steps[index]?.sessionId !== s.id && !!progress.steps[index]?.sessionId;
         if (cross || needsReturn || this.hasBackgroundWork(s)) await this.waitForFallbackHandoff(s, chain);
+        // What the step is sent: the message again if the turn didn't act; if it did, resending could
+        // do its work twice, so Tether's continue, unless the person's own message already waits to
+        // go next (it goes instead). A move always sends its own "Continue the task where it stopped".
+        const personWaits = s.state.queue.length > 0 && !s.state.queueHeld;
+        const resend: Session["lastSend"] = sent && !acted ? sent
+          : sent && acted && !personWaits ? { text: FALLBACK_CONTINUE_TEXT, attachments: [], tether: true } : undefined;
+        const tail = !resend
+          ? ` ${acted ? "The turn already acted. " : ""}${acted && sent && personWaits ? "Your waiting message goes next." : "Send a message to continue."}`
+          : resend.text === FALLBACK_CONTINUE_TEXT ? " The turn already acted, so Tether asked it to continue where it stopped."
+          : " Resending your message.";
         if (index < start) {
           releaseHopLock ??= await this.acquireHopLock(this.hopKeys(s), reservation);
           try {
@@ -3501,11 +3520,11 @@ export class LiveControl {
               settings,
               progress,
               sourceModel,
-              sent,
-              acted,
+              sent: resend,
               waking,
               returning,
-              onSay: () => sayRaw(hopNoticeText(index, this.labelOf(step.harness, step.source), "Returned to", "")),
+              onSay: () => sayRaw(hopNoticeText(index, this.labelOf(step.harness, step.source), "Returned to",
+                resend?.text === FALLBACK_CONTINUE_TEXT ? tail : "")),
               onCommitted: () => {
                 switchedSource = true;
                 if (this.fallingBack.get(s) === reservation) this.fallingBack.delete(s);
@@ -3569,7 +3588,7 @@ export class LiveControl {
         if (s.state.mode === "terminal" || s.state.terminal || this.terminal?.blocked(s)) throw new Error(sourceSwitchBlockMessage("terminal"));
         const carries = !!s.capabilities.sourceCarry && step.source !== source;
         const verb = carries ? "Next source:" : "Switched to";
-        if (carries && (!sent || acted)) {
+        if (carries && !resend) {
           // Hops with no resend on a carry harness keep pending-source behaviour (R6b') and snapshot for O2' restore on next-message failure.
           const beforePrefs = this.core.o.prefs.get(s.id);
           const beforeSnap = {
@@ -3615,12 +3634,12 @@ export class LiveControl {
           delete progress.steps[index]?.why;
           this.core.o.prefs.set(s.id, { fallbackProgress: progress });
           this.core.o.prefs.flush();
-          sayRaw(hopNoticeText(index, label, verb, ` ${acted ? "The turn already acted. " : ""}Send a message to continue.`));
+          sayRaw(hopNoticeText(index, label, verb, tail));
           waiting();
           return true;
         }
         releaseHopLock ??= await this.acquireHopLock(this.hopKeys(s), reservation);
-        if (carries && sent && !acted) {
+        if (carries && resend) {
           try {
             await this.carryFallback({
               origin: s,
@@ -3631,11 +3650,11 @@ export class LiveControl {
               settings,
               sourceModel,
               progress,
-              sent,
+              sent: resend,
               onCommitted: () => {
                 switchedSource = true;
                 if (waking) this.core.o.bus.emit("fallbackStatus", { sessionId: s.id, status: "resumed" });
-                sayRaw(hopNoticeText(index, label, verb, " Resending your message."));
+                sayRaw(hopNoticeText(index, label, verb, tail));
                 if (this.fallingBack.get(s) === reservation) this.fallingBack.delete(s);
                 releaseHopLock?.();
                 releaseHopLock = undefined;
@@ -3667,7 +3686,7 @@ export class LiveControl {
             settings,
             sourceModel,
             resume: !s.fresh,
-            send: sent && !acted ? { text: sent.text, attachments: sent.attachments, tether: sent.tether, releaseQueue: !sent.tether } : undefined,
+            send: resend ? { text: resend.text, attachments: resend.attachments, tether: resend.tether, releaseQueue: !resend.tether } : undefined,
             onCommitBeforeReplay: () => {
               let cost: SessionCost | undefined;
               if (isCredentialSource(step.source)) {
@@ -3705,17 +3724,13 @@ export class LiveControl {
               this.core.touch(s);
               switchedSource = true;
               if (waking) this.core.o.bus.emit("fallbackStatus", { sessionId: s.id, status: "resumed" });
-              if (!sent || acted) {
-                sayRaw(hopNoticeText(index, label, verb, ` ${acted ? "The turn already acted. " : ""}Send a message to continue.`));
-              } else {
-                sayRaw(hopNoticeText(index, label, verb, " Resending your message."));
-              }
+              sayRaw(hopNoticeText(index, label, verb, tail));
             },
             onCommitAfterReplay: () => {
               if (this.fallingBack.get(s) === reservation) this.fallingBack.delete(s);
               releaseHopLock?.();
               releaseHopLock = undefined;
-              if (!sent || acted) waiting();
+              if (!resend) waiting();
             },
           });
           return true;

@@ -15,7 +15,7 @@ import { RequestBroker } from "./broker";
 import { EventBus } from "./bus";
 import type { CoreEvents } from "./events";
 import { FakeAdapter, type Step } from "./fakeAdapter";
-import { LiveControl } from "./live";
+import { FALLBACK_CONTINUE_TEXT, LiveControl } from "./live";
 import { Prefs } from "./prefs";
 import { SessionCore } from "./sessions";
 import { SendNotes } from "./sendNotes";
@@ -74,6 +74,15 @@ function setup({ ticked = true, key = true, now = Date.now, claudeAccounts, send
   };
   return t;
 }
+/**
+ * A limit hop with nothing to send on (no message of Tether's in the turn, so nothing to resend or
+ * continue): it switches and waits for the person's next message.
+ */
+const hopWithNothingToSend = async (t: { core: SessionCore; live: LiveControl }, id: string) => {
+  const s = await t.core.open(id);
+  await t.core.load(s);
+  return (t.live as any).advanceFallback(s, {}, undefined, false, false, false, "You've hit your session limit");
+};
 const notices = (s: any): string[] => s.transcript.messages.filter((m: any) => m.role === "notice").map((m: any) => m.parts[0].text);
 const sentOn = (t: ReturnType<typeof setup>) => t.adapter.drivers.map((d) => [d.opts.credential?.source, d.sent]);
 
@@ -100,31 +109,74 @@ describe("the fallback chain", () => {
     expect(t.prefs.get(s.id).source).toBe("subscription");
   });
 
-  test("tools already ran: switched and said, not resent", async () => {
+  test("tools already ran: switched, and the next step is told to continue, not sent the message again", async () => {
     const t = setup();
-    t.adapter.script = () => [(s) => at(s), tool, limit()];
+    t.adapter.script = () => t.adapter.drivers.at(-1)!.opts.credential?.source === "anthropic" ? [(s) => at(s, KEY as any), reply] : [(s) => at(s), tool, limit()];
     await t.live.send("claude:one", "fix it");
-    const s = await settled(t, (s) => !!s.state.nextBilling || t.prefs.get(s.id).source === "anthropic");
+    const s = await settled(t, (s) => t.prefs.get(s.id).source === "anthropic" && t.adapter.drivers[1]?.sent.length === 1);
     await Bun.sleep(30);
     expect(t.adapter.drivers[0]!.sent).toEqual(["fix it"]);
     expect(t.adapter.drivers).toHaveLength(2);
     expect(t.adapter.drivers[1]!.opts.credential?.source).toBe("anthropic");
-    expect(t.adapter.drivers[1]!.sent).toEqual([]);
+    expect(t.adapter.drivers[1]!.sent).toEqual([FALLBACK_CONTINUE_TEXT]);
+    expect(FALLBACK_CONTINUE_TEXT).toStartWith("[From Tether] ");
+    expect(FALLBACK_CONTINUE_TEXT).toContain("check the state of the files");
     expect(t.prefs.get(s.id).source).toBe("anthropic");
-    expect(notices(s)[0]).toContain("Switched to step 1 · Anthropic API key. The turn already acted. Send a message to continue.");
+    expect(s.state.billing?.kind).toBe("apiKey");
+    expect(notices(s)).toEqual(["Hit its limit. Switched to step 1 · Anthropic API key. The turn already acted, so Tether asked it to continue where it stopped."]);
+    // The person's own last words stay what a later move quotes, not Tether's continue.
+    expect(t.prefs.get(s.id).fallbackProgress?.lastUserText).toBe("fix it");
   });
 
-  test("a hop that waits on the person says so once: the held-back end comes as waiting", async () => {
+  test("an acted hop doesn't wait on the person: push hears the continue's end, not waiting", async () => {
     const t = setup();
     const ends: CoreEvents["turnEnded"][] = [], statuses: CoreEvents["fallbackStatus"][] = [];
     t.core.o.bus.on("turnEnded", (e) => ends.push(e));
     t.core.o.bus.on("fallbackStatus", (e) => statuses.push(e));
-    t.adapter.script = () => [(s) => at(s), tool, limit()];
+    t.adapter.script = () => t.adapter.drivers.at(-1)!.opts.credential?.source === "anthropic" ? [(s) => at(s, KEY as any), reply] : [(s) => at(s), tool, limit()];
     await t.live.send("claude:one", "fix it");
-    await settled(t, (s) => notices(s).some((text: string) => text.includes("Send a message to continue.")));
+    await settled(t, () => ends.length === 2);
     await Bun.sleep(20);
-    expect(ends).toEqual([{ sessionId: "claude:one", error: "You've hit your session limit", fallbackPending: true }]);
+    expect(ends).toEqual([{ sessionId: "claude:one", error: "You've hit your session limit", fallbackPending: true }, { sessionId: "claude:one" }]);
+    expect(statuses).toEqual([]);
+  });
+
+  test("a hop that waits on the person says so once: the held-back end comes as waiting", async () => {
+    const t = setup();
+    const statuses: CoreEvents["fallbackStatus"][] = [];
+    t.core.o.bus.on("fallbackStatus", (e) => statuses.push(e));
+    await hopWithNothingToSend(t, "claude:one");
+    const s = await settled(t, (s) => notices(s).some((text: string) => text.includes("Send a message to continue.")));
+    await Bun.sleep(20);
+    expect(t.adapter.drivers.at(-1)!.sent).toEqual([]);
+    expect(notices(s)).toEqual(["Hit its limit. Switched to step 1 · Anthropic API key. Send a message to continue."]);
     expect(statuses).toEqual([{ sessionId: "claude:one", status: "waiting", error: "You've hit your session limit" }]);
+  });
+
+  test("tools already ran but the person's message waits: it goes next, no continue", async () => {
+    const t = setup();
+    t.adapter.script = () => t.adapter.drivers.at(-1)!.opts.credential?.source === "anthropic" ? [(s) => at(s, KEY as any), reply]
+      : [(s) => at(s), tool, async () => { await t.live.queue.add("claude:one", "do this instead", []); }, limit()];
+    await t.live.send("claude:one", "fix it");
+    const s = await settled(t, () => t.adapter.drivers[1]?.sent.length === 1);
+    await Bun.sleep(30);
+    expect(t.adapter.drivers.map((d) => d.sent)).toEqual([["fix it"], ["do this instead"]]);
+    expect(notices(s)[0]).toBe("Hit its limit. Switched to step 1 · Anthropic API key. The turn already acted. Your waiting message goes next.");
+  });
+
+  test("tools already ran and the queue is held: the continue goes, the queue stays held", async () => {
+    const t = setup();
+    t.adapter.script = () => t.adapter.drivers.at(-1)!.opts.credential?.source === "anthropic" ? [(s) => at(s, KEY as any), reply]
+      : [(s) => at(s), tool, async () => {
+        await t.live.queue.add("claude:one", "later", []);
+        t.live.queue.hold(await t.core.open("claude:one"), "stopped");
+      }, limit()];
+    await t.live.send("claude:one", "fix it");
+    const s = await settled(t, () => t.adapter.drivers[1]?.sent.length === 1);
+    await Bun.sleep(30);
+    expect(t.adapter.drivers.map((d) => d.sent)).toEqual([["fix it"], [FALLBACK_CONTINUE_TEXT]]);
+    expect(s.state.queueHeld).toBe(true);
+    expect(s.state.queue.map((q: any) => q.text)).toEqual(["later"]);
   });
 
   test("a steer in that turn isn't resent either", async () => {
@@ -138,11 +190,11 @@ describe("the fallback chain", () => {
     await t.live.steer("claude:one", "and this");
     go();
     await sending;
-    const s = await settled(t, () => true);
+    const s = await settled(t, () => t.adapter.drivers[1]?.sent.length === 1);
     await Bun.sleep(30);
     expect(t.adapter.drivers).toHaveLength(2);
-    expect(t.adapter.drivers[1]!.sent).toEqual([]);
-    expect(notices(s)[0]).toContain("The turn already acted.");
+    expect(t.adapter.drivers[1]!.sent).toEqual([FALLBACK_CONTINUE_TEXT]);
+    expect(notices(s)[0]).toContain("The turn already acted, so Tether asked it to continue where it stopped.");
   });
 
   test("the notice carries the reset the signal gave, else a full window's, else none", async () => {
@@ -1017,7 +1069,7 @@ describe("multi-account fallback hops & provisionalStart", () => {
   });
 
   test("R6.3': hopReservation serializes racing user send, terminal open, and abort cleanup", async () => {
-    // 1. User send racing old-driver teardown waits and then runs on the committed driver (no-resend acted turn).
+    // 1. User send racing old-driver teardown waits and then runs on the committed driver, after the acted turn's continue.
     {
       let releaseClose!: () => void;
       const closeGate = new Promise<void>((r) => (releaseClose = r));
@@ -1045,7 +1097,7 @@ describe("multi-account fallback hops & provisionalStart", () => {
       await waitUntil(() => t.claude.drivers.length === 2 && t.claude.drivers[1]!.sent.includes("after hop"));
       expect(t.claude.drivers).toHaveLength(2);
       expect(t.claude.drivers[1]!.opts.credential?.source).toBe(t.accX);
-      expect(t.claude.drivers[1]!.sent).toEqual(["after hop"]);
+      expect(t.claude.drivers[1]!.sent).toEqual([FALLBACK_CONTINUE_TEXT, "after hop"]);
     }
 
     // 2. Terminal open (release) during a hop waits until hop commits.
@@ -1253,7 +1305,7 @@ describe("multi-account fallback hops & provisionalStart", () => {
       expect(JSON.stringify(t.prefs.get("claude:old-hist"))).toBe(oldPrefsBefore);
       expect(t.prefs.get("claude:one").fallbackProgress?.steps[0]?.retryAt).toBeGreaterThan(now);
 
-      // Now allow return with acted turn (no resend -> startup-ready commit!).
+      // Now allow return with acted turn: the returning thread is told to continue, with the archive.
       t.claude.onStart = undefined;
       const returnAt = now + 5_000;
       t.prefs.set("claude:one", {
@@ -1263,7 +1315,7 @@ describe("multi-account fallback hops & provisionalStart", () => {
       await t.live.send("claude:one", "acted limit");
       await waitUntil(() => t.prefs.get("claude:one").movedTo === "claude:old-hist");
       expect(oldSess.driver).toBeDefined();
-      expect((oldSess.driver as any).sent).toEqual([]);
+      expect((oldSess.driver as any).sent).toEqual([`${FALLBACK_CONTINUE_TEXT}\n\nAnother agent worked on this; read /private/fallback/h.md and continue.`]);
     }
 
     // 6. returnToFallback with permission rejection backs off; Stop does not back off; unavailable higher-priority account backs off even when returning (R1'''', G10).
@@ -1350,7 +1402,7 @@ describe("multi-account fallback hops & provisionalStart", () => {
       expect(discarded).toEqual(["c-err"]);
     }
 
-    // 2. Carry no-resend hop (acted turn) sets nextSource and creates no thread.
+    // 2. Carry hop with nothing to send sets nextSource and creates no thread.
     {
       const t = setupAccounts({ codex: true });
       t.credentials.set("openai", `fake-openai-${crypto.randomUUID()}`);
@@ -1360,8 +1412,7 @@ describe("multi-account fallback hops & provisionalStart", () => {
       await t.live.setFallbackChain("codex:cx1", true, [
         { harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" },
       ]);
-      t.codex!.script = () => [(s) => at(s), tool, limit()];
-      await t.live.send("codex:cx1", "acted");
+      await hopWithNothingToSend(t, "codex:cx1");
       await waitUntil(() => t.prefs.get("codex:cx1").nextSource === "openai");
       expect(carried).toBe(0);
     }
@@ -1489,8 +1540,7 @@ describe("multi-account fallback hops & provisionalStart", () => {
         { harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" },
       ]);
       t.live.carrier = async () => { throw new Error("carry auth failed"); };
-      t.codex!.script = () => [(s) => at(s), tool, limit()];
-      await t.live.send("codex:cx1", "acted");
+      await hopWithNothingToSend(t, "codex:cx1");
       await waitUntil(() => t.prefs.get("codex:cx1").nextSource === "openai");
       expect(t.prefs.get("codex:cx1").lastKey).toBe("openai");
       await expect(t.live.send("codex:cx1", "next message")).rejects.toThrow("carry auth failed");
@@ -2007,8 +2057,7 @@ describe("multi-account fallback hops & provisionalStart", () => {
       await t.live.setFallbackChain("codex:cx1", true, [
         { harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" },
       ]);
-      t.codex!.script = () => [(s) => at(s), tool, limit()];
-      await t.live.send("codex:cx1", "acted");
+      await hopWithNothingToSend(t, "codex:cx1");
       await waitUntil(() => t.prefs.get("codex:cx1").nextSource === "openai");
       t.live.carrier = async (_from, source) => {
         t.codex!.addStored("c-deferred", []);
@@ -2082,8 +2131,7 @@ describe("multi-account fallback hops & provisionalStart", () => {
       await t.live.setFallbackChain("codex:cx1", true, [
         { harness: "codex", source: "openai", model: "gpt", permissionMode: "auto" },
       ]);
-      t.codex!.script = () => [(s) => at(s), tool, limit()];
-      await t.live.send("codex:cx1", "acted");
+      await hopWithNothingToSend(t, "codex:cx1");
       await waitUntil(() => t.prefs.get("codex:cx1").nextSource === "openai");
       t.live.carrier = async (_from, source) => {
         t.codex!.addStored("c-perm", []);
@@ -2122,8 +2170,7 @@ describe("multi-account fallback hops & provisionalStart", () => {
       await t.live.setFallbackChain("codex:cx1", true, [
         { harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" },
       ]);
-      t.codex!.script = () => [(s) => at(s), tool, limit()];
-      await t.live.send("codex:cx1", "acted");
+      await hopWithNothingToSend(t, "codex:cx1");
       await waitUntil(() => t.prefs.get("codex:cx1").nextSource === "openai");
       t.live.carrier = async (_from, source) => {
         t.codex!.addStored("c-start", []);
@@ -2163,5 +2210,54 @@ describe("multi-account fallback hops & provisionalStart", () => {
       await waitUntil(() => t.prefs.get("codex:cx1").movedTo === "codex:c-q");
       expect(t.codex!.drivers.filter((d) => d.nativeId === "c-q").flatMap((d) => d.sent)).toEqual(["queued during turn"]);
     }
+  });
+
+  test("plan to plan: an acted turn continues on the next plan; a continue that runs out too goes on down, then stops", async () => {
+    const reset = Date.now() + 3_600_000;
+    const t = setupAccounts();
+    t.prefs.set("claude:one", { source: "subscription", model: "sonnet", permissionMode: "plan" });
+    await t.live.setFallbackChain("claude:one", true, [
+      { harness: "claude", source: t.accX, model: "sonnet", permissionMode: "plan" },
+      { harness: "claude", source: t.accY, model: "sonnet", permissionMode: "plan" },
+    ]);
+    // Every plan runs a tool, then runs out.
+    t.claude.script = () => [(s) => at(s), tool, limit({ resetsAt: reset })];
+    await t.live.send("claude:one", "fix it");
+    await waitUntil(async () => notices(await t.core.open("claude:one")).some((n) => n.startsWith("Used every available source.")));
+    await Bun.sleep(30);
+    expect(t.claude.drivers.map((d) => [d.opts.credential?.source, d.sent])).toEqual([
+      ["subscription", ["fix it"]],
+      [t.accX, [FALLBACK_CONTINUE_TEXT]],
+      [t.accY, [FALLBACK_CONTINUE_TEXT]],
+    ]);
+    const said = notices(await t.core.open("claude:one"));
+    expect(said.slice(0, 2)).toEqual([
+      `Hit its limit. Switched to step 1 · ${claudeAccountLabel(t.accX)}. The turn already acted, so Tether asked it to continue where it stopped.`,
+      `Step 1 hit its limit. Switched to step 2 · ${claudeAccountLabel(t.accY)}. The turn already acted, so Tether asked it to continue where it stopped.`,
+    ]);
+    // Each plan's reset is kept for the way back (and for "Continue when a limit resets").
+    expect(t.prefs.get("claude:one").fallbackProgress?.steps[0]?.retryAt).toBe(reset);
+    expect(t.prefs.get("claude:one").fallbackProgress?.steps[1]?.retryAt).toBe(reset);
+  });
+
+  test("an acted Codex turn carries to the next source at once, with Tether's continue", async () => {
+    const t = setupAccounts({ codex: true });
+    t.credentials.set("openai", `fake-openai-${crypto.randomUUID()}`);
+    t.prefs.set("codex:cx1", { source: "subscription", model: "gpt", permissionMode: "read-only" });
+    await t.live.setFallbackChain("codex:cx1", true, [
+      { harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" },
+    ]);
+    t.live.carrier = async (_from, source) => {
+      t.codex!.addStored("c-go", []);
+      t.prefs.set("codex:c-go", { carrying: true, projectPath: "/p", source });
+      return "codex:c-go";
+    };
+    t.codex!.script = () => t.codex!.drivers.at(-1)!.nativeId === "c-go" ? [reply] : [(s) => at(s), tool, limit()];
+    await t.live.send("codex:cx1", "acted");
+    await waitUntil(() => t.prefs.get("codex:cx1").movedTo === "codex:c-go");
+    expect(t.codex!.drivers.filter((d) => d.nativeId === "cx1").flatMap((d) => d.sent)).toEqual(["acted"]);
+    expect(t.codex!.drivers.filter((d) => d.nativeId === "c-go").flatMap((d) => d.sent)).toEqual([FALLBACK_CONTINUE_TEXT]);
+    expect(t.prefs.get("codex:cx1").nextSource).toBeUndefined();
+    expect(notices(await t.core.open("codex:cx1"))).toEqual(["Hit its limit. Next source: step 1 · OpenAI API key. The turn already acted, so Tether asked it to continue where it stopped."]);
   });
 });
