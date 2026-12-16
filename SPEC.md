@@ -1464,16 +1464,32 @@ event (with the message's text) and the queued message's id from `SessionActions
   `@` in `tether_sessions`, or the computer's name; `project` is required and must be one of that
   computer's projects). The receiving runner decides: at **Nothing** or **Message existing sessions**
   it refuses, except that a session on the Mac may start one on its own SSH host without asking
-  (anything but Nothing there). Otherwise the start waits for the person: the runner keeps it
+  (anything but Nothing there). Not a chain that came from another computer, though: a session
+  whose turn a host's message started (or a message passed on from one: its hint's `hop N, via
+  another computer.`), or one a host started (or that one's children), unless the person took it
+  over, sends `relayed`, and the host treats the start as any other computer's (asks, at Start).
+  Only the Mac can say `relayed`, so the host can believe it. Otherwise the start waits for the person: the runner keeps it
   (`peers/approvals.ts`) and shows it in its hello (`RunnerInfo.peerStarts`) to the server it came
   through only, plus a system notification while the window isn't in front. The Mac app's dialog
   (`PeerStartDialog.tsx`) names the asking computer (its name and runner id) and session, the
   folder (and worktree), harness, model and effort, mode with what it allows, the billing (an API
   key called out) and the first message (cut at 400 characters, Show all). **Approve and start** or
-  **Decline** (`answerPeerStart`, owners only, and only from that server); no answer in 10 minutes
-  declines. The requesting call waits and says what happened; stopping it withdraws the request
-  (`cancelStart`). Limits per asking computer: 2 waiting, 4 asked per 10 minutes, 6 waiting in all;
-  a first message over 20,000 characters is refused (the person sees all of what they approve).
+  **Decline** (`answerPeerStart`, owners only, and only from that server; the buttons wait 0.8 s for
+  a newly shown request); no answer in 10 minutes declines. A runner's hello can say anything (a
+  rogue host's), so the window keeps it small and easy to leave: **Later** (or Escape) puts the
+  requests in the banner (Review); **Ignore requests from <runner>** hides that runner's until Tether
+  restarts; requests no runner could have (from itself, or "from the Mac" shown by a host: the Mac
+  never asks) are left out; at most 3 per runner, ordered by when the window first saw them, gone
+  after 12 minutes. The server takes `peerStarts` field by field (`shared/peerLink.ts`
+  parsePeerStarts). The requesting call waits and says what happened; stopping it withdraws the request
+  (`cancelStart`). Limits per asking computer (its token's namespace: `runner-dev` and `runner-dev:2` are one): 2
+  waiting, 4 asked per 10 minutes (failed ones too, so probing folders is limited), 6 waiting in
+  all. A first message over 20,000 characters is refused, and so is any first message, title, model,
+  effort, project, source or worktree with characters a person can't see (controls but tab and
+  newline, format characters such as bidi overrides, zero-width and Unicode tags, variation
+  selectors, other default-ignorables): what the person approves is what the session gets. The
+  asker's title goes in as the dialog shows it. A runner set below Start while a request waited
+  doesn't start it on a yes.
   The mode is the loosest at or under both the asker's level (as its runner says; an unknown one is
   read only) and the level of this runner's default mode for that harness in that folder (its own
   settings; unknown counts as asking first). The asker's level can't be checked from here (a rogue
@@ -1482,7 +1498,8 @@ event (with the message's text) and the queued message's id from `SessionActions
   The limits are held before anything waits (so requests side by side can't all pass), and given
   back when nothing reached the person; a request taken back just after the person's yes isn't
   started. The folder rules for a confined starter (its own folder
-  only, a new worktree only from sandboxed or looser) hold for the Mac's starts on its hosts; the
+  only, a new worktree only from sandboxed or looser; a side chat is read only) hold for the Mac's
+  starts on its hosts; the
   person's approval lifts them, not the mode's ceiling. Billing as for any `tether_start`. Hops and
   depth carry over (the 5th hop, or a third level, is refused there too). The new session is
   marked `startedFrom` (the sidebar row says "from <computer>", the header "← Started by an agent on

@@ -80,14 +80,16 @@ export const PEER_STARTS_MAX = 10;
 export const PEER_START_PROMPT_MAX = 20_000;
 
 /**
- * A first message as the person sees and the session gets it: no bidi overrides or other invisible
- * direction marks (which could make the text read differently from what it says), no control
- * characters but tabs and newlines.
+ * Characters a person can't see but an agent reads: control characters (tabs and newlines aside),
+ * format characters (bidi overrides, zero-width, Unicode tags), variation selectors and the other
+ * default-ignorables. A start from another computer with any of them is refused, so what the person
+ * approves is what the session gets.
  */
-export const cleanPrompt = (t: string) => t.replace(/[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/g, "").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, " ");
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\p{Cf}\p{Default_Ignorable_Code_Point}\uFE00-\uFE0F\u{E0000}-\u{E0FFF}]/u;
+export const hasHidden = (t: string) => HIDDEN.test(t);
 
 /** A short field (a name, a path, a title): one line, no control or format characters, cut. */
-const line = (v: unknown, max: number): string | undefined => {
+export const oneLine = (v: unknown, max: number): string | undefined => {
   if (typeof v !== "string") return undefined;
   const t = [...v.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim()].slice(0, max).join("");
   return t || undefined;
@@ -99,26 +101,27 @@ export function parsePeerStarts(v: unknown): PeerStartRequest[] {
   const out: PeerStartRequest[] = [];
   for (const r of v.slice(0, PEER_STARTS_MAX)) {
     if (!isObj(r) || !isObj(r.fromRunner) || !isObj(r.fromSession)) continue;
-    const id = isId(r.id) ? line(r.id, 200) : undefined;
-    const runnerId = isId(r.fromRunner.id) ? line(r.fromRunner.id, 200) : undefined;
-    const sessionId = isId(r.fromSession.id) ? line(r.fromSession.id, 300) : undefined;
-    const folder = line(r.folder, 4096);
-    const harness = line(r.harness, 40);
-    const mode = line(r.mode, 80);
-    const modeWords = line(r.modeWords, 200);
-    const source = line(r.source, 120);
+    const id = isId(r.id) ? oneLine(r.id, 200) : undefined;
+    const runnerId = isId(r.fromRunner.id) ? oneLine(r.fromRunner.id, 200) : undefined;
+    const sessionId = isId(r.fromSession.id) ? oneLine(r.fromSession.id, 300) : undefined;
+    const folder = oneLine(r.folder, 4096);
+    const harness = oneLine(r.harness, 40);
+    const mode = oneLine(r.mode, 80);
+    const modeWords = oneLine(r.modeWords, 200);
+    const source = oneLine(r.source, 120);
     const at = typeof r.at === "number" && Number.isFinite(r.at) ? r.at : undefined;
     const expiresAt = typeof r.expiresAt === "number" && Number.isFinite(r.expiresAt) ? r.expiresAt : undefined;
     if (!id || !runnerId || !sessionId || !folder || !harness || !mode || !modeWords || !source || at === undefined || expiresAt === undefined) continue;
-    if (typeof r.prompt !== "string" || !r.prompt.trim() || r.prompt.length > PEER_START_PROMPT_MAX) continue;
+    // The runner refuses a first message with hidden characters; one that has them anyway isn't shown.
+    if (typeof r.prompt !== "string" || !r.prompt.trim() || r.prompt.length > PEER_START_PROMPT_MAX || hasHidden(r.prompt)) continue;
     const opt = (k: string, max: number) => {
-      const x = line(r[k], max);
+      const x = oneLine(r[k], max);
       return x ? { [k]: x } : {};
     };
     out.push({
       id,
-      fromRunner: { id: runnerId, name: line(r.fromRunner.name, 200) ?? runnerId },
-      fromSession: { id: sessionId, title: line(r.fromSession.title, 200) ?? "" },
+      fromRunner: { id: runnerId, name: oneLine(r.fromRunner.name, 200) ?? runnerId },
+      fromSession: { id: sessionId, title: oneLine(r.fromSession.title, 200) ?? "" },
       folder,
       ...opt("worktree", 4096),
       harness,
@@ -130,7 +133,7 @@ export function parsePeerStarts(v: unknown): PeerStartRequest[] {
       source,
       ...(r.apiKey === true ? { apiKey: true } : {}),
       ...opt("title", 200),
-      prompt: cleanPrompt(r.prompt),
+      prompt: r.prompt,
       at,
       expiresAt,
     });

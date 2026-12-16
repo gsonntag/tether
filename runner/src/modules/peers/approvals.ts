@@ -4,8 +4,9 @@
 // the one server it came through, and as a notification. No answer within APPROVAL_MS is a no.
 //
 // Limits per computer asking: PENDING_PER_SOURCE waiting at once and ASKS_PER_SOURCE in RATE_MS
-// (asked, whatever the answer), and PENDING_MAX for all, so an agent can't bury the person in
-// prompts.
+// (asked, whatever the answer, failed ones too), and PENDING_MAX for all, so an agent can't bury the
+// person in prompts. A computer is its token's namespace: a token named N may connect as N and as
+// any `N:<x>` (server/src/runnerIds.ts), and those are all one computer here.
 
 import { PEER_START_PROMPT_MAX, type PeerStartRequest } from "../../../../shared/peerLink";
 
@@ -16,6 +17,9 @@ export const ASKS_PER_SOURCE = 4;
 export const RATE_MS = 10 * 60_000;
 /** How much of the first message the prompt carries: the person sees all of what they approve, so a longer one is refused. */
 export const PROMPT_MAX = PEER_START_PROMPT_MAX;
+
+/** The computer a runner id belongs to: its token's namespace. */
+export const computerOf = (runnerId: string) => runnerId.split(":")[0]!;
 
 export type Decision = "approved" | "declined" | "expired" | "cancelled";
 
@@ -59,11 +63,13 @@ export class StartApprovals {
    * and as asked, before anything waits, so requests side by side can't all pass). ask() fills the
    * slot; release() gives it back when nothing was put before the person.
    */
-  reserve(runner: string): { why: string } | { release: () => void } {
+  reserve(runnerId: string): { why: string } | { release: () => void } {
+    const runner = computerOf(runnerId);
     const now = this.now();
+    // Old entries go, so the map stays as small as the computers asking lately.
+    for (const [k, times] of this.asked) if (!times.some((t) => now - t < RATE_MS)) this.asked.delete(k);
     const recent = (this.asked.get(runner) ?? []).filter((t) => now - t < RATE_MS);
-    this.asked.set(runner, recent);
-    const mine = [...this.waiting.values()].filter((w) => w.req.fromRunner.id === runner).length + (this.held.get(runner) ?? 0);
+    const mine = [...this.waiting.values()].filter((w) => computerOf(w.req.fromRunner.id) === runner).length + (this.held.get(runner) ?? 0);
     const all = this.waiting.size + [...this.held.values()].reduce((a, b) => a + b, 0);
     if (mine >= PENDING_PER_SOURCE) return { why: `${mine} of your computer's requests to start a session here already wait for the person (at most ${PENDING_PER_SOURCE}). Wait for their answer.` };
     if (all >= PENDING_MAX) return { why: `${all} requests to start sessions here already wait for the person. Try again later.` };
@@ -78,10 +84,7 @@ export class StartApprovals {
         const n = (this.held.get(runner) ?? 1) - 1;
         if (n > 0) this.held.set(runner, n);
         else this.held.delete(runner);
-        // Nothing reached the person: the ask isn't counted either.
-        const times = this.asked.get(runner) ?? [];
-        const i = times.lastIndexOf(now);
-        if (i >= 0) times.splice(i, 1);
+        // The ask stays counted: probing this runner's folders with requests that fail is limited too.
       },
     };
   }
@@ -100,9 +103,10 @@ export class StartApprovals {
     const ms = this.o.ms ?? APPROVAL_MS;
     const id = `ps-${++this.seq}-${Math.random().toString(36).slice(2, 10)}`;
     const full: PeerStartRequest = { ...req, id, at, expiresAt: at + ms };
-    const held = (this.held.get(req.fromRunner.id) ?? 1) - 1;
-    if (held > 0) this.held.set(req.fromRunner.id, held);
-    else this.held.delete(req.fromRunner.id);
+    const computer = computerOf(req.fromRunner.id);
+    const held = (this.held.get(computer) ?? 1) - 1;
+    if (held > 0) this.held.set(computer, held);
+    else this.held.delete(computer);
     const decided = new Promise<Decision>((resolve) => {
       const timer = setTimeout(() => this.settle(id, "expired"), ms);
       (timer as { unref?: () => void }).unref?.();

@@ -8,10 +8,10 @@
 // The same server carries Tether's instructions for every session it runs (instructions.ts).
 
 import { dirname, join } from "node:path";
-import { markTitle, parseSessionMessage, peerHops, sessionMessage } from "../../../../shared/fromTether";
+import { markTitle, parseSessionMessage, peerHops, peerVia, sessionMessage } from "../../../../shared/fromTether";
 import { MESSAGE_TEXT_MAX } from "../../../../shared/limits";
 import { matching, NOTIFY_PERSON, PEER_SERVER, PEER_TOOLS, reachable, statusWord } from "../../../../shared/peers";
-import { cleanPrompt, MAC_RUNNER_ID, peerAccessOf, remoteId, splitRemote, type PeerAccess, type PeerLinkOp, type PeerRunner, type PeerStartRequest } from "../../../../shared/peerLink";
+import { hasHidden, MAC_RUNNER_ID, oneLine, peerAccessOf, remoteId, splitRemote, type PeerAccess, type PeerLinkOp, type PeerRunner, type PeerStartRequest } from "../../../../shared/peerLink";
 import { isSubscriptionSource } from "../../../../shared/credentials";
 import { runnerSettings } from "../../core/runnerSettings";
 import { sessionInstructions } from "./instructions";
@@ -176,7 +176,8 @@ export class Peers {
   queueGone(sessionId: string, msgId: string, how: "sent" | "cancelled", text = "") {
     if (how === "sent") this.children.queueGone(sessionId, text);
     const peer = parseSessionMessage(text);
-    if (peer && how === "sent") this.caps.turnFrom(sessionId, { hops: peerHops(text) ?? 1, ...(peer.all ? { broadcast: true } : {}) });
+    // A chain that came from another computer stays marked as one (its sender is <id>@<runner>, or its hint says so).
+    if (peer && how === "sent") this.caps.turnFrom(sessionId, { hops: peerHops(text) ?? 1, ...(peer.all ? { broadcast: true } : {}), ...(peerVia(text) || peer.sessionId.includes("@") ? { via: true } : {}) });
     const ask = this.asks.find((a) => a.msgId === msgId);
     if (!ask) return;
     if (how === "sent") ask.delivered = true;
@@ -194,10 +195,11 @@ export class Peers {
   /** A turn ended: the oldest delivered question to that session has its answer. */
   async turnEnded(sessionId: string, error?: string, stopped?: boolean) {
     // Whatever starts its next turn says where that one comes from.
+    const via = this.caps.viaFrom(sessionId);
     this.caps.turnFrom(sessionId);
     const ask = this.asks.find((a) => a.to === sessionId && a.delivered);
     // A session an agent started reports its turn to it, unless an ask took this turn's answer.
-    await this.children.turnEnded(sessionId, error, stopped, !!ask);
+    await this.children.turnEnded(sessionId, error, stopped, !!ask, via);
     if (!ask) return;
     if (stopped) return this.finish(ask, { text: `The person stopped ${this.who(sessionId)}'s turn before it answered.`, isError: true });
     if (error) return this.finish(ask, { text: `${this.who(sessionId)}'s turn failed: ${error}`, isError: true });
@@ -450,7 +452,7 @@ export class Peers {
     this.caps.count(fromId);
     const hops = Number(a.hops) > 0 ? Math.floor(Number(a.hops)) : 1;
     if (!ask) {
-      const d = await this.deliver(t, sessionMessage(me, text, this.hint(me, `from a session on ${runner.name}, another of the person's computers, not the person. To answer, use tether_send with to "${fromId}"; only if an answer is needed.`), false, hops));
+      const d = await this.deliver(t, sessionMessage(me, text, this.hint(me, `from a session on ${runner.name}, another of the person's computers, not the person. To answer, use tether_send with to "${fromId}"; only if an answer is needed.`), false, hops, true));
       return { who: this.who(t.id, t.title), where: d.where };
     }
     const close = this.caps.open(fromId, t.id);
@@ -460,7 +462,7 @@ export class Peers {
       : `a question from a session on ${runner.name}, another of the person's computers, not the person. Your final reply this turn goes back to it automatically.`;
     let d: Awaited<ReturnType<Peers["deliver"]>>;
     try {
-      d = await this.deliver(t, sessionMessage(me, text, this.hint(me, hint), false, hops));
+      d = await this.deliver(t, sessionMessage(me, text, this.hint(me, hint), false, hops, true));
     } catch (e) {
       close();
       throw e;
@@ -540,7 +542,7 @@ export class Peers {
     const undo = this.caps.count(from);
     const d = await (async () => {
       const me = await this.sender(from);
-      const body = sessionMessage(me, text, this.hint(me, `from another session, not the person. To answer, use tether_send with to "${from}"; only if an answer is needed.`), false, hops);
+      const body = sessionMessage(me, text, this.hint(me, `from another session, not the person. To answer, use tether_send with to "${from}"; only if an answer is needed.`), false, hops, this.caps.viaFrom(from));
       return this.deliver(t, body);
     })().catch((e) => {
       undo();
@@ -568,7 +570,7 @@ export class Peers {
       const hint = terminal
         ? `a question from another session, not the person. Answer it with tether_send to "${from}".`
         : "a question from another session, not the person. Your final reply this turn goes back to it automatically.";
-      return this.deliver(t, sessionMessage(me, text, this.hint(me, hint), false, hops));
+      return this.deliver(t, sessionMessage(me, text, this.hint(me, hint), false, hops, this.caps.viaFrom(from)));
     })().catch((e) => {
       undo();
       close();
@@ -611,7 +613,7 @@ export class Peers {
     if (why) return this.refused(from, why, "a new session");
     const hops = this.caps.hopsFrom(from);
     const undo = this.caps.count(from);
-    return this.children.start(from, { harness: str(a.harness), prompt: str(a.prompt), source: str(a.source), model: str(a.model), effort: str(a.effort), title: str(a.title), project: str(a.project), worktree: worktreeArg(a.worktree) }, hops, undo);
+    return this.children.start(from, { harness: str(a.harness), prompt: str(a.prompt), source: str(a.source), model: str(a.model), effort: str(a.effort), title: str(a.title), project: str(a.project), worktree: worktreeArg(a.worktree) }, hops, undo, this.caps.viaFrom(from));
   }
 
   /**
@@ -630,11 +632,23 @@ export class Peers {
     const undo = this.caps.count(from);
     const ticket = `t-${Math.random().toString(36).slice(2, 12)}`;
     try {
-      const me = await this.sender(owner);
+      // The caller's own level (a side chat's is read only); its session is the starter.
+      const me = { ...(await this.sender(owner)), level: (await this.sender(from)).level };
+      // A chain that came from another computer (this turn, or a starter above it started from one):
+      // the host asks, as for any computer but the Mac.
+      let relayed = this.caps.viaFrom(from) || this.caps.viaFrom(owner);
+      // A session the person took over is theirs: what started it no longer counts.
+      for (let id: string | undefined = owner, i = 0; id && i < 4 && !relayed; i++) {
+        const c = this.children.of(id);
+        if (!c || c.released === "person") break;
+        relayed = !!(c.remote || c.via);
+        id = c.parent;
+      }
       const pick = (k: string) => (typeof a[k] === "string" ? { [k]: a[k] } : {});
       const args = {
         ticket,
         hops,
+        ...(relayed ? { relayed: true } : {}),
         depth: this.children.of(owner)?.depth ?? 0,
         from: { id: remoteId(owner, this.ctx.runnerId), title: me.title, level: me.level },
         ...pick("harness"), ...pick("prompt"), ...pick("source"), ...pick("model"), ...pick("effort"), ...pick("title"), ...pick("project"),
@@ -660,6 +674,8 @@ export class Peers {
       return { text: `${text}\nIt runs on ${runner.name} on its own. Each time it finishes a turn, its reply comes to you as a message from it. Follow up with tether_send to ${child}. tether_archive doesn't reach other computers: it stays in the person's sidebar until they archive it.` };
     } catch (e) {
       undo();
+      // Not waiting any more (a timeout, a dropped link): it mustn't start later without anyone to hear from it.
+      void this.ctx.peerLink!.request(runner.id, "cancelStart", { ticket }, SEND_MS).catch(() => {});
       return { text: `Nothing was started on ${runner.name}: ${(e as Error).message}`, isError: true };
     } finally {
       this.children.unreserve(owner);
@@ -676,7 +692,9 @@ export class Peers {
     const str = (v: unknown) => (typeof v === "string" ? v : undefined);
     const refuse = (why: string) => ({ refused: true, text: why });
     // The Mac, to one of its hosts: the server only lets the Mac's own token be runner-local (shared/peerLink.ts).
-    const fromMac = runner.id === MAC_RUNNER_ID && this.ctx.runnerId !== MAC_RUNNER_ID;
+    // Not for a chain that came from another computer through the Mac (`relayed`: the Mac says so, and only the Mac can).
+    const fromMac = runner.id === MAC_RUNNER_ID && this.ctx.runnerId !== MAC_RUNNER_ID && a.relayed !== true;
+    const computer = oneLine(runner.name, 80) ?? runner.id;
     if (!fromMac && access !== "start") return refuse("The person doesn't let agents on other computers start sessions on this one (Settings → Runners). Ask the person, or message one of its sessions instead.");
     const f = typeof a.from === "object" && a.from ? (a.from as Record<string, unknown>) : {};
     const fromId = str(f.id) ?? "";
@@ -687,15 +705,20 @@ export class Peers {
     if (hops > MAX_HOPS) return refuse(`This would be the ${hops}th in a chain of sessions passing work along (at most ${MAX_HOPS}). Stop here and tell the person what you have.`);
     const depth = (Number(a.depth) > 0 ? Math.floor(Number(a.depth)) : 0) + 1;
     if (depth > DEPTH_MAX) return refuse(`The asking session was itself started by another session's agent; sessions that deep can't start more.`);
-    // What the person reads is what the session gets: no bidi overrides or control characters in it.
-    const prompt = cleanPrompt(str(a.prompt) ?? "");
+    // What the person reads is what the session gets: nothing in it they can't see.
+    const prompt = (str(a.prompt) ?? "").replace(/\r\n?/g, "\n");
+    for (const [k, v] of [["The first message", prompt], ["The title", str(a.title)], ["The model", str(a.model)], ["The effort", str(a.effort)], ["The project", str(a.project)], ["The source", str(a.source)], ["The worktree", str(a.worktree)]] as const)
+      if (v && hasHidden(v)) return refuse(`${k} has characters a person can't see (control, format or invisible ones): take them out, so the person sees all of what they approve.`);
+    if ((str(a.model)?.length ?? 0) > 200 || (str(a.effort)?.length ?? 0) > 40) return refuse("The model or effort is too long.");
     if (prompt.length > PROMPT_MAX) return refuse(`That first message is too long to put before the person (at most ${PROMPT_MAX} characters): shorten it, and send the rest with tether_send once it runs.`);
     const ask = !fromMac;
     const ticket = str(a.ticket) ?? "";
     // Held before anything waits, so requests side by side can't all get past the limits.
     const slot = ask ? this.approvals.reserve(runner.id) : { release: () => {} };
     if ("why" in slot) return refuse(slot.why);
-    const title = `${str(f.title) || "Untitled"} (on ${runner.name})`;
+    // As the dialog shows it: one line, nothing invisible.
+    const askerTitle = oneLine(str(f.title), 120) ?? "Untitled";
+    const title = `${askerTitle} (on ${computer})`;
     let plan;
     try {
       // The asker's level is what its runner says: nothing here can check it. A start from anywhere
@@ -711,7 +734,7 @@ export class Peers {
     if (ask) {
       const req: Omit<PeerStartRequest, "id" | "at" | "expiresAt"> = {
         fromRunner: { id: runner.id, name: runner.name },
-        fromSession: { id: fromId, title: str(f.title) || "Untitled" },
+        fromSession: { id: fromId, title: askerTitle },
         folder: plan.folder,
         ...(plan.newWorktree ? { worktree: "new" } : plan.existing ? { worktree: plan.existing } : {}),
         harness: plan.harness,
@@ -732,11 +755,13 @@ export class Peers {
       if (d === "cancelled") return refuse("The request was withdrawn: nothing was started.");
       // Approved, but the asker took it back meanwhile, or went: nobody would hear from it.
       if (this.approvals.withdrawn(runner.id, ticket)) return refuse("The request was withdrawn: nothing was started.");
+      // The person closed this runner to starts meanwhile.
+      if (this.access() !== "start") return refuse("The person doesn't let agents on other computers start sessions on this one any more: nothing was started.");
       if (this.ctx.peerLink && !this.ctx.peerLink.find(runner.id)) return refuse("Your computer disconnected before the person answered: nothing was started.");
     }
-    const hint = `an agent on ${runner.name}, another of the person's computers, started you${ask ? " (the person approved it)" : ""}, not the person. Your final reply each turn goes back to it automatically; it may follow up. The starter's permissions: ${LEVEL_WORDS[level]}.`;
+    const hint = `an agent on ${computer}, another of the person's computers, started you${ask ? " (the person approved it)" : ""}, not the person. Your final reply each turn goes back to it automatically; it may follow up. The starter's permissions: ${LEVEL_WORDS[level]}.`;
     try {
-      const made = await this.children.launch(plan, { id: fromId, title, depth, hops, remote: { runner: runner.id, computer: runner.name, title: str(f.title) || "Untitled", ...(ask ? { approved: true } : {}) } }, hint);
+      const made = await this.children.launch(plan, { id: fromId, title, depth, hops, via: true, remote: { runner: runner.id, computer, title: askerTitle, ...(ask ? { approved: true } : {}) } }, hint);
       if (made.isError || !made.id) return refuse(made.text);
       return { id: made.id, text: `${made.text}${ask ? " The person approved it." : ""}` };
     } catch (e) {
@@ -773,7 +798,7 @@ export class Peers {
     this.saveAway();
     const body = str(a.body).slice(0, MESSAGE_TEXT_MAX - 1000);
     const me = { id: key, title: `${str(a.title) || "Untitled"} (on ${runner.name})` };
-    await this.ctx.sessions.queue(rec.parent, sessionMessage(me, body, `a report from a session you started on ${runner.name} with tether_start, not the person.`, false, rec.hops));
+    await this.ctx.sessions.queue(rec.parent, sessionMessage(me, body, `a report from a session you started on ${runner.name} with tether_start, not the person.`, false, rec.hops, true));
     return { ok: true };
   }
 
@@ -797,7 +822,7 @@ export class Peers {
     const hops = this.caps.hopsFrom(from);
     const undo = this.caps.count(from, true);
     const me = await this.sender(from);
-    const body = sessionMessage(me, text, this.hint(me, `a note from another session to every session, not the person. Reply only if it asks you to, with tether_send to "${from}".`), true, hops);
+    const body = sessionMessage(me, text, this.hint(me, `a note from another session to every session, not the person. Reply only if it asks you to, with tether_send to "${from}".`), true, hops, this.caps.viaFrom(from));
     const sent: string[] = [];
     const failed: string[] = [];
     const denied: string[] = [];

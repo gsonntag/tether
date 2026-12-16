@@ -23,7 +23,7 @@ import { AddHostDialog } from "./components/AddHostDialog";
 import { HostPage } from "./components/HostPage";
 import { hostsBridge } from "./desktop";
 import { signedOutCopy } from "./localMode";
-import { PeerStartDialog } from "./components/PeerStartDialog";
+import { PeerStartBanner, PeerStartDialog, usePeerStartBannerDue } from "./components/PeerStartDialog";
 import { SearchPanel, useSearchShortcut } from "./components/SearchPanel";
 
 export function App() {
@@ -34,6 +34,7 @@ export function App() {
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const runners = useStore((s) => s.runners);
   const paused = useMemo(() => pausedRunners(runners), [runners]);
+  const peerStartsLater = usePeerStartBannerDue();
   const route = useRoute();
   useSearchShortcut();
 
@@ -44,6 +45,8 @@ export function App() {
       <Banner status="error" container="section" collapsible={false} title={navigator.onLine ? "Reconnecting…" : "Offline · reconnecting…"} />
     ) : paused.length ? (
       <PausedBanner runners={paused} />
+    ) : peerStartsLater ? (
+      <PeerStartBanner />
     ) : undefined;
 
   return (

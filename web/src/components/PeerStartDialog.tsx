@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { create } from "zustand";
+import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import type { PeerStartRequest } from "../../../shared/peerLink";
@@ -6,6 +8,8 @@ import { HARNESS_LABELS, type HarnessId } from "../../../shared/transcript";
 import { rpc } from "../connection";
 import type { KnownRunner } from "../runners";
 import { useStore } from "../store";
+import { LOCAL_RUNNER_ID } from "../localMode";
+import { useNow } from "./useNow";
 
 /** How much of the first message shows before "Show all". */
 export const PROMPT_PREVIEW = 400;
@@ -14,14 +18,43 @@ export const PROMPT_PREVIEW = 400;
 export interface WaitingStart {
   runner: { id: string; name: string };
   req: PeerStartRequest;
+  /** its key in this window: runner and request */
+  key: string;
 }
 
-/** Every start waiting for the person, oldest first: only connected runners' (an offline one's list is stale). */
-export function waitingStarts(runners: KnownRunner[]): WaitingStart[] {
+/** How many requests one runner may have shown, and how long one is shown (its 10 minutes, and a little). */
+export const SHOWN_PER_RUNNER = 3;
+export const SHOWN_MS = 12 * 60_000;
+
+/**
+ * What this window does with requests: when it first saw each (the order, and how long it's shown:
+ * a runner's own times aren't trusted), the ones put off with Later, and the runners whose requests
+ * the person chose to ignore until Tether restarts.
+ */
+export const usePeerStartUi = create<{ seen: Map<string, number>; later: Set<string>; muted: Set<string> }>(() => ({ seen: new Map(), later: new Set(), muted: new Set() }));
+
+const keyOf = (runnerId: string, id: string) => `${runnerId}\u0000${id}`;
+
+/**
+ * Every start waiting for the person, oldest first by when this window first saw it (`seen`; unseen:
+ * `now`). Left out: a runner that's offline (its list is stale) or muted; a request no runner could
+ * really have (from itself, or from the Mac shown by any runner but the Mac's own: the Mac never asks
+ * its hosts); past SHOWN_MS; more than SHOWN_PER_RUNNER from one runner. A rogue host's hello can say
+ * anything: this keeps what it can put in front of the person small and easy to dismiss.
+ */
+export function waitingStarts(runners: KnownRunner[], seen: ReadonlyMap<string, number> = new Map(), now = Date.now(), muted: ReadonlySet<string> = new Set()): WaitingStart[] {
   return runners
-    .filter((r) => r.online)
-    .flatMap((r) => (r.peerStarts ?? []).map((req) => ({ runner: { id: r.id, name: r.name || r.id }, req })))
-    .sort((a, b) => a.req.at - b.req.at);
+    .filter((r) => r.online && !muted.has(r.id))
+    .flatMap((r) =>
+      (r.peerStarts ?? [])
+        .filter((req) => req.fromRunner.id !== r.id && !(req.fromRunner.id === LOCAL_RUNNER_ID && r.id !== LOCAL_RUNNER_ID))
+        .map((req) => ({ runner: { id: r.id, name: r.name || r.id }, req, key: keyOf(r.id, req.id), at: seen.get(keyOf(r.id, req.id)) ?? now }))
+        .filter((w) => now - w.at < SHOWN_MS)
+        .sort((a, b) => a.at - b.at)
+        .slice(0, SHOWN_PER_RUNNER),
+    )
+    .sort((a, b) => a.at - b.at)
+    .map(({ at: _, ...w }) => w);
 }
 
 /** A computer as the prompt names it: its name, and its id (which the server ties to its token) when that says more. */
@@ -30,7 +63,7 @@ export const computerName = (r: { id: string; name: string }) => (r.name && r.na
 const minutes = (ms: number) => Math.max(1, Math.ceil(ms / 60_000));
 
 /** What the person is asked to approve: who asks, where it would run, on what, with what permissions and billing, and the first message. */
-export function PeerStartRequestView({ start, expanded = false, onExpand }: { start: WaitingStart; expanded?: boolean; onExpand?: () => void }) {
+export function PeerStartRequestView({ start, expanded = false, onExpand }: { start: Pick<WaitingStart, "runner" | "req">; expanded?: boolean; onExpand?: () => void }) {
   const { req, runner } = start;
   const long = req.prompt.length > PROMPT_PREVIEW;
   const shown = long && !expanded ? `${req.prompt.slice(0, PROMPT_PREVIEW).trimEnd()}…` : req.prompt;
@@ -78,26 +111,70 @@ export function PeerStartRequestView({ start, expanded = false, onExpand }: { st
   );
 }
 
+/** The requests waiting now, for this window: noting when each was first seen. */
+function useWaiting(): { all: WaitingStart[]; shown: WaitingStart[]; later: WaitingStart[] } {
+  const local = useStore((s) => s.local);
+  const runners = useStore((s) => s.runners);
+  const ui = usePeerStartUi();
+  const now = useNow(30_000);
+  const all = local ? waitingStarts(runners, ui.seen, now, ui.muted) : [];
+  const fresh = all.filter((w) => !ui.seen.has(w.key));
+  useEffect(() => {
+    if (!fresh.length) return;
+    const seen = new Map(usePeerStartUi.getState().seen);
+    for (const w of fresh) if (!seen.has(w.key)) seen.set(w.key, Date.now());
+    usePeerStartUi.setState({ seen });
+  }, [fresh.map((w) => w.key).join(",")]);
+  return { all, shown: all.filter((w) => !ui.later.has(w.key)), later: all.filter((w) => ui.later.has(w.key)) };
+}
+
+/** Requests put off with Later: a line in the app's banner, with Review. */
+export function PeerStartBanner() {
+  const { later, shown } = useWaiting();
+  if (!later.length || shown.length) return null;
+  return (
+    <Banner
+      status="info"
+      container="section"
+      collapsible={false}
+      title={`${later.length === 1 ? "An agent on another computer asks" : `${later.length} requests from agents on other computers ask`} to start a session. Nothing runs unless you approve.`}
+      endContent={<Button label="Review" size="sm" onClick={() => usePeerStartUi.setState({ later: new Set() })} />}
+    />
+  );
+}
+
+/** Whether a banner is due (App's banner slot). */
+export function usePeerStartBannerDue(): boolean {
+  const { later, shown } = useWaiting();
+  return later.length > 0 && !shown.length;
+}
+
 /**
  * The person's yes or no to a start an agent on another of their computers asked for (SPEC §9a,
  * RunnerInfo.peerStarts): the Mac app only. One at a time, oldest first; the runner declines it by
- * itself when its time is up, and the list follows the runner's hello.
+ * itself when its time is up, and the list follows the runner's hello. Always easy to leave: Later
+ * (or Escape) puts it in the banner; "Ignore requests from" hides that runner's until Tether restarts.
  */
 export function PeerStartDialog() {
-  const local = useStore((s) => s.local);
-  const runners = useStore((s) => s.runners);
-  const all = local ? waitingStarts(runners) : [];
-  const first = all[0];
+  const { shown } = useWaiting();
+  const first = shown[0];
   const [busy, setBusy] = useState<"approve" | "decline">();
   const [error, setError] = useState<string>();
   const [expanded, setExpanded] = useState(false);
-  const key = first?.req.id;
+  // A new request in the same place: its buttons wait a moment, so a click meant for the last one doesn't answer it.
+  const [ready, setReady] = useState(false);
+  const key = first?.key;
   useEffect(() => {
     setBusy(undefined);
     setError(undefined);
     setExpanded(false);
+    setReady(false);
+    const t = setTimeout(() => setReady(true), 800);
+    return () => clearTimeout(t);
   }, [key]);
   if (!first) return null;
+  const later = () => usePeerStartUi.setState((s) => ({ later: new Set([...s.later, ...shown.map((w) => w.key)]) }));
+  const mute = () => usePeerStartUi.setState((s) => ({ muted: new Set([...s.muted, first.runner.id]) }));
   const answer = async (approve: boolean) => {
     setBusy(approve ? "approve" : "decline");
     setError(undefined);
@@ -108,16 +185,17 @@ export function PeerStartDialog() {
       setBusy(undefined);
     }
   };
-  // Closing it isn't an answer: it comes back until answered or timed out. Decline is the way out.
   return (
-    <Dialog isOpen onOpenChange={() => {}} width={560} purpose="form">
-      <DialogHeader title={`Start a session on ${computerName(first.runner)}?${all.length > 1 ? ` (1 of ${all.length})` : ""}`} />
+    <Dialog isOpen onOpenChange={(o) => !o && later()} width={560} purpose="form">
+      <DialogHeader title={`Start a session on ${computerName(first.runner)}?${shown.length > 1 ? ` (1 of ${shown.length})` : ""}`} onOpenChange={(o) => !o && later()} />
       <div className="t-form" style={{ padding: 16 }}>
         <PeerStartRequestView start={first} expanded={expanded} onExpand={() => setExpanded((x) => !x)} />
         {error && <div className="t-form-error">{error}</div>}
         <div className="t-dialog-actions">
-          <Button label={busy === "decline" ? "Declining…" : "Decline"} variant="secondary" isDisabled={!!busy} onClick={() => void answer(false)} />
-          <Button label={busy === "approve" ? "Starting…" : "Approve and start"} variant="primary" isDisabled={!!busy} onClick={() => void answer(true)} />
+          <Button label={`Ignore requests from ${first.runner.name} until Tether restarts`} variant="secondary" size="sm" isDisabled={!!busy} onClick={mute} />
+          <Button label="Later" variant="secondary" isDisabled={!!busy} onClick={later} />
+          <Button label={busy === "decline" ? "Declining…" : "Decline"} variant="secondary" isDisabled={!!busy || !ready} onClick={() => void answer(false)} />
+          <Button label={busy === "approve" ? "Starting…" : "Approve and start"} variant="primary" isDisabled={!!busy || !ready} onClick={() => void answer(true)} />
         </div>
       </div>
     </Dialog>

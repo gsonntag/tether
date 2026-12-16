@@ -12,6 +12,8 @@ export const BROADCAST_MAX = 20;
 export interface Hop {
   hops: number;
   broadcast?: boolean;
+  /** the chain came from another of the person's computers (fromTether.ts peerVia) */
+  via?: boolean;
 }
 
 export class PeerCaps {
@@ -26,6 +28,11 @@ export class PeerCaps {
   /** The hop count a message from `from` carries. */
   hopsFrom(from: string): number {
     return (this.turns.get(from)?.hops ?? 0) + 1;
+  }
+
+  /** Whether `from`'s current turn is part of a chain that came from another computer. */
+  viaFrom(from: string): boolean {
+    return !!this.turns.get(from)?.via;
   }
 
   /** `id`'s turn now comes from that message (or, with none, from the person: hop 0). */

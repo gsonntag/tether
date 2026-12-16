@@ -56,26 +56,51 @@ test("an API key is called out; a long first message is cut until expanded; a wo
   expect(all).toContain("Show less");
 });
 
-test("waiting starts: connected runners' only, oldest first; a computer is named with its id", () => {
-  const list = waitingStarts([
-    runner("runner-local", { peerStarts: [req({ id: "b", at: 5 })] }),
-    runner("runner-dev", { peerStarts: [req({ id: "a", at: 2 })] }),
-    runner("runner-gone", { online: false, peerStarts: [req({ id: "stale", at: 1 })] }),
-    runner("runner-x"),
-  ]);
-  expect(list.map((w) => [w.req.id, w.runner.id])).toEqual([["a", "runner-dev"], ["b", "runner-local"]]);
+test("waiting starts: connected runners' only, oldest first by when this window saw them; impossible, stale, muted and excess ones left out", () => {
+  const seen = new Map([["runner-dev\u0000a", 100], ["runner-local\u0000b", 50], ["runner-dev\u0000old", 100 - 13 * 60_000]]);
+  const list = waitingStarts(
+    [
+      // A host's own hello can say anything: its "requests" sort by when this window saw them, not by their `at`.
+      runner("runner-local", { peerStarts: [req({ id: "b", at: 5 })] }),
+      runner("runner-dev", {
+        peerStarts: [
+          req({ id: "a", at: -1e300, fromRunner: { id: "runner-h2", name: "h2" } }),
+          // The Mac never asks its hosts, and nobody asks itself: fakes.
+          req({ id: "fake-mac", fromRunner: { id: "runner-local", name: "Local" } }),
+          req({ id: "self", fromRunner: { id: "runner-dev", name: "dev" } }),
+          req({ id: "old", fromRunner: { id: "runner-h2", name: "h2" } }),
+          ...["c", "d", "e", "f"].map((id) => req({ id, fromRunner: { id: "runner-h2", name: "h2" } })),
+        ],
+      }),
+      runner("runner-gone", { online: false, peerStarts: [req({ id: "stale", at: 1 })] }),
+      runner("runner-muted", { peerStarts: [req({ id: "m" })] }),
+      runner("runner-x"),
+    ],
+    seen,
+    200,
+    new Set(["runner-muted"]),
+  );
+  expect(list.map((w) => [w.req.id, w.runner.id])).toEqual([["b", "runner-local"], ["a", "runner-dev"], ["c", "runner-dev"], ["d", "runner-dev"]]);
   expect(computerName({ id: "runner-dev", name: "dev" })).toBe("dev (runner-dev)");
   expect(computerName({ id: "runner-dev", name: "runner-dev" })).toBe("runner-dev");
 });
 
-test("a runner's list reaches the page only as checked: shape, sizes, no control or direction characters", async () => {
-  const { parsePeerStarts, cleanPrompt } = await import("../../../shared/peerLink");
-  const good = req({ fromRunner: { id: "runner-dev", name: "dev\u202e\u0007box" }, prompt: "fix\u202e it\nnow\u0000", extra: "x" } as any);
-  const [r] = parsePeerStarts([good, { ...good, prompt: "x".repeat(20_001) }, { ...good, folder: 3 }, "junk"]);
-  expect(parsePeerStarts([good, { ...good, prompt: "x".repeat(20_001) }, { ...good, folder: 3 }, "junk"])).toHaveLength(1);
-  expect(r!.fromRunner.name).toBe("dev box");
-  expect(r!.prompt).toBe("fix it\nnow ");
-  expect("extra" in r!).toBe(false);
+test("the dialog can always be left: Later, Escape and ignoring a computer, never only Decline", () => {
+  const src = require("node:fs").readFileSync(new URL("./PeerStartDialog.tsx", import.meta.url), "utf8");
+  expect(src).toContain('label="Later"');
+  expect(src).toContain("onOpenChange={(o) => !o && later()}");
+  expect(src).toContain("Ignore requests from");
+});
+
+test("a runner's list reaches the page only as checked: shape, sizes, no hidden characters", async () => {
+  const { parsePeerStarts, hasHidden } = await import("../../../shared/peerLink");
+  const good = req({ fromRunner: { id: "runner-dev", name: "dev\u202e\u0007box" }, fromSession: { id: "claude:d@runner-dev", title: "a\u200bb" }, extra: "x" } as any);
+  const got = parsePeerStarts([good, { ...good, prompt: "x".repeat(20_001) }, { ...good, folder: 3 }, { ...good, prompt: "run\u{E0041}" }, { ...good, prompt: "a\u200bb" }, "junk"]);
+  expect(got).toHaveLength(1);
+  expect(got[0]!.fromRunner.name).toBe("dev box");
+  expect(got[0]!.fromSession.title).toBe("ab");
+  expect("extra" in got[0]!).toBe(false);
   expect(parsePeerStarts(Array.from({ length: 30 }, (_, i) => ({ ...good, id: `p${i}` })))).toHaveLength(10);
-  expect(cleanPrompt("a\u2066b\tc")).toBe("ab\tc");
+  expect(hasHidden("tabs\tand\nnewlines are fine")).toBe(false);
+  for (const bad of ["\u{E0041}", "\u200b", "\u2066", "\uFE0F", "\u0007", "\u00AD"]) expect(hasHidden(`x${bad}y`)).toBe(true);
 });
