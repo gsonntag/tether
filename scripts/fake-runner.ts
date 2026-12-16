@@ -6,6 +6,8 @@
 // NO_PIN=1 is a runner from before pinSession (no pin buttons);
 // NO_SPAWNED=1 one from before spawnedFamily (sessions an agent started don't show under it);
 // NO_STEPS=1 one from before checkpoint steps (turns only, no ⋯ on tool cards).
+// TETHER_TOKEN (default "dev") and RUNNER_HOME (default /home/me): for a local-mode server (the Mac
+// app's), whose tokens are per runner, with a second fake as the Local runner.
 // CONTEXT_USED=164000: every session's context in use (of 200k; from 70% the ring shows, and pressing
 // it sends /compact, which compacts here: a notice, and the context drops).
 // FAKE_UPSTREAMS='[{"kind":"cloud","label":"…","connected":true}]' puts hello's `upstreams` (the other
@@ -975,13 +977,13 @@ const MODELS_CODEX: ModelList = {
 
 const conn = new Connection({
   url,
-  token: "dev",
+  token: process.env.TETHER_TOKEN ?? "dev",
   hello: async () => ({
     id: runnerId,
     name: runnerName,
     hostname: "fakehost",
     version: "0.0.0",
-    userHome: "/home/me",
+    userHome: process.env.RUNNER_HOME ?? "/home/me",
     protocol: PROTOCOL_VERSION,
     harnesses: [
       { id: "claude", version: "2.1.312" },
