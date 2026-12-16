@@ -227,7 +227,7 @@ export function createRunner(o: RunnerOptions) {
     ops.register("billingSources", (a) => live.sources(a.harness));
     ops.register("refreshPlan", async (a) => { await core.refreshPlan(a.harness); return null; });
     ops.register("planUsages", async (a) => {
-      const subscribed = core.o.adapters.filter((x) => x.billing);
+      const subscribed = core.o.adapters.filter((x) => x.planUsage || x.planUsageFor);
       if (a?.refresh) await Promise.all(subscribed.map((x) => core.refreshPlan(x.id).catch(() => undefined)));
       // Each main login's plan, and for one whose reports carry no identity (Codex, Antigravity) its email.
       const logins = new Map(await Promise.all(subscribed.map(async (x) => [x.id, await loginInfo(x.id)] as const)));

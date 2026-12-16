@@ -3836,7 +3836,7 @@ export class LiveControl {
   private planWindows(harness: HarnessId, model: string | undefined, plan: PlanUsage | undefined) {
     const pool = harness === "antigravity" && plan?.pools?.length
       ? plan.pools.find((p) => (p.id === "gemini") === /gemini/i.test(model ?? "")) : plan;
-    return [pool?.fiveHour, pool?.week].filter((w) => w && (w.exhausted || w.percent >= 100));
+    return [pool?.fiveHour, pool?.week, pool?.month].filter((w) => w && (w.exhausted || w.percent >= 100));
   }
 
   /** The limit signal takes priority over a cached or separately polled usage report. */

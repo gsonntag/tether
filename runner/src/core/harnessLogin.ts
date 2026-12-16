@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { normalizedOrganization, type HarnessAccount, type HarnessLoginFlow, type HarnessLoginStatus } from "../../../shared/harnessLogin";
 import { HARNESS_LABELS, type HarnessId } from "../../../shared/transcript";
 import { AcpClient } from "../adapters/acp/client";
-import { acpArgv, reader } from "../adapters/antigravity/store";
+import { acpArgv, forgetAccount, lastTier, reader } from "../adapters/antigravity/store";
 import { claudeEnv, claudeSubscriptionStatus, clearClaudeLoginStatus } from "../adapters/claude/credentials";
 import { call as codexCall, connect as codexConnect } from "../adapters/codex/daemon";
 import { HARNESS_BINS } from "../adapters/detect";
@@ -118,7 +118,12 @@ async function loginStatus(harness: HarnessId, configDir?: string): Promise<Harn
       case "antigravity": {
         const result = await agyCall("session/list");
         const info = result?._meta?.antigravity;
-        return account(info?.email, info?.tier?.name);
+        let tier = info?.tier?.name;
+        if (!tier) {
+          if (!lastTier) await reader.configInfo().catch(() => undefined);
+          tier = lastTier;
+        }
+        return account(info?.email, tier);
       }
       case "opencode": {
         // Its own config's readiness: the providers it's signed in to (`opencode auth login`), by name only.
@@ -271,8 +276,12 @@ export function registerHarnessLogin(ops: OpRegistry, changed: (harness: Harness
     flow.sendCode = undefined;
   };
   const refresh = async (harness: HarnessId, source?: AccountSource) => {
+    if (!source) loginInfos.delete(harness);
     if (harness === "claude" && !source) clearClaudeLoginStatus();
-    if (harness === "antigravity") await reader.close();
+    if (harness === "antigravity") {
+      forgetAccount();
+      await reader.close();
+    }
     changed(harness, source);
   };
   const named = (harness: HarnessId, status: HarnessLoginStatus, source?: AccountSource): HarnessLoginStatus => {
