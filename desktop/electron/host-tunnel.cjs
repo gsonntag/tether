@@ -1,6 +1,7 @@
 // The connection to an SSH host's runner (docs/notes/desktop-plan.md, PR 4): the app keeps
 //   ssh -N -o StreamLocalBindUnlink=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15
 //       -R <remote home>/.tether/run/app.sock:<the local server's Unix socket> <host>
+// (a guest of the runner already on the host uses its own <remote home>/.tether/run/<instance>.sock)
 // open, and starts it again with backoff when it ends. The runner on the host dials that socket
 // (its endpoint.json says {"socket": …}). No TCP port opens on the host, and the socket sits in a
 // folder only its owner may enter (~/.tether/run, mode 700; sshd makes the socket itself 600), so
@@ -29,7 +30,9 @@ const STABLE_MS = 20_000;
 
 /** The ssh arguments for the tunnel. `-o` options from the app come first, so they win over ssh_config's. */
 function tunnelArgs({ alias, remoteSocket, localSocket, configFile }) {
-  if (!remotePath(remoteSocket) || !remoteSocket.endsWith('/.tether/run/app.sock')) throw new Error('invalid remote socket path');
+  // ~/.tether/run/app.sock for a runner this app installed; ~/.tether/run/<instance>.sock for a guest
+  // of the runner already there (hosts.cjs), one per computer.
+  if (!remotePath(remoteSocket) || !/\/\.tether\/run\/(?:app|[0-9a-f]{16,56})\.sock$/u.test(remoteSocket)) throw new Error('invalid remote socket path');
   if (typeof localSocket !== 'string' || !localSocket.startsWith('/') || /[\0-\x1f\x7f:]/u.test(localSocket)) throw new Error('invalid local socket path');
   return [
     '-N',

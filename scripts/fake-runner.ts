@@ -6,6 +6,8 @@
 // NO_PIN=1 is a runner from before pinSession (no pin buttons);
 // NO_SPAWNED=1 one from before spawnedFamily (sessions an agent started don't show under it);
 // NO_STEPS=1 one from before checkpoint steps (turns only, no ⋯ on tool cards).
+// FAKE_UPSTREAMS='[{"kind":"cloud","label":"…","connected":true}]' puts hello's `upstreams` (the other
+// servers a runner also serves), FAKE_BUILD='{"commit":"…","date":"…","dirty":false,"behind":3}' its build.
 //
 // Checkpoint steps (claude:steps-1, codex:steps-2): a turn's steps in Diff → Turn, a diff per step,
 // the tool cards' ⋯ (toolCheckpoint), a restore to a step with its undo, and the line for the agent
@@ -993,6 +995,8 @@ const conn = new Connection({
     // So Settings → Azure offers Copy (a well-formed key; nothing is ever sealed with it here).
     azureCopyKey: "MCowBQYDK2VuAyEAq7Zf3mPkV0x9cT2hN4sWbY1dRu8eJlGoXa6iKvLwMzQ",
     shared: [{ email: "sam@example.com", access: "drive" }, { email: "lee@example.com", access: "view" }],
+    ...(process.env.FAKE_UPSTREAMS ? { upstreams: JSON.parse(process.env.FAKE_UPSTREAMS) } : {}),
+    ...(process.env.FAKE_BUILD ? { build: JSON.parse(process.env.FAKE_BUILD) } : {}),
     ...(process.env.NO_PIN ? {} : { pinning: true }),
     ...(process.env.NO_SPAWNED ? {} : { spawnedFamily: true }),
     ...(process.env.NO_STEPS ? {} : { checkpointSteps: true }),

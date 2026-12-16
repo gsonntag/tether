@@ -40,6 +40,8 @@ export class CostLedger {
       this.data = { version: 1, sessions };
     } catch (e: any) { if (e?.code !== "ENOENT") this.unreadable = true; }
   }
+  /** The file was there but couldn't be read (its next save replaces it); the merge script checks this. */
+  get unreadableFile(): boolean { return this.unreadable; }
   has(sessionId: string): boolean { return Object.hasOwn(this.data.sessions, sessionId); }
   /** Whether the session holds a report `which` picks. */
   holds(sessionId: string, which: (reportId: string) => boolean): boolean {
