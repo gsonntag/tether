@@ -425,6 +425,27 @@ function GuestRunnerNote({ host, runner }: { host: HostView; runner?: RunnerInfo
   );
 }
 
+/**
+ * What switching does, as the confirmation says it: the runner there is verified before this
+ * computer's own one stops; the old runner's files stay where they are (nothing is merged); what
+ * shows under the runner there is what any runner on the host reads (the harnesses' own files).
+ */
+export function SwitchConsequences({ alias, short }: { alias: string; short: string }) {
+  return (
+    <>
+      <p className="t-fix-text">
+        This computer first connects to {short}; only once that works does Tether stop this computer's own runner on {alias} (tether-desktop-runner) and remove its service. If anything fails on the way, nothing is switched. Sessions running in the old runner stop.
+      </p>
+      <p className="t-fix-text">
+        Its files stay in <code>~/.tether</code> and are not moved or merged: its settings, the keys and accounts added to it, the names, pins, notices and API costs of its sessions, and Codex threads on its API keys. {short} doesn't show those. The conversations on your harnesses' own sign-ins are the harnesses' files in your home folder on {alias} (such as <code>~/.claude</code> and <code>~/.codex</code>), which any runner there reads, so {short} lists them as its own sessions.
+      </p>
+      <p className="t-fix-text">
+        Every app connected to a runner gets full owner rights on it, this computer and your web app alike. Tether on this computer never updates, restarts or removes {short}.
+      </p>
+    </>
+  );
+}
+
 /** A host Tether set up itself, where its check found a runner that takes more apps: switch to it (confirmed). */
 function SwitchToExisting({ host }: { host: HostView }) {
   const bridge = hostsBridge()!;
@@ -445,9 +466,7 @@ function SwitchToExisting({ host }: { host: HostView }) {
         </div>
       ) : (
         <>
-          <p className="t-fix-text">
-            Tether stops this computer's own runner on {host.alias} (tether-desktop-runner) and removes its service; its files stay in <code>~/.tether</code> (its settings, keys and data). Sessions running in it stop; their transcripts stay and show under {short}. Then this computer connects to {short}. Every app connected to a runner gets full owner rights on it, this computer and your web app alike. Tether on this computer never updates, restarts or removes {short}.
-          </p>
+          <SwitchConsequences alias={host.alias} short={short} />
           <div className="t-fix-actions">
             <Button
               label={busy ? "Switching…" : `Switch to ${short}`}

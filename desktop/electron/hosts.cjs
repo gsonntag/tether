@@ -28,6 +28,8 @@ const { bunRelease, pinnedBun } = require('./host-bun.cjs');
 const { dropToken, ensureToken, hostTokenName, readJson, writePrivateJson } = require('./secrets.cjs');
 
 const HOST_ID = /^h_[a-f0-9]{8,32}$/u;
+/** A join the host's script refused before writing anything (ssh-host.cjs guestError). */
+const JOIN_REFUSALS = new Set(['guest_no_discovery', 'guest_moved', 'guest_unsafe_folder', 'guest_folder_changed']);
 
 /**
  * This app's instance id: random, made once and kept in the app's data folder (instance.json,
@@ -118,7 +120,8 @@ class HostManager extends EventEmitter {
   }
 
   save() {
-    writePrivateJson(this.o.file, { hosts: this.hosts });
+    // A host in a Switch's trial (switchToExisting) is saved as it was until the switch is verified.
+    writePrivateJson(this.o.file, { hosts: this.hosts.map((h) => (this.live.get(h.id)?.switchSaved ? { ...h, ...this.live.get(h.id).switchSaved } : h)) });
   }
 
   host(id) {
@@ -327,7 +330,7 @@ class HostManager extends EventEmitter {
         },
         runnerIdTaken: (rid) => this.runnerIdTaken(rid, h),
         // A guest's file in the runner's folder: its own socket, and the token named after the runner's id.
-        guestEndpoint: () => ({ socket: scripts.guestSocket(h.home, this.instance), token: ensureToken(this.o.tokensFile, h.runnerId), kind: 'desktop', label: guestLabel(), instance: this.instance }),
+        guestEndpoint: () => this.guestEndpoint(h),
         runnerEnv: (v) =>
           scripts.runnerEnvFor({
             home: h.home,
@@ -393,53 +396,148 @@ class HostManager extends EventEmitter {
     return this.setup(id);
   }
 
-  /** A host becomes a guest of runner `f`: its id, and what Remove and the checks need. Its old token goes. */
+  /** What makes a host a guest of runner `f`: its id, and what Remove and the checks need. */
+  guestFields(f) {
+    return { use: 'guest', runnerId: f.runnerId, guest: { name: f.name, service: f.service ?? null, upstreamsDir: f.upstreamsDir, configDir: f.configDir ?? null, version: f.version ?? null }, runtimeId: undefined, mode: undefined, bun: undefined };
+  }
+
+  /** A host becomes a guest of runner `f`. Its old token goes. */
   adopt(h, f) {
     const old = h.runnerId;
-    this.patch(h, { use: 'guest', runnerId: f.runnerId, guest: { name: f.name, service: f.service ?? null, upstreamsDir: f.upstreamsDir, configDir: f.configDir ?? null, version: f.version ?? null }, runtimeId: undefined, mode: undefined, bun: undefined });
+    this.patch(h, this.guestFields(f));
     if (old && old !== f.runnerId) dropToken(this.o.tokensFile, old);
   }
 
+  /** A guest's endpoint file: its own socket, and the token named after the runner's id. */
+  guestEndpoint(h) {
+    return { socket: scripts.guestSocket(h.home, this.instance), token: ensureToken(this.o.tokensFile, h.runnerId), kind: 'desktop', label: guestLabel(), instance: this.instance };
+  }
+
   /**
-   * "Switch to the runner already on this host", for a host this app set up itself: stops this app's
-   * runner there and removes its service (its files in ~/.tether stay), then joins the runner the
-   * check found, as a guest. Another computer's install there is left as it is. Resolves once
-   * switched; the guest setup then runs on its own.
+   * "Switch to the runner already on this host", for a host this app set up itself. Nothing of this
+   * app's own runner there is touched until the runner the check found is verified as this host's:
+   * this computer's file written in its folder, the tunnel to it up, and that runner connected here
+   * under its own id. Only then is this app's runner stopped and its service removed (its files in
+   * ~/.tether stay), and the host saved as a guest. Any failure on the way rolls back: this
+   * computer's file there goes, the host stays as it was (its own runner, running again if it had
+   * been stopped, and connected again if it was), and the error is thrown and shown on its page.
+   * Another computer's install there is left as it is. Resolves once switched and the guest's
+   * checklist (Check again) has run.
    */
   async switchToExisting(id) {
     const h = this.host(id);
+    let reinstall = false;
     await this.withLock(id, async () => {
       if (h.use === 'guest') throw new HostError(`${h.alias} already uses the runner there.`, 'chosen');
       const l = this.liveOf(id);
       l.busy = 'setup';
       l.error = undefined;
       this.changed();
+      const ssh = this.ssh(h);
+      l.ssh = ssh;
+      const saved = { use: h.use, runnerId: h.runnerId, guest: h.guest, runtimeId: h.runtimeId, mode: h.mode, bun: h.bun };
+      let f;
+      let trial = false;
+      let joining = false;
+      let retiring = false;
       try {
-        const ssh = this.ssh(h);
-        const f = existingRunner(await ssh.probe(), this.appProtocol());
+        f = existingRunner(await ssh.probe(), this.appProtocol());
         l.existing = f;
         if (f.state !== 'capable') throw new HostError(`${PRODUCT_NAME} hasn't found a runner it can use on ${h.alias} any more. Check again.`, 'stale');
         const taken = this.runnerIdTaken(f.runnerId, h);
         if (taken) throw new HostError(`Tether on this computer already uses that runner as ${taken}.`, 'existing_taken');
-        this.stopTunnel(h);
+        // The trial: the host as a guest in memory only; hosts.json keeps its own setup until verified.
+        trial = true;
+        l.switchSaved = saved;
+        Object.assign(h, this.guestFields(f));
+        await ssh.prepareGuestFolder();
+        joining = true;
+        try {
+          await ssh.joinRunner(f, this.guestEndpoint(h), this.instance);
+        } catch (e) {
+          // Refused before writing anything: there is nothing to take away there.
+          if (JOIN_REFUSALS.has(e?.code)) joining = false;
+          throw e;
+        }
+        // The tunnel to this computer's socket there (the own runner's tunnel ends: it runs on), then
+        // the runner connected here under its id (the server takes that id only with its token).
+        await this.connectNow(h);
+        if (!this.runnerOf(h)) throw new HostError(`${f.runnerId} on ${h.alias} didn't connect to this computer.`, 'runner_not_connected');
+        retiring = true;
         try {
           await ssh.retireOwnRunner(this.instance);
         } catch (e) {
           // Another computer's install: nothing of this one's runs there, and theirs is left alone.
           if (e?.code !== 'other_instance') throw e;
         }
-        this.adopt(h, f);
+        l.switchSaved = undefined;
+        this.save();
+        if (saved.runnerId && saved.runnerId !== f.runnerId && !this.runnerIdTaken(saved.runnerId, h)) dropToken(this.o.tokensFile, saved.runnerId);
         this.log(`host ${h.alias}: switched to the runner already there (${h.runnerId})`);
       } catch (e) {
-        l.error = e?.message ?? String(e);
+        const notes = trial ? await this.rollBackSwitch(h, ssh, { saved, f, joining, retiring }) : [];
+        reinstall = notes.includes('reinstall');
+        const said = notes.filter((n) => n !== 'reinstall');
+        l.error = [e?.message ?? String(e), ...said].join(' ');
+        this.log(`host ${h.alias}: switch failed, rolled back: ${e?.message ?? e}${said.length ? ` (${said.join(' ')})` : ''}`);
+        if (said.length && e instanceof Error) e.message = l.error;
         throw e;
       } finally {
         l.busy = undefined;
+        l.ssh = undefined;
         this.changed();
       }
+    }).catch(async (e) => {
+      // Its own runner couldn't be started again as it was (its service went): today's setup puts it back.
+      if (reinstall) {
+        await this.setup(id).catch(() => {});
+        // The setup cleared the page's error: the switch's is what the person asked about.
+        this.liveOf(id).error = e?.message ?? String(e);
+        this.changed();
+      }
+      throw e;
     });
-    // The setup (as a guest now) goes on by itself; the window follows it through `changed`.
-    void this.setup(id).catch(() => {});
+    // Switched and verified: the checklist as a guest (join, connect, harnesses), shown on its page.
+    return this.setup(id);
+  }
+
+  /**
+   * Undoes a switch that failed part way (switchToExisting): this computer's file in the runner's
+   * folder goes, the host's own fields come back, the adopted runner's token goes, and its own
+   * runner runs (started again if the retire had stopped it) and connects again when it was wanted.
+   * Returns what the person should know beyond the error ('reinstall': its service must be set up
+   * again, which the caller does once the lock is free).
+   */
+  async rollBackSwitch(h, ssh, { saved, f, joining, retiring }) {
+    const l = this.liveOf(h.id);
+    const notes = [`Nothing was switched: ${h.alias} keeps this computer's own runner.`];
+    // The tunnel to the guest's socket, if it was started (the own one is left as it is otherwise).
+    if (l.tunnel && l.tunnelFor !== `${this.remoteSocket({ ...h, ...saved })}\0${h.alias}`) {
+      l.tunnel.stop();
+      l.tunnel = undefined;
+      l.tunnelFor = undefined;
+    }
+    if (joining && f?.upstreamsDir && !this.closed) {
+      try {
+        await ssh.leaveRunner(f.upstreamsDir, this.instance);
+      } catch {
+        notes.push(`This computer's file may still be in ${f.upstreamsDir} on ${h.alias} (desktop-${this.instance}.json): remove it there.`);
+      }
+    }
+    Object.assign(h, saved);
+    l.switchSaved = undefined;
+    l.guestError = false;
+    this.save();
+    if (f?.runnerId && f.runnerId !== saved.runnerId && !this.runnerIdTaken(f.runnerId, h)) dropToken(this.o.tokensFile, f.runnerId);
+    if (retiring && !this.closed) {
+      let running = false;
+      try {
+        running = (await ssh.ensureRunning(this.instance)).running;
+      } catch {}
+      if (!running) notes.push('reinstall');
+    }
+    if (h.setupDone && h.connect !== false && !this.closed) this.tunnelFor(h).start();
+    return notes;
   }
 
   /** Checks again (after a fix, or Check again): the whole setup, fixing what it can. */

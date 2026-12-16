@@ -13,7 +13,7 @@ const calls: string[] = [];
 (globalThis as any).tetherDesktop = { desktop: true, platform: "darwin", hosts: new Proxy({}, { get: (_t, k) => (...a: unknown[]) => (calls.push(`${String(k)} ${JSON.stringify(a)}`), Promise.resolve()) }) };
 afterAll(() => delete (globalThis as any).tetherDesktop);
 
-const { HostPage } = await import("./HostPage");
+const { HostPage, SwitchConsequences } = await import("./HostPage");
 const { useHosts, alsoUsedBy } = await import("../desktop");
 const { useStore } = await import("../store");
 
@@ -115,4 +115,17 @@ test("a host Tether set up itself offers the switch when a runner that takes mor
   expect(legacy).not.toContain("Switch to the runner already on this host");
   expect(legacy).toContain("TETHER_UPSTREAMS_DIR=1");
   expect(page({ ...own, existing: null })).not.toContain("another Tether runner");
+});
+
+test("the switch's confirmation says what really happens: verified first, the old runner's files not moved, transcripts read from the harnesses' files", () => {
+  const html = renderToStaticMarkup(<SwitchConsequences alias="devbox" short="dev" />);
+  expect(html).toContain("This computer first connects to dev; only once that works");
+  expect(html).toContain("If anything fails on the way, nothing is switched.");
+  expect(html).toContain("not moved or merged");
+  expect(html).toContain("names, pins, notices and API costs of its sessions");
+  expect(html).toContain("dev doesn&#x27;t show those");
+  expect(html).toContain("<code>~/.claude</code>");
+  expect(html).toContain("which any runner there reads");
+  // Not the old claim that the old runner's transcripts move under the new one.
+  expect(html).not.toContain("show under");
 });

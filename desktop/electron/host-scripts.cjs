@@ -550,27 +550,94 @@ const ALIVE = `alive=no
 if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then case "$(ps -o args= -p "$pid" 2>/dev/null)" in *index.ts*) alive=yes;; esac; fi`;
 
 /**
+ * With $U set, the runner's upstreams folder, resolved once: $R is its real path (`cd -P`, so a
+ * linked folder above it is followed once, here, and never again). Every folder from / down to $R
+ * must be a real folder owned by root or this account and not writable by group or others (a
+ * root-owned sticky folder such as /tmp excepted: others can't rename or remove what's in it; and
+ * group-writable only through this account's private group), and $R itself this account's with
+ * mode 700 (any mode with $any_mode). $U itself may not be a link (the runner refuses one too).
+ * Else the script stops: result=upstreams_unsafe with why=link|owner|mode|parent. Read only.
+ */
+const UPSTREAMS_RESOLVE = `me=$(id -u)
+unsafe() { echo "result=upstreams_unsafe"; echo "why=$1"; [ -n "$2" ] && echo "mode=$2"; exit 0; }
+if [ -L "$U" ] || [ ! -d "$U" ]; then unsafe link; fi
+R=$(cd -P -- "$U" 2>/dev/null && pwd -P) || unsafe link
+case "$R" in /*) ;; *) unsafe link;; esac
+# This account's own group (a user private group: named after it, nobody else in it), whose
+# write bit lets nobody else in (umask 002 systems make folders that way).
+mygid=$(id -g); private=
+if [ "$(id -gn 2>/dev/null)" = "$(id -un 2>/dev/null)" ] && command -v getent >/dev/null 2>&1; then
+  case "$(getent group "$mygid" 2>/dev/null | cut -d: -f4)" in ""|"$(id -un)") private=yes;; esac
+  [ -n "$(getent passwd 2>/dev/null | awk -F: -v g="$mygid" -v u="$(id -un)" '$4 == g && $1 != u' | head -n 1)" ] && private=
+fi
+# One folder on the way: a real folder, root's or this account's, that nobody else may change.
+above() {
+  if [ -L "$1" ] || [ ! -d "$1" ]; then unsafe parent; fi
+  set -- $(ls -ldn "$1" 2>/dev/null)
+  if [ "$3" != "$me" ] && [ "$3" != 0 ]; then unsafe parent; fi
+  case "$1" in ?????????[tT]*) [ "$3" = 0 ] && return 0;; esac
+  case "$1" in ????????w*) unsafe parent;; esac
+  case "$1" in ?????w*) [ -n "$private" ] && [ "$4" = "$mygid" ] || unsafe parent;; esac
+}
+# The folder itself: this account's, and (unless $any_mode) mode 700.
+own_folder() {
+  if [ -L "$1" ] || [ ! -d "$1" ]; then unsafe link; fi
+  set -- $(ls -ldn "$1" 2>/dev/null)
+  if [ "$3" != "$me" ]; then unsafe owner; fi
+  [ -n "$any_mode" ] && return 0
+  case "$1" in drwx------|drwx------.|drwx------@|drwx------+) ;; *) unsafe mode "$1";; esac
+}
+# Every folder from / to $R's parent, then $R.
+chain() {
+  rest=\${R#/}; c=
+  above /
+  while [ -n "$rest" ]; do
+    part=\${rest%%/*}
+    case "$rest" in */*) rest=\${rest#*/};; *) rest=;; esac
+    c="$c/$part"
+    [ -n "$rest" ] && above "$c"
+  done
+  own_folder "$R"
+}
+chain`;
+
+/**
+ * Into the folder checked by UPSTREAMS_RESOLVE, to work there by relative names only: \`cd -P $R\`,
+ * then \`here\`: the folder this shell is in must be $R (pwd -P, the same inode) and $R must still
+ * pass the checks. Called again right before a rename: if the folder was moved or replaced
+ * meanwhile, the script stops (result=upstreams_unsafe, why=changed) after running $cleanup.
+ */
+const UPSTREAMS_ENTER = `cd -P -- "$R" 2>/dev/null || unsafe changed
+cleanup=:
+here() {
+  if [ "$(pwd -P 2>/dev/null)" != "$R" ]; then eval "$cleanup"; unsafe changed; fi
+  case "$(chain)" in *result=*) eval "$cleanup"; unsafe changed;; esac
+  set -- $(ls -ldin . 2>/dev/null); a=$1
+  set -- $(ls -ldin "$R" 2>/dev/null)
+  [ -n "$a" ] && [ "$a" = "$1" ] || { eval "$cleanup"; unsafe changed; }
+}
+here`;
+
+/**
  * With $id and $U set: the runner's discovery file must still be there and name $U as its
- * upstreams folder, and $U must be a real folder (not a link) of this account, mode 700, else the
- * script stops (result=nodiscovery, notnamed, upstreams_unsafe with why=link|owner|mode). Read only.
+ * upstreams folder, and $U must pass UPSTREAMS_RESOLVE, else the script stops (result=nodiscovery,
+ * notnamed, upstreams_unsafe with why=link|owner|mode|parent). Read only.
  */
 const UPSTREAMS_CHECK = `set -f
 d="$HOME/${DISCOVERY_DIR}/$id.json"
 if [ -L "$d" ] || [ ! -f "$d" ]; then echo "result=nodiscovery"; exit 0; fi
 named=$(sed -n 's/^ *"upstreamsDir": *"\\([^"]*\\)".*/\\1/p' "$d" 2>/dev/null | head -n 1)
 if [ "$named" != "$U" ]; then echo "result=notnamed"; exit 0; fi
-if [ -L "$U" ] || [ ! -d "$U" ]; then echo "result=upstreams_unsafe"; echo "why=link"; exit 0; fi
-set -- $(ls -ldn "$U" 2>/dev/null)
-if [ "$3" != "$(id -u)" ]; then echo "result=upstreams_unsafe"; echo "why=owner"; exit 0; fi
-case "$1" in drwx------|drwx------.|drwx------@) ;; *) echo "result=upstreams_unsafe"; echo "why=mode"; echo "mode=$1"; exit 0;; esac
-set +f`;
+${UPSTREAMS_RESOLVE}`;
 
 /**
  * `sh -s -- <runner id> <upstreams folder>`: joins the runner already on the host. After the checks
- * (UPSTREAMS_CHECK for the runner's folder, read only, then GUEST_PREPARE for ~/.tether/run), writes this app's
- * endpoint file there through mktemp (O_EXCL, never through a link; its name doesn't end in .json,
- * so the runner skips it), chmod 600 and a rename. The token travels in this script on stdin only.
- * Writes nothing else in the runner's folders.
+ * (UPSTREAMS_CHECK for the runner's folder, read only, then GUEST_PREPARE for ~/.tether/run), it
+ * goes into that folder (UPSTREAMS_ENTER) and, by relative names only, writes this app's endpoint
+ * file through mktemp (O_EXCL, never through a link; its name doesn't end in .json, so the runner
+ * skips it), chmod 600, checks the folder again and renames it into place. A folder moved or
+ * replaced meanwhile gets nothing (the temp file goes; why=changed). The token travels in this
+ * script on stdin only. Writes nothing else in the runner's folders.
  */
 function joinScript({ instance, endpoint }) {
   const name = guestFileName(instance);
@@ -579,10 +646,14 @@ function joinScript({ instance, endpoint }) {
   return `id=$1; U=$2
 ${UPSTREAMS_CHECK}
 ${GUEST_PREPARE}
-f="$U/${name}"
-if [ -d "$f" ] && [ ! -L "$f" ]; then echo "result=upstreams_unsafe"; echo "why=file"; exit 0; fi
-tmp=$(mktemp "$U/${name.replace(/\.json$/u, '')}.tmp.XXXXXX") || { echo "result=failed"; exit 0; }
-printf '%s\n' '${json}' > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; echo "result=failed"; exit 0; }
+set -f
+${UPSTREAMS_ENTER}
+if [ -d "./${name}" ] && [ ! -L "./${name}" ]; then unsafe file; fi
+tmp=$(mktemp "./${name.replace(/\.json$/u, '')}.tmp.XXXXXX") || { echo "result=failed"; exit 0; }
+cleanup='rm -f "$tmp"'
+printf '%s\\n' '${json}' > "$tmp" && chmod 600 "$tmp" || { rm -f "$tmp"; echo "result=failed"; exit 0; }
+here
+mv -f "$tmp" "./${name}" || { rm -f "$tmp"; echo "result=failed"; exit 0; }
 echo "result=ok"
 `;
 }
@@ -623,12 +694,17 @@ function leaveScript(instance) {
   const sock = `${checkGuestInstance(instance)}.sock`;
   return `U=$1
 left=no
-if [ -L "$U" ]; then echo "result=upstreams_unsafe"; echo "why=link"; exit 0; fi
-if [ -d "$U" ]; then
-  if [ "$(ls -ldn "$U" | awk '{print $3}')" != "$(id -u)" ]; then echo "result=upstreams_unsafe"; echo "why=owner"; exit 0; fi
-  rm -f "$U/${name}" "$U/${name.replace(/\.json$/u, '')}".tmp.* 2>/dev/null
-  if [ -e "$U/${name}" ] || [ -L "$U/${name}" ]; then echo "left=$U/${name}"; left=yes; fi
+set -f
+if [ -e "$U" ] || [ -L "$U" ]; then
+  # Its file goes even from a folder others may read (taking the token away is the point).
+  any_mode=yes
+${UPSTREAMS_RESOLVE}
+${UPSTREAMS_ENTER}
+  set +f
+  rm -f "./${name}" "./${name.replace(/\.json$/u, '')}".tmp.* 2>/dev/null
+  if [ -e "./${name}" ] || [ -L "./${name}" ]; then echo "left=$U/${name}"; left=yes; fi
 fi
+set +f
 T="$HOME/.tether"; R="$T/run"
 if [ -d "$R" ] && [ ! -L "$R" ]; then
   rm -f "$R/${sock}" 2>/dev/null

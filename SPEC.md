@@ -175,15 +175,20 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   a separate runner** (as before). A guest installs nothing: it adopts that runner's id (its token
   in `runner-tokens.json` is named after it, which local mode allows for any id but `app` and
   `runner`), writes `desktop-<instance>.json` (mode 600, through mktemp and a rename) in the
-  runner's upstreams folder after checking it is a real folder of the user's with mode 700 and the
-  one the discovery file names, and tunnels to its own `~/.tether/run/<instance>.sock`. It never
+  runner's upstreams folder after checking it is a real folder of the user's with mode 700, the
+  one the discovery file names, and that every folder above its real path is root's or the user's
+  and writable by nobody else (it then works inside it by relative names and checks it again right
+  before the rename; a folder moved or replaced meanwhile gets nothing), and tunnels to its own `~/.tether/run/<instance>.sock`. It never
   starts, stops, restarts, updates or removes that runner: its host page has no Update runner, its
   check before connecting only checks (a stopped runner is explained, with the command to run
   there), and Remove deletes only its own file and socket. The page says which other apps use the
   runner (hello's `upstreams`). A runner without a discovery file is too old or not opted in: the
   step says to update it, add `TETHER_UPSTREAMS_DIR=1` to its `runner.env` and restart it, which is
   the person's to do. A host Tether set up itself offers **Switch to the runner already on this
-  host** when one is found: its own runner stops and its service goes, its files in `~/.tether` stay.
+  host** when one is found: the app joins that runner and waits for it to connect under its id; only
+  then does its own runner stop and its service go (its files in `~/.tether` stay, not merged). A
+  failure on the way rolls back: its file there goes, its own runner runs (started again if it had
+  been stopped) and connects again, and the page shows the error.
 - **Connecting a host.** Each host has **Always connect** (off for new hosts; hosts saved before keep
   how they connected). Only those connect when Tether opens. The rest show a gray dot, "Not
   connected" and **Connect** (the sidebar row, the host page's header, Home's runner card).

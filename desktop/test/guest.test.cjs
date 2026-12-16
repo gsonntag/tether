@@ -567,34 +567,60 @@ test('the person picks a separate runner: today\'s install, and the question isn
   assertCloudUnitUntouched(f.root);
 });
 
-test('Switch: a host this computer set up moves to the runner already there; its own runner stops, its files stay', async (t) => {
-  const f = fakeHost();
+/**
+ * This computer's own install on the fake host, running (detached), as hosts.test.cjs makes it, and
+ * a HostManager with that host in its list (set up, connected wanted). `ownPid()`: its runner now.
+ */
+async function ownHost(t, f, home, o = {}) {
   const ssh = f.ssh();
-  const home = f.homeOf();
-  // This computer's own install, running (detached), as hosts.test.cjs makes it.
   const sha = createHash('sha256').update(f.bun).digest('hex');
   const bun = await ssh.installBun('1.4.2', f.bun, sha, INSTANCE);
   await ssh.installRuntime('0.1.0-test', scripts.runtimeArchive(f.runtime), bun, INSTANCE);
   const env = scripts.runnerEnvFor({ home, runnerId: 'runner-devbox', path: '/usr/bin:/bin' });
   await ssh.installService({ home, runtimeId: '0.1.0-test', bun, mode: 'detached', runnerId: 'runner-devbox', name: 'Dev box', env, instance: INSTANCE });
-  const own = Number(readFileSync(join(home, '.tether', 'runner.pid'), 'utf8'));
-  t.after(() => {
-    try {
-      process.kill(own, 'SIGKILL');
-    } catch {}
-  });
+  const ownPid = () => Number(readFileSync(join(home, '.tether', 'runner.pid'), 'utf8'));
+  const pids = new Set([ownPid()]);
   writeFileSync(join(home, '.tether', 'config', 'keys.json'), '{"kept":true}');
+  const m = manager(f, o);
+  // The manager first (its tunnel's check before each start would start the runner again), then
+  // every runner of its that ran.
+  t.after(async () => {
+    m.hm.shutdown();
+    await sleep(500);
+    try {
+      pids.add(ownPid());
+    } catch {}
+    for (const pid of pids) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {}
+    }
+  });
+  const h = { id: 'h_00000000000000e1', alias: 'devbox', name: 'Dev box', runnerId: 'runner-devbox', home, setupDone: true, always: false, connect: true, use: 'own', mode: 'detached', runtimeId: '0.1.0-test', bun };
+  m.hm.hosts.push(h);
+  m.hm.save();
+  ensureToken(m.tokensFile, 'runner-devbox');
+  return { ...m, h, ownPid, pids };
+}
+
+test('Switch: a host this computer set up moves to the runner already there; its own runner stops, its files stay', async (t) => {
+  const f = fakeHost();
+  const home = f.homeOf();
   const c = cloudRunner(t, home);
   const before = cloudSnapshot(home, c);
-  const { hm, tokensFile, online } = manager(f);
-  t.after(() => hm.shutdown());
-  const h = { id: 'h_00000000000000e1', alias: 'devbox', name: 'Dev box', runnerId: 'runner-devbox', home, setupDone: true, always: false, connect: true, use: 'own', mode: 'detached', runtimeId: '0.1.0-test', bun };
-  hm.hosts.push(h);
-  ensureToken(tokensFile, 'runner-devbox');
+  const { hm, tokensFile, online, h, ownPid } = await ownHost(t, f, home);
+  const own = ownPid();
   const file = join(c.upstreamsDir, `desktop-${INSTANCE}.json`);
-  const joined = connectsWhenJoined(f, file, online);
+  // Its own runner runs on until the runner there has connected here (the switch is verified first).
+  let ownAliveWhenJoined;
+  const joined = (async () => {
+    while (!existsSync(file) || !sshCalls(f).some((a) => a.includes('-R') && a[a.indexOf('-R') + 1].includes(`${INSTANCE}.sock`))) await sleep(50);
+    ownAliveWhenJoined = alive(own);
+    online(CLOUD_ID);
+  })();
   await hm.switchToExisting(h.id);
   await joined;
+  assert.equal(ownAliveWhenJoined, true, "this computer's own runner ran until the switch was verified");
   await settle(hm);
   await sleep(300);
   assert.ok(!alive(own), "this computer's own runner stopped");
@@ -609,4 +635,149 @@ test('Switch: a host this computer set up moves to the runner already there; its
   assert.ok(alive(c.proc.pid));
   assert.deepEqual(Object.fromEntries(Object.entries(cloudSnapshot(home, c)).filter(([p]) => p !== file)), before);
   assertCloudUnitUntouched(f.root);
+});
+
+/** What a failed Switch must leave: the host as it was (own runner running, its token, hosts.json), nothing of it in the runner's folder, the error on its page. */
+async function assertRolledBack(f, { hm, h, tokensFile, dir, ownPid }, c, error) {
+  await settle(hm);
+  const view = hm.list()[0];
+  assert.equal(view.use, 'own');
+  assert.equal(view.runnerId, 'runner-devbox');
+  assert.equal(view.busy, null);
+  assert.match(view.error ?? '', error);
+  assert.match(view.error ?? '', /Nothing was switched: devbox keeps this computer's own runner/);
+  assert.equal(h.mode, 'detached');
+  const saved = JSON.parse(readFileSync(join(dir, 'hosts.json'), 'utf8')).hosts[0];
+  assert.equal(saved.use, 'own');
+  assert.equal(saved.runnerId, 'runner-devbox');
+  const tokens = JSON.parse(readFileSync(tokensFile, 'utf8'));
+  assert.ok('runner-devbox' in tokens && !(CLOUD_ID in tokens), 'its own token stays; the adopted one goes');
+  assert.ok(!readdirSync(c.upstreamsDir).some((n) => n.startsWith('desktop-')), "nothing of this computer's left in the runner's folder");
+  assert.ok(alive(ownPid()), "this computer's own runner runs");
+  assert.ok(existsSync(join(h.home, '.tether', 'config', 'keys.json')));
+  assert.ok(alive(c.proc.pid));
+  assertCloudUnitUntouched(f.root);
+}
+
+test('Switch, joining fails: nothing changes; its own runner runs on and the error is shown', async (t) => {
+  const f = fakeHost();
+  const home = f.homeOf();
+  const c = cloudRunner(t, home);
+  const m = await ownHost(t, f, home);
+  const own = m.ownPid();
+  chmodSync(c.upstreamsDir, 0o755);
+  await assert.rejects(m.hm.switchToExisting(m.h.id), (e) => e.code === 'guest_unsafe_folder');
+  await assertRolledBack(f, m, c, /can be read by others/);
+  assert.equal(m.ownPid(), own, 'never stopped');
+});
+
+test('Switch, the runner there never connects: its file goes again, its own runner runs on and connects again', async (t) => {
+  const f = fakeHost();
+  const home = f.homeOf();
+  const c = cloudRunner(t, home);
+  const m = await ownHost(t, f, home, { runnerWaitMs: 1500 });
+  const own = m.ownPid();
+  const file = join(c.upstreamsDir, `desktop-${INSTANCE}.json`);
+  let joinedSeen = false;
+  const watch = (async () => {
+    while (!existsSync(file)) await sleep(20);
+    joinedSeen = true;
+    // A change saved meanwhile (Always connect) saves the host as it was, not as a guest on trial.
+    m.hm.setAlways(m.h.id, true);
+    const saved = JSON.parse(readFileSync(join(m.dir, 'hosts.json'), 'utf8')).hosts[0];
+    assert.deepEqual([saved.use, saved.runnerId, saved.mode, saved.always], ['own', 'runner-devbox', 'detached', true]);
+  })();
+  await assert.rejects(m.hm.switchToExisting(m.h.id), (e) => e.code === 'runner_not_connected');
+  await watch;
+  assert.ok(joinedSeen, 'it had joined');
+  await assertRolledBack(f, m, c, /didn't connect to this computer within 2 seconds/);
+  assert.equal(m.ownPid(), own, 'never stopped');
+  // Its own tunnel is back (the guest's ended).
+  const l = m.hm.liveOf(m.h.id);
+  assert.ok(l.tunnel?.wanted && l.tunnelFor.startsWith(`${home}/.tether/run/app.sock`));
+  m.hm.disconnect(m.h.id);
+});
+
+test('Switch, stopping its own runner fails: rolled back, its own runner started again, the error shown', async (t) => {
+  const f = fakeHost();
+  const home = f.homeOf();
+  const c = cloudRunner(t, home);
+  const m = await ownHost(t, f, home);
+  const own = m.ownPid();
+  // A service file there that can't be removed: the retire stops the runner, then fails.
+  const units = join(home, '.config', 'systemd', 'user');
+  writeFileSync(join(units, 'tether-desktop-runner.service'), '[Service]\n');
+  chmodSync(units, 0o555);
+  t.after(() => chmodSync(units, 0o755));
+  const file = join(c.upstreamsDir, `desktop-${INSTANCE}.json`);
+  const joined = connectsWhenJoined(f, file, m.online);
+  await assert.rejects(m.hm.switchToExisting(m.h.id), (e) => e.code === 'retire');
+  await joined;
+  await assertRolledBack(f, m, c, /could not stop its own runner on devbox/);
+  assert.ok(!alive(own), 'the retire had stopped it');
+  assert.notEqual(m.ownPid(), own, 'started again');
+  m.pids.add(m.ownPid());
+  m.hm.disconnect(m.h.id);
+});
+
+test('join and leave: a linked folder above the runner\'s is followed once, every folder on the way checked', async (t) => {
+  const f = fakeHost();
+  const ssh = f.ssh();
+  const home = f.homeOf();
+  const c = cloudRunner(t, home);
+  const found = existingRunner(await ssh.probe(), 2);
+  const ep = { socket: scripts.guestSocket(home, INSTANCE), token: 'z'.repeat(43), kind: 'desktop', label: 'x', instance: INSTANCE };
+  const name = `desktop-${INSTANCE}.json`;
+  const config = join(home, '.config', 'tether');
+  // ~/.config/tether a link to a folder of this user's that only it may change: joined there.
+  const safe = join(home, 'dotfiles');
+  mkdirSync(safe, { mode: 0o755 });
+  execFileSync('mv', [config, join(safe, 'tether')]);
+  symlinkSync(join(safe, 'tether'), config);
+  await ssh.joinRunner(found, ep, INSTANCE);
+  assert.ok(existsSync(join(safe, 'tether', 'upstreams.d', name)));
+  await ssh.leaveRunner(c.upstreamsDir, INSTANCE);
+  assert.ok(!existsSync(join(safe, 'tether', 'upstreams.d', name)));
+  // The same link to a folder inside one anybody may write to: refused, nothing written or removed.
+  const open = join(f.root, 'open');
+  mkdirSync(open);
+  chmodSync(open, 0o777);
+  execFileSync('mv', [join(safe, 'tether'), join(open, 'tether')]);
+  execFileSync('rm', [config]);
+  symlinkSync(join(open, 'tether'), config);
+  await assert.rejects(ssh.joinRunner(found, ep, INSTANCE), (e) => e.code === 'guest_unsafe_folder' && /folder above/.test(e.message));
+  assert.ok(!readdirSync(join(open, 'tether', 'upstreams.d')).some((n) => n.startsWith('desktop-')));
+  writeFileSync(join(open, 'tether', 'upstreams.d', name), '{}', { mode: 0o600 });
+  await assert.rejects(ssh.leaveRunner(c.upstreamsDir, INSTANCE), (e) => e.code === 'guest_unsafe_folder');
+  assert.ok(existsSync(join(open, 'tether', 'upstreams.d', name)), 'left alone');
+  execFileSync('rm', [join(open, 'tether', 'upstreams.d', name), config]);
+  execFileSync('mv', [join(open, 'tether'), config]);
+  // A real folder on the way that others may write to (not a link): refused too.
+  chmodSync(join(home, '.config'), 0o777);
+  await assert.rejects(ssh.joinRunner(found, ep, INSTANCE), (e) => e.code === 'guest_unsafe_folder' && /folder above/.test(e.message));
+  chmodSync(join(home, '.config'), 0o755);
+  await ssh.joinRunner(found, ep, INSTANCE);
+  assert.ok(existsSync(join(c.upstreamsDir, name)));
+  assert.ok(alive(c.proc.pid));
+});
+
+test('join: a folder moved or replaced while the file is being written gets nothing, and neither does the old one', async (t) => {
+  const f = fakeHost();
+  const ssh = f.ssh();
+  const home = f.homeOf();
+  const c = cloudRunner(t, home);
+  const found = existingRunner(await ssh.probe(), 2);
+  const ep = { socket: scripts.guestSocket(home, INSTANCE), token: 'z'.repeat(43), kind: 'desktop', label: 'x', instance: INSTANCE };
+  // mktemp on the host swaps the folder first (once): moved away, and a new one (700, this user's) in its place.
+  const shims = join(f.root, 'shims');
+  mkdirSync(shims, { recursive: true });
+  writeFileSync(join(shims, 'mktemp'), `#!/bin/sh\nif [ -f "$FAKE_SSH_ROOT/swap" ]; then U=$(cat "$FAKE_SSH_ROOT/swap"); rm -f "$FAKE_SSH_ROOT/swap"; mv "$U" "$U.moved" && mkdir -m 700 "$U"; fi\nexec ${which('mktemp')} "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(f.root, 'swap'), c.upstreamsDir);
+  await assert.rejects(ssh.joinRunner(found, ep, INSTANCE), (e) => e.code === 'guest_folder_changed');
+  assert.deepEqual(readdirSync(c.upstreamsDir), [], 'nothing in the new folder');
+  assert.deepEqual(readdirSync(`${c.upstreamsDir}.moved`), ['other-app.json'], 'nor in the old one (its temp file went)');
+  assert.ok(!existsSync(join(f.root, 'swap')), 'the swap happened');
+  // Without a swap, the same join works.
+  await ssh.joinRunner(found, ep, INSTANCE);
+  assert.ok(existsSync(join(c.upstreamsDir, `desktop-${INSTANCE}.json`)));
 });

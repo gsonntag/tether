@@ -411,6 +411,8 @@ class SshHost {
     if (r.result === 'nodiscovery') return new HostError(`The runner on ${this.alias} doesn't say it takes more than one app any more (its file in ~/.local/state/tether/runners is gone): it stopped, or was restarted without TETHER_UPSTREAMS_DIR. Nothing was written. Check again.`, 'guest_no_discovery');
     if (r.result === 'notnamed') return new HostError(`The runner on ${this.alias} now names another folder for its apps than the one ${PRODUCT_NAME} checked, so nothing was written. Check again.`, 'guest_moved');
     if (r.result === 'upstreams_unsafe') {
+      if (r.why === 'changed') return new HostError(`${dir} on ${this.alias} was moved or replaced while ${PRODUCT_NAME} was working in it, so nothing was changed there. Check again.`, 'guest_folder_changed');
+      if (r.why === 'parent') return new HostError(`A folder above ${dir} on ${this.alias} can be changed by another user (it is theirs, or others may write to it), so ${PRODUCT_NAME} won't put this computer's token there. Every folder on its way must be yours or root's and writable only by you. Fix it there, then check again.`, 'guest_unsafe_folder');
       const why = r.why === 'link' ? 'is a link or not a folder' : r.why === 'owner' ? 'belongs to another user' : r.why === 'file' ? `has a folder where ${PRODUCT_NAME}'s file goes` : `can be read by others (${/^[dlrwxsStT.@+-]{10,12}$/u.test(r.mode ?? '') ? r.mode : 'not 700'})`;
       return new HostError(`${dir} on ${this.alias} ${why}, so ${PRODUCT_NAME} won't put this computer's token there. It must be a folder of yours with mode 700 (chmod 700 ${dir}; the runner closes a folder of yours itself at its next scan). Fix it there, then check again.`, 'guest_unsafe_folder');
     }
