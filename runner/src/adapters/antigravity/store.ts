@@ -102,6 +102,8 @@ let lastConfigAt = 0;
 export let lastAvailableModels: { modelId?: string; name?: string }[] | undefined;
 /** Its account's tier ("Google AI Pro"), when it says. */
 export let lastTier: string | undefined;
+/** Counts sign-ins and sign-outs: a probe begun before one answers for the old account. */
+let accountGen = 0;
 
 /** Notes what a `session/new` or `session/load` answered. */
 export function noteOpened(r: any) {
@@ -118,6 +120,7 @@ export function noteOpened(r: any) {
  * are kept for the pickers until the next probe answers; the next configInfo() asks again.
  */
 export function forgetAccount() {
+  accountGen++;
   lastTier = undefined;
   lastConfigAt = 0;
 }
@@ -268,10 +271,14 @@ class Reader {
    */
   async configInfo(): Promise<{ config: any[]; availableModels?: { modelId?: string; name?: string }[] }> {
     if (lastConfig && Date.now() - lastConfigAt < CONFIG_MS) return { config: lastConfig, availableModels: lastAvailableModels };
-    // One probe at a time: callers side by side share it.
-    this.probing ??= this.probeConfig().finally(() => { this.probing = undefined; });
+    // One probe at a time: callers side by side share it, unless it was begun for the old account.
+    if (!this.probing || this.probing.gen !== accountGen) {
+      const gen = accountGen;
+      const p = this.probeConfig(gen).finally(() => { if (this.probing?.p === p) this.probing = undefined; });
+      this.probing = { gen, p };
+    }
     try {
-      await this.probing;
+      await this.probing.p;
     } catch (e) {
       // A failed refresh keeps what Antigravity last said rather than emptying the pickers.
       if (!lastConfig) throw e;
@@ -279,16 +286,17 @@ class Reader {
     return { config: lastConfig ?? [], availableModels: lastAvailableModels };
   }
 
-  private probing: Promise<void> | undefined;
+  private probing: { gen: number; p: Promise<void> } | undefined;
 
-  private async probeConfig() {
+  private async probeConfig(gen: number) {
     const tmp = mkdtempSync(join(tmpdir(), "tether-agy-cfg-"));
     let sid: string | undefined;
     try {
       await this.use(async (c) => {
         const r: any = await c.call("session/new", { cwd: tmp, mcpServers: [] });
         sid = typeof r?.sessionId === "string" ? r.sessionId : undefined;
-        noteOpened(r);
+        // Answered after a sign-in or sign-out: the old account's options and tier, not kept.
+        if (gen === accountGen) noteOpened(r);
         if (sid) await c.call("session/close", { sessionId: sid }, 5000).catch(() => {});
       });
     } finally {
