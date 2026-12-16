@@ -1092,8 +1092,12 @@ typed is what Enter picks. Keys and taps are as above.
 - "opens the terminal" (class C: Claude's `/doctor`, `/hooks`, `/memory`, `/skills`, …; Codex's
   `/mcp`, `/ps`, …; agy's `/context`, `/mcp`, …; OpenCode's `/mcps`, `/skills`). Picking
   one (Enter, or a tap; Tab only fills the box) opens the harness's own terminal as the ⋯ menu's
-  "Open … in terminal" does, asking first when a turn runs. Tether types it into the TUI's box for
-  you only when it just opens a dialog or a list there, starts no model turn, edits nothing by
+  "Open … in terminal" does, asking first when a turn runs. **Typing for you is off for now**: the
+  allowlists below are empty (`CLAUDE_TYPE_CANDIDATES`, `AGY_TYPE_CANDIDATES` keep the verified
+  names), because review round 5 found the screen reader can't tell the folder trust question from
+  other questions, so a type could land after you answered one. So every "opens" pick opens the
+  terminal and the box says "Type /hooks in Claude Code's terminal." When turned back on, Tether
+  types it into the TUI's box for you only when it just opens a dialog or a list there, starts no model turn, edits nothing by
   itself and moves nothing, on a harness whose screen Tether reads: an allowlist per adapter
   (`HarnessCommand.typed`; Claude's `/add-dir`, `/hooks`, `/memory`, `/release-notes`, `/skills`,
   `/tasks`, `/workflows`; agy's `/context`, `/hooks`, `/skills`, `/tasks`; checked against the
@@ -1151,7 +1155,7 @@ session that isn't there yet (`/fork`, `/status`, `/diff`, `/clear`, …) are le
 of starting a session, and say so under the box ("Mode: Plan"; an unknown name says so and the box
 keeps it); `/plan <text>` starts the session in Plan mode with the text. Anything else (`/rename`,
 the harness's commands, skills) goes with the first message as typed. Picking an "opens the
-terminal" one Tether types starts the session in the harness's terminal (as ⋯ "Start in …
+terminal" one Tether types (none while typing is off) starts the session in the harness's terminal (as ⋯ "Start in …
 terminal") with the command typed into its box, for you to press Enter; one it doesn't type
 (Codex, OpenCode) starts nothing, and the box says to start the session in its terminal and type it
 there.

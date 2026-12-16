@@ -70,7 +70,14 @@ export { needsTerminal };
  * settings and memory files; /claude-in-chrome, a bundled skill (the binary has its "When the user
  * wants to interact with web pages … Always invoke BEFORE …"), a model turn.
  */
-const TYPED = new Set(["add-dir", "hooks", "memory", "release-notes", "skills", "tasks", "workflows"]);
+/**
+ * Typing for you is off for now (review round 5 found the screen reader can't tell the folder trust
+ * question from other questions, so a type could land after the person answered one). The dialogs
+ * verified harmless, for when it's turned back on: add-dir, hooks, memory, release-notes, skills,
+ * tasks, workflows. Until then a pick opens the terminal and says what to type there.
+ */
+export const CLAUDE_TYPE_CANDIDATES = ["add-dir", "hooks", "memory", "release-notes", "skills", "tasks", "workflows"];
+const TYPED = new Set<string>();
 
 /** Opens its terminal; typed into its box for you only when on TYPED (its screen is read: never into a question). */
 const opens = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "opens", ...(TYPED.has(name) ? { typed: true } : {}) });

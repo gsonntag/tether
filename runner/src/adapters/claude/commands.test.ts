@@ -155,7 +155,8 @@ describe("the menu's sections and the terminal's own (C3)", () => {
     for (const n of ["config", "plugin", "install", "upgrade", "bug", "cd"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("needs");
     for (const n of ["doctor", "hooks", "skills", "memory"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("opens");
     // Typed into its box for you (its screen is read), never with Enter: only the ones that just open a dialog or a list (2.1.348).
-    expect(CLAUDE_TERMINAL_COMMANDS.filter((c) => c.typed).map((c) => c.name).sort()).toEqual(["add-dir", "hooks", "memory", "release-notes", "skills", "tasks", "workflows"]);
+    // Typing for you is off for now: nothing is typed; the candidates stay listed for later.
+    expect(CLAUDE_TERMINAL_COMMANDS.filter((c) => c.typed).map((c) => c.name)).toEqual([]);
     expect(CLAUDE_TERMINAL_COMMANDS.filter((c) => c.typed).every((c) => c.terminal === "opens")).toBe(true);
     // A prompt command whose turn edits settings and memory, a skill (a turn): they open the terminal, but you type them.
     for (const n of ["doctor", "claude-in-chrome"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)).toMatchObject({ terminal: "opens" });

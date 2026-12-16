@@ -35,7 +35,9 @@ export function agyCommandRoute(name: string, args: string): CommandRoute | unde
  * (its review is sent to the agent), /mcp (manages servers), /open (opens your editor), /projects
  * (creates projects): you type those there.
  */
-const TYPED = new Set(["context", "hooks", "skills", "tasks"]);
+/** Typing for you is off for now (see claude/commands.ts). Verified harmless dialogs, for later: context, hooks, skills, tasks. */
+export const AGY_TYPE_CANDIDATES = ["context", "hooks", "skills", "tasks"];
+const TYPED = new Set<string>();
 
 /** Opens its terminal; typed into its box for you only when on TYPED (its screen is read: never into a question). */
 const opens = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "opens", ...(TYPED.has(name) ? { typed: true } : {}) });
