@@ -23,7 +23,9 @@ import { withAttachments, type Attachment } from "../../../shared/attachments";
 import { needsHarnessLogin, type HarnessLoginStatus } from "../../../shared/harnessLogin";
 import { probeClaudeAccount } from "./harnessLogin";
 import { samePlanIdentity } from "../adapters/claude/context";
-import { FROM_TETHER } from "../../../shared/fromTether";
+import { FROM_TETHER, tetherOrigin } from "../../../shared/fromTether";
+import { parseCommand } from "../../../shared/commands";
+import { splitRestoreNote, withRestoreNote, RESTORE_NOTE_TAG } from "../../../shared/restoreNote";
 import { SIDE_KEEPS, SIDE_STAYS, sideCommandRefusal } from "../../../shared/sideChat";
 import { modelIdProblem, reportedAt } from "../../../shared/labels";
 import { sessionId as makeId, parseSessionId } from "../../../shared/ids";
@@ -61,8 +63,11 @@ type SendOpts = {
   provisional?: boolean;
 };
 
-/** A message the person sent (typed, or from their queue): not Tether's own, nor one sent again. */
-const personSend = (o: SendOpts) => !o.tether && !o.continued && !o.retryId && !o.fallback && !o.hopId && !o.continuedFallback && !o.provisional;
+/**
+ * A message the person sent (typed, from their queue, or a retry of one after a rate limit): not
+ * Tether's own, nor one a hop or a continue sends again.
+ */
+const personSend = (o: SendOpts) => !o.tether && !o.continued && !o.fallback && !o.hopId && !o.continuedFallback && !o.provisional;
 /** The notes' lines in front of the text (the lines alone when there's no text). */
 const withNotes = (notes: SendNote[], text: string) => {
   const lines = notes.map((n) => n.line).join("\n");
@@ -433,6 +438,10 @@ export class LiveControl {
    * resends a message (a retry, a hop) or is Tether's own gets none.
    */
   private noted(id: string, text: string, o: SendOpts): { out: string; notes?: SendNote[] } {
+    // A message that must start as it is keeps its start, and the notes wait for the next plain one:
+    // a command (the harness's own, a skill) and a message with one of Tether's markers (a peer's, a
+    // texted one, a command's output), which the harness and every reader know by its start.
+    if (parseCommand(text) || tetherOrigin(text.trimStart())) return { out: text };
     // A message carrying them is on its way (a steer right behind a send): not twice.
     const notes = personSend(o) && !this.notesOut.has(id) ? this.core.o.sendNotes?.pending(id) : undefined;
     if (!notes) return { out: text };
@@ -570,8 +579,17 @@ export class LiveControl {
       !s.retrySuppressed && s.state.fallbackChain?.active !== undefined && !this.core.o.prefs.get(id).nextSource) {
       const { active, steps } = s.state.fallbackChain;
       const progress = this.core.o.prefs.get(id).fallbackProgress;
-      if (progress && fallbackOrder(steps.length, active, progress, this.core.now(), true).length &&
-        await this.advanceFallback(s, undefined, { text, attachments, tether: o.tether }, false, true)) return;
+      if (progress && fallbackOrder(steps.length, active, progress, this.core.now(), true).length) {
+        // The person's message goes on through the hop (as Tether's): its notes go in front of it
+        // there, and are taken once the hop took it, wherever the handover moved them. Not
+        // returning: the send below asks again.
+        const { out, notes } = this.noted(id, text, o);
+        try {
+          if (await this.advanceFallback(s, undefined, { text: out, attachments, tether: o.tether }, false, true)) return this.notesSent(notes, id);
+        } finally {
+          this.notesBack(notes, id);
+        }
+      }
     }
     if (o.fallback && (this.fallingBack.get(s) !== o.fallback || s.retrySuppressed)) {
       throw new SendCancelled();
@@ -658,7 +676,8 @@ export class LiveControl {
       const noted = this.noted(id, text, o);
       const out = noted.out;
       notes = noted.notes;
-      s.lastSend = { text: out, attachments, ...(o.tether ? { tether: true } : {}) };
+      // Without the notes: a retry asks for them again (none, once this send took them).
+      s.lastSend = { text, attachments, ...(o.tether ? { tether: true } : {}) };
       s.retrySuppressed = false;
       s.turnActed = false;
       s.limitHit = undefined;
@@ -734,7 +753,7 @@ export class LiveControl {
     let n: Session | undefined;
     // The person's message goes to the new thread as Tether's (it starts that thread), so its notes
     // (a restore's, kept under this session) are put in front here, and taken once the new thread
-    // answered it and is about to take this one's place; a carry that fails leaves them here.
+    // answered it and took this one's place; a carry that fails leaves them here.
     const { out: carried, notes } = this.noted(s.id, text, o);
     // The hop's reservation (R6.3'): no other hop on this conversation until the carry ends.
     let releaseLock: (() => void) | undefined;
@@ -790,8 +809,6 @@ export class LiveControl {
         this.core.unpin(n);
       }
       s.fallbackCarrySnapshot = undefined;
-      // Before the handover, which moves any note still here to the new thread (the "continued" event).
-      this.notesSent(notes, s.id);
       if (hop) {
         if (s.provisionalHop === hop) s.provisionalHop = undefined;
         this.successorOf.delete(n);
@@ -804,6 +821,9 @@ export class LiveControl {
           this.queue.later(n.id);
         }
       } else await this.replaceWith(s, n);
+      // Taken once the new thread has this one's place (the handover moved them there): a handover
+      // that fails leaves them for this thread's next message.
+      this.notesSent(notes, s.id);
     } catch (e) {
       // Paused (stopAll) before the new thread answered: it was dropped above, and the message
       // waits in this session's queue (the queue's own stays where it was), so nothing completes
@@ -2913,7 +2933,9 @@ export class LiveControl {
     if (s.retrySuppressed || this.stopping || s.state.fallbackChain !== chain) throw new SendCancelled();
     const model = hasSourceModels(step.source) ? sourceModel ?? settings.model : settings.model;
     const note = `Another agent worked on this; read ${file} and continue.`;
-    const prompt = sent && !acted ? `${note}\n\n${sent.text}` : undefined;
+    // A restore's line for the agent (shared/restoreNote.ts) stays first, where readers look for it.
+    const noted = sent ? splitRestoreNote(sent.text) : undefined;
+    const prompt = sent && !acted ? (noted?.note !== undefined ? withRestoreNote(`${RESTORE_NOTE_TAG} ${noted.note}`, `${note}\n\n${noted.text}`) : `${note}\n\n${sent.text}`) : undefined;
     const wasRebuilt = old.rebuilt;
     this.core.pin(old);
     try {
@@ -3149,7 +3171,10 @@ export class LiveControl {
       }
       const last = progress.lastUserText;
       const note = mover.history ? `Read the conversation and work history at ${mover.history}.` : undefined;
+      // A restore's line the message carried (shared/restoreNote.ts) goes first, not in the quote.
+      const restored = sent ? splitRestoreNote(sent.text).note : undefined;
       const opening = [
+        restored !== undefined ? `${RESTORE_NOTE_TAG} ${restored}` : undefined,
         "Continue the task where it stopped.",
         note,
         last ? "Last user message:\n" + last.split("\n").map((line) => "> " + line).join("\n") : undefined,
@@ -3248,7 +3273,7 @@ export class LiveControl {
         return false;
       }
       const progress: FallbackProgress = { ...prefs.fallbackProgress, steps: { ...prefs.fallbackProgress?.steps } };
-      if (sent && !sent.tether) progress.lastUserText = sent.text;
+      if (sent && !sent.tether) progress.lastUserText = splitRestoreNote(sent.text).text;
       if (returning && !waking && start >= 0) {
         progress.steps[start] = { sessionId: s.id, after: s.transcript?.messages.at(-1)?.id };
       }

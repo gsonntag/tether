@@ -9,7 +9,8 @@ import { saveConfig } from "../config";
 import { RequestBroker } from "./broker";
 import { EventBus } from "./bus";
 import type { CoreEvents } from "./events";
-import { FakeAdapter } from "./fakeAdapter";
+import { FakeAdapter, idle as idleStep, say } from "./fakeAdapter";
+import { sessionMessage, tetherOrigin } from "../../../shared/fromTether";
 import { LiveControl } from "./live";
 import { Prefs } from "./prefs";
 import { SendNotes } from "./sendNotes";
@@ -188,4 +189,65 @@ test("a steer right behind a send that carries it doesn't carry it again", async
   expect(d.sent).toEqual(["[Tether: files restored] Files were restored.\n\nfirst"]);
   expect(d.steered).toEqual(["second"]);
   expect(taken).toHaveLength(1);
+});
+
+test("a command or a message with one of Tether's markers goes as it is: the note waits for the next plain message", async () => {
+  const { adapter, core, live, set, taken, sent } = setup();
+  adapter.addStored("s1", []);
+  set("[Tether: files restored] Files were restored.");
+  // The harness's own command (a skill, /compact): it must start with "/".
+  await live.send("claude:s1", "/compact keep the plan");
+  await idle(core, "claude:s1");
+  // A peer's message from the person's queue: its marker must stay first.
+  const peer = sessionMessage({ id: "claude:p", title: "Peer" }, "please look");
+  await live.send("claude:s1", peer);
+  await idle(core, "claude:s1");
+  expect(taken).toEqual([]);
+  await live.send("claude:s1", "plain");
+  await idle(core, "claude:s1");
+  expect(sent()).toEqual(["/compact keep the plan", peer, "[Tether: files restored] Files were restored.\n\nplain"]);
+  expect(taken).toHaveLength(1);
+  const s = await core.open("claude:s1");
+  expect(tetherOrigin(s.transcript!.messages.filter((m) => m.role === "user").map((m) => (m.parts[0] as { text: string }).text)[1]!)).toMatchObject({ origin: { kind: "session" } });
+});
+
+test("a send the harness refused (a rate limit), then its retry: the note goes with the retry once, and not after", async () => {
+  const { adapter, core, live, set, taken } = setup();
+  adapter.addStored("s1", []);
+  live.retries.gapMs = 1;
+  live.retries.time = (_attempt, now) => now + 10;
+  adapter.script = () => (adapter.drivers[0]?.sent.length === 1
+    ? [() => { throw Object.assign(new Error("Rate limited"), { rateLimit: { retryAt: Date.now() - 1 } }); }]
+    : [say("ok", "ok"), idleStep]);
+  set("[Tether: files restored] Files were restored.");
+  await live.send("claude:s1", "go on");
+  const s = await core.open("claude:s1");
+  const d = () => adapter.drivers[0]!;
+  for (let i = 0; i < 300 && !(d().sent.length === 2 && !s.retry && s.state.status === "idle"); i++) await Bun.sleep(10);
+  // The refused send had it; the retry has it once (asked again), and that took it.
+  expect(d().sent).toEqual(["[Tether: files restored] Files were restored.\n\ngo on", "[Tether: files restored] Files were restored.\n\ngo on"]);
+  expect(taken).toHaveLength(1);
+  await live.send("claude:s1", "next");
+  await idle(core, "claude:s1");
+  expect(d().sent.at(-1)).toBe("next");
+});
+
+test("a carry whose handover fails after the new thread answered: the note stays for this thread's next message", async () => {
+  const { adapter, core, live, set, taken } = setup();
+  adapter.capabilities = { ...adapter.capabilities, sourceCarry: true };
+  adapter.addStored("s1", []);
+  live.carrier = async () => {
+    adapter.addStored("carried", []);
+    core.o.prefs.set("claude:carried", { carrying: true, projectPath: "/p" });
+    await live.resumeLive(await core.open("claude:carried"));
+    return "claude:carried";
+  };
+  (live as unknown as { replaceWith: () => Promise<void> }).replaceWith = async () => {
+    throw new Error("handover failed");
+  };
+  set("[Tether: files restored] Files were restored.");
+  core.o.prefs.set("claude:s1", { nextSource: "anthropic" });
+  await expect(live.send("claude:s1", "on a key")).rejects.toThrow("handover failed");
+  expect(adapter.drivers.find((x) => x.nativeId === "carried")!.sent).toEqual(["[Tether: files restored] Files were restored.\n\non a key"]);
+  expect(taken).toEqual([]);
 });

@@ -632,6 +632,13 @@ test("a carry (the session goes on under a new id): an unsent note goes with it,
   // Nothing to move: nothing happens.
   bus.emit("continued", { from: "claude:new", to: "claude:third" });
   expect(sendNotes.pending("claude:third")).toBeUndefined();
+  // A message that carried the note went through a handover, which moved the note on before the
+  // message was marked sent: taken where it went, not sent again with the next message there.
+  await ops.handle("restoreCheckpoint" as never, { sessionId: "claude:old", checkpointId: "1" } as never);
+  const carried = sendNotes.pending("claude:old")!;
+  bus.emit("continued", { from: "claude:old", to: "claude:fourth" });
+  sendNotes.sent(carried, "claude:old");
+  expect(sendNotes.pending("claude:fourth")).toBeUndefined();
 });
 
 // A big repo: targeted points cost the files named (plus reading the tree); full ones, through the kept index, don't hash a

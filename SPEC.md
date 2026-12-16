@@ -1950,19 +1950,26 @@ paths hold). The core asks for such lines right before a message goes to the har
 `core/sendNotes.ts`, which the checkpoints module answers) and puts them in the message's own text,
 so the transcript, live and as the harness stores it, holds what the agent got, on every device.
 The note is taken only once the harness took the message (a carry's, once the new thread answered
-it): a send that fails or is cancelled leaves it for the next, and a steer right behind a send that
-carries it doesn't carry it again. A note not yet sent follows the session when it goes on under a
-new id (a carry, a renewed thread). It goes only to the restored session, not to others in the repo. Tether's own sends, retries, continues and fallback hops carry none (a retry resends
-the text that has it). A newer restore replaces an unsent note. The transcript shows the line
+it and has the session's place; a handover that fails leaves it): a send that fails or is cancelled
+leaves it for the next, its retry (after a rate limit) asks again, and a steer right behind a send
+that carries it doesn't carry it again. A command (the harness's own, a skill: it must start with
+"/") and a message with one of Tether's markers (a peer's from the queue, a texted one) go as they
+are, and the note waits for the next plain message. A return to a higher-priority source sends the
+person's message through a fallback hop: the line goes first there (before the hop's own "Another
+agent worked on this" line, or a moved session's opening), and is taken once the hop took it. A note
+not yet sent follows the session when it goes on under a new id (a carry, a renewed thread), and a
+message that carried it is marked sent wherever it went. It goes only to the restored session, not
+to others in the repo. Tether's own sends, continues and hops that resend a message carry none. A newer restore replaces an unsent note. The transcript shows the line
 quietly over the message, never as part of it; the turn's label, titles and the pending copy's match
 leave it out; text a person types that starts with the tag is defanged as Tether's markers are.
 
 **In the UI.** Diff → Turn lists the picked turn's steps under the picker: Whole turn, then each call
 (its number, the tool's name and what it did — "Edit src/a.ts", "Bash npm test" — the files it
 changed; a subagent's marked), with "Changed outside the agent · N files" between calls (and after
-the last) and late, outside and overlapped as small flags. Picking a step shows its diff; the button
+the last), a line when later calls have no step (too many, or past the turn's budget for points) and late, outside and overlapped as small flags. Picking a step shows its diff; the button
 becomes **Restore files to before this step** (`point: "before"`) or **Restore files to after the
-previous step** (`afterPrevious`); a step with `overlap` or `late` has no button but "No restore to
+previous step** (`afterPrevious`), whose hint says only the files the agent changed from that step on
+go back and the person's other edits stay; a step with `overlap` or `late` has no button but "No restore to
 this step", whose tooltip says why ("its snapshot finished after the step began", for a late one;
 Whole turn still restores the turn). Restores are refused while anything
 runs, said under the button as for turns; the restore is then the newest checkpoint, labelled
@@ -1973,7 +1980,7 @@ transcript, for a view-only share, or on an older runner): opening it asks `tool
 fetch per card), then offers **Show changes** (Diff → Turn on that step) and the restore worded as
 above (disabled with the reason while something runs; "No restore to this step" for an overlap or a
 late point, with the reason in a few words).
-A restore from a card says on the card what it did, with **Undo**.
+A restore from a card says on the card what it did, with **Undo** while it's the newest restore and no turn has started since (after that, Diff → Turn undoes it).
 
 Steps live and die with their turn (14 days, 200 turns). At most 100 per turn (later calls have no
 point of their own, and the turn says so, `stepsCut`) and 2,000 per session: past that the oldest

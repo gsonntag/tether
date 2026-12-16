@@ -1,10 +1,13 @@
 // Send notes: a line a module wants the agent to read with the person's next message (the
 // checkpoints' restore note, decision 8). The core asks right before a message the person sent goes
 // to the harness, whichever way it goes (a new turn, a steer, a steer beside background work, a
-// source change's carry: live.ts noted), puts the lines in front of it (so the transcript, live and stored, holds them as
-// the agent got them), and tells the module once the harness took the message: a send that fails
-// or is cancelled leaves the note for the next one. Tether's own sends, retries, continues and
-// fallback hops carry none (a retry resends the text that already has it).
+// source change's carry, a return to a higher-priority source through a fallback hop: live.ts
+// noted), puts the lines in front of it (so the transcript, live and stored, holds them as the agent
+// got them), and tells the module once the harness took the message: a send that fails or is
+// cancelled leaves the note for the next one, and a retry of it asks again. A command (it must start
+// with "/") and a message with one of Tether's markers (a peer's, a texted one) carry none: the
+// note waits for the next plain message. Tether's own sends, continues and hops that resend a
+// message carry none.
 
 /** A line for a session's next message, and what to call once it went. */
 export interface SendNote {

@@ -847,9 +847,20 @@ export class Checkpoints {
     if (sc && note && (checkpointId === undefined || note.checkpointId === checkpointId)) {
       delete sc.note;
       this.store.put(sc);
+      return note;
+    }
+    // The message that carried it went through a handover (a carry, a fallback hop), which moved the
+    // note on with the session (continued): taken there, if it's still that restore's.
+    const to = checkpointId !== undefined ? this.notesMoved.get(sessionId) : undefined;
+    if (to) {
+      this.notesMoved.delete(sessionId);
+      return this.takeRestoreNote(to, checkpointId);
     }
     return note;
   }
+
+  /** Where a session's note went (continued), until a message that carried it is marked sent. */
+  private notesMoved = new Map<string, string>();
 
   /**
    * The session went on under another id (a source change's carry, a renewed thread, a move): a note
@@ -867,6 +878,7 @@ export class Checkpoints {
     this.store.put(there);
     delete sc.note;
     this.store.put(sc);
+    this.notesMoved.set(from, to);
   }
 
   /** The restore note as the line in front of the person's next message, taken once that went. */
