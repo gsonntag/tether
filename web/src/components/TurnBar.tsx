@@ -4,7 +4,7 @@
 //
 // A turn's steps (runners with checkpointSteps): under the picker, a compact list of its
 // file-changing calls; picking one shows that step's diff, and the restore is to before it (or, for
-// Codex, to after the previous step). A step that ran alongside other calls has no restore of its own.
+// Codex, to after the previous step). A step that ran alongside other calls, or whose point was late, has no restore of its own.
 
 import { Fragment } from "react";
 import { Button } from "@astryxdesign/core/Button";
@@ -185,7 +185,7 @@ export function TurnBar({
               ? "Puts the files back as they were before this restore."
               : stepR
                 ? stepR.label === undefined
-                  ? "It ran alongside other calls, so there's no clean point to restore to. Pick Whole turn to restore the turn."
+                  ? `${stepR.short} There's no clean point to restore to. Pick Whole turn to restore the turn.`
                   : `Files go back as they were ${st!.point === "afterPrevious" ? "just after the previous call" : "just before this call"}: what this step and the later ones changed is undone. Ignored files, commits and staged changes stay as they are; the files as they are now are kept, so this can be undone.`
                 : "Files the turn made go, ones it deleted come back. Ignored files, commits and staged changes stay as they are; the files as they are now are kept, so this can be undone.")}
           {others.length > 0 && (

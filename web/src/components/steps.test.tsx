@@ -57,6 +57,9 @@ test("picking a step words its restore by its point; one that overlapped has non
   const late = bar({ steps: STEPS, step: "3.2" });
   expect(late).not.toContain("Restore files to");
   expect(late).toMatch(/<span class="t-turnbar-none" title="No restore to this step: its snapshot finished after the step began[^"]*Restore the whole turn instead.">No restore to this step<\/span>/);
+  expect(late).toContain("Its snapshot finished after the step began. There&#x27;s no clean point to restore to. Pick Whole turn to restore the turn.");
+  expect(late).not.toContain("alongside");
+  expect(over).toContain("It ran alongside other calls. There&#x27;s no clean point to restore to.");
 });
 
 test("refused while a turn runs, said as for turns", () => {

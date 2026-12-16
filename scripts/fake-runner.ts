@@ -138,7 +138,7 @@ add({ id: childId, title: "Count lines in the repo", projectPath: P, parentSessi
 ]);
 
 // Checkpoint steps: a finished turn with an edit, a command and a write (Claude: a point before each),
-// and a Codex turn whose points are after each call, the second overlapping another.
+// (its Write's point late), and a Codex turn whose points are after each call, the second overlapping another.
 const stepTools = {
   edit: tool("Edit", "edit", { file_path: `${P}/src/auth.ts`, old_string: "  if (expired(session)) return null;", new_string: "  if (expired(session)) refresh(session);" }, "The file was updated."),
   bash: tool("Bash", "shell", { command: "bun test src/auth.test.ts > test-output.txt", description: "Run the auth tests" }, "(no output)"),
@@ -171,7 +171,8 @@ const STEP_CPS: Record<string, { cps: CheckpointInfo[]; steps: Record<string, Ch
       "2": [
         { id: "2.1", k: 1, toolId: stepTools.edit.id, name: "Edit", kind: "edit", label: "src/auth.ts", at: now - 4 * 60_000 + 20_000, files: 1, point: "before", targeted: true },
         { id: "2.2", k: 2, toolId: stepTools.bash.id, name: "Bash", kind: "shell", label: "bun test src/auth.test.ts > test-output.txt", at: now - 4 * 60_000 + 40_000, files: 1, point: "before", gapBefore: 1 },
-        { id: "2.3", k: 3, toolId: stepTools.write.id, name: "Write", kind: "write", label: "src/refresh.ts", at: now - 4 * 60_000 + 60_000, files: 1, point: "before", targeted: true },
+        // Its point finished after the call began (late): no step restore.
+        { id: "2.3", k: 3, toolId: stepTools.write.id, name: "Write", kind: "write", label: "src/refresh.ts", at: now - 4 * 60_000 + 60_000, files: 1, point: "before", targeted: true, late: true },
       ],
     },
   },
