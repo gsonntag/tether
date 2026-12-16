@@ -296,9 +296,13 @@ runs none of them for you, and the Mac app never updates or restarts `tether-run
 7. **Later, if you like:** `merge-runner-state.ts --remove-old` (a dry run), then
    `--remove-old --apply`, removes the old runner's state from `~/.tether/config` and
    `~/.tether/data`. It checks that they hold only that runner's files, that the merge ran from
-   them, that nothing there changed since the merge and nothing was left out of it (else: merge
-   again first), and makes and verifies a backup (`~/.tether.bak-old-<time>`) first. Stored keys and
-   Claude accounts stay unless you add `--credentials` (which needs a merge with `--credentials`).
+   them, that nothing there changed since the merge (else: merge again first), and that nothing
+   the merge left out is still there: a session or fallback preset, attachment, cost report or
+   short link the cloud runner has its own other one of (the merge lists them; move a file out
+   yourself, or delete the entry from the old `runner.json` and merge again). It makes and
+   verifies a backup (`~/.tether.bak-old-<time>`) first. Stored keys, Claude accounts and private
+   Codex/OpenCode hosts stay unless you add `--credentials` (which needs a merge with
+   `--credentials`, and refuses while one the cloud runner has otherwise, or a private host, is there).
    The cloud runner may keep running for this step.
 
 To go back, in this order:

@@ -4,12 +4,12 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { CredentialStore } from "../src/credentials";
 import { CostLedger } from "../src/costs";
-import { applyMerge, AZURE_NAMED_MAX, canonical, carry, findRunnerProcesses, main, MergeFailed, overlapRefusals, parseArgs, planMerge, PROCESS_FIELDS, RECORD, runnerChecks, verifyBackup, writeRefusal, type Deps, type Options, type RunnerProcess } from "./merge-runner-state";
+import { applyMerge, AZURE_NAMED_MAX, canonical, carry, copyNew, createFile, findRunnerProcesses, main, MergeFailed, overlapRefusals, parseArgs, planMerge, PROCESS_FIELDS, RECORD, runnerChecks, verifyBackup, writeAtomic, writeRefusal, type Deps, type Options, type RunnerProcess } from "./merge-runner-state";
 
 const NOW = Date.UTC(2026, 11, 16, 12, 0, 0);
 const DAY = 24 * 60 * 60_000;
@@ -106,6 +106,27 @@ function fixture() {
   mkdirSync(join(fromData, "codex-keys", "src1"), { recursive: true, mode: 0o700 });
   put(join(fromData, "codex-keys", "src1", "auth.json"), { OPENAI_API_KEY: "sk-codex-SECRET" });
   return { from, fromData, into };
+}
+
+/**
+ * The fixture without what the merge leaves out (a session in both that differs, a fallback preset,
+ * an attachment, a cost report and a short link in conflict, an API key the joined runner has
+ * otherwise): what --remove-old may then remove. The private Codex host stays (it counts only with --credentials).
+ */
+function noConflicts(f: ReturnType<typeof fixture>) {
+  const cfg = read(join(f.from, "runner.json"));
+  delete cfg.fallbackPresets;
+  put(join(f.from, "runner.json"), { ...cfg, sessions: { ...cfg.sessions, both: read(join(f.into, "runner.json")).sessions.both } });
+  put(join(f.from, "attachments", "both", "same.txt"), "new content");
+  const costs = read(join(f.fromData, "costs.json"));
+  costs.sessions.both.reports.rSame = read(join(f.into, "costs.json")).sessions.both.reports.rSame;
+  put(join(f.fromData, "costs.json"), costs);
+  const links = read(join(f.from, "modules", "links", "links.json"));
+  delete links.links.CLASH111;
+  put(join(f.from, "modules", "links", "links.json"), links);
+  const creds = read(join(f.fromData, "credentials.json"));
+  put(join(f.fromData, "credentials.json"), { ...creds, openai: read(join(f.into, "credentials.json")).openai });
+  return f;
 }
 
 const opts = (f: ReturnType<typeof fixture>, more: Partial<Options> = {}): Options => ({ from: f.from, fromData: f.fromData, into: f.into, intoData: f.into, apply: false, credentials: false, removeOld: false, ...more });
@@ -231,9 +252,9 @@ describe("--apply", () => {
     expect(existsSync(join(f.into, "codex-keys"))).toBe(false);
 
     const rec = read(join(f.into, RECORD));
-    expect(rec).toMatchObject({ at: NOW, from: f.from, fromData: f.fromData, backup, credentials: false, leftOut: [] });
-    // What the old folders held when the merge read them: --remove-old compares with it.
-    expect(rec.sources["config/runner.json"]).toMatch(/^\d+:/);
+    expect(rec).toMatchObject({ at: NOW, from: f.from, fromData: f.fromData, backup, credentials: false });
+    // What the old folders held when the merge read them (content hashes): --remove-old compares with it.
+    expect(rec.sources["config/runner.json"]).toBe(`sha256:${createHash("sha256").update(readFileSync(join(f.from, "runner.json"))).digest("hex")}`);
     expect(rec.sources["data/claude-accounts/acc1/projects"]).toBe(`link:${join(home, ".claude", "projects")}`);
     expect(Object.keys(rec.sources).some((k) => k.includes("codex-keys") || k.includes("endpoint"))).toBe(false);
     expect(said()).not.toContain("SECRET");
@@ -584,7 +605,7 @@ describe("writes through links or into folders that aren't real", () => {
 
 describe("--remove-old", () => {
   const merged = (more: string[] = []) => {
-    const f = fixture();
+    const f = noConflicts(fixture());
     expect(main(args(f, "--apply", ...more), deps(), home)).toBe(0);
     out = [];
     return f;
@@ -628,6 +649,11 @@ describe("--remove-old", () => {
   test("--credentials too: everything goes, and the empty folders", () => {
     const f = merged(["--credentials"]);
     mkdirSync(join(home, ".tether", "runtime"), { recursive: true });
+    // The private Codex host was never merged: it stops --credentials until it's moved out.
+    expect(main(args(f, "--remove-old", "--apply", "--credentials"), deps(), home)).toBe(1);
+    expect(said()).toContain(`${join(f.fromData, "codex-keys", "src1")} wasn't merged (a private Codex/OpenCode host`);
+    rmSync(join(f.fromData, "codex-keys"), { recursive: true });
+    out = [];
     expect(main(args(f, "--remove-old", "--apply", "--credentials"), deps(), home)).toBe(0);
     expect(existsSync(f.from)).toBe(false);
     expect(existsSync(f.fromData)).toBe(false);
@@ -704,7 +730,7 @@ describe("every merged file loads in the runner (review round 2)", () => {
     Object.fromEntries(Array.from({ length: n }, (_, i) => [`${tag.repeat(8)}-0000-4000-8000-${String(i).padStart(12, "0")}`, { name: `${tag === "a" ? "Cloud" : "Old"} ${i}`, key: `azure-${tag}-key-${i}-0123456789abcdef`, revision: `rev-${tag}${i}` }]));
 
   test("Azure keys past what the runner reads are left out and listed; the merged file loads; --remove-old --credentials refuses", () => {
-    const f = fixture();
+    const f = noConflicts(fixture());
     put(join(f.fromData, "credentials.json"), { version: 3, anthropic: { key: SECRET, revision: "rev-a" }, azureKeys: azureKeys("b", 10) });
     put(join(f.into, "credentials.json"), { version: 3, openai: { key: "sk-cloud-openai-0001", revision: "rev-c" }, azureKeys: azureKeys("a", 10) });
     expect(main(args(f, "--apply", "--credentials"), deps(), home)).toBe(0);
@@ -717,7 +743,10 @@ describe("every merged file loads in the runner (review round 2)", () => {
     expect(said()).toContain(`Not copied, the joined runner holds at most ${AZURE_NAMED_MAX} named Azure keys: azure key "Old 9"`);
     expect(said()).not.toContain("azure-b-key");
     const rec = read(join(f.into, RECORD));
-    expect(rec.leftOut).toEqual([{ path: join(f.fromData, "credentials.json"), why: expect.stringContaining('Azure keys not copied (the joined runner is full): azure key "Old 9"') }]);
+    expect(rec.leftOut).toEqual([
+      { path: join(f.fromData, "codex-keys", "src1"), why: expect.stringContaining("a private Codex/OpenCode host") },
+      { path: join(f.fromData, "credentials.json"), why: expect.stringContaining('Azure keys not copied (the joined runner is full): azure key "Old 9"') },
+    ]);
     out = [];
     expect(main(args(f, "--remove-old", "--credentials"), deps(), home)).toBe(1);
     expect(said()).toContain(`${join(f.fromData, "credentials.json")} wasn't merged (Azure keys not copied`);
@@ -831,9 +860,10 @@ describe("process-only fields, apply-time checks, failures (review round 2)", ()
     const f = fixture();
     const before = tree(f.into);
     const unreadable = join(f.fromData, "claude-accounts", "acc1", ".tether-account.json");
-    chmodSync(unreadable, 0o000);
+    // Unreadable once the backup is made (the plan reads every file of the account, for its hash).
+    const late: Deps = { ...deps(), log: (l) => (out.push(l), l.startsWith("Backup of the joined runner's folders") && chmodSync(unreadable, 0o000)) };
     try {
-      expect(main(args(f, "--apply", "--credentials"), deps(), home)).toBe(1);
+      expect(main(args(f, "--apply", "--credentials"), late, home)).toBe(1);
     } finally {
       chmodSync(unreadable, 0o600);
     }
@@ -889,7 +919,7 @@ describe("process-only fields, apply-time checks, failures (review round 2)", ()
 
 describe("--remove-old: nothing unmerged goes (review round 2)", () => {
   const merged = (more: string[] = []) => {
-    const f = fixture();
+    const f = noConflicts(fixture());
     expect(main(args(f, "--apply", ...more), deps(), home)).toBe(0);
     out = [];
     return f;
@@ -973,5 +1003,234 @@ describe("the joined runner's folders from its runner.env (review round 2)", () 
     expect(main(args(f, "--apply"), deps(), home)).toBe(0);
     expect(said()).toContain(`--into-data ${intoData}: TETHER_DATA_DIR in ${join(f.into, "runner.env")}`);
     expect(read(join(intoData, "costs.json")).sessions.onlyOld).toBeDefined();
+  });
+});
+
+describe("--remove-old: nothing left out goes (review round 3)", () => {
+  /** Each thing the merge leaves out, made on a fixture that otherwise merges whole: the file it is in. */
+  const cases: [string, (f: ReturnType<typeof fixture>) => string, string][] = [
+    [
+      "a session in both that differs",
+      (f) => {
+        const cfg = read(join(f.from, "runner.json"));
+        put(join(f.from, "runner.json"), { ...cfg, sessions: { ...cfg.sessions, both: { title: "Old title", pinned: 5, at: NOW } } });
+        return join(f.from, "runner.json");
+      },
+      `session both "Old title": the joined runner's kept, the old runner's differs in pinned, title`,
+    ],
+    [
+      "a fallback preset the joined runner lacks",
+      (f) => {
+        const cfg = read(join(f.from, "runner.json"));
+        put(join(f.from, "runner.json"), { ...cfg, fallbackPresets: [{ id: "p1", name: "old preset", steps: [] }] });
+        return join(f.from, "runner.json");
+      },
+      `fallback preset "old preset": the joined runner's presets kept`,
+    ],
+    [
+      "an attachment in both with other content",
+      (f) => {
+        put(join(f.from, "attachments", "both", "same.txt"), "old content");
+        return join(f.from, "attachments", "both", "same.txt");
+      },
+      "in both with other content, the joined runner's kept",
+    ],
+    [
+      "a cost report in both with other numbers",
+      (f) => {
+        const costs = read(join(f.fromData, "costs.json"));
+        costs.sessions.both.reports.rSame.usd = 9;
+        put(join(f.fromData, "costs.json"), costs);
+        return join(f.fromData, "costs.json");
+      },
+      "cost report both/rSame: the same report with other numbers, the joined runner's kept",
+    ],
+    [
+      "a short link code the joined runner uses for another session",
+      (f) => {
+        const links = read(join(f.from, "modules", "links", "links.json"));
+        links.links.CLASH111 = { sessionId: "onlyOld", createdAt: NOW, expiresAt: NOW + DAY };
+        put(join(f.from, "modules", "links", "links.json"), links);
+        return join(f.from, "modules", "links", "links.json");
+      },
+      "short link CLASH111: the joined runner uses it for another session",
+    ],
+    [
+      "a peers record the joined runner has otherwise",
+      (f) => {
+        put(join(f.into, "modules", "peers", "children.json"), { onlyOld: { parent: "cloudOnly", at: NOW } });
+        return join(f.from, "modules", "peers", "children.json");
+      },
+      "agent-started session record onlyOld: the joined runner's kept",
+    ],
+  ];
+
+  for (const [what, make, why] of cases)
+    test(`${what}: listed, recorded, and --remove-old refuses (the file stays)`, () => {
+      const f = noConflicts(fixture());
+      const path = make(f);
+      expect(main(args(f, "--apply"), deps(), home)).toBe(0);
+      expect(said()).toContain(`${path}: ${why}`);
+      expect(read(join(f.into, RECORD)).leftOut).toEqual(expect.arrayContaining([expect.objectContaining({ path, why })]));
+      const before = [tree(f.from), tree(f.fromData)];
+      out = [];
+      expect(main(args(f, "--remove-old", "--apply"), deps(), home)).toBe(1);
+      expect(said()).toContain(`${path} wasn't merged (${why}`);
+      expect([tree(f.from), tree(f.fromData)]).toEqual(before);
+      expect(existsSync(join(home, ".tether.bak-old-20261216-120000"))).toBe(false);
+    });
+
+  test("the fixture's merge lists each thing it leaves out, by file", () => {
+    const f = fixture();
+    expect(main(args(f, "--apply"), deps(), home)).toBe(0);
+    const left = read(join(f.into, RECORD)).leftOut.map((l: any) => l.path);
+    expect([...new Set(left)].sort()).toEqual(
+      [join(f.from, "runner.json"), join(f.from, "attachments", "both", "same.txt"), join(f.fromData, "costs.json"), join(f.from, "modules", "links", "links.json"), join(f.fromData, "codex-keys", "src1")].sort(),
+    );
+    expect(said()).toContain("Left out (--remove-old won't remove the old folders while these are there");
+  });
+
+  test("a runner.json item says how to let it go; a file moved out of the folder no longer counts", () => {
+    const f = noConflicts(fixture());
+    put(join(f.from, "attachments", "both", "same.txt"), "old content");
+    const cfg = read(join(f.from, "runner.json"));
+    put(join(f.from, "runner.json"), { ...cfg, fallbackPresets: [{ id: "p1", name: "old preset", steps: [] }] });
+    expect(main(args(f, "--apply"), deps(), home)).toBe(0);
+    out = [];
+    expect(main(args(f, "--remove-old"), deps(), home)).toBe(1);
+    expect(said()).toContain(`if you don't need the old runner's, delete them from ${join(f.from, "runner.json")} and run the merge again`);
+    expect(said()).toContain(`${join(f.from, "attachments", "both", "same.txt")} wasn't merged (in both with other content, the joined runner's kept): move it out of the folder yourself`);
+    // Moved out: the attachment no longer stops it. The preset deleted: the merge again, then it goes.
+    renameSync(join(f.from, "attachments", "both", "same.txt"), join(root, "kept-same.txt"));
+    put(join(f.from, "runner.json"), cfg);
+    out = [];
+    expect(main(args(f, "--apply", "--backup-dir", join(root, "bak2")), deps(), home)).toBe(0);
+    out = [];
+    expect(main(args(f, "--remove-old", "--apply"), deps(), home)).toBe(0);
+    expect(existsSync(f.from)).toBe(false);
+  });
+
+  test("--credentials: an API key or Claude account the joined runner has otherwise is left out; without --credentials they stay anyway", () => {
+    const f = noConflicts(fixture());
+    put(join(f.fromData, "credentials.json"), { ...read(join(f.fromData, "credentials.json")), openai: { key: "sk-old-openai-SECRET", revision: "rev-o" } });
+    put(join(f.into, "claude-accounts", "acc1", ".credentials.json"), { claudeAiOauth: { accessToken: "oauth-cloud-SECRET" } });
+    rmSync(join(f.fromData, "codex-keys"), { recursive: true });
+    expect(main(args(f, "--apply", "--credentials"), deps(), home)).toBe(0);
+    expect(said()).not.toContain("SECRET");
+    out = [];
+    expect(main(args(f, "--remove-old", "--credentials"), deps(), home)).toBe(1);
+    expect(said()).toContain(`${join(f.fromData, "credentials.json")} wasn't merged (API key openai: the joined runner's own kept)`);
+    expect(said()).toContain(`${join(f.fromData, "claude-accounts", "acc1")} wasn't merged (Claude account acc1 (work@example.com): the joined runner's own kept)`);
+    expect(said()).not.toContain("SECRET");
+    out = [];
+    expect(main(args(f, "--remove-old"), deps(), home)).toBe(0);
+  });
+
+  test("an item an earlier merge carried, changed since by the joined runner, isn't left out by a merge again", () => {
+    const f = noConflicts(fixture());
+    expect(main(args(f, "--apply"), deps(), home)).toBe(0);
+    // The joined runner goes on: renames a copied session, updates a copied peers record.
+    const cfg = read(join(f.into, "runner.json"));
+    put(join(f.into, "runner.json"), { ...cfg, sessions: { ...cfg.sessions, onlyOld: { ...cfg.sessions.onlyOld, title: "Renamed" } } });
+    put(join(f.into, "modules", "peers", "children.json"), { onlyOld: { parent: "both", at: NOW + 1 } });
+    // The old runner gets one more session: the merge again.
+    const old = read(join(f.from, "runner.json"));
+    put(join(f.from, "runner.json"), { ...old, sessions: { ...old.sessions, later: { title: "Later", at: NOW } } });
+    out = [];
+    expect(main(args(f, "--apply", "--backup-dir", join(root, "bak2")), deps(), home)).toBe(0);
+    expect(read(join(f.into, RECORD)).leftOut).toEqual([{ path: join(f.fromData, "codex-keys", "src1"), why: expect.any(String) }]);
+    out = [];
+    expect(main(args(f, "--remove-old", "--apply"), deps(), home)).toBe(0);
+    // A change the old runner made to it after it was carried is left out, though.
+    const g = (rmSync(root, { recursive: true, force: true }), mkdirSync(home, { recursive: true }), noConflicts(fixture()));
+    expect(main(args(g, "--apply"), deps(), home)).toBe(0);
+    const old2 = read(join(g.from, "runner.json"));
+    put(join(g.from, "runner.json"), { ...old2, sessions: { ...old2.sessions, onlyOld: { ...old2.sessions.onlyOld, title: "Old, later" } } });
+    out = [];
+    expect(main(args(g, "--apply", "--backup-dir", join(root, "bak3")), deps(), home)).toBe(0);
+    out = [];
+    expect(main(args(g, "--remove-old"), deps(), home)).toBe(1);
+    expect(said()).toContain(`session onlyOld "Old, later": the joined runner's kept, the old runner's differs in title`);
+  });
+
+  test("a file changed after the merge with the same size and time: still seen (content hash), refused", () => {
+    const f = noConflicts(fixture());
+    const costs = join(f.fromData, "costs.json");
+    const t = new Date(NOW - DAY);
+    utimesSync(costs, t, t);
+    expect(main(args(f, "--apply"), deps(), home)).toBe(0);
+    const text = readFileSync(costs, "utf8");
+    expect(text).toContain('"usd": 1.5');
+    writeFileSync(costs, text.replace('"usd": 1.5', '"usd": 7.5'));
+    utimesSync(costs, t, t);
+    expect(lstatSync(costs).size).toBe(text.length);
+    out = [];
+    expect(main(args(f, "--remove-old", "--apply"), deps(), home)).toBe(1);
+    expect(said()).toContain("the old runner's folders changed since the merge (data/costs.json)");
+    expect(readFileSync(costs, "utf8")).toContain('"usd": 7.5');
+  });
+});
+
+describe("temporary files are created exclusively (review round 3)", () => {
+  test("writeAtomic: a link planted at its temporary name stops it; nothing is written through the link", () => {
+    const victim = join(root, "victim.json");
+    put(victim, { mine: true });
+    const path = join(root, "into", "runner.json");
+    put(path, { old: true });
+    const tmp = `${path}.merge-tmp-planted`;
+    symlinkSync(victim, tmp);
+    expect(() => writeAtomic(path, JSON.stringify({ merged: true }), tmp)).toThrow(/EEXIST/);
+    expect(read(victim)).toEqual({ mine: true });
+    expect(read(path)).toEqual({ old: true });
+    // The planted link is left as it was: not this tool's to remove.
+    expect(readlinkSync(tmp)).toBe(victim);
+    // A dangling link: the file it points to isn't created through it.
+    const dangling = `${path}.merge-tmp-dangling`;
+    symlinkSync(join(root, "made-through-link.json"), dangling);
+    expect(() => writeAtomic(path, "{}", dangling)).toThrow(/EEXIST/);
+    expect(existsSync(join(root, "made-through-link.json"))).toBe(false);
+  });
+
+  test("writeAtomic: by default a random temporary name, nothing left beside the file, mode 600", () => {
+    const path = join(root, "into", "notices.json");
+    writeAtomic(path, "{}");
+    writeAtomic(path, '{"a":1}');
+    expect(read(path)).toEqual({ a: 1 });
+    expect(readdirSync(join(root, "into"))).toEqual(["notices.json"]);
+    expect(lstatSync(path).mode & 0o777).toBe(0o600);
+  });
+
+  test("copyNew: a link planted at its temporary name (a file or a folder copy) stops it; nothing written through it", () => {
+    const src = join(root, "src");
+    put(join(src, "file.png"), "PNG");
+    put(join(src, "acc", "creds.json"), { token: "t" });
+    const victim = join(root, "victim.png");
+    put(victim, "MINE");
+    const to = join(root, "into", "attachments", "file.png");
+    mkdirSync(dirname(to), { recursive: true });
+    symlinkSync(victim, `${to}.merge-tmp-x`);
+    expect(() => copyNew(join(src, "file.png"), to, `${to}.merge-tmp-x`)).toThrow(/EEXIST/);
+    expect(readFileSync(victim, "utf8")).toBe("MINE");
+    expect(existsSync(to)).toBe(false);
+    expect(readlinkSync(`${to}.merge-tmp-x`)).toBe(victim);
+    const victimDir = join(root, "victim-dir");
+    mkdirSync(victimDir);
+    const toDir = join(root, "into", "claude-accounts", "acc");
+    mkdirSync(dirname(toDir), { recursive: true });
+    symlinkSync(victimDir, `${toDir}.merge-tmp-y`);
+    expect(() => copyNew(join(src, "acc"), toDir, `${toDir}.merge-tmp-y`)).toThrow(/EEXIST/);
+    expect(readdirSync(victimDir)).toEqual([]);
+    expect(existsSync(toDir)).toBe(false);
+    // Without a planted name: copied, and nothing left beside it.
+    copyNew(join(src, "acc"), toDir);
+    expect(read(join(toDir, "creds.json"))).toEqual({ token: "t" });
+    expect(readdirSync(dirname(toDir)).sort()).toEqual(["acc", "acc.merge-tmp-y"]);
+  });
+
+  test("createFile refuses a file or link already there", () => {
+    const p = join(root, "x.json");
+    put(p, "old");
+    expect(() => createFile(p, "new")).toThrow(/EEXIST/);
+    expect(readFileSync(p, "utf8")).toBe("old");
   });
 });
