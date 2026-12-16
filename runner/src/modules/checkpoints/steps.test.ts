@@ -690,6 +690,24 @@ test("calls at the same time overlap (Claude's and OpenCode's gates too): no ste
   expect([read(d, "a.txt"), read(d, "b.txt"), existsSync(join(d, "made.txt"))]).toEqual(["one\n", "bee\n", false]);
 });
 
+test("OpenCode: two calls of one tool at once, before their parts show, both overlap (keyed by callID)", async () => {
+  const d = repo();
+  const { c, S, start, end, call, run } = setup(d);
+  await start();
+  await run(call("edit", "edit", { filePath: join(d, "a.txt") }), () => writeFileSync(join(d, "a.txt"), "1\n"));
+  const one = { ...call("edit", "edit", { filePath: join(d, "a.txt") }), toolId: undefined, callId: "call_a" };
+  const two = { ...call("edit", "edit", { filePath: join(d, "b.txt") }), toolId: undefined, callId: "call_b" };
+  await c.beforeTool(one);
+  await c.beforeTool(two);
+  writeFileSync(join(d, "a.txt"), "2\n");
+  writeFileSync(join(d, "b.txt"), "3\n");
+  c.afterTool({ ...two, ok: true });
+  c.afterTool({ ...one, ok: true });
+  await end();
+  const { steps } = await c.steps(S, "1");
+  expect(steps.map((s) => [s.k, !!s.overlap])).toEqual([[1, false], [2, true], [3, true]]);
+});
+
 test("a point that would start after the call's wait isn't taken: the step reuses the point before, late; the time the call asked counts", async () => {
   const d = repo();
   let t = 0;

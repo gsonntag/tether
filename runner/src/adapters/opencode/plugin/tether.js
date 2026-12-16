@@ -31,9 +31,12 @@ const tethers = (name, value) =>
 /** Past this, an argument's value isn't sent (a file's whole new content): its key is, empty. */
 const ARG_MAX = 4096;
 
+/** The arguments whose values the runner reads: the paths a call names and the command it runs. */
+const KEPT = new Set(["filePath", "file_path", "path", "notebook_path", "paths", "command", "cmd", "workdir", "cwd"]);
+
 /**
- * What the runner needs of a call's arguments: the paths and command it names (and that a key is
- * there, for an unknown tool's kind), never a file's new content. A patch: its file headers only.
+ * What the runner needs of a call's arguments: the paths and command it names (every other key is
+ * there, empty, for an unknown tool's kind), never a file's content. A patch: its file headers only.
  * Not exported (see TETHER_TOOLS).
  */
 const slim = (args) => {
@@ -41,8 +44,9 @@ const slim = (args) => {
   if (!args || typeof args !== "object") return out;
   for (const [k, v] of Object.entries(args)) {
     if (k === "patchText" && typeof v === "string") out[k] = v.split("\n").filter((l) => l.startsWith("*** ")).join("\n");
-    else if (typeof v === "string") out[k] = v.length <= ARG_MAX ? v : "";
     else if (typeof v === "number" || typeof v === "boolean") out[k] = v;
+    else if (!KEPT.has(k)) out[k] = typeof v === "string" ? "" : Array.isArray(v) ? [] : v && typeof v === "object" ? {} : v;
+    else if (typeof v === "string") out[k] = v.length <= ARG_MAX ? v : "";
     else if (v && typeof v === "object") {
       let n = Infinity;
       try {

@@ -120,7 +120,7 @@ export { stepWanted };
 /** Calls whose effect isn't known from their input: a point after them too. */
 const opaque = (kind: string) => kind === "shell" || kind === "other";
 /** A call's key among the turn's running ones. */
-const callKey = (c: ToolGate & { childSessionId?: string }) => c.toolId ?? `${c.childSessionId ?? ""}\0${c.name}`;
+const callKey = (c: ToolGate & { childSessionId?: string }) => (c.callId ? `call\0${c.callId}` : undefined) ?? c.toolId ?? `${c.childSessionId ?? ""}\0${c.name}`;
 /** A command Claude Code leaves running in the background: its writes come after its call ends. */
 const backgrounded = (c: ToolGate) => c.kind === "shell" && (c.input as { run_in_background?: unknown } | undefined)?.run_in_background === true;
 

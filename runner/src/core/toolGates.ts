@@ -11,6 +11,8 @@ import type { ToolKind } from "../../../shared/transcript";
 export interface ToolGate {
   /** the transcript's tool part id (the tool card); absent when the harness can't say which */
   toolId?: string;
+  /** the harness's own id for the call, the same before and after (OpenCode's callID): tells calls apart while toolId isn't known yet */
+  callId?: string;
   name: string;
   kind: ToolKind;
   input: unknown;

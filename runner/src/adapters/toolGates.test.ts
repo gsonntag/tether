@@ -197,6 +197,10 @@ test("OpenCode: the plugin's before waits for the runner, its after doesn't; a w
     await hooks["tool.execute.before"]({ tool: "patch", sessionID: "ses_1", callID: "call_4" }, { args: { patchText: `*** Begin Patch\n*** Update File: a.ts\n@@\n-${big}\n+y\n*** End Patch` } });
     expect(got.slice(2).map((g) => g.args)).toEqual([{ filePath: "/w/b.ts", content: "" }, { patchText: "*** Begin Patch\n*** Update File: a.ts\n*** End Patch" }]);
     got.splice(2);
+    // A short content, an edit's strings and any other value: only its key, never what it says.
+    await hooks["tool.execute.before"]({ tool: "edit", sessionID: "ses_1", callID: "call_5" }, { args: { filePath: "/w/c.ts", oldString: "secret old", newString: "secret new", extra: { a: 1 } } });
+    expect(got[2]!.args).toEqual({ filePath: "/w/c.ts", oldString: "", newString: "", extra: {} });
+    got.splice(2);
     // Tether's own tools keep their session stamp, and get no gate.
     const out = { args: {} as Record<string, unknown> };
     await hooks["tool.execute.before"]({ tool: "tether_tether_send", sessionID: "ses_1", callID: "c" }, out);
@@ -245,16 +249,16 @@ test("OpenCode: the driver gates its session's calls under the tool part's id (o
     fake.push({ type: "message.part.updated", properties: { sessionID: "ses_g", part: { id: "prt_1", messageID: "msg_1", sessionID: "ses_g", type: "tool", tool: "edit", callID: "call_1", state: { status: "pending", input: {} } } } });
     for (let i = 0; i < 100 && !sink.t.findTool("prt_1"); i++) await Bun.sleep(10);
     await post({ phase: "before", sessionID: "ses_g", callID: "call_1", tool: "edit", args: { filePath: join(dir, "a.ts") } });
-    expect(sink.befores).toEqual([{ toolId: "prt_1", name: "edit", kind: "edit", input: { filePath: join(dir, "a.ts") } }]);
+    expect(sink.befores).toEqual([{ toolId: "prt_1", callId: "call_1", name: "edit", kind: "edit", input: { filePath: join(dir, "a.ts") } }]);
     // The part arrives after the plugin asked: waited for.
     const late = post({ phase: "before", sessionID: "ses_g", callID: "call_2", tool: "bash", args: { command: "ls" } });
     await Bun.sleep(60);
     fake.push({ type: "message.part.updated", properties: { sessionID: "ses_g", part: { id: "prt_2", messageID: "msg_1", sessionID: "ses_g", type: "tool", tool: "bash", callID: "call_2", state: { status: "pending", input: {} } } } });
     await late;
-    expect(sink.befores[1]).toEqual({ toolId: "prt_2", name: "bash", kind: "shell", input: { command: "ls" } });
+    expect(sink.befores[1]).toEqual({ toolId: "prt_2", callId: "call_2", name: "bash", kind: "shell", input: { command: "ls" } });
     await post({ phase: "after", sessionID: "ses_g", callID: "call_2", tool: "bash", args: { command: "ls" }, error: true });
     for (let i = 0; i < 50 && !sink.afters.length; i++) await Bun.sleep(10);
-    expect(sink.afters).toEqual([{ toolId: "prt_2", name: "bash", kind: "shell", input: { command: "ls" }, ok: false }]);
+    expect(sink.afters).toEqual([{ toolId: "prt_2", callId: "call_2", name: "bash", kind: "shell", input: { command: "ls" }, ok: false }]);
     // A read changes no files: answered at once (no part waited for), and no gate.
     const t0 = performance.now();
     await post({ phase: "before", sessionID: "ses_g", callID: "call_r", tool: "read", args: { filePath: join(dir, "a.ts") } });
@@ -264,7 +268,7 @@ test("OpenCode: the driver gates its session's calls under the tool part's id (o
     fake.push({ type: "message.part.updated", properties: { sessionID: "ses_g", part: { id: "prt_5", messageID: "msg_1", sessionID: "ses_g", type: "tool", tool: "edit", callID: "call_5", state: { status: "pending", input: {} } } } });
     for (let i = 0; i < 100 && !sink.t.findTool("prt_5"); i++) await Bun.sleep(10);
     await post({ phase: "before", sessionID: "ses_g", callID: "call_5", tool: "edit", args: { filePath: join(dir, "a.ts") }, at: 1234 });
-    expect(sink.befores[2]).toEqual({ toolId: "prt_5", name: "edit", kind: "edit", input: { filePath: join(dir, "a.ts") }, startedAt: 1234 });
+    expect(sink.befores[2]).toEqual({ toolId: "prt_5", callId: "call_5", name: "edit", kind: "edit", input: { filePath: join(dir, "a.ts") }, startedAt: 1234 });
     sink.befores.splice(2);
     // Closed: its calls aren't its any more.
     await d.close();

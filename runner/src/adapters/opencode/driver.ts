@@ -369,7 +369,8 @@ export class OcDriver implements Driver {
       part = stream.toolByCall(g.callID);
     }
     // When the plugin asked (before the part wait and the trip here): a point done later than the wait from then is late.
-    const gate = { ...(part ? { toolId: part.id } : {}), name: g.tool, kind, input: args, ...(g.phase === "before" && g.at !== undefined ? { startedAt: g.at } : {}) };
+    // callID keys the call among the running ones even when its part never showed (two calls of one tool at once).
+    const gate = { ...(part ? { toolId: part.id } : {}), ...(g.callID ? { callId: g.callID } : {}), name: g.tool, kind, input: args, ...(g.phase === "before" && g.at !== undefined ? { startedAt: g.at } : {}) };
     if (g.phase === "before") await sink.beforeTool?.(gate);
     else sink.afterTool?.({ ...gate, ok: !g.error });
   }
