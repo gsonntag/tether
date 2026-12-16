@@ -375,6 +375,13 @@ it drops after a compaction or a `/clear`. Unknown means absent, and nothing is 
 guesses a window, and a count over its window is unknown too. Live drivers report it during a turn;
 stored sessions and Claude's terminal mode read it from the store (`Adapter.storedContext`, on opening
 and on each store change). Subagents have none. A runner without the field shows no chip.
+From 70% full a ring beside the session's settings shows it ("84k of 200k context"). Pressing it
+compacts: it sends `/compact` as typed in the box now (§9 Commands and skills), so each harness does
+its own (Claude Code runs it, Codex `thread/compact/start`, OpenCode summarize, Antigravity its own
+`/compact`), pending in the chat, or queued behind a running turn (or for Back to Tether) as a typed
+command is. Only where a typed one would go: not view only, a subagent, a side chat, a harness Tether
+only reads, or a runner without command routing (there the ring is only a ring); offline, or with a
+`/compact` already on its way, it says so and waits.
 
 **`billing`** is what the session draws from on its latest start, `{ kind, label }`, as the harness
 reported it at runtime, never from config: "Claude plan", "Anthropic API key", "ChatGPT plan", "OpenAI
