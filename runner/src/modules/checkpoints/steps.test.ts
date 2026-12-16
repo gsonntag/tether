@@ -10,7 +10,7 @@ import { join } from "node:path";
 import type { Msg, ToolKind } from "../../../../shared/transcript";
 import type { SessionLook } from "..";
 import type { GateCall } from "../../core/toolGates";
-import { Checkpoints, namedPaths, stepWanted } from ".";
+import { Checkpoints, leftAfter, namedPaths, stepWanted } from ".";
 import { snapshot, snapshotPaths, type KeptIndex } from "./snap";
 import { EventBus } from "../../core/bus";
 import type { CoreEvents } from "../../core/events";
@@ -228,13 +228,15 @@ test("a targeted point takes what add -A would: not an ignored new file, a delet
   writeFileSync(join(d, "new.txt"), "new\n");
   unlinkSync(join(d, "b.txt"));
   writeFileSync(join(d, "a.txt"), "changed\n");
-  const t = (await snapshotPaths(d, temp(), base, ["noise.log", "new.txt", "b.txt", "a.txt", "missing.txt"]))!;
+  const got = (await snapshotPaths(d, temp(), base, ["noise.log", "new.txt", "b.txt", "a.txt", "missing.txt"]))!;
+  const t = got.tree;
   expect(sh(d, "ls-tree", "-r", "--name-only", t).trim().split("\n").sort()).toEqual([".gitignore", "a.txt", "new.txt"]);
   expect(sh(d, "show", `${t}:a.txt`)).toBe("changed\n");
+  expect(got.omitted).toEqual([]);
   // Only those paths: the rest is the base's.
   writeFileSync(join(d, ".gitignore"), "changed\n");
-  expect(sh(d, "show", `${(await snapshotPaths(d, temp(), base, ["a.txt"]))!}:.gitignore`)).toBe("*.log\n");
-  expect(await snapshotPaths(d, temp(), base, [])).toBe(base);
+  expect(sh(d, "show", `${(await snapshotPaths(d, temp(), base, ["a.txt"]))!.tree}:.gitignore`)).toBe("*.log\n");
+  expect(await snapshotPaths(d, temp(), base, [])).toEqual({ tree: base, taken: [], omitted: [] });
   // The index and HEAD stay.
   expect(sh(d, "diff", "--cached", "--name-only")).toBe("");
 });
@@ -328,6 +330,69 @@ test("a restore to a targeted point keeps the untracked files its seed left out"
   // Not in the point, but it wasn't taken there: left alone, not removed.
   expect(read(d, "big.bin")).toBe("small now\n");
   expect(r.skipped).toContainEqual({ path: "big.bin", why: "notTaken" });
+  expect(read(d, "a.txt")).toBe("one\n");
+});
+
+test("a targeted point lists the named files it couldn't take: a restore to it, or to a point on it, never removes them", async () => {
+  const d = repo();
+  const { c, S, start, end, call, run } = setup(d);
+  await start();
+  // 1: a Write makes a file too big to snapshot (its after, taken at the next point, can't take it).
+  await run(call("Write", "write", { file_path: join(d, "big.bin") }), () => writeFileSync(join(d, "big.bin"), Buffer.alloc(33 * 1024 * 1024, 1)));
+  // Then added to the real index by hand: a full snapshot takes it now (tracked), the points on the
+  // Write's after don't have it, so without the list a restore to them would remove it.
+  sh(d, "add", "big.bin");
+  // 2: an Edit of that file: its point is targeted on one without it, and it can't be taken now either.
+  await run(call("Edit", "edit", { file_path: join(d, "big.bin") }), () => writeFileSync(join(d, "big.bin"), Buffer.alloc(33 * 1024 * 1024, 2)));
+  // 3: a later edit of another file: a targeted point on 2's, which carries what 2 left out.
+  await run(call("Edit", "edit", { file_path: join(d, "a.txt") }), () => writeFileSync(join(d, "a.txt"), "edit\n"));
+  await end();
+  const p = c.store.get(S)!.items[0]!.points!;
+  expect(p[0]!.left).toBeUndefined();
+  expect(p[1]).toMatchObject({ targeted: true, left: ["big.bin"], leftCount: 1 });
+  expect(p[2]).toMatchObject({ targeted: true, left: ["big.bin"], leftCount: 1 });
+  expect(show(d, p[1]!.before, "big.bin")).toBeUndefined();
+
+  for (const step of ["1.3", "1.2"]) {
+    const r = await c.restore(S, "1", step);
+    // Not in the point, but it wasn't taken there: left alone, not removed.
+    expect(existsSync(join(d, "big.bin"))).toBe(true);
+    expect(r.skipped).toContainEqual({ path: "big.bin", why: "notTaken" });
+    expect(read(d, "a.txt")).toBe("one\n");
+  }
+  // Before the Write that made it: it goes (the undo keeps it, whatever its size).
+  const r1 = await c.restore(S, "1", "1.1");
+  expect(existsSync(join(d, "big.bin"))).toBe(false);
+  await c.restore(S, r1.checkpoint.id);
+  expect(readFileSync(join(d, "big.bin"))[0]).toBe(2);
+});
+
+test("a later point that takes a left-out file again drops it from the list; the list's cap", () => {
+  expect(leftAfter({ left: ["a", "b"], leftCount: 2 }, { taken: ["a"], omitted: [] })).toEqual({ left: ["b"], leftCount: 1 });
+  expect(leftAfter({ left: ["a"], leftCount: 1 }, { taken: ["a"], omitted: [] })).toEqual({});
+  expect(leftAfter({}, { taken: ["x"], omitted: ["y"] })).toEqual({ left: ["y"], leftCount: 1 });
+  expect(leftAfter({ left: ["y"], leftCount: 5, noUntracked: true }, { taken: [], omitted: ["y", "z"] })).toEqual({ left: ["y", "z"], leftCount: 6, noUntracked: true });
+  const many = Array.from({ length: 250 }, (_, i) => `f${i}`);
+  const l = leftAfter({}, { taken: [], omitted: many });
+  expect(l.left!.length).toBe(200);
+  expect(l.leftCount).toBe(250);
+});
+
+test("a late point (its snapshot ran past the wait): no step restore, the turn's still works", async () => {
+  const d = repo();
+  let t = 0;
+  const { c, S, start, end, call, run } = setup(d, { now: () => t });
+  await start();
+  await run(call("Edit", "edit", { file_path: join(d, "a.txt") }, { at: 0 }), () => writeFileSync(join(d, "a.txt"), "on time\n"));
+  const g = call("Edit", "edit", { file_path: join(d, "a.txt") }, { at: 0 });
+  t = 5000;
+  await run(g, () => writeFileSync(join(d, "a.txt"), "late\n"));
+  await end();
+  const { steps } = await c.steps(S, "1");
+  expect(steps.map((s) => !!s.late)).toEqual([false, true]);
+  expect(await c.restore(S, "1", "1.2").catch((e: Error) => e.message)).toBe("No restore to this step: its snapshot finished after the step began. Restore the whole turn instead.");
+  expect(read(d, "a.txt")).toBe("late\n");
+  await c.restore(S, "1", "1.1");
   expect(read(d, "a.txt")).toBe("one\n");
 });
 

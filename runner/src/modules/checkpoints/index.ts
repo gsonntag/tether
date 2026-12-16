@@ -36,7 +36,7 @@ import { waitingNow } from "../../../../shared/schedule";
 import type { Msg, SessionSummary } from "../../../../shared/transcript";
 import type { ModuleContext, SessionLook } from "..";
 import { currentBranch, diffRange, repoRoot } from "../git/diff";
-import { changedFiles, commitTree, restoreTo, snapshot, snapshotPaths, treeOf, updateRefs, type KeptIndex, type Snap } from "./snap";
+import { changedFiles, commitTree, LEFT_KEPT, restoreTo, snapshot, snapshotPaths, treeOf, updateRefs, type KeptIndex, type PathsSnap, type Snap } from "./snap";
 import { CheckpointStore, refName, refSafe, type Checkpoint, type LeftOut, type SessionCheckpoints, type Step } from "./store";
 import type { GateCall, GateEnd } from "../../core/toolGates";
 import { isAbsolute, relative, resolve, dirname, basename } from "node:path";
@@ -75,6 +75,24 @@ export interface CheckpointsOpts {
 const info = ({ before: _b, after: _a, left: _l, leftCount: _c, noUntracked: _n, snapAt: _s, raw: _r, points, tip: _t, tipLeft: _tl, restored: _rs, ...rest }: Checkpoint): CheckpointInfo => ({ ...rest, ...(points?.length ? { steps: points.length } : {}) });
 const stepInfo = ({ before: _b, after: _a, left: _l, leftCount: _c, noUntracked: _n, paths: _p, overlapSelf: _o, ...rest }: Step): CheckpointStep => rest;
 const leftOf = (s: LeftOut): LeftOut => ({ ...(s.left ? { left: s.left, leftCount: s.leftCount } : {}), ...(s.noUntracked ? { noUntracked: true as const } : {}) });
+
+/**
+ * What a targeted point leaves out: the point it was taken on's (`l`), less the paths it took afresh,
+ * plus the files it couldn't take (too big, unreadable). Those aren't in its tree, so a restore to
+ * it leaves them alone rather than removing them. Past LEFT_KEPT listed, the count says there are
+ * more (a restore to it then removes no untracked file).
+ */
+export function leftAfter(l: LeftOut, s: Pick<PathsSnap, "taken" | "omitted">): LeftOut {
+  if (!s.omitted.length && !(l.left?.length && s.taken.length)) return l;
+  const had = l.left ?? [];
+  const taken = new Set(s.taken);
+  const kept = had.filter((p) => !taken.has(p));
+  const listed = new Set(kept);
+  const add = s.omitted.filter((p) => !listed.has(p));
+  const all = [...kept, ...add];
+  const count = Math.max((l.leftCount ?? had.length) - (had.length - kept.length) + add.length, all.length);
+  return { ...(all.length || count ? { left: all.slice(0, LEFT_KEPT), leftCount: count } : {}), ...(l.noUntracked ? { noUntracked: true as const } : {}) };
+}
 
 /** Tools that change no files, whatever kind the classifier gives them (Claude Code's own). */
 const NO_FILES = new Set(["askuserquestion", "exitplanmode", "enterplanmode", "bashoutput", "taskoutput", "killshell", "killbash", "taskstop", "listmcpresourcestool", "readmcpresourcetool", "skill", "slashcommand", "croncreate", "crondelete", "cronlist", "schedulewakeup"]);
@@ -430,8 +448,11 @@ export class Checkpoints {
     const last = rec.points?.at(-1);
     if (!last?.targeted || last.after || last.point !== "before" || !last.paths) return;
     const tipTree = await treeOf(root, rec.tip ?? rec.before);
-    const tree = tipTree && (last.paths.length ? await snapshotPaths(root, this.tmp, tipTree, last.paths) : tipTree);
-    if (tree) last.after = await this.point(root, rec, tree);
+    const got = tipTree ? (last.paths.length ? await snapshotPaths(root, this.tmp, tipTree, last.paths) : { tree: tipTree, taken: [], omitted: [] }) : undefined;
+    if (!got) return;
+    last.after = await this.point(root, rec, got.tree);
+    // The tip is this tree now: what it left out goes with it to the points taken on it.
+    rec.tipLeft = leftAfter(rec.tipLeft ?? leftOf(rec), got);
   }
 
   private async take(sessionId: string, root: string, rec: Checkpoint, c: GateCall): Promise<{ tree: string; left: LeftOut; targeted?: true; outside?: true; full?: true; paths?: string[] }> {
@@ -441,8 +462,14 @@ export class Checkpoints {
     const paths = inRepo?.filter((p): p is string => !!p);
     if (paths) {
       const tipTree = await treeOf(root, rec.tip ?? rec.before);
-      const tree = tipTree && (paths.length ? await snapshotPaths(root, this.tmp, tipTree, paths) : tipTree);
-      if (tree) return { tree, left: rec.tipLeft ?? leftOf(rec), targeted: true, paths, ...(outside ? { outside } : {}) };
+      const got = tipTree ? (paths.length ? await snapshotPaths(root, this.tmp, tipTree, paths) : { tree: tipTree, taken: [], omitted: [] }) : undefined;
+      if (got) {
+        // A file the call names that couldn't be taken (too big, unreadable, and not on the point
+        // before): left out, so a restore to this point leaves it alone, never removes it.
+        const left = leftAfter(rec.tipLeft ?? leftOf(rec), got);
+        rec.tipLeft = left;
+        return { tree: got.tree, left, targeted: true, paths, ...(outside ? { outside } : {}) };
+      }
     }
     const snap = await snapshot(root, this.tmp, this.keptOf(sessionId));
     rec.tipLeft = leftOf(snap);
@@ -783,6 +810,8 @@ export class Checkpoints {
     if (stepId !== undefined && !step) throw new Error("That step is gone.");
     // Codex's after-only point that overlapped other calls: it may hold some of this call's writes, or miss others'.
     if (step?.overlap) throw new Error("This step ran alongside other calls, so there's no clean point to restore to. Restore the whole turn instead.");
+    // Its snapshot ran past the wait, so the call had begun meanwhile: the point may hold some of its writes.
+    if (step?.late) throw new Error("No restore to this step: its snapshot finished after the step began. Restore the whole turn instead.");
     const targetTree = target && (await treeOf(root, step ? step.before : target.before));
     if (!sc || !target || !targetTree) throw new Error("That checkpoint is gone.");
     // A step's point: what the snapshot its tree came from left out (a targeted one's, the point it was taken on).

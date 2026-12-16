@@ -66,7 +66,7 @@ export interface CheckpointStep {
   at: number;
   /** files that differ between this point and the next (the turn's end, or the working tree while it runs) */
   files?: number;
-  /** the point finished after the call may have started (past STEP_WAIT_MS, or Codex's next call began first): it may hold the call's first writes */
+  /** the point finished after the call may have started (past STEP_WAIT_MS, or Codex's next call began first): it may hold the call's first writes, so no step restore (the runner refuses it; the turn's restore still works) */
   late?: true;
   /** only the paths the tool named were taken afresh; the rest is as at the point before */
   targeted?: true;

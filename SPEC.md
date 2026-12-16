@@ -1865,14 +1865,16 @@ aside); never reads, searches, fetches, todos or subagent starts (a subagent's o
 on its main session's turn, marked with its session). The harness's pre-tool hook reaches the
 checkpoints through the core's tool gates (a sink's `beforeTool`, awaited; `afterTool`, not): the call
 waits for its point at most 3 s, then runs, and a point done later is marked **late** (it may hold the
-call's first writes). A gate never denies or changes a call, and any failure lets it run. Points
+call's first writes, so it offers no step restore: the runner refuses it, the turn's restore still works). A gate never denies or changes a call, and any failure lets it run. Points
 chain under the turn's one ref, no new refs: each point is a commit whose parent is the point before
 (the turn's before for the first), and the turn's after is a child of the last; an unchanged tree
 adds no commit (the step reuses the point before). A call that names its files (Edit, Write,
 MultiEdit, NotebookEdit, OpenCode's edit and write, apply_patch's headers, Codex's patch paths) takes
 a **targeted** point: the point before, with just those files taken afresh, as `add -A` would take
 them (an ignored new file, an untracked one over 32 MB, a folder or a path under a symlink are left
-as they were), so it hashes only those files; a path outside the repo is marked and nothing
+as they were; an untracked file over 32 MB or unreadable that it couldn't take is added to the
+point's left-out list, carried to the points after it, so a restore to them leaves it alone rather
+than removing it), so it hashes only those files; a path outside the repo is marked and nothing
 of it taken. Its after is the same files again, taken as the next point is (or the turn ends), so
 its diff is its own files. A command or an unknown tool takes the whole working tree, before and
 after; files that differ between one call's after and the next point were changed by something
@@ -1912,7 +1914,7 @@ step: its point to its after, else to the next point, the turn's after, or the w
 it runs. `restoreCheckpoint { sessionId, checkpointId, step }` restores to before a step with
 everything a turn's restore does (refused while anything runs, the undo first, the same locks and
 holds); its own checkpoint names the step (`toStep`, `toLabel`, `toPoint`), and a restore to a targeted point
-keeps what the snapshot its tree came from left out. Each restore (and undo) is recorded for the
+keeps what the snapshot its tree came from left out (and what the targeted points on it couldn't take). Each restore (and undo) is recorded for the
 session's next message to tell the agent which files went back to before which step (decision 8;
 the files only, the conversation isn't rewound). Runners whose hello says `checkpointSteps: true`
 have all this; a browser that doesn't ask for steps sees turns as before.

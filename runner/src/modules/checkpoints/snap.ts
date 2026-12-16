@@ -229,14 +229,28 @@ export async function snapshot(root: string, tmpDir: string, kept?: KeptIndex): 
 /** Paths a targeted snapshot takes at most; more, and it's a full one. */
 export const TARGET_MAX = 500;
 
+/** A targeted snapshot: its tree, the paths it took afresh, and the ones it left out (`omitted`). */
+export interface PathsSnap {
+  tree: string;
+  /** paths taken afresh (each now as on disk, or gone) */
+  taken: string[];
+  /**
+   * Files there on disk that weren't in `base` and weren't taken (an untracked file over
+   * CHECKPOINT_FILE_BYTES_MAX, or unreadable): the tree says nothing of them, so a restore to it
+   * must leave them alone (a checkpoint's `left`), never remove them.
+   */
+  omitted: string[];
+}
+
 /**
  * `base` (a tree) with just `paths` (from the repo's root) taken afresh from the working tree: a
  * file or symlink as `git add` would take it, a missing one removed. Only `paths` are hashed, whatever the repo's
  * size. Left as in `base`: a path that's ignored and wasn't in it, an untracked file over
- * CHECKPOINT_FILE_BYTES_MAX, a folder, one under a symlink or in a nested repository. Undefined
- * when a path can't be taken this way (a folder): the caller takes a full snapshot instead.
+ * CHECKPOINT_FILE_BYTES_MAX or unreadable (listed in `omitted`), a folder, one under a symlink or in
+ * a nested repository. Undefined when a path can't be taken this way (a folder): the caller takes a
+ * full snapshot instead.
  */
-export async function snapshotPaths(root: string, tmpDir: string, base: string, paths: string[]): Promise<string | undefined> {
+export async function snapshotPaths(root: string, tmpDir: string, base: string, paths: string[]): Promise<PathsSnap | undefined> {
   if (paths.length > TARGET_MAX) return undefined;
   return withIndex(tmpDir, async (env) => {
     const o = { env, timeoutMs: SNAP_TIMEOUT_MS };
@@ -248,22 +262,26 @@ export async function snapshotPaths(root: string, tmpDir: string, base: string, 
       if (st?.isDirectory()) return undefined;
       ok.push(p);
     }
-    if (!ok.length) return base;
+    if (!ok.length) return { tree: base, taken: [], omitted: [] };
     // Not in `base` and ignored (check-ignore leaves out what the index has): never taken, as `add -A` wouldn't.
     const ign = await git(root, ["check-ignore", "-z", "--stdin"], { ...o, input: ok.join("\0") + "\0", ok: [0, 1] });
     const ignored = new Set(ign.out.split("\0").filter(Boolean));
     const known = new Set((await git(root, ["ls-files", "-z", "--", ...ok.map((p) => `:(literal)${p}`)], o)).out.split("\0").filter(Boolean));
     const take: string[] = [];
+    const omitted: string[] = [];
     for (const p of ok) {
       if (ignored.has(p)) continue;
       if (!known.has(p)) {
         const st = await lstat(join(root, p)).catch(() => undefined);
-        if (st && (st.size > CHECKPOINT_FILE_BYTES_MAX || (st.isFile() && !(await access(join(root, p), constants.R_OK).then(() => true, () => false))))) continue;
+        if (st && (st.size > CHECKPOINT_FILE_BYTES_MAX || (st.isFile() && !(await access(join(root, p), constants.R_OK).then(() => true, () => false))))) {
+          omitted.push(p);
+          continue;
+        }
       }
       take.push(p);
     }
     if (take.length) await git(root, [...SAFE, "update-index", "--add", "--remove", "-z", "--stdin"], { ...o, input: take.join("\0") + "\0" });
-    return (await git(root, [...SAFE, "write-tree"], { env })).out.trim();
+    return { tree: (await git(root, [...SAFE, "write-tree"], { env })).out.trim(), taken: take, omitted };
   });
 }
 
