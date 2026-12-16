@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { discoveryDir, removeDiscovery, serviceName, upstreamsDirFrom, upstreamsMaxFrom, writeDiscovery, type Discovery } from "./discovery";
@@ -37,8 +37,28 @@ test("where it goes, which service runs it, and TETHER_UPSTREAMS_DIR / _MAX", ()
   expect(upstreamsDirFrom({ TETHER_UPSTREAMS_DIR: "/x/up/" }, "/c")).toEqual({ dir: "/x/up" });
   expect(upstreamsDirFrom({ TETHER_UPSTREAMS_DIR: "~/up" }, "/c", "/home/me")).toEqual({ dir: "/home/me/up" });
   expect(upstreamsDirFrom({ TETHER_UPSTREAMS_DIR: "up" }, "/c")).toMatchObject({ error: expect.stringContaining("absolute path") });
+  // Never the home folder itself (it would be made 700 and read for tokens), nor /.
+  for (const v of ["~", "~/", "/home/me", "/home/me/", "/home/me/x/..", "/"]) expect(upstreamsDirFrom({ TETHER_UPSTREAMS_DIR: v }, "/c", "/home/me")).toMatchObject({ error: expect.stringContaining("can't be") });
   expect(upstreamsMaxFrom({})).toBeUndefined();
   expect(upstreamsMaxFrom({ TETHER_UPSTREAMS_MAX: "3" })).toBe(3);
   expect(upstreamsMaxFrom({ TETHER_UPSTREAMS_MAX: "-1" })).toBeUndefined();
   expect(upstreamsMaxFrom({ TETHER_UPSTREAMS_MAX: "x" })).toBeUndefined();
+});
+
+test("the discovery folder is closed to 700 when it's ours; a stale temp file (even a link) never redirects the write", () => {
+  const dir = join(mkdtempSync(join(tmpdir(), "tether-disc-")), "runners");
+  mkdirSync(dir, { mode: 0o755 });
+  chmodSync(dir, 0o755);
+  const victim = join(dir, "..", "victim");
+  writeFileSync(victim, "keep me");
+  symlinkSync(victim, join(dir, `instance-1.json.${process.pid}.tmp`));
+  const path = writeDiscovery(d(), dir);
+  expect(statSync(dir).mode & 0o777).toBe(0o700);
+  expect(statSync(path).mode & 0o777).toBe(0o600);
+  expect(readFileSync(victim, "utf8")).toBe("keep me");
+  expect(existsSync(join(dir, `instance-1.json.${process.pid}.tmp`))).toBe(false);
+  // A link in place of the folder: refused.
+  const other = join(dir, "..", "linked");
+  symlinkSync(dir, other);
+  expect(() => writeDiscovery(d(), other)).toThrow("link");
 });

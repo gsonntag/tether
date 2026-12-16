@@ -11,7 +11,7 @@
 // and runs exactly as before). A stale file (the runner was killed) names a pid that is gone or
 // another program's: readers check (kill -0, and that its command is a Tether runner).
 
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
@@ -41,9 +41,19 @@ const fileName = (runnerId: string) => `${runnerId.replace(/[^A-Za-z0-9._-]/g, "
 /** Writes this runner's discovery file; returns its path. Throws when it can't (the caller logs it). */
 export function writeDiscovery(d: Discovery, dir = discoveryDir()): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // A folder made before (or by someone's mkdir) with a looser mode is closed when it's ours; a link
+  // or someone else's is refused.
+  const st = lstatSync(dir);
+  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`${dir} is a link or not a folder`);
+  const uid = process.getuid?.();
+  if (uid !== undefined && st.uid !== uid) throw new Error(`${dir} isn't owned by this user`);
+  if (st.mode & 0o077) chmodSync(dir, 0o700);
   const path = join(dir, fileName(d.runnerId));
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(d, null, 2) + "\n", { mode: 0o600 });
+  // A stale temp file (a crash) goes first; then a new one, never through a link (wx: O_EXCL).
+  rmSync(tmp, { force: true });
+  writeFileSync(tmp, JSON.stringify(d, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+  chmodSync(tmp, 0o600);
   renameSync(tmp, path);
   return path;
 }
@@ -82,9 +92,13 @@ export function upstreamsDirFrom(env: Record<string, string | undefined>, config
   const v = (env.TETHER_UPSTREAMS_DIR ?? "").trim();
   if (!v || v === "0") return {};
   if (v === "1") return { dir: join(configDir, "upstreams.d") };
-  if (v === "~" || v.startsWith("~/")) return { dir: resolve(home, v.slice(2)) };
-  if (!isAbsolute(v)) return { error: `TETHER_UPSTREAMS_DIR must be an absolute path (or 1 for ${join(configDir, "upstreams.d")}, 0 for none), not "${v}".` };
-  return { dir: resolve(v) };
+  let dir: string;
+  if (v === "~" || v.startsWith("~/")) dir = resolve(home, v.slice(2));
+  else if (!isAbsolute(v)) return { error: `TETHER_UPSTREAMS_DIR must be an absolute path (or 1 for ${join(configDir, "upstreams.d")}, 0 for none), not "${v}".` };
+  else dir = resolve(v);
+  // The folder is made 700 and holds tokens: never the home folder itself (or /).
+  if (dir === resolve(home) || dir === "/") return { error: `TETHER_UPSTREAMS_DIR can't be ${dir === "/" ? "/" : "your home folder"}: give a folder of its own (1 for ${join(configDir, "upstreams.d")}).` };
+  return { dir };
 }
 
 /** TETHER_UPSTREAMS_MAX: a whole number from 0 to 64, or undefined (the default) for anything else. */

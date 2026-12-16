@@ -226,7 +226,7 @@ describe("handoff (Claude)", () => {
     await term.open({ sessionId: "claude:s1", attachId: "a2", cols: 45, rows: 30 });
     expect(tmux.sessions.size).toBe(1);
     expect(adapter.drivers.length).toBe(0);
-    expect(term.attaches.of("t-claude-s1")).toEqual(["a1", "a2"]);
+    expect(term.attaches.of("t-claude-s1")).toEqual([{ upstream: "primary", id: "a1" }, { upstream: "primary", id: "a2" }]);
     expect(state(core, "claude:s1").mode).toBe("terminal");
   });
 

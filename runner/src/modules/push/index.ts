@@ -174,7 +174,7 @@ export const pushModule: Module = {
     const n = new Notifier(ctx, store, sender);
     const later = (ms: number, f: () => Promise<void>) => setTimeout(() => void f().catch((e) => ctx.log(`notify failed: ${e?.message ?? e}`)), ms);
     const offs = [
-      ctx.bus.on("connected", ({ push }) => sender.setKeys(push)),
+      ctx.bus.on("connected", ({ push, upstream }) => sender.setKeys(push, upstream)),
       ctx.bus.on("requestOpened", ({ request }) => void later(REQUEST_DELAY_MS, () => n.request(request))),
       // waiting: the end the turn would have told, held back while the chain tried the next step.
       ctx.bus.on("fallbackStatus", ({ sessionId, status, error }) => void (status === "waiting"

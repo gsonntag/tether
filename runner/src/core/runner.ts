@@ -25,7 +25,7 @@ import type { Adapter, StartOpts } from "./adapter";
 import { RequestBroker, type PolicyStep } from "./broker";
 import { EventBus } from "./bus";
 import type { ConnectionOptions } from "./connection";
-import { PRIMARY, Upstreams, type UpstreamMeta } from "./upstreams";
+import { INTERNAL, PRIMARY, Upstreams, type UpstreamMeta } from "./upstreams";
 import type { Endpoint } from "./endpoint";
 import { PeerPort } from "./peerPort";
 import type { CoreEvents } from "./events";
@@ -253,7 +253,9 @@ export function createRunner(o: RunnerOptions) {
     await helloAll();
     return { name };
   });
-  // Owners only: the relay refuses it from anyone else (shared/access.ts MANAGE_OPS).
+  // Owners only: the relay refuses it from anyone else (shared/access.ts MANAGE_OPS). Taken from
+  // every upstream: each connected server has full owner rights (decision 11, README), so a joined
+  // app's owner may change who the runner is shared with, as its own server's owner may.
   ops.register("setRunnerAccess", async (a) => {
     const people = prefs.setShared(a?.people);
     await helloAll();
@@ -282,8 +284,13 @@ export function createRunner(o: RunnerOptions) {
   registerTerminalOps(ops, terminal);
   // The desktop app's quit dialog (stopAll.ts); owners only (shared/access.ts MANAGE_OPS).
   const helloAgain = () => void helloAll();
-  ops.register("stopAll", () => stopAll({ core, live, shellRuns, terminal, onPause: helloAgain, log: o.log }));
-  ops.register("resumeAll", () => resumeAll({ core, live, onPause: helloAgain, log: o.log }));
+  // The pause is the primary's (the desktop app that runs this runner): another upstream (a Mac
+  // joined as a guest, or the web app) may not stop or resume everything here.
+  const primaryOnly = (ctx: { upstream: string }, what: string) => {
+    if (ctx.upstream !== PRIMARY && ctx.upstream !== INTERNAL) throw new Error(`${what} is only taken from this runner's own server, not from another app connected to it.`);
+  };
+  ops.register("stopAll", (_a, ctx) => (primaryOnly(ctx, "Stop all"), stopAll({ core, live, shellRuns, terminal, onPause: helloAgain, log: o.log })));
+  ops.register("resumeAll", (_a, ctx) => (primaryOnly(ctx, "Resume all"), resumeAll({ core, live, onPause: helloAgain, log: o.log })));
 
   /** how to fork (modules/index.ts ForkOptions) */
   type ForkOptions = { messageId?: string; permissionMode?: string; title?: string; sideOf?: string };

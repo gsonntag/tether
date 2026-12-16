@@ -7,7 +7,8 @@ import type { Server, ServerWebSocket } from "bun";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLOSE_PROTOCOL } from "../../../shared/protocol";
+import { CLOSE_PROTOCOL, type PushKeys } from "../../../shared/protocol";
+import { PushSender } from "../modules/push/sender";
 import { redact } from "../credentials";
 import { saveConfig } from "../config";
 import { Attaches } from "../terminal/attach";
@@ -16,7 +17,7 @@ import { Tmux, type TmuxSession } from "../terminal/tmux";
 import { FakeAdapter } from "./fakeAdapter";
 import { PeerPort } from "./peerPort";
 import { createRunner } from "./runner";
-import { PRIMARY, readUpstreamFile, Upstreams } from "./upstreams";
+import { cleanLabel, endpointKey, PRIMARY, readUpstreamFile, Upstreams } from "./upstreams";
 
 const stops: (() => unknown)[] = [];
 afterEach(async () => {
@@ -32,7 +33,7 @@ async function until(cond: () => boolean, ms = 8000) {
 }
 
 /** A stand-in for a relay: records what the runner sends, and talks back. */
-function fakeServer(token: string, o: { onHello?: (ws: ServerWebSocket<unknown>) => boolean } = {}) {
+function fakeServer(token: string, o: { onHello?: (ws: ServerWebSocket<unknown>) => boolean; push?: PushKeys } = {}) {
   const frames: any[] = [];
   const results = new Map<string, any>();
   let sock: ServerWebSocket<unknown> | undefined;
@@ -50,7 +51,7 @@ function fakeServer(token: string, o: { onHello?: (ws: ServerWebSocket<unknown>)
         const m = JSON.parse(String(raw));
         frames.push(m);
         if (m.t === "ping") ws.send(JSON.stringify({ t: "pong" }));
-        if (m.t === "hello" && (o.onHello?.(ws) ?? true)) ws.send(JSON.stringify({ t: "welcome" }));
+        if (m.t === "hello" && (o.onHello?.(ws) ?? true)) ws.send(JSON.stringify({ t: "welcome", ...(o.push ? { push: o.push } : {}) }));
         if (m.t === "result") results.set(m.id, m);
       },
       close: (ws) => void (sock === ws && (sock = undefined)),
@@ -130,12 +131,12 @@ function writeUpstream(dir: string, name: string, body: object, mode = 0o600) {
 }
 
 /** A runner on A (primary) and, through the upstreams folder, B. */
-async function world(o: { terminal?: boolean; noB?: boolean; max?: number } = {}) {
+async function world(o: { terminal?: boolean; noB?: boolean; max?: number; pushA?: PushKeys; pushB?: PushKeys; beforeStart?: (r: ReturnType<typeof createRunner>) => void } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tether-upstreams-"));
   const prefsFile = join(dir, "runner.json");
   saveConfig({ runnerId: "runner-x" }, prefsFile);
-  const A = fakeServer("token-a-0123456789abcdef");
-  const B = fakeServer("token-b-0123456789abcdef");
+  const A = fakeServer("token-a-0123456789abcdef", { push: o.pushA });
+  const B = fakeServer("token-b-0123456789abcdef", { push: o.pushB });
   const updir = join(dir, "upstreams.d");
   mkdirSync(updir, { mode: 0o700 });
   if (!o.noB) writeUpstream(updir, "desktop-b", { url: B.url, token: "token-b-0123456789abcdef", kind: "desktop", label: "Tether on mac" });
@@ -160,6 +161,7 @@ async function world(o: { terminal?: boolean; noB?: boolean; max?: number } = {}
     ...(o.terminal ? { terminal: { tmux: new ShellTmux(), hookSocket: null, spawn: (argv, opts) => new FakePty(argv, opts), pollMs: 60_000 } } : {}),
   });
   stops.push(() => r.stop());
+  o.beforeStart?.(r);
   await r.start();
   await until(() => A.connected() && (o.noB || B.connected()) && r.upstreams.connected(PRIMARY) && (o.noB || r.upstreams.connected("desktop-b")));
   return { dir, updir, A, B, r, adapter, logs };
@@ -518,7 +520,7 @@ describe("the upstreams folder", () => {
     await until(() => !r.upstreams.ids().includes("loose"));
   });
 
-  test("a file owned by someone else is refused (and the folder must be this user's, not writable by others)", () => {
+  test("a file owned by someone else is refused (and the folder must be this user's, closed to others)", () => {
     const dir = mkdtempSync(join(tmpdir(), "tether-upstreams-uid-"));
     const path = writeUpstream(dir, "x", { url: "http://127.0.0.1:1", token: "token-x-0123456789abcdef" });
     expect(() => readUpstreamFile(path, process.getuid!() + 1)).toThrow("isn't owned by this user");
@@ -528,15 +530,15 @@ describe("the upstreams folder", () => {
     up.scan();
     expect(up.ids()).toEqual([PRIMARY]);
     expect(logs.some((l) => l.includes("isn't owned by this user"))).toBe(true);
-    chmodSync(dir, 0o777);
-    const up2 = new Upstreams({ primary: { url: "http://127.0.0.1:1", token: "t", meta: { kind: "cloud", label: "c" } }, dir, hello: async () => ({}) as any, events: {} as any, log: (l) => logs.push(l) });
-    up2.scan();
-    expect(up2.ids()).toEqual([PRIMARY]);
-    expect(logs.some((l) => l.includes("may be written by other users"))).toBe(true);
-    chmodSync(dir, 0o700);
-    up2.scan();
-    expect(up2.ids()).toEqual([PRIMARY, "x"]);
-    up2.stop();
+    // This user's folder open to others (even read only: the files hold tokens): closed to 700, then used.
+    for (const m of [0o777, 0o755, 0o750]) {
+      chmodSync(dir, m);
+      const up2 = new Upstreams({ primary: { url: "http://127.0.0.1:2", token: "t", meta: { kind: "cloud", label: "c" } }, dir, hello: async () => ({}) as any, events: {} as any, log: (l) => logs.push(l) });
+      up2.scan();
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      expect(up2.ids()).toEqual([PRIMARY, "x"]);
+      up2.stop();
+    }
   });
 
   test("a missing folder is made with mode 700", () => {
@@ -548,13 +550,101 @@ describe("the upstreams folder", () => {
 
   test("more than TETHER_UPSTREAMS_MAX files: the rest are refused, said once", async () => {
     const { updir, r, logs } = await world({ noB: true, max: 2 });
-    const C = fakeServer("token-c-0123456789abcdef");
-    for (const n of ["m1", "m2", "m3"]) writeUpstream(updir, n, { url: C.url, token: "token-c-0123456789abcdef" });
+    // One server each (two files for one server are refused as the same server).
+    for (const n of ["m1", "m2", "m3"]) writeUpstream(updir, n, { url: fakeServer("token-c-0123456789abcdef").url, token: "token-c-0123456789abcdef" });
     await until(() => r.upstreams.connected("m1") && r.upstreams.connected("m2"));
     await Bun.sleep(200);
     expect(r.upstreams.ids()).toEqual([PRIMARY, "m1", "m2"]);
     expect(logs.filter((l) => l.includes("upstream m3: refused, there are already 2 extra upstreams")).length).toBe(1);
     rmSync(join(updir, "m1.json"));
     await until(() => r.upstreams.connected("m3"));
+  });
+});
+
+describe("review round 2", () => {
+  const keys = (n: string): PushKeys => ({ publicKey: `pub-${n}`, privateKey: `priv-${n}`, subject: "mailto:a@b.c" });
+  /** The push module's sender, fed as the module feeds it (modules/push/index.ts). */
+  const senderOf = (r: ReturnType<typeof createRunner>, logs: string[]) => {
+    const sender = new PushSender("https://x", (l) => logs.push(l));
+    r.bus.on("connected", ({ push, upstream }) => sender.setKeys(push, upstream));
+    return sender;
+  };
+  const keyOf = (s: PushSender) => (s as any).keys?.publicKey;
+
+  test("push keys: the primary's win, another server's different keys never replace them (said once)", async () => {
+    let sender!: PushSender;
+    const said: string[] = [];
+    const { B, r } = await world({ pushA: keys("a"), pushB: keys("b"), beforeStart: (r) => (sender = senderOf(r, said)) });
+    expect(keyOf(sender)).toBe("pub-a");
+    B.drop();
+    await until(() => B.connects >= 2 && r.upstreams.connected("desktop-b"));
+    await Bun.sleep(50);
+    expect(keyOf(sender)).toBe("pub-a");
+    expect(said.filter((l) => l.includes("upstream desktop-b offers other push keys; keeping primary's")).length).toBe(1);
+  });
+
+  test("push keys: with none from the primary, the first server that sends some keeps them; the primary's take over", () => {
+    const said: string[] = [];
+    const s = new PushSender("https://x", (l) => said.push(l));
+    s.setKeys(undefined, PRIMARY);
+    s.setKeys(keys("b"), "desktop-b");
+    s.setKeys(keys("c"), "desktop-c");
+    expect(keyOf(s)).toBe("pub-b");
+    s.setKeys(keys("b2"), "desktop-b");
+    expect(keyOf(s)).toBe("pub-b2");
+    s.setKeys(keys("a"), PRIMARY);
+    expect(keyOf(s)).toBe("pub-a");
+    s.setKeys(keys("b3"), "desktop-b");
+    expect(keyOf(s)).toBe("pub-a");
+    expect(said.length).toBe(2);
+  });
+
+  test("stopAll and resumeAll come only from the primary", async () => {
+    const { A, B } = await world();
+    for (const op of ["stopAll", "resumeAll"]) {
+      const r = await B.rpc(`b-${op}`, op);
+      expect(r.ok).toBe(false);
+      expect(r.error).toContain("only taken from this runner's own server");
+    }
+    expect((await A.rpc("a-resume", "resumeAll")).ok).toBe(true);
+  });
+
+  test("a connected file replaced by a link disconnects", async () => {
+    const { updir, B, r, dir } = await world();
+    const real = join(dir, "elsewhere.json");
+    writeFileSync(real, JSON.stringify({ url: B.url, token: "token-b-0123456789abcdef" }), { mode: 0o600 });
+    rmSync(join(updir, "desktop-b.json"));
+    symlinkSync(real, join(updir, "desktop-b.json"));
+    await until(() => !r.upstreams.ids().includes("desktop-b"));
+    await until(() => !B.connected());
+  });
+
+  test("a file for the same server as the primary or an earlier file is refused, said once", async () => {
+    const { updir, A, B, r, logs } = await world();
+    const connects = A.connects;
+    writeUpstream(updir, "same-as-a", { url: `${A.url}/`, token: "token-a-0123456789abcdef" });
+    writeUpstream(updir, "zz-same-as-b", { url: B.url, token: "token-b-0123456789abcdef" });
+    await Bun.sleep(300);
+    expect(r.upstreams.ids()).toEqual([PRIMARY, "desktop-b"]);
+    expect(A.connects).toBe(connects);
+    expect(logs.filter((l) => l.includes("upstream same-as-a: refused, it is the same server as the runner's own")).length).toBe(1);
+    expect(logs.filter((l) => l.includes("upstream zz-same-as-b: refused, it is the same server as upstream desktop-b")).length).toBe(1);
+    expect(endpointKey({ url: "HTTP://Host:1/a/" })).toBe("url:http://host:1/a");
+    expect(endpointKey({ socket: "/s" })).toBe("socket:/s");
+  });
+
+  test("the primary's log lines have no prefix; another upstream's say which", async () => {
+    const { A, logs } = await world();
+    expect(logs.some((l) => l.startsWith(`connected to ${A.url.replace(/^http/, "ws")}`) || l.startsWith(`connected to ${A.url}`))).toBe(true);
+    expect(logs.some((l) => l.startsWith("[upstream desktop-b] connected to"))).toBe(true);
+    expect(logs.filter((l) => l.includes("connected to") && l.includes(A.url.replace("http://", ""))).every((l) => !l.startsWith("["))).toBe(true);
+  });
+
+  test("labels: control and format characters out, cut by code points", () => {
+    expect(cleanLabel("Tether\u202e on\u200b mac\n")).toBe("Tether on mac");
+    const long = "😀".repeat(100);
+    expect([...cleanLabel(long)].length).toBe(80);
+    expect(cleanLabel(long)).toBe("😀".repeat(80));
+    expect(cleanLabel(5)).toBe("");
   });
 });

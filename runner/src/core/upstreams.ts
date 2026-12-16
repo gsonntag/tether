@@ -14,18 +14,19 @@
 // can give a server owner rights here, which they could anyway by editing runner.json.
 //
 // The folder is read every few seconds (fs.watch is unreliable on some filesystems):
-// - it is made with mode 0700 when missing; a link, someone else's, or a folder others may write
-//   to is refused (no extra upstreams), said once;
+// - it is made with mode 0700 when missing, and made 0700 when it is this user's and open to others;
+//   a link, someone else's, or one that can't be closed is refused (no extra upstreams), said once;
 // - `<name>.json`, name [a-z0-9-]{1,64} (`primary` and `internal` are taken); other names are
 //   ignored, and files that aren't .json (a writer's temp file) silently;
 // - a file that is a link, isn't this user's, isn't mode 600 or isn't a valid endpoint is ignored,
-//   said once; tokens read are redacted from then on (logs, answers, shell output);
+//   said once; tokens read are redacted from then on (logs, answers, shell output); so is one for
+//   the same server as the primary or an earlier file (they would replace each other there);
 // - a new file connects, a removed (or now refused) one disconnects; a changed one is read again
 //   before its next dial. A connection already up stays up after its token changes: the server
 //   closes it if the token was revoked;
 // - at most TETHER_UPSTREAMS_MAX (8) besides the primary; more are refused, said once.
 
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerSecret } from "../credentials";
 import type { PeerLinkFrame, PeerRunner } from "../../../shared/peerLink";
@@ -130,7 +131,24 @@ export function readUpstreamFile(path: string, uid: number | undefined = process
 
 /** A label as the UIs show it: printable, one line, at most 80 characters. */
 export function cleanLabel(v: unknown): string {
-  return typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) : "";
+  if (typeof v !== "string") return "";
+  // Control and format characters (bidi overrides, zero-width) out; cut by code points, never inside one.
+  const s = v.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim();
+  return [...s].slice(0, 80).join("").trim();
+}
+
+/** Which server an endpoint dials, to tell two upstreams for the same one apart: its socket, or its URL without a trailing slash. */
+export function endpointKey(ep: { url?: string; socket?: string }): string | undefined {
+  if (typeof ep.socket === "string") return `socket:${ep.socket}`;
+  if (typeof ep.url === "string") {
+    try {
+      const u = new URL(ep.url);
+      return `url:${u.protocol}//${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, "")}`;
+    } catch {
+      return `url:${ep.url.replace(/\/+$/, "")}`;
+    }
+  }
+  return undefined;
 }
 
 export class Upstreams {
@@ -221,6 +239,10 @@ export class Upstreams {
         this.say("", `can't read ${dir} (${e?.code ?? e}): no extra upstreams`);
       }
       const present = new Set<string>();
+      /** the server each upstream so far dials (the primary first), and which upstream that is */
+      const dialed = new Map<string, string>();
+      const own = this.primaryKey();
+      if (own) dialed.set(own, PRIMARY);
       for (const f of names) {
         if (!f.endsWith(".json")) continue;
         present.add(f);
@@ -234,9 +256,10 @@ export class Upstreams {
         const st = lstatSync(path, { throwIfNoEntry: false });
         if (!st) continue;
         let meta: Partial<UpstreamMeta>;
+        let ep: Endpoint;
         try {
           if (st.isSymbolicLink()) throw new Refused(`${path} is a link: refused`);
-          meta = readUpstreamFile(path, this.uid).meta;
+          ({ meta, ep } = readUpstreamFile(path, this.uid));
         } catch (e: any) {
           const why = String(e?.message ?? e);
           // Unsafe now (a link, someone else's, readable by others): it goes. Unreadable or broken
@@ -246,6 +269,14 @@ export class Upstreams {
           if (!unsafe && this.ups.has(name)) found.set(name, { meta: this.ups.get(name)!.meta }), broken.add(name);
           continue;
         }
+        // Two upstreams for one server would replace each other there (CLOSE_REPLACED) forever.
+        const k = endpointKey(ep as { url?: string; socket?: string });
+        const dup = k ? dialed.get(k) : undefined;
+        if (dup) {
+          this.say(f, `upstream ${name}: refused, it is the same server as ${dup === PRIMARY ? "the runner's own (TETHER_URL)" : `upstream ${dup}`}`);
+          continue;
+        }
+        if (k) dialed.set(k, name);
         found.set(name, { meta: { kind: meta.kind ?? "desktop", label: meta.label ?? name } });
       }
       // A file gone forgets what was said about it, so the next one by that name is said again.
@@ -274,6 +305,16 @@ export class Upstreams {
       if (!broken.has(id)) this.say(`${id}.json`, undefined);
     }
     if (changed) this.helloOthers();
+  }
+
+  /** Which server the primary dials (its TETHER_URL_FILE read now), or undefined. */
+  private primaryKey(): string | undefined {
+    const p = this.o.primary;
+    try {
+      return endpointKey(p.endpoint ? (p.endpoint() as { url?: string; socket?: string }) : { url: p.url });
+    } catch {
+      return undefined;
+    }
   }
 
   private add(id: string, path: string, meta: UpstreamMeta) {
@@ -337,7 +378,14 @@ export class Upstreams {
     if (st.isSymbolicLink()) return `${dir} is a link: refused, no extra upstreams`;
     if (!st.isDirectory()) return `${dir} isn't a folder: no extra upstreams`;
     if (this.uid !== undefined && st.uid !== this.uid) return `${dir} isn't owned by this user: refused, no extra upstreams`;
-    if (st.mode & 0o022) return `${dir} may be written by other users (mode ${(st.mode & 0o777).toString(8)}): refused, no extra upstreams until it is 700`;
+    // Others may not even look in (the files hold tokens): an owned folder open to them is closed.
+    if (st.mode & 0o077) {
+      try {
+        chmodSync(dir, 0o700);
+      } catch {}
+      const again = lstatSync(dir, { throwIfNoEntry: false });
+      if (!again || again.isSymbolicLink() || again.mode & 0o077) return `${dir} is open to other users (mode ${(st.mode & 0o777).toString(8)}) and couldn't be made 700: refused, no extra upstreams`;
+    }
     return undefined;
   }
 
