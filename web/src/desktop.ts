@@ -208,7 +208,7 @@ export function hostConnection(h: Pick<HostView, "state" | "tunnel" | "busy">): 
  */
 export interface HostWait {
   kind: "connecting" | "failed" | "attention" | "off";
-  /** "Connecting to devbox…", "Couldn't reach devbox", "devbox needs attention", "devbox isn't connected" */
+  /** "Connecting to devbox via SSH…", "Couldn't reach devbox", "devbox needs attention", "devbox isn't connected" */
   title: string;
   /** why it failed, or what it's doing now */
   detail?: string;
@@ -232,5 +232,5 @@ export function hostWait(host: HostView | undefined, runnerOnline: boolean | und
   // connecting, reconnecting, or connected with its runner not at this page yet
   const failure = host.failure || (host.tunnel === "down" ? host.detail : "");
   if (failure) return { kind: "failed", title: `Couldn't reach ${n}`, detail: failure.replace(/\s*Trying again\.$/u, ""), trying: host.tunnel !== "down" };
-  return { kind: "connecting", title: `Connecting to ${n}…`, ...(host.tunnel === "up" || host.state === "connected" ? { detail: "Waiting for its runner." } : {}), trying: true };
+  return { kind: "connecting", title: `Connecting to ${n} via SSH…`, ...(host.tunnel === "up" || host.state === "connected" ? { detail: "Waiting for its runner." } : {}), trying: true };
 }
