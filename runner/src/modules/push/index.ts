@@ -13,7 +13,8 @@ import { parseSessionId } from "../../../../shared/ids";
 import type { Module, ModuleContext } from "..";
 import { PushSender, type Sender } from "./sender";
 import { endpointProblem } from "./endpoint";
-import { SubscriptionStore } from "./store";
+import { SubscriptionStore, subUpstream } from "./store";
+import { INTERNAL, PRIMARY } from "../../core/upstreams";
 
 const DEV = process.env.TETHER_DEV === "1";
 
@@ -189,20 +190,26 @@ export const pushModule: Module = {
       if (typeof v !== "string" || !v || v.length > 2000) throw new Error(`${what} is required.`);
       return v;
     };
-    ctx.ops.register("pushSubscribe", async (a) => {
+    // The server an op came in on (a module's own call counts as the primary's).
+    const via = (c: { upstream: string }) => (c.upstream === INTERNAL ? PRIMARY : c.upstream);
+    ctx.ops.register("pushSubscribe", async (a, c) => {
       const sub = a.subscription as any;
       const endpoint = str(sub?.endpoint, "subscription.endpoint");
       const problem = await endpointProblem(endpoint, DEV);
       if (problem) throw new Error(problem);
-      store.add({ deviceId: str(a.deviceId, "deviceId"), endpoint, keys: { p256dh: str(sub?.keys?.p256dh, "keys.p256dh"), auth: str(sub?.keys?.auth, "keys.auth") }, label: typeof a.label === "string" ? a.label.slice(0, 120) : undefined });
+      // The browser made it with the VAPID key of the server it asked through: sent with that one's keys.
+      store.add({ deviceId: str(a.deviceId, "deviceId"), endpoint, keys: { p256dh: str(sub?.keys?.p256dh, "keys.p256dh"), auth: str(sub?.keys?.auth, "keys.auth") }, label: typeof a.label === "string" ? a.label.slice(0, 120) : undefined, upstream: via(c) });
       return null;
     });
     ctx.ops.register("pushUnsubscribe", (a) => (store.remove(str(a.endpoint, "endpoint")), null));
-    ctx.ops.register("pushStatus", (a) => ({ subscribed: !!store.get(str(a.endpoint, "endpoint")), ready: sender.ready() }));
+    ctx.ops.register("pushStatus", (a, c) => {
+      const sub = store.get(str(a.endpoint, "endpoint"));
+      return { subscribed: !!sub, ready: sender.ready(sub ? subUpstream(sub) : via(c)) };
+    });
     ctx.ops.register("pushTest", async (a) => {
       const sub = store.get(str(a.endpoint, "endpoint"));
       if (!sub) throw new Error("This device isn't subscribed on this runner.");
-      if (!sender.ready()) throw new Error("The app has no push keys yet (TETHER_VAPID_PUBLIC_KEY, TETHER_VAPID_PRIVATE_KEY).");
+      if (!sender.ready(subUpstream(sub))) throw new Error("The app has no push keys yet (TETHER_VAPID_PUBLIC_KEY, TETHER_VAPID_PRIVATE_KEY).");
       const gone = await sender.send(sub, { kind: "test", title: "Tether notifications work", body: "You'll hear from your agents here.", runnerId: ctx.runnerId, ts: Date.now(), tag: "test" }, true);
       if (gone) store.remove(sub.endpoint);
       return null;

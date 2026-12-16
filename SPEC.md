@@ -116,7 +116,9 @@ asked for stays its own: a session's events go only to the upstreams whose brows
 store's tail stops when none does), terminal attaches belong to the upstream that opened them
 (output, input, backpressure and detach), presence is the union of each upstream's viewers, peer
 links answer through the upstream they came on, and harness sign-in flows are owned per upstream
-(`<upstream>/<loginOwner>`). One upstream disconnecting drops only its own. Each server does its own
+(`<upstream>/<loginOwner>`), and each upstream's VAPID keys sign the push subscriptions made through
+it (a subscription records its upstream; older ones are the primary's). One upstream disconnecting
+drops only its own. Each server does its own
 access control; the runner trusts every upstream as fully as its primary. Hello's `upstreams` names
 the others (kind, label, connected), for owners only. Such a runner writes a non-secret discovery
 file, `~/.local/state/tether/runners/<runnerId>.json`, for desktop apps to find it. Without the
