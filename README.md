@@ -237,19 +237,28 @@ runs none of them for you, and the Mac app never updates or restarts `tether-run
    there. End the agents' TUIs in its terminals (they are on its own tmux socket and don't move).
    Back up both runners' folders, e.g. `cp -a ~/.tether ~/.tether.bak-$(date +%s)`, and the same for
    the cloud runner's config folder.
-2. **Update `tether-prod`** on the host:
+2. **Stop the cloud runner first**, so its code and packages never change under a running runner:
+
+   ```sh
+   systemctl --user stop tether-runner
+   git -C ~/tether-prod rev-parse HEAD   # note it: the commit to go back to
+   ```
+
+   The web app shows the host offline until step 4; the Mac app's own runner is unaffected.
+3. **Update `tether-prod` and let it take more than one app**, with it stopped:
 
    ```sh
    git -C ~/tether-prod fetch origin && git -C ~/tether-prod checkout --detach origin/main
    (cd ~/tether-prod/runner && bun install)
    ```
 
-3. **Let it take more than one app:** add `TETHER_UPSTREAMS_DIR=1` to its `runner.env` (the unit's
-   `EnvironmentFile`, usually `~/.config/tether/runner.env`).
-4. **Restart it:** `systemctl --user restart tether-runner`. In
+   Then add `TETHER_UPSTREAMS_DIR=1` to its `runner.env` (the unit's `EnvironmentFile`, usually
+   `~/.config/tether/runner.env`).
+4. **Start it and check its log:** `systemctl --user start tether-runner`. In
    `journalctl --user -u tether-runner -n 30`, look for `upstreams: cloud (…); more from
    …/upstreams.d`, and note the folders in its `config in …, data in …` line for step 6.
-   `~/.local/state/tether/runners/<its id>.json` now exists. The web app works as before.
+   `~/.local/state/tether/runners/<its id>.json` now exists. The web app works as before. If it
+   doesn't start, go back (below) before touching the Mac app.
 5. **Switch in the Mac app:** the host's page → **Check again** → **Switch to the runner already on
    this host…**, and confirm. The app connects to that runner first; only then does it stop its own
    runner and remove its service. The old runner's files in `~/.tether` stay.
@@ -278,9 +287,12 @@ runs none of them for you, and the Mac app never updates or restarts `tether-run
    them, and makes and verifies a backup (`~/.tether.bak-old-<time>`) first. Stored keys and Claude
    accounts stay unless you add `--credentials`.
 
-To go back: Remove the host in the Mac app (only its file and socket go), restore the cloud runner's
-folder from the `.bak-merge-…` copy if you merged (with `tether-runner` stopped), and add the host
-again with **Install a separate runner**.
+To go back, in this order: Remove the host in the Mac app (only its file and socket go); then
+`systemctl --user stop tether-runner`, restore the cloud runner's folder from the `.bak-merge-…` copy
+if you merged, take `TETHER_UPSTREAMS_DIR=1` out of `runner.env`, and, if you want the old code back,
+`git -C ~/tether-prod checkout --detach <the commit from step 2>` and `bun install` in
+`~/tether-prod/runner`; then `systemctl --user start tether-runner`. Add the host again in the Mac
+app with **Install a separate runner**.
 
 ## Architecture
 
