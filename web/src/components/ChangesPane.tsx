@@ -98,7 +98,7 @@ export function ChangesPane({
   /** the side panel's tabs (PanelStrip.tsx): the terminals go back to SessionView */
   tabs?: PanelTabs;
   /** a tab the session's header asked for (its Files button, or Changes while Files shows), each ask once; none: the tab used last */
-  want?: { tab: Tab; n: number };
+  want?: { tab: Tab; scope?: DiffScope; n: number };
   /** the tab in front, for the header's buttons */
   onTab?: (tab: Tab) => void;
   /** the runner has checkpoint steps: the Turn scope lists a turn's steps */
@@ -134,6 +134,8 @@ export function ChangesPane({
   };
   useEffect(() => {
     if (want && filesTab) pickTab(want.tab);
+    // /rewind: the Turn scope (SPEC §9 Commands).
+    if (want?.scope) pickScope(want.scope);
   }, [want?.n]);
   useEffect(() => onTab?.(tab), [tab]);
   const [diff, setDiff] = useState<GitDiff>();

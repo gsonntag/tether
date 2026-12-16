@@ -21,7 +21,7 @@
 import { Connection } from "../runner/src/core/connection";
 import type { CheckpointInfo, CheckpointList, CheckpointStep, RestoreNote, ToolCheckpoint } from "../shared/checkpoints";
 import { restoreNoteLine, withRestoreNote } from "../shared/restoreNote";
-import type { HarnessCommand } from "../shared/commands";
+import { commandMenu, TETHER_NAMES, tetherRoute, type HarnessCommand } from "../shared/commands";
 import type { AccountSource, BillingSource, CredentialStatus, SourceChoices } from "../shared/credentials";
 import type { FallbackChain, FallbackPreset, FallbackSetup } from "../shared/fallbackChain";
 import type { DirList, FileChanges, FileEntry, FileRead, FindResult } from "../shared/files";
@@ -498,22 +498,35 @@ const SOURCES: Record<HarnessId, SourceChoices> = {
 };
 const EXTRA_ACCOUNT: AccountSource = "account:5f0c2a1e-8b7d-4c3e-9a21-6d4e8f1b2c3a";
 
-const COMMANDS: HarnessCommand[] = [
+/** Claude Code's own list, as its SDK reports it (skills marked, the user's and plugins' custom). */
+const HARNESS_COMMANDS: HarnessCommand[] = [
   { name: "compact", description: "Clear the conversation but keep a summary of it in context", args: "[instructions]" },
-  { name: "clear", description: "Clear the conversation and free up context" },
   { name: "context", description: "Show how full the context is, by kind" },
-  { name: "cost", description: "Show what this session has cost so far" },
   { name: "init", description: "Write a CLAUDE.md with notes about this codebase" },
-  { name: "memory", description: "Edit Claude's memory files" },
-  { name: "model", description: "Set the model for this session", args: "[model]" },
+  { name: "goal", description: "Set a goal Claude keeps working toward", args: "[<condition> | clear]" },
   { name: "review", description: "Review a pull request", args: "<pr>" },
-  { name: "pr-comments", description: "Fetch the comments on a GitHub pull request" },
   { name: "security-review", description: "Look for security problems in the changes on this branch" },
+  { name: "ultrareview", description: "Start a cloud agent that finds and verifies bugs in your branch" },
   { name: "frontend-design", description: "Build distinctive, production-grade web interfaces", skill: true },
   { name: "grill-me", description: "Interview me relentlessly about a plan before building it", skill: true },
   { name: "release-notes", description: "Draft release notes from the commits since the last tag", skill: true, args: "[tag]" },
   { name: "superpowers:brainstorm", description: "Turn a rough idea into a design through questions", skill: true },
+  { name: "pr-comments", description: "Fetch the comments on a GitHub pull request", custom: true },
+  { name: "deploy-staging", description: "Deploy this branch to staging (project command)", custom: true, args: "[service]" },
 ];
+/** Its TUI-only commands, as the runner's adapter lists them (CLAUDE_TERMINAL_COMMANDS, a few). */
+const TERMINAL_COMMANDS: HarnessCommand[] = [
+  { name: "doctor", description: "Health-check your setup and fix issues", terminal: "opens" },
+  { name: "hooks", description: "View hook configurations for tool events", terminal: "opens", typed: true },
+  { name: "memory", description: "Edit CLAUDE.md files and memory settings", terminal: "opens", typed: true },
+  { name: "skills", description: "List available skills", terminal: "opens", typed: true },
+  { name: "tasks", description: "View and manage this session's background work", terminal: "opens", typed: true },
+  { name: "config", description: "Open settings", terminal: "needs" },
+  { name: "plugin", description: "Manage Claude Code plugins", terminal: "needs" },
+  { name: "upgrade", description: "Upgrade your plan", terminal: "needs" },
+];
+/** The menu as the runner builds it (commandMenu): Tether's own first, then the harness's. */
+const COMMANDS: HarnessCommand[] = commandMenu(HARNESS_COMMANDS, (n, a) => tetherRoute(n, a, TETHER_NAMES.claude), TERMINAL_COMMANDS, TETHER_NAMES.claude);
 
 // The session folder as the Files tab and the Changes pane see it: the same small repo for every session.
 const FILES: Record<string, string> = {
@@ -976,6 +989,7 @@ const conn = new Connection({
     agentDiff: true,
     files: true,
     archiveWorktree: true,
+    ...(process.env.NO_FOLDER_COMMANDS ? {} : { folderCommands: true }),
     // So Settings → Azure offers Copy (a well-formed key; nothing is ever sealed with it here).
     azureCopyKey: "MCowBQYDK2VuAyEAq7Zf3mPkV0x9cT2hN4sWbY1dRu8eJlGoXa6iKvLwMzQ",
     shared: [{ email: "sam@example.com", access: "drive" }, { email: "lee@example.com", access: "view" }],
@@ -1129,6 +1143,13 @@ async function handle(op: string, a: any): Promise<unknown> {
     case "listCommands":
       get(a.sessionId);
       return { commands: COMMANDS };
+    // A draft's menu: the folder's, with no session (as runner/src/core/commands.ts folder()).
+    case "listFolderCommands": {
+      await Bun.sleep(150);
+      const path = String(a.projectPath ?? "").replace(/^~/, "/home/me");
+      if (!path.startsWith("/")) return { commands: [] };
+      return { commands: a.harness === "claude" ? COMMANDS : commandMenu(HARNESS_COMMANDS.filter((c) => c.skill), (n, x) => tetherRoute(n, x, TETHER_NAMES[a.harness as HarnessId] ?? {}), [], TETHER_NAMES[a.harness as HarnessId] ?? {}) };
+    }
     case "listModels":
       await Bun.sleep(200);
       return a.harness === "codex" ? MODELS_CODEX : MODELS;
@@ -1488,6 +1509,8 @@ async function handle(op: string, a: any): Promise<unknown> {
       attaches.set(a.attachId, { shell: !!shell, line: "", text: "" });
       const screen = shell ? SHELL_SCREEN : TUI_SCREEN;
       setTimeout(() => termOut(a.attachId, `\x1b[2J\x1b[H${screen}`), 60);
+      // A TUI-only command from the "/" menu: typed at the prompt once it's up, never Enter, as the runner does.
+      if (!shell && typeof a.type === "string") setTimeout(() => termIn(a.attachId, b64(a.type)), 700);
       return { attachId: a.attachId, target: shell ? `tether-shell-${shell.id}` : `tether-${a.sessionId}` };
     }
     case "terminalInput":

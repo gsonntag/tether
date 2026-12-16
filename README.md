@@ -34,7 +34,9 @@ stored after 5 idle minutes. Subagents appear as child sessions. See SPEC §4–
 
 - **Composer** (SPEC §9): Enter sends, or steers a running turn. Tab queues the message and
   ⌘/Ctrl+Enter stops the turn and sends now. Esc stops. The queue is kept on the runner, and any device can edit, reorder or cancel it. Typing `/` opens the
-  harness's own commands and skills. Text starting with `!` runs a shell command in the session's
+  harness's own commands and skills. Some are Tether's own on every harness: `/model`, `/effort`,
+  `/rename`, `/mode`, `/plan` (Claude, Codex), and `/clear` or `/new`, which open a new session
+  with the same settings. Text starting with `!` runs a shell command in the session's
   folder right away, and its card has a Stop button. You can attach images and files by pasting,
   dropping, the file picker or the camera.
 - **Send later** (SPEC §9): schedule a message from the send menu (in 1 hour, tonight, tomorrow

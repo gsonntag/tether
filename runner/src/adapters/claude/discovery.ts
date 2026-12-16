@@ -89,6 +89,17 @@ export async function claudeNeverStarted(nativeId: string, projectPath: string):
   return !!msgs && onlyLocalCommands(msgs);
 }
 
+/**
+ * Whether Claude has a store under the id, listed or not: one with only local commands in it (/hooks
+ * typed in a new TUI) isn't listed (getSessionInfo has no prompt to name it by), but Claude still
+ * refuses the id for a new session ("Session ID … is already in use"); only `--resume` opens it.
+ * Extra Claude accounts (accounts.ts) share ~/.claude/projects, so their stores are found here too.
+ */
+export async function claudeIdTaken(nativeId: string, projectPath: string): Promise<boolean> {
+  const file = sessionFile(splitNative(nativeId).session, projectPath);
+  return !!file && existsSync(file);
+}
+
 /** A prompt may start with "/" too (/tmp/notes.txt): only an entry stored as a command is one. */
 export const onlyLocalCommands = (msgs: Msg[]) => msgs.every((m) => m.role === "notice" || (m.role === "user" && m.localCommand));
 

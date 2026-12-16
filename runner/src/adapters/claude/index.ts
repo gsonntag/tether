@@ -13,7 +13,7 @@ import { chainContext, keepBilling, keptBilling, keptPlan, keptPlanEntries, kept
 import { BEDROCK_LABEL, isAccountSource, HARNESS_KEYS } from "../../../../shared/credentials";
 import { claudeAsk } from "./ask";
 import { AZURE_LABEL, claudeAccountLabel, claudeAuthSettings, claudeLoggedIn, claudePrimaryIdentity, claudeTerminalScripts, prepareClaudeTerminal } from "./credentials";
-import { claudeNeverStarted, claudeProjects, claudeSessionInfo, claudeSessions, claudeStoredMode, claudeSubagents } from "./discovery";
+import { claudeIdTaken, claudeNeverStarted, claudeProjects, claudeSessionInfo, claudeSessions, claudeStoredMode, claudeSubagents } from "./discovery";
 import { ClaudeDriver } from "./driver";
 import { CLAUDE_UNSET } from "../../../../shared/transcript";
 import { readHistory, storedSettings } from "./history";
@@ -21,7 +21,7 @@ import { claudeMove, movedReadRule } from "./move";
 import { claudeFork } from "./fork";
 import { pinStore, readStore } from "./jsonl";
 import { claudeModels } from "./models";
-import { claudeCommandRoute, claudeCommands } from "./commands";
+import { CLAUDE_TERMINAL_COMMANDS, claudeCommandRoute, claudeCommands } from "./commands";
 import { projectsDir, sessionFile, splitNative, storedSubagents } from "./paths";
 import { hookSettings, terminalCostTokenFile } from "../../terminal/hooks";
 import { claudeTools } from "./setup";
@@ -100,7 +100,7 @@ export function claudeScreen(screen: string): ScreenRead {
     const cur = lines.findLastIndex((l) => CURSOR_OPTION.test(l));
     if (cur >= 0 && !menu && lines.slice(Math.max(0, cur - 25), cur).some((l) => isRule(l))) return { state: "asking" };
     // The trust question ("❯ No, exit / Yes, I trust this folder").
-    if (lines.slice(-14).some((l) => /trust this folder/.test(l)) && foot.some((l) => /Enter to confirm/.test(l))) return { state: "asking" };
+    if (lines.slice(-14).some((l) => /trust this folder/.test(l)) && foot.some((l) => /enter to confirm/i.test(l))) return { state: "asking" };
     if (menu || cur >= 0 || foot.some((l) => DIALOG_FOOTER.test(l))) return { state: "picker" };
     return { state: "unknown" };
   }
@@ -289,10 +289,12 @@ export const claudeAdapter: Adapter = {
     return claudeModels(driver instanceof ClaudeDriver && !driver.onProvider() ? () => driver.models() : undefined);
   },
 
-  listCommands: (projectPath, driver) => (driver instanceof ClaudeDriver ? driver.commands() : claudeCommands(projectPath)),
+  listCommands: (projectPath, driver, credential) => (driver instanceof ClaudeDriver ? driver.commands() : claudeCommands(projectPath, credential)),
+  terminalCommands: CLAUDE_TERMINAL_COMMANDS,
   commandRoute: claudeCommandRoute,
 
   neverStarted: claudeNeverStarted,
+  idTaken: claudeIdTaken,
   storedMode: claudeStoredMode,
   newId: () => randomUUID(),
   ownModel: (model) => model.startsWith("claude"),

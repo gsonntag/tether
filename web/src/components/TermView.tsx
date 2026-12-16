@@ -7,7 +7,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { on, rpc } from "../connection";
 import { useStore } from "../store";
-import { Swipe, TermConn, type TermDeps, type TermStatus, type TermTarget } from "../terminal";
+import { Swipe, TermConn, type TermDeps, type TermStatus, type TermTarget, type TypeRequest } from "../terminal";
 import { copyable, plainDragSelects } from "../termSelect";
 import { copyByCommand, copyText } from "../clipboard";
 
@@ -57,13 +57,15 @@ export const TermView = forwardRef<
     target: TermTarget;
     /** stop a running turn on the first attach (the person said so) */
     stop?: boolean;
+    /** a TUI-only command the runner types once the TUI is up (the first attach only, SPEC §9 Commands) */
+    type?: TypeRequest;
     /** the first attach failed (the runner's message) */
     onError?: (message: string) => void;
     onStatus?: (s: TermStatus) => void;
     /** the panel covers the chat (useTermCover) */
     cover: boolean;
   }
->(function TermView({ runnerId, target, stop, onError, onStatus, cover }, ref) {
+>(function TermView({ runnerId, target, stop, type, onError, onStatus, cover }, ref) {
   const box = useRef<HTMLDivElement>(null);
   const conn = useRef<TermConn>(null);
   const term = useRef<Terminal>(null);
@@ -202,7 +204,7 @@ export const TermView = forwardRef<
       c.input(d);
     });
     const binary = t.onBinary((d) => c.input(d));
-    c.open(t.cols, t.rows, stop).then(
+    c.open(t.cols, t.rows, stop, type).then(
       () => !raisesKeyboard(coverNow.current) && t.focus(),
       (e: Error) => {
         setStatus({ s: "ended", why: e.message });

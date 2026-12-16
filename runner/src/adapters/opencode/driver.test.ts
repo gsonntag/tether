@@ -156,15 +156,28 @@ test("settings: model and mode changes, a steer while busy, commands", async () 
   await d.steer("also this");
   expect(fake.posted("/prompt_async")).toHaveLength(2);
   expect(sink.t.newest(50).messages.filter((m) => m.role === "user").map((m) => (m.parts[0] as any).text)).toEqual(["hi", "also this"]);
-  fake.commands = [{ name: "review", description: "review changes" }];
+  fake.commands = [{ name: "review", description: "review changes", source: "command" }, { name: "status", description: "deploy status", source: "command" }, { name: "find", description: "a skill", source: "skill" }, { name: "docs", description: "an MCP prompt", source: "mcp" }];
+  // Its own (/review), the config's commands and MCP prompts (custom), skills: as the core tells them apart (theirs).
+  expect((await d.commands()).map((c) => [c.name, !!c.custom, !!c.skill])).toEqual([["review", false, false], ["status", true, false], ["find", false, true], ["docs", true, false]]);
+  expect(d.lists("status")).toMatchObject({ custom: true });
+  expect(d.lists("nope")).toBeUndefined();
   expect(await d.isCommand("/review HEAD")).toBe(true);
   expect(await d.isCommand("/nope")).toBe(false);
+  // A TUI command waits for a running turn, but isn't the server's: never prompt text.
+  expect(await d.isCommand("/undo")).toBe(true);
+  expect(await d.serverCommand("/undo")).toBe(false);
   expect(parseCommand("/review  HEAD~1 ")).toEqual({ name: "review", args: "HEAD~1" });
   fake.push({ type: "session.idle", properties: { sessionID: "ses_t5" } });
   await until(() => sink.status === "idle");
   await d.send("/review HEAD", [], {});
   await until(() => fake.posted("/command").length === 1);
   expect(fake.posted("/command")[0]!.body).toMatchObject({ command: "review", arguments: "HEAD" });
+  fake.push({ type: "session.idle", properties: { sessionID: "ses_t5" } });
+  await until(() => sink.status === "idle");
+  // One of the TUI's own that reaches the driver anyway (the core answers these): refused, never sent.
+  await expect(d.send("/undo", [], {})).rejects.toThrow("/undo needs the terminal.");
+  expect(fake.posted("/prompt_async")).toHaveLength(2);
+  expect(fake.posted("/command")).toHaveLength(1);
   await d.close();
 });
 
@@ -401,8 +414,67 @@ test("a subagent that appeared during a gap gets the same check; the check follo
   const { d, sink } = await open("ses_gap");
   fake.sessions.set("ses_gapk", { id: "ses_gapk", parentID: "ses_gap", directory: dir, permission: [] });
   fake.drop();
-  await until(() => fake.posted("/session/ses_gapk/abort").length === 1);
+  // The abort and the session's error come apart: wait for both.
+  await until(() => fake.posted("/session/ses_gapk/abort").length === 1 && !!sink.lastWith("error")?.error);
   expect(modeOf(fake.sessions.get("ses_gapk").permission)).toBe("default");
   expect(String(sink.lastWith("error")?.error)).toMatch(/plugin/);
+  await d.close();
+});
+
+test("/compact is OpenCode's summarize with the session's model, shown as your command; never prompt text", async () => {
+  const { d, sink } = await open("ses_c1");
+  await d.send("/compact", [], {});
+  await until(() => fake.posted("/summarize").length === 1);
+  expect(fake.posted("/summarize")[0]!.body).toEqual({ providerID: "fake", modelID: "fake-model" });
+  expect(fake.posted("/prompt_async")).toHaveLength(0);
+  expect(sink.t.newest(10).messages.at(-1)).toMatchObject({ role: "user", localCommand: true, parts: [{ type: "text", text: "/compact" }] });
+  expect(sink.status).toBe("running");
+  fake.push({ type: "session.idle", properties: { sessionID: "ses_c1" } });
+  await until(() => sink.status === "idle");
+  // A pinned model is the one it compacts with; /summarize is the same.
+  await d.send("/summarize", [], { model: "fake/fake-two" });
+  await until(() => fake.posted("/summarize").length === 2);
+  expect(fake.posted("/summarize")[1]!.body).toEqual({ providerID: "fake", modelID: "fake-two" });
+  await d.close();
+});
+
+test("/undo and /redo walk OpenCode's revert point a prompt at a time, as its TUI does", async () => {
+  const { d } = await open("ses_u1");
+  const user = (id: string, text: string) => ({ info: { id, role: "user" }, parts: [{ id: `prt_${id}`, type: "text", text }] });
+  const reply = (id: string) => ({ info: { id, role: "assistant" }, parts: [] });
+  fake.messages.set("ses_u1", [user("msg_01", "first ask"), reply("msg_02"), user("msg_03", "second ask"), reply("msg_04")]);
+  expect(await d.command("redo")).toBe("Nothing to redo.");
+  expect(await d.command("undo")).toContain("before “second ask”");
+  expect(fake.sessions.get("ses_u1").revert).toEqual({ messageID: "msg_03" });
+  expect(await d.command("undo")).toContain("before “first ask”");
+  expect(fake.sessions.get("ses_u1").revert).toEqual({ messageID: "msg_01" });
+  expect(await d.command("undo")).toBe("Nothing to undo.");
+  expect(await d.command("redo")).toBe("Redid up to before “second ask”. /redo again for the rest.");
+  expect(fake.sessions.get("ses_u1").revert).toEqual({ messageID: "msg_03" });
+  expect(await d.command("redo")).toBe("Redid everything that was undone.");
+  expect(fake.sessions.get("ses_u1").revert).toBeUndefined();
+  expect(fake.posted("/unrevert")).toHaveLength(1);
+  expect(fake.posted("/prompt_async")).toHaveLength(0);
+  await d.close();
+});
+
+test("the menu's sections from the server's list: its own init and review, skills, and custom commands (config, MCP prompts)", async () => {
+  const { d } = await open("ses_menu");
+  fake.commands = [
+    { name: "init", description: "guided AGENTS.md setup", source: "command" },
+    { name: "review", description: "review changes", source: "command" },
+    { name: "ship-it", description: "Mine", source: "command" },
+    { name: "gh:issue", description: "An MCP prompt", source: "mcp" },
+    { name: "grill-me", description: "A skill", source: "skill" },
+    { name: "older", description: "No source (an older server)" },
+  ];
+  expect(await d.commands()).toEqual([
+    { name: "init", description: "guided AGENTS.md setup" },
+    { name: "review", description: "review changes" },
+    { name: "ship-it", description: "Mine", custom: true },
+    { name: "gh:issue", description: "An MCP prompt", custom: true },
+    { name: "grill-me", description: "A skill", skill: true },
+    { name: "older", description: "No source (an older server)" },
+  ]);
   await d.close();
 });

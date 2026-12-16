@@ -1,6 +1,6 @@
 import { createContext, useContext, useState } from "react";
 import { fetchFullPart } from "../../../shared/limits";
-import type { Part } from "../../../shared/transcript";
+import type { Msg, Part } from "../../../shared/transcript";
 import { rpc } from "../connection";
 import { partRev, RowStore } from "../rowStore";
 
@@ -37,6 +37,10 @@ export const SessionCtx = createContext<{
   settings?: string;
   /** the runner has checkpoint steps and this is a main session you can change: tool cards get a ⋯ */
   steps?: SessionSteps;
+  /** a notice's action (a command's answer, SPEC §9 Commands): its button does it */
+  act?: (msg: Msg) => void;
+  /** shared with you to view only (shared/access.ts): no Run or Cancel on a question */
+  viewOnly?: boolean;
 }>({ runnerId: "", sessionId: "" });
 export const useSessionCtx = () => useContext(SessionCtx);
 

@@ -19,7 +19,7 @@ import { AGENT_NAMES, HARNESS_LABELS, type LiveState, type SessionSummary } from
 import { rpc } from "../connection";
 import { isApiBilling } from "../../../shared/labels";
 import { costChip } from "../../../shared/costs";
-import { KEYS, SHELL_TAB, type TermStatus } from "../terminal";
+import { KEYS, SHELL_TAB, tuiAttached, type TermStatus, type TypeRequest } from "../terminal";
 import { raisesKeyboard, TermView, type TermViewHandle } from "./TermView";
 import { useFitViewport } from "./useFitViewport";
 import { PanelStrip, type PanelTabs } from "./PanelStrip";
@@ -39,6 +39,10 @@ export interface TuiState {
   wantTui: boolean;
   /** stop a running turn on that first attach */
   stop?: boolean;
+  /** a TUI-only command picked from the "/" menu: typed there once it's up (that first attach only; cleared once it attached) */
+  type?: TypeRequest;
+  /** what picking it says ("Type /doctor in Claude Code's terminal."), over the terminal until it's hidden: the chat's box is covered */
+  note?: string;
   /** bumped to mount a fresh TUI view */
   nonce: number;
 }
@@ -174,7 +178,11 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
     if (session) void call(rpc(runnerId, "endTerminal", { sessionId: session.id }));
   };
   const onTuiStatus = (s: TermStatus) => {
-    if (s === "ended" && props.variant === "agent") props.setTui((t) => t && { ...t, wantTui: false, stop: false });
+    if (props.variant !== "agent") return;
+    if (s === "ended") props.setTui((t) => t && { ...t, wantTui: false, stop: false, type: undefined });
+    // Attached: Stop and the command were that first attach's. A view mounted again (the chat shown,
+    // then the terminal) neither stops nor types again.
+    else if (s === "open") props.setTui(tuiAttached);
   };
   const sendLine = () => {
     const text = line.trim() ? line : "";
@@ -299,6 +307,7 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
       />
       {metered && <div className="t-term-api-badge"><strong>{state!.billing!.label}</strong><span title={cost.detail}>{cost.text}</span></div>}
       {agentView && (!state?.billing || state?.billing.kind === "unknown") && <div className="t-inline-status">Billing unknown</div>}
+      {props.variant === "agent" && props.tui.note && <div className="t-inline-status t-term-note" role="status">{props.tui.note}</div>}
       {askBack && (
         <div className="t-term-ask" role="group" aria-label="Back to Tether">
           <span>{backQuestion(harness, state?.terminal?.background)}</span>
@@ -318,10 +327,11 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
                 runnerId={runnerId}
                 target={{ sessionId: props.session.id }}
                 stop={props.tui.stop}
+                type={props.tui.type}
                 onStatus={onTuiStatus}
                 onError={(m) => {
                   setError(m);
-                  props.setTui((t) => t && { ...t, wantTui: false, stop: false });
+                  props.setTui((t) => t && { ...t, wantTui: false, stop: false, type: undefined });
                 }}
               />
             ) : (

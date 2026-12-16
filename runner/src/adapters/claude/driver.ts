@@ -15,9 +15,9 @@ import { existsSync } from "node:fs";
 import { SendCancelled, type Driver, type PlanIdentity, type SendHooks, type Sink, type StartOpts } from "../../core/adapter";
 import { movedDir } from "../../core/moved";
 import { runnerSettings } from "../../core/runnerSettings";
-import { parseCommand } from "../../../../shared/commands";
+import { parseCommand, type HarnessCommand } from "../../../../shared/commands";
 import { CLAUDE_BIN } from "./bin";
-import { commandList, lastGoalStatus } from "./commands";
+import { commandList, isTuiCommand, lastGoalStatus } from "./commands";
 import { sessionFile } from "./paths";
 import { movedReadRule } from "./move";
 import { canonicalCommand } from "./content";
@@ -122,6 +122,11 @@ export class ClaudeDriver implements Driver {
     if (!existsSync(projectPath)) throw new Error(`The session's folder ${projectPath} doesn't exist any more.`);
     const d = new ClaudeDriver(nativeId, projectPath, sink);
     await d.start(opts, resume);
+    // Its list known early: a custom command or skill with a Tether name stays its (lists).
+    void Promise.resolve()
+      .then(() => d.q.supportedCommands())
+      .then((list) => (d.listed ??= new Map(commandList(list, d.stream.skills, d.stream.terminalCommands).map((c) => [c.name, c]))))
+      .catch(() => {});
     return d;
   }
 
@@ -451,12 +456,23 @@ export class ClaudeDriver implements Driver {
       const r = await this.q.reloadSkills().catch(() => undefined);
       if (r) this.reloaded = { at: Date.now(), names: new Set(r.skills.map((s) => s.name)) };
     }
-    return commandList(await this.q.supportedCommands(), this.reloaded?.names ?? this.stream.skills, this.stream.terminalCommands);
+    const list = commandList(await this.q.supportedCommands(), this.reloaded?.names ?? this.stream.skills, this.stream.terminalCommands);
+    this.listed = new Map(list.map((c) => [c.name, c]));
+    return list;
+  }
+
+  /** what commands() last listed, by name */
+  private listed?: Map<string, HarnessCommand>;
+
+  /** This name in the last list: a custom command or skill with a Tether name is its own (Commands.route). */
+  lists(name: string) {
+    return this.listed?.get(name);
   }
 
   async isCommand(text: string) {
     const c = parseCommand(text);
     if (!c) return false;
+    if (isTuiCommand(text, this.stream.terminalCommands)) return true;
     const list = await this.q.supportedCommands().catch(() => []);
     return list.some((x) => x.name === c.name || x.aliases?.includes(c.name));
   }
