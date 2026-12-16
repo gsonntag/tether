@@ -28,6 +28,7 @@ import type { CoreEvents } from "./events";
 import type { Prefs } from "./prefs";
 import { NoticeStore, pruneOverlay, settleStopped, withOverlay } from "./notices";
 import { MessageQueue } from "./queue";
+import type { ToolGates } from "./toolGates";
 import { Session } from "./session";
 import { PIN_SNAPSHOT_MS, PinnedRows } from "./pinnedRows";
 import { RECENT_MS, SummaryBook } from "./summaries";
@@ -52,6 +53,8 @@ export interface CoreOptions {
   hideProjects?: string;
   log?: (line: string) => void;
   now?: () => number;
+  /** where sinks' beforeTool / afterTool go (modules listen: checkpoints' steps) */
+  gates?: ToolGates;
 }
 
 /**

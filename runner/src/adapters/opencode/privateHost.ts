@@ -25,6 +25,7 @@ import { isOcSource, ocGateway, type OcSource } from "./gateway";
 import { HOST_CONFIG_VERSION, hostConfigDir, hostEnv, hostHomeDir, hostProvider, xdgOf } from "./hostConfig";
 import { modelCapabilities } from "./modelCapabilities";
 import { MODES_PLUGIN, PLUGIN } from "./paths";
+import { gateEnv } from "./toolGate";
 
 /** OpenCode's config for a private host: one provider, at the gateway, and nothing else enabled. */
 export function hostConfig(o: { source: OcSource; base: string; bearer: string; model?: string; models: string[]; upstreamModel?: string; api?: "responses" | "chat"; extra?: Record<string, unknown> }) {
@@ -107,7 +108,7 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
     s.stop(true);
     return p;
   })();
-  const oc = spawn(bin, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { env: hostEnv(home, password), stdio: ["ignore", "ignore", "ignore"], cwd: home });
+  const oc = spawn(bin, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { env: { ...hostEnv(home, password), ...gateEnv() }, stdio: ["ignore", "ignore", "ignore"], cwd: home });
   let ending = false;
   const end = () => {
     if (ending) return;

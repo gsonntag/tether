@@ -30,7 +30,7 @@ import type { RunnerGrant } from "./access";
 import type { HarnessCommand } from "./commands";
 import type { DirList, FileChanges, FileRead, FindResult } from "./files";
 import type { DiffScope, GitDiff } from "./gitDiff";
-import type { CheckpointList, RestoreResult } from "./checkpoints";
+import type { CheckpointList, CheckpointSteps, RestoreResult, ToolCheckpoint } from "./checkpoints";
 import type { GitActionResult, GitDraft, GitStatus, PrLookup } from "./gitActions";
 import type { MoveOptions } from "./move";
 import type { WorkspaceInfo, WorktreeJoined, WorktreeList, WorktreeMade } from "./worktree";
@@ -116,6 +116,8 @@ export interface RunnerInfo {
   gitActions?: boolean;
   /** gitDiff answers the agent scope (This agent). Absent: an older runner */
   agentDiff?: boolean;
+  /** checkpoints have steps (a point before each file-changing call): `checkpointSteps`, `toolCheckpoint`, and `step` on gitDiff and restoreCheckpoint. Absent: an older runner, turns only */
+  checkpointSteps?: boolean;
   /** it has the files module (listDir, readFile, findFiles, fileChanges: the Changes pane's Files tab). Absent: an older runner */
   files?: boolean;
   /** it takes `pinSession` (SPEC §10 Pinning). Absent: a runner from before it, and no pin buttons */
@@ -296,11 +298,15 @@ export interface Ops {
   /** where a session can move, and whether it can now (SPEC §15) */
   moveOptions: { args: { sessionId: string }; result: MoveOptions };
   /** the session folder's git changes in a scope (the git module, SPEC §10 Changes). Read-only. The turn scope names a checkpoint (`checkpoints`) */
-  gitDiff: { args: { sessionId: string; scope: DiffScope; checkpoint?: string }; result: GitDiff };
+  gitDiff: { args: { sessionId: string; scope: DiffScope; checkpoint?: string; step?: string }; result: GitDiff };
   /** a session's turn checkpoints, newest first, and whether a restore could run now (SPEC §10 Checkpoints) */
   checkpoints: { args: { sessionId: string }; result: CheckpointList };
-  /** puts the folder's files back to before a checkpoint, after checkpointing them as they are (so it can be undone). Refused while the session works */
-  restoreCheckpoint: { args: { sessionId: string; checkpointId: string }; result: RestoreResult };
+  /** a turn's steps, in order (capabilities.checkpointSteps) */
+  checkpointSteps: { args: { sessionId: string; checkpointId: string }; result: CheckpointSteps };
+  /** the step a tool card's call has, if any (capabilities.checkpointSteps); `sessionId` is the session whose transcript has the card */
+  toolCheckpoint: { args: { sessionId: string; toolId: string }; result: ToolCheckpoint | null };
+  /** puts the folder's files back to before a checkpoint (or one of its steps), after checkpointing them as they are (so it can be undone). Refused while the session works */
+  restoreCheckpoint: { args: { sessionId: string; checkpointId: string; step?: string }; result: RestoreResult };
   /** the folder's branch, its upstream and ahead/behind, the default branch, git's identity (SPEC §10 Git actions). Local git only */
   gitStatus: { args: { sessionId: string }; result: GitStatus };
   /** the session's PR (recorded, else by branch) through gh, cached; `fresh` asks again unless it was asked moments ago */

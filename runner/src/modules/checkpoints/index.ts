@@ -14,19 +14,32 @@
 // Looking at an open turn snapshots outside both, so it never delays a turn's start. A turn the
 // runner restart cut off has no end snapshot: the next turn's start closes it.
 //
+// Steps. Inside a turn, a point before each file-changing call (edit, write, shell, unknown and MCP
+// tools; never reads or searches), chained under the turn's one ref: each point's commit is a child
+// of the one before, and the turn's after a child of the last. The harness's pre-tool hook reaches
+// here through the core's tool gates (core/toolGates.ts), awaited up to STEP_WAIT_MS: a point done
+// later is marked late. A call that names its files (an edit, a patch) is a targeted point: the
+// point before, with just those files taken afresh (only they are hashed); a command or an unknown tool takes
+// the whole working tree, through the session's own kept index (snap.ts KeptIndex), and a point
+// after it too, so what it changed is known. An unchanged tree adds no commit. Codex has no
+// pre-tool hook Tether can use yet: its points are taken after each call (decision 9), so "before
+// call N" is "after call N−1".
+//
 // Started by the git module (its gitDiff answers the turn scope from here); the core knows nothing
-// of it.
+// of it but the gates.
 
 import { join } from "node:path";
 import { mkdirSync, realpathSync, rmSync } from "node:fs";
-import { CHECKPOINT_TTL_MS, CHECKPOINTS_MAX, type CheckpointInfo, type CheckpointList, type OtherSession, type RestoreResult } from "../../../../shared/checkpoints";
+import { CHECKPOINT_TTL_MS, CHECKPOINTS_MAX, RESTORE_NOTE_PATHS, STEP_WAIT_MS, STEPS_PER_SESSION, STEPS_PER_TURN, type CheckpointInfo, type CheckpointList, type CheckpointStep, type OtherSession, type RestoreNote, type RestoreResult, type ToolCheckpoint } from "../../../../shared/checkpoints";
 import type { GitDiff } from "../../../../shared/gitDiff";
 import { waitingNow } from "../../../../shared/schedule";
 import type { Msg, SessionSummary } from "../../../../shared/transcript";
 import type { ModuleContext, SessionLook } from "..";
 import { currentBranch, diffRange, repoRoot } from "../git/diff";
-import { changedFiles, commitTree, restoreTo, snapshot, treeOf, updateRefs, type Snap } from "./snap";
-import { CheckpointStore, refName, type Checkpoint, type SessionCheckpoints } from "./store";
+import { changedFiles, commitTree, restoreTo, snapshot, snapshotPaths, treeOf, updateRefs, type KeptIndex, type Snap } from "./snap";
+import { CheckpointStore, refName, refSafe, type Checkpoint, type LeftOut, type SessionCheckpoints, type Step } from "./store";
+import type { GateCall, GateEnd } from "../../core/toolGates";
+import { isAbsolute, relative, resolve, dirname, basename } from "node:path";
 
 const PROMPT_MAX = 140;
 /** A before snapshot done later than this after its turn started is marked late. */
@@ -34,6 +47,8 @@ export const LATE_MS = 2000;
 
 interface Turn {
   at: number;
+  /** when the newest point was done (Codex's after-only points: a call that started earlier makes the next step late) */
+  tipAt?: number;
   prompt?: string;
   msgId?: string;
   rec?: Checkpoint;
@@ -52,9 +67,59 @@ export interface CheckpointsOpts {
   holdFolder?(folder: string, why: string): () => void;
   log(line: string): void;
   now?: () => number;
+  /** tests: STEPS_PER_TURN and STEPS_PER_SESSION instead */
+  stepsPerTurn?: number;
+  stepsPerSession?: number;
 }
 
-const info = ({ before: _b, after: _a, left: _l, leftCount: _c, noUntracked: _n, snapAt: _s, raw: _r, ...rest }: Checkpoint): CheckpointInfo => rest;
+const info = ({ before: _b, after: _a, left: _l, leftCount: _c, noUntracked: _n, snapAt: _s, raw: _r, points, tip: _t, tipLeft: _tl, restored: _rs, ...rest }: Checkpoint): CheckpointInfo => ({ ...rest, ...(points?.length ? { steps: points.length } : {}) });
+const stepInfo = ({ before: _b, after: _a, left: _l, leftCount: _c, noUntracked: _n, paths: _p, overlapSelf: _o, ...rest }: Step): CheckpointStep => rest;
+const leftOf = (s: LeftOut): LeftOut => ({ ...(s.left ? { left: s.left, leftCount: s.leftCount } : {}), ...(s.noUntracked ? { noUntracked: true as const } : {}) });
+
+/** Tools that change no files, whatever kind the classifier gives them (Claude Code's own). */
+const NO_FILES = new Set(["askuserquestion", "exitplanmode", "enterplanmode", "bashoutput", "taskoutput", "killshell", "killbash", "taskstop", "listmcpresourcestool", "readmcpresourcetool", "skill", "slashcommand", "croncreate", "crondelete", "cronlist", "schedulewakeup"]);
+/** Whether a call gets a point: one that may change files (decision 6). */
+export const stepWanted = (g: { name: string; kind: string }) => (g.kind === "edit" || g.kind === "write" || g.kind === "shell" || g.kind === "other") && !NO_FILES.has(g.name.toLowerCase()) && !g.name.startsWith("mcp__tether__");
+/** Calls whose effect isn't known from their input: a point after them too. */
+const opaque = (kind: string) => kind === "shell" || kind === "other";
+
+const LABEL_MAX = 140;
+const clip = (s: string) => {
+  const t = s.trim().replace(/\s+/g, " ");
+  return t.length > LABEL_MAX ? `${t.slice(0, LABEL_MAX - 1)}…` : t;
+};
+const commandOf = (input: any): string | undefined => {
+  const c = input?.command ?? input?.cmd;
+  return Array.isArray(c) ? c.join(" ") : typeof c === "string" ? c : undefined;
+};
+
+/**
+ * The files a call names, from its input: an edit's or a write's path, an apply_patch's headers.
+ * Undefined when it names none Tether can tell (a command, an unknown tool): a full snapshot then.
+ */
+export function namedPaths(g: { name: string; kind: string; input: unknown; paths?: string[] }): string[] | undefined {
+  if (g.paths?.length) return g.paths;
+  if (g.kind !== "edit" && g.kind !== "write") return undefined;
+  const i = g.input as any;
+  const one = i?.file_path ?? i?.filePath ?? i?.notebook_path ?? i?.path;
+  if (typeof one === "string" && one) return [one];
+  const patch = typeof i?.patchText === "string" ? i.patchText : typeof i?.patch === "string" ? i.patch : typeof i?.input === "string" ? i.input : typeof i === "string" ? i : undefined;
+  if (patch) {
+    const out: string[] = [];
+    for (const m of patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm)) out.push((m[1] ?? m[2])!.trim());
+    return out.length ? out : undefined;
+  }
+  return undefined;
+}
+
+/** A path a tool named, from the repo's root; undefined when it's outside the repo. */
+function repoPath(root: string, cwd: string, p: string): string | undefined {
+  const abs = resolve(cwd, p);
+  // The folder's real path (macOS /var → /private/var; the file itself may not exist yet).
+  const r = relative(real(root), resolve(real(dirname(abs)), basename(abs)));
+  if (!r || r.startsWith("..") || isAbsolute(r)) return undefined;
+  return r.split("\\").join("/");
+}
 const real = (p: string) => {
   try {
     return realpathSync(p);
@@ -115,6 +180,8 @@ export class Checkpoints {
   /** per repo: the restore chain, and the snapshots running now */
   private locks = new Map<string, { excl: Promise<void>; shared: Set<Promise<unknown>> }>();
   private turns = new Map<string, Turn>();
+  /** each session's kept index (snap.ts KeptIndex) while its turn is open */
+  private kept = new Map<string, KeptIndex>();
   private now: () => number;
 
   constructor(private o: CheckpointsOpts) {
@@ -187,7 +254,26 @@ export class Checkpoints {
     if (!t) return;
     if (recovering) return void (t.recovering = true);
     this.turns.delete(sessionId);
-    this.serial(`s:${sessionId}`, () => this.finish(sessionId, t)).catch((e) => this.o.log(`${sessionId}: no checkpoint at the turn's end: ${(e as Error).message}`));
+    this.serial(`s:${sessionId}`, () => this.finish(sessionId, t))
+      .catch((e) => this.o.log(`${sessionId}: no checkpoint at the turn's end: ${(e as Error).message}`))
+      .finally(() => this.dropKept(sessionId));
+  }
+
+  /** The session's kept index (made on first use). */
+  private keptOf(sessionId: string): KeptIndex {
+    let k = this.kept.get(sessionId);
+    if (!k) this.kept.set(sessionId, (k = { path: join(this.tmp, `kept-${refSafe(sessionId)}`), extra: [], gone: new Map() }));
+    return k;
+  }
+
+  /** Its kept index goes once nothing of the turn is queued (the next turn seeds a new one). */
+  private dropKept(sessionId: string) {
+    if (this.turns.has(sessionId)) return;
+    const k = this.kept.get(sessionId);
+    if (!k) return;
+    this.kept.delete(sessionId);
+    rmSync(k.path, { force: true });
+    rmSync(`${k.path}.lock`, { force: true });
   }
 
   /**
@@ -234,7 +320,8 @@ export class Checkpoints {
     const sc = await this.record(sessionId, root);
     await this.shared(root, async () => {
       const snapAt = this.now();
-      const snap = await snapshot(root, this.tmp);
+      const snap = await snapshot(root, this.tmp, this.keptOf(sessionId));
+      t.tipAt = this.now();
       const late = this.now() - t.at > LATE_MS;
       const before = await commitTree(root, snap.tree, "Tether checkpoint");
       const last = sc.items.at(-1);
@@ -267,19 +354,250 @@ export class Checkpoints {
     const sc = this.store.get(sessionId);
     if (!rec || !sc || !rec.open) return;
     await this.shared(sc.root, async () => {
-      await this.close(sc.root, sessionId, rec, (await snapshot(sc.root, this.tmp)).tree);
+      await this.settleLast(sc.root, rec);
+      const snap = await snapshot(sc.root, this.tmp, this.keptOf(sessionId));
+      const last = rec.points?.at(-1);
+      // Something else changed files after the last call: a gap before the turn's end (counted, not listed).
+      if (last?.after && last.point === "before") {
+        const afterTree = await treeOf(sc.root, last.after);
+        if (afterTree && afterTree !== snap.tree) rec.gapAfter = await changedFiles(sc.root, afterTree, snap.tree);
+      }
+      await this.close(sc.root, sessionId, rec, snap.tree);
       this.store.put(sc);
     });
   }
 
-  /** Gives an open checkpoint its after snapshot. */
+  /** Gives an open checkpoint its after snapshot: a child of its newest point (its before, with no steps). */
   private async close(root: string, sessionId: string, rec: Checkpoint, tree: string) {
     const beforeTree = await treeOf(root, rec.before);
-    rec.after = beforeTree === tree ? rec.before : await commitTree(root, tree, "Tether checkpoint", rec.before);
+    rec.after = await this.point(root, rec, tree);
     rec.files = beforeTree ? (beforeTree === tree ? 0 : await changedFiles(root, beforeTree, tree)) : undefined;
     rec.endedAt = this.now();
     delete rec.open;
+    delete rec.tip;
+    delete rec.tipLeft;
     await updateRefs(root, { [refName(sessionId, rec.n)]: rec.after });
+  }
+
+  /** `tree` as the turn's next point: a commit on its newest one, or that one when nothing changed. Moves the tip. */
+  private async point(root: string, rec: Checkpoint, tree: string): Promise<string> {
+    const tip = rec.tip ?? rec.before;
+    if ((await treeOf(root, tip)) === tree) return tip;
+    rec.tip = await commitTree(root, tree, "Tether checkpoint", tip);
+    return rec.tip;
+  }
+
+  // ---------- steps ----------
+
+  /**
+   * A call is about to run (the core's tool gate, awaited up to STEP_WAIT_MS): a point before it,
+   * when it may change files and the session's turn is open.
+   */
+  beforeTool(c: GateCall): Promise<void> {
+    if (!stepWanted(c)) return Promise.resolve();
+    const t = this.turns.get(c.sessionId);
+    if (!t) return Promise.resolve();
+    return this.serial(`s:${c.sessionId}`, () => this.stepBefore(c, t)).catch((e) => this.o.log(`${c.sessionId}: no point before ${c.name}: ${(e as Error).message}`));
+  }
+
+  /** A call ended: a point after a command or unknown tool, or (Codex, afterOnly) the call's step itself. Queued, never awaited. */
+  afterTool(c: GateEnd) {
+    if (!stepWanted(c)) return;
+    const t = this.turns.get(c.sessionId);
+    if (!t || (!c.afterOnly && !opaque(c.kind))) return;
+    this.serial(`s:${c.sessionId}`, () => (c.afterOnly ? this.stepAfterOnly(c, t) : this.stepAfter(c, t))).catch((e) => this.o.log(`${c.sessionId}: no point after ${c.name}: ${(e as Error).message}`));
+  }
+
+  /** The turn's open checkpoint, if this turn has one and it's still the session's. */
+  private openRec(sessionId: string, t: Turn): { sc: SessionCheckpoints; rec: Checkpoint } | undefined {
+    const rec = t.rec;
+    const sc = this.store.get(sessionId);
+    if (!rec?.open || !sc || !sc.items.includes(rec)) return undefined;
+    return { sc, rec };
+  }
+
+  /**
+   * The working tree as the turn's next point: just the call's files on the newest point when it
+   * names them all inside the repo (targeted), else all of it. `outside`: it named a path outside
+   * the repo (nothing of it to take).
+   */
+  /**
+   * A targeted step's after, taken as the next point is (or the turn ends): its paths again, on
+   * the newest point. Cheap, and it makes the step's diff its own files only, and anything else
+   * changed meanwhile a gap before the next.
+   */
+  private async settleLast(root: string, rec: Checkpoint) {
+    const last = rec.points?.at(-1);
+    if (!last?.targeted || last.after || last.point !== "before" || !last.paths) return;
+    const tipTree = await treeOf(root, rec.tip ?? rec.before);
+    const tree = tipTree && (last.paths.length ? await snapshotPaths(root, this.tmp, tipTree, last.paths) : tipTree);
+    if (tree) last.after = await this.point(root, rec, tree);
+  }
+
+  private async take(sessionId: string, root: string, rec: Checkpoint, c: GateCall): Promise<{ tree: string; left: LeftOut; targeted?: true; outside?: true; full?: true; paths?: string[] }> {
+    const named = namedPaths(c);
+    const inRepo = named?.map((p) => repoPath(root, c.cwd, p));
+    const outside = inRepo?.some((p) => p === undefined) ? (true as const) : undefined;
+    const paths = inRepo?.filter((p): p is string => !!p);
+    if (paths) {
+      const tipTree = await treeOf(root, rec.tip ?? rec.before);
+      const tree = tipTree && (paths.length ? await snapshotPaths(root, this.tmp, tipTree, paths) : tipTree);
+      if (tree) return { tree, left: rec.tipLeft ?? leftOf(rec), targeted: true, paths, ...(outside ? { outside } : {}) };
+    }
+    const snap = await snapshot(root, this.tmp, this.keptOf(sessionId));
+    rec.tipLeft = leftOf(snap);
+    return { tree: snap.tree, left: leftOf(snap), full: true, ...(outside ? { outside } : {}) };
+  }
+
+  private label(root: string, c: GateCall): string {
+    if (c.kind === "shell") {
+      const cmd = commandOf(c.input);
+      if (cmd) return clip(cmd);
+    }
+    const named = namedPaths(c);
+    if (named?.length) return clip(named.map((p) => repoPath(root, c.cwd, p) ?? p).join(", "));
+    return clip(c.name);
+  }
+
+  private async stepBefore(c: GateCall, t: Turn) {
+    const open = this.openRec(c.sessionId, t);
+    if (!open) return;
+    const { sc, rec } = open;
+    const points = (rec.points ??= []);
+    if (points.length >= (this.o.stepsPerTurn ?? STEPS_PER_TURN)) {
+      if (!rec.stepsCut) (rec.stepsCut = true), this.store.put(sc);
+      return;
+    }
+    await this.shared(sc.root, async () => {
+      const prev = points.at(-1);
+      await this.settleLast(sc.root, rec);
+      const got = await this.take(c.sessionId, sc.root, rec, c);
+      const before = await this.point(sc.root, rec, got.tree);
+      const done = this.now();
+      t.tipAt = done;
+      // A command's after, then a full point that differs from it: something else changed files between.
+      let gap: number | undefined;
+      if (got.full && prev?.after) {
+        const afterTree = await treeOf(sc.root, prev.after);
+        if (afterTree && afterTree !== got.tree) gap = await changedFiles(sc.root, afterTree, got.tree);
+      }
+      const k = points.length + 1;
+      points.push({
+        id: `${rec.id}.${k}`,
+        k,
+        ...(c.toolId ? { toolId: c.toolId } : {}),
+        ...(c.childSessionId ? { sessionId: c.childSessionId } : {}),
+        name: c.name,
+        kind: c.kind,
+        label: this.label(sc.root, c),
+        at: c.at,
+        point: "before",
+        before,
+        ...got.left,
+        ...(done - c.at > STEP_WAIT_MS ? { late: true as const } : {}),
+        ...(got.targeted ? { targeted: true as const, paths: got.paths } : {}),
+        ...(got.outside ? { outside: true as const } : {}),
+        ...(gap ? { gapBefore: gap } : {}),
+      });
+      await updateRefs(sc.root, { [refName(c.sessionId, rec.n)]: rec.tip ?? rec.before });
+      await this.thin(sc);
+      this.store.put(sc);
+    });
+  }
+
+  /** After a command or unknown tool: what it left, on its step (the newest one for this call). */
+  private async stepAfter(c: GateEnd, t: Turn) {
+    const open = this.openRec(c.sessionId, t);
+    if (!open) return;
+    const { sc, rec } = open;
+    const step = [...(rec.points ?? [])].reverse().find((s) => (c.toolId ? s.toolId === c.toolId : s.name === c.name) && !s.after);
+    if (!step) return;
+    await this.shared(sc.root, async () => {
+      const snap = await snapshot(sc.root, this.tmp, this.keptOf(c.sessionId));
+      rec.tipLeft = leftOf(snap);
+      step.after = await this.point(sc.root, rec, snap.tree);
+      t.tipAt = this.now();
+      await updateRefs(sc.root, { [refName(c.sessionId, rec.n)]: rec.tip ?? rec.before });
+      this.store.put(sc);
+    });
+  }
+
+  /**
+   * Codex (decision 9): no point before its calls, only after. The call's step is the newest point
+   * (the turn's before, or the last call's after: `afterPrevious`) to a point taken now; late when
+   * that newest point was done after this call had started (parallel calls: it may hold this one's
+   * first writes). It overlaps, and offers no step restore, when it's late, or when the harness saw
+   * this call or the one before it overlap another call.
+   */
+  private async stepAfterOnly(c: GateEnd, t: Turn) {
+    const open = this.openRec(c.sessionId, t);
+    if (!open) return;
+    const { sc, rec } = open;
+    const points = (rec.points ??= []);
+    if (points.length >= (this.o.stepsPerTurn ?? STEPS_PER_TURN)) {
+      if (!rec.stepsCut) (rec.stepsCut = true), this.store.put(sc);
+      return;
+    }
+    await this.shared(sc.root, async () => {
+      const before = rec.tip ?? rec.before;
+      const left = rec.tipLeft ?? leftOf(rec);
+      const late = c.startedAt !== undefined && t.tipAt !== undefined && t.tipAt > c.startedAt;
+      const prev = points.at(-1);
+      const overlap = late || !!c.overlap || !!prev?.overlapSelf;
+      const got = await this.take(c.sessionId, sc.root, rec, c);
+      const after = await this.point(sc.root, rec, got.tree);
+      t.tipAt = this.now();
+      const k = points.length + 1;
+      points.push({
+        id: `${rec.id}.${k}`,
+        k,
+        ...(c.toolId ? { toolId: c.toolId } : {}),
+        ...(c.childSessionId ? { sessionId: c.childSessionId } : {}),
+        name: c.name,
+        kind: c.kind,
+        label: this.label(sc.root, c),
+        at: c.startedAt ?? c.at,
+        point: "afterPrevious",
+        before,
+        after,
+        ...left,
+        ...(late ? { late: true as const } : {}),
+        ...(overlap ? { overlap: true as const } : {}),
+        ...(c.overlap ? { overlapSelf: true as const } : {}),
+        ...(got.targeted ? { targeted: true as const } : {}),
+        ...(got.outside ? { outside: true as const } : {}),
+      });
+      await updateRefs(sc.root, { [refName(c.sessionId, rec.n)]: rec.tip ?? rec.before });
+      await this.thin(sc);
+      this.store.put(sc);
+    });
+  }
+
+  /**
+   * Past STEPS_PER_SESSION points, the oldest closed turns lose theirs: the turn's after becomes a
+   * child of its before again, the ref moves to it, and the dropped points are left to git's gc.
+   */
+  private async thin(sc: SessionCheckpoints) {
+    let total = sc.items.reduce((n, c) => n + (c.points?.length ?? 0), 0);
+    for (const c of sc.items) {
+      if (total <= (this.o.stepsPerSession ?? STEPS_PER_SESSION)) return;
+      if (c.open || !c.points?.length || !c.after) continue;
+      const afterTree = await treeOf(sc.root, c.after);
+      const beforeTree = await treeOf(sc.root, c.before);
+      if (!afterTree || !beforeTree) continue;
+      c.after = afterTree === beforeTree ? c.before : await commitTree(sc.root, afterTree, "Tether checkpoint", c.before);
+      total -= c.points.length;
+      delete c.points;
+      delete c.stepsCut;
+      await updateRefs(sc.root, { [refName(sc.sessionId, c.n)]: c.after });
+    }
+  }
+
+  /** Where a step's diff ends: its after, the next point, the turn's after, or (undefined) the working tree. */
+  private stepEnd(rec: Checkpoint, step: Step): string | undefined {
+    if (step.after) return step.after;
+    const next = rec.points?.[step.k];
+    return next?.before ?? rec.after;
   }
 
   /** Drops what's past the newest CHECKPOINTS_MAX or older than CHECKPOINT_TTL_MS: the refs to delete. */
@@ -320,6 +638,80 @@ export class Checkpoints {
     return { state: "ok", root, checkpoints: items.map(info).reverse(), others, ...(blocked ? { blocked } : {}) };
   }
 
+  /** A turn's steps, in order, each with the files it changed (a running turn's last: up to now). */
+  async steps(sessionId: string, checkpointId: string): Promise<{ steps: CheckpointStep[] }> {
+    const look = await this.o.open(sessionId);
+    const root = await repoRoot(look.summary.projectPath);
+    if (!root) return { steps: [] };
+    await this.settled(sessionId);
+    const sc = this.store.get(sessionId);
+    const rec = sc?.root === root ? sc.items.find((c) => c.id === checkpointId) : undefined;
+    if (!sc || !rec?.points?.length) return { steps: [] };
+    let now: Promise<string> | undefined;
+    let changed = false;
+    const out: CheckpointStep[] = [];
+    for (const st of rec.points) {
+      let files = st.files;
+      if (files === undefined) {
+        const end = this.stepEnd(rec, st);
+        // Outside the repo's lock: only a look (as the turn's diff).
+        const to = end ? await treeOf(root, end) : await (now ??= snapshot(root, this.tmp).then((x) => x.tree));
+        const from = await treeOf(root, st.before);
+        if (from && to) files = from === to ? 0 : await changedFiles(root, from, to);
+        // Fixed once its end is: kept.
+        if (end && files !== undefined) (st.files = files), (changed = true);
+      }
+      out.push(stepInfo({ ...st, ...(files !== undefined ? { files } : {}) }));
+    }
+    if (changed) this.store.put(sc);
+    return { steps: out };
+  }
+
+  /** The main session a session's calls are recorded on (a subagent's is its root's). */
+  private rootId(sessionId: string): string {
+    let id = sessionId;
+    for (let i = 0; i < 50; i++) {
+      const parent = this.o.look(id)?.summary.parentSessionId;
+      if (!parent) break;
+      id = parent;
+    }
+    return id;
+  }
+
+  /** The step a tool card's call has (newest first), and whether a restore could run now. */
+  async toolStep(sessionId: string, toolId: string): Promise<ToolCheckpoint | null> {
+    const main = this.rootId(sessionId);
+    const child = main === sessionId ? undefined : sessionId;
+    await this.settled(main);
+    const sc = this.store.get(main);
+    if (!sc) return null;
+    for (let i = sc.items.length - 1; i >= 0; i--) {
+      const rec = sc.items[i]!;
+      const st = rec.points?.find((p) => p.toolId === toolId && p.sessionId === child);
+      if (!st) continue;
+      const look = this.o.look(main) ?? (await this.o.open(main));
+      const blocked = blockedWhy(look, this.others(main, sc.root).map((s) => ({ s, look: this.o.look(s.id) })));
+      return { checkpointId: rec.id, step: stepInfo(st), ...(blocked ? { blocked } : {}) };
+    }
+    return null;
+  }
+
+  /** The newest restore's note, until a message tells the agent (decision 8). */
+  restoreNote(sessionId: string): RestoreNote | undefined {
+    return this.store.get(sessionId)?.note;
+  }
+
+  /** The note, taken: the message that tells the agent is going out (R2). */
+  takeRestoreNote(sessionId: string): RestoreNote | undefined {
+    const sc = this.store.get(sessionId);
+    const note = sc?.note;
+    if (sc && note) {
+      delete sc.note;
+      this.store.put(sc);
+    }
+    return note;
+  }
+
   /** Why a commit in `root` can't run now (commitBlockedWhy), from this session and the repo's others. */
   commitBlocked(sessionId: string, look: SessionLook, root: string): string | undefined {
     return commitBlockedWhy(this.o.look(sessionId) ?? look, this.others(sessionId, root).map((s) => ({ s, look: this.o.look(s.id) })));
@@ -334,8 +726,8 @@ export class Checkpoints {
       .map((s) => ({ id: s.id, title: s.title, status: s.status }));
   }
 
-  /** What a checkpoint changed: before → after, or → the working tree while it's open. */
-  async diff(sessionId: string, id: string | undefined): Promise<GitDiff> {
+  /** What a checkpoint changed: before → after, or → the working tree while it's open. `step`: one step's (its point → the next). */
+  async diff(sessionId: string, id: string | undefined, step?: string): Promise<GitDiff> {
     const look = await this.o.open(sessionId);
     const root = await repoRoot(look.summary.projectPath);
     const none = { scope: "turn" as const, files: [], added: 0, removed: 0 };
@@ -346,13 +738,21 @@ export class Checkpoints {
     const sc = this.store.get(sessionId);
     const rec = sc?.root === root ? (id ? sc.items.find((c) => c.id === id) : sc.items.at(-1)) : undefined;
     if (!rec || !(await treeOf(root, rec.before))) return { ...none, ...where, state: "noBase" };
+    if (step !== undefined) {
+      const st = rec.points?.find((p) => p.id === step);
+      if (!st || !(await treeOf(root, st.before))) return { ...none, ...where, checkpoint: rec.id, state: "noBase" };
+      const end = this.stepEnd(rec, st);
+      const to = end ?? (await snapshot(root, this.tmp)).tree;
+      const what = st.after ? "after" : end ? (rec.points?.[st.k] ? "next step" : "turn's end") : "now";
+      return { scope: "turn", state: "ok", ...where, checkpoint: rec.id, base: `turn ${rec.n} · step ${st.k}: ${st.point === "afterPrevious" ? "after the previous step" : "before"} → ${what}`, ...(await diffRange(root, st.before, { to })) };
+    }
     // Outside the repo's lock: only a look, it never waits behind (or delays) a turn's snapshot.
     const to = rec.after ?? (await snapshot(root, this.tmp)).tree;
     return { scope: "turn", state: "ok", ...where, checkpoint: rec.id, base: `${rec.kind === "turn" ? `turn ${rec.n}` : "restore"}: before → ${rec.after ? "after" : "now"}`, ...(await diffRange(root, rec.before, { to })) };
   }
 
   /** Puts the files back to before checkpoint `id`, after checkpointing them as they are. */
-  async restore(sessionId: string, id: string): Promise<RestoreResult> {
+  async restore(sessionId: string, id: string, step?: string): Promise<RestoreResult> {
     const look = await this.o.open(sessionId);
     const root = await repoRoot(look.summary.projectPath);
     if (!root) throw new Error("This folder isn't in a git repository.");
@@ -368,7 +768,7 @@ export class Checkpoints {
         // terminal refuse.
         const release = this.o.holdFolder?.(root, "Restoring files…");
         try {
-          return await this.restoring(sessionId, root, id, blocked);
+          return await this.restoring(sessionId, root, id, blocked, step);
         } finally {
           release?.();
         }
@@ -376,13 +776,19 @@ export class Checkpoints {
     );
   }
 
-  private async restoring(sessionId: string, root: string, id: string, blocked: () => string | undefined): Promise<RestoreResult> {
+  private async restoring(sessionId: string, root: string, id: string, blocked: () => string | undefined, stepId?: string): Promise<RestoreResult> {
     const sc = this.store.get(sessionId);
     const target = sc?.root === root ? sc.items.find((c) => c.id === id) : undefined;
-    const targetTree = target && (await treeOf(root, target.before));
+    const step = stepId === undefined ? undefined : target?.points?.find((p) => p.id === stepId);
+    if (stepId !== undefined && !step) throw new Error("That step is gone.");
+    // Codex's after-only point that overlapped other calls: it may hold some of this call's writes, or miss others'.
+    if (step?.overlap) throw new Error("This step ran alongside other calls, so there's no clean point to restore to. Restore the whole turn instead.");
+    const targetTree = target && (await treeOf(root, step ? step.before : target.before));
     if (!sc || !target || !targetTree) throw new Error("That checkpoint is gone.");
+    // A step's point: what the snapshot its tree came from left out (a targeted one's, the point it was taken on).
+    const snap: Snap = step ? { tree: targetTree, ...leftOf(step) } : snapOf(target, targetTree);
     let rec: Checkpoint | undefined;
-    const r = await restoreTo(root, snapOf(target, targetTree), this.tmp, async (u) => {
+    const r = await restoreTo(root, snap, this.tmp, async (u) => {
       // The undo point, saved before any file changes; then a last look that nothing started.
       rec = {
         id: String(sc.next),
@@ -393,6 +799,7 @@ export class Checkpoints {
         open: true,
         to: target.id,
         toN: target.n,
+        ...(step ? { toStep: step.id, toLabel: step.label, toPoint: step.point } : {}),
         ...(u.left ? { left: u.left, leftCount: u.leftCount } : {}),
         ...(u.noUntracked ? { noUntracked: true as const } : {}),
         ...(u.raw ? { raw: u.raw } : {}),
@@ -412,8 +819,19 @@ export class Checkpoints {
     const done = rec!;
     try {
       if (r.skipped.length) done.skipped = r.skipped.slice(0, 200);
+      done.restored = { paths: r.paths.slice(0, RESTORE_NOTE_PATHS), count: r.paths.length };
       await this.close(root, sessionId, done, (await snapshot(root, this.tmp)).tree);
-      this.o.log(`${sessionId}: restored files to before checkpoint ${target.n} (${r.written} written, ${r.removed} removed${r.skipped.length ? `, ${r.skipped.length} left alone` : ""})`);
+      // For the next message to tell the agent (decision 8): files only, the conversation stays.
+      sc.note = {
+        checkpointId: done.id,
+        at: this.now(),
+        ...(target.kind === "restore" ? { undo: true as const } : {}),
+        ...(target.kind === "turn" ? { toN: target.n } : target.toN !== undefined ? { toN: target.toN } : {}),
+        ...(step ? { toStep: step.id, toLabel: step.label, toPoint: step.point } : target.kind === "restore" && target.toStep ? { toStep: target.toStep, ...(target.toLabel ? { toLabel: target.toLabel } : {}), ...(target.toPoint ? { toPoint: target.toPoint } : {}) } : {}),
+        paths: done.restored.paths,
+        count: done.restored.count,
+      };
+      this.o.log(`${sessionId}: restored files to before checkpoint ${target.n}${step ? ` step ${step.k}` : ""} (${r.written} written, ${r.removed} removed${r.skipped.length ? `, ${r.skipped.length} left alone` : ""})`);
       return { checkpoint: info(done), written: r.written, removed: r.removed, skipped: r.skipped };
     } finally {
       this.store.put(sc);
@@ -435,11 +853,22 @@ export function startCheckpoints(ctx: ModuleContext): { checkpoints: Checkpoints
     ctx.bus.on("turnStarted", ({ sessionId, from }) => c.turnStarted(sessionId, from)),
     ctx.bus.on("turnEnded", ({ sessionId, recovering }) => c.turnEnded(sessionId, recovering)),
     ctx.bus.on("message", ({ sessionId, msg }) => c.message(sessionId, msg)),
+    // Steps: a point before each file-changing call (the core waits for it, capped).
+    ...(ctx.gates ? [ctx.gates.onBefore((g) => c.beforeTool(g)), ctx.gates.onAfter((g) => c.afterTool(g))] : []),
   ];
   ctx.ops.register("checkpoints", ({ sessionId }) => c.list(sessionId));
-  ctx.ops.register("restoreCheckpoint", ({ sessionId, checkpointId }) => {
+  ctx.ops.register("checkpointSteps", ({ sessionId, checkpointId }) => {
     if (typeof checkpointId !== "string") throw new Error("Which checkpoint?");
-    return c.restore(sessionId, checkpointId);
+    return c.steps(sessionId, checkpointId);
+  });
+  ctx.ops.register("toolCheckpoint", ({ sessionId, toolId }) => {
+    if (typeof toolId !== "string" || !toolId) throw new Error("Which tool call?");
+    return c.toolStep(sessionId, toolId);
+  });
+  ctx.ops.register("restoreCheckpoint", ({ sessionId, checkpointId, step }) => {
+    if (typeof checkpointId !== "string") throw new Error("Which checkpoint?");
+    if (step !== undefined && typeof step !== "string") throw new Error("Which step?");
+    return c.restore(sessionId, checkpointId, step);
   });
   void c.pruneAll().catch((e) => ctx.log(`checkpoints prune: ${(e as Error).message}`));
   return { checkpoints: c, stop: () => offs.forEach((f) => f()) };

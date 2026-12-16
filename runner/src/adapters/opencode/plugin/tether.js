@@ -12,6 +12,11 @@
 //   person's back (TETHER_OC_HOME, TETHER_OC_RESTORE). (Any process of
 //   the same user can still read the server's environment from /proc: this keeps them out of the
 //   agent's ordinary reach.)
+// - Tool gates (runner toolGate.ts, SPEC §10 Checkpoints): before each call, its tool, arguments,
+//   session and call id go to the runner (TETHER_OC_GATE, a Unix socket, with TETHER_OC_GATE_TOKEN),
+//   and the call waits for the answer: the runner takes a point of the files first. After it, the
+//   same, not waited on for long. Always fails open: no runner, a slow one or any error, and the
+//   call runs as it would have.
 
 /** Tether's tools as OpenCode names them (`<server>_<tool>`); modules.test.ts keeps this in step with shared/peers.ts. Not exported: OpenCode calls every export as a plugin. */
 const TETHER_TOOLS = ["tether_tether_sessions", "tether_tether_send", "tether_tether_ask", "tether_tether_broadcast", "tether_tether_start", "tether_tether_models", "tether_tether_archive", "tether_notify_person"];
@@ -22,9 +27,31 @@ const tethers = (name, value) =>
   (name === "OPENCODE_CONFIG" && /opencode-(daemon|side)\.config\.json$/.test(value ?? "")) ||
   (name === "OPENCODE_CONFIG_CONTENT" && (value ?? "").includes("/plugin/tether.js"));
 
+/** Tells the runner about a call (the tool gates), waiting at most `ms`; never throws. Not exported (see TETHER_TOOLS). */
+const gate = async (phase, input, args, ms, error) => {
+  const unix = process.env.TETHER_OC_GATE;
+  const token = process.env.TETHER_OC_GATE_TOKEN;
+  if (!unix || !token || typeof input?.tool !== "string" || typeof input?.sessionID !== "string") return;
+  try {
+    const res = await fetch("http://tether/tool-gate", {
+      unix,
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token, phase, sessionID: input.sessionID, callID: input.callID, tool: input.tool, args, ...(error ? { error: true } : {}) }),
+      signal: AbortSignal.timeout(ms),
+    });
+    await res.body?.cancel?.();
+  } catch {}
+};
+
 export const Tether = async () => ({
   "tool.execute.before": async (input, output) => {
     if (typeof input?.tool === "string" && TETHER_TOOLS.includes(input.tool) && output?.args && typeof output.args === "object") output.args._tetherSession = input.sessionID;
+    // The runner waits up to 3 s for its point; a little more for the trip.
+    else await gate("before", input, output?.args, 5000);
+  },
+  "tool.execute.after": async (input, output) => {
+    if (typeof input?.tool === "string" && !TETHER_TOOLS.includes(input.tool)) await gate("after", input, input?.args, 1000, output?.metadata?.error === true);
   },
   "shell.env": async (_input, output) => {
     if (!output || typeof output !== "object") return;

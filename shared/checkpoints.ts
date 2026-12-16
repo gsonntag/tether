@@ -1,6 +1,9 @@
 // Turn checkpoints (SPEC §10 Checkpoints): what the runner's checkpoints keep for a session and send
 // to the Changes pane's Turn scope. The snapshots themselves are commits under hidden refs in the
-// session's repo; this is their list.
+// session's repo; this is their list. Inside a turn, a point before each file-changing call (a
+// step), chained under the turn's one ref.
+
+import type { ToolKind } from "./transcript";
 
 /** One snapshot pair: a turn (before → after), or a restore (the files before it → after it). */
 export interface CheckpointInfo {
@@ -28,6 +31,94 @@ export interface CheckpointInfo {
   skipped?: Skipped[];
   /** a turn: its before snapshot finished well after the turn started, so it may hold the turn's first edits */
   late?: true;
+  /** a turn: its steps (points before file-changing calls), listed by `checkpointSteps`. Absent: none, or an older runner */
+  steps?: number;
+  /** a turn: it had more file-changing calls than STEPS_PER_TURN, and the later ones have no point of their own */
+  stepsCut?: true;
+  /** a turn with steps: files changed after its last call ended and before the turn did, by something other than the agent */
+  gapAfter?: number;
+  /** a restore: the step whose before it put back ("<n>.<k>"), when it was a step's */
+  toStep?: string;
+  /** a restore to a step: that step's label ("Edit src/a.ts"), for the restore's own */
+  toLabel?: string;
+  /** a restore to a step: which point it put back (before that step, or after the one before it: Codex) */
+  toPoint?: "before" | "afterPrevious";
+}
+
+/**
+ * A point inside a turn: the files just before one file-changing tool call, or (Codex, decision 9)
+ * just after the call before it. Its diff is from this point to the call's end (or the next point).
+ */
+export interface CheckpointStep {
+  /** "<n>.<k>": the turn's checkpoint id and the step's number in it, from 1 */
+  id: string;
+  k: number;
+  /** the transcript's tool part (the tool card); absent when the harness gave no id Tether could match */
+  toolId?: string;
+  /** a subagent's session, when the call ran in one (its steps are on the main session's turn) */
+  sessionId?: string;
+  /** the tool as the harness names it, and what it is */
+  name: string;
+  kind: ToolKind;
+  /** a line for the list: the command, or the path(s) it names (≤ 140 characters) */
+  label: string;
+  /** when the call asked to run, ms */
+  at: number;
+  /** files that differ between this point and the next (the turn's end, or the working tree while it runs) */
+  files?: number;
+  /** the point finished after the call may have started (past STEP_WAIT_MS, or Codex's next call began first): it may hold the call's first writes */
+  late?: true;
+  /** only the paths the tool named were taken afresh; the rest is as at the point before */
+  targeted?: true;
+  /** the tool named a path outside the repo: nothing of it to restore */
+  outside?: true;
+  /** files changed between the previous call's end and this point, by something other than the agent */
+  gapBefore?: number;
+  /**
+   * What the point is. `before`: the files just before this call (Claude, OpenCode): "Restore files
+   * to before this step". `afterPrevious`: the files just after the call before it (Codex, decision
+   * 9): "Restore files to after the previous step", offered only without `overlap`.
+   */
+  point: "before" | "afterPrevious";
+  /**
+   * An `afterPrevious` point that isn't clean: this call or the one before it overlapped another call
+   * (parallel calls, a background command, a subagent), or this call had started before the point
+   * was taken. No step restore (the runner refuses it); the turn's restore still works.
+   */
+  overlap?: true;
+}
+
+/** `checkpointSteps`: a turn's steps, in order. */
+export interface CheckpointSteps {
+  steps: CheckpointStep[];
+}
+
+/** `toolCheckpoint`: the step a tool card's call has, and whether a restore could run now. */
+export interface ToolCheckpoint {
+  checkpointId: string;
+  step: CheckpointStep;
+  blocked?: string;
+}
+
+/**
+ * What a restore put back, kept until the session's next message tells the agent (decision 8: files
+ * only, the conversation isn't rewound). The newest restore's; an undo replaces it.
+ */
+export interface RestoreNote {
+  /** the restore's own checkpoint */
+  checkpointId: string;
+  at: number;
+  /** a restore of a restore: the undo */
+  undo?: true;
+  /** what it put back: turn n, and the step when it was one */
+  toN?: number;
+  toStep?: string;
+  toLabel?: string;
+  /** before that step, or after the step before it (Codex) */
+  toPoint?: "before" | "afterPrevious";
+  /** the paths it wrote or removed (the first RESTORE_NOTE_PATHS), and how many */
+  paths: string[];
+  count: number;
 }
 
 /**
@@ -66,6 +157,15 @@ export interface RestoreResult {
   removed: number;
   skipped: Skipped[];
 }
+
+/** Steps (points) kept in a turn, at most: later calls in it have no point of their own */
+export const STEPS_PER_TURN = 100;
+/** and in a session: past it, the oldest turns lose their steps (thinned to the turn's before and after) */
+export const STEPS_PER_SESSION = 2000;
+/** How long a file-changing call waits for its point, at most; a point done later is marked late */
+export const STEP_WAIT_MS = 3000;
+/** A restore note keeps this many paths */
+export const RESTORE_NOTE_PATHS = 50;
 
 /** Checkpoints kept per session, at most */
 export const CHECKPOINTS_MAX = 200;

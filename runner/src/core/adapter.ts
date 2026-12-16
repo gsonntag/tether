@@ -6,6 +6,7 @@ import type { Attachment } from "../../../shared/attachments";
 import type { CommandRoute, HarnessCommand } from "../../../shared/commands";
 import type { BillingSource, CredentialSource } from "../../../shared/credentials";
 import type { CredentialSnapshot } from "../credentials";
+import type { ToolGate } from "./toolGates";
 import type { SessionCost } from "../../../shared/costs";
 import type { Level, PortableItem } from "../../../shared/move";
 import type { Billing, ContextUse, PlanUsage, HarnessCapabilities, HarnessId, LiveState, ModelList, Msg, ProjectInfo, Request, SessionEvent, SessionSummary, ToolPart } from "../../../shared/transcript";
@@ -137,6 +138,14 @@ export interface Sink {
   mainFree?(): void;
   /** Driver.onlyBackground changed */
   mainChanged?(): void;
+  /**
+   * A tool call is about to run (core/toolGates.ts): the harness holds it until this settles. Never
+   * rejects, and settles within STEP_WAIT_MS whatever listeners do. Call it for every call the
+   * hook sees; listeners pick the ones they want.
+   */
+  beforeTool?(t: ToolGate): Promise<void>;
+  /** A tool call ended. `afterOnly`: the harness has no `before` for it (Codex, decision 9). Not awaited */
+  afterTool?(t: ToolGate & { ok: boolean; afterOnly?: boolean }): void;
 }
 
 export interface Driver {

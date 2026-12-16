@@ -27,6 +27,7 @@ import { fetchModels, type OcProvider } from "./models";
 import { modelKey, splitModel, usedTokens, type OcMessage, type OcPart } from "./parts";
 import { OcStream } from "./stream";
 import { OcChildren } from "./subagents";
+import { registerGate, type GateRequest } from "./toolGate";
 import { isTetherTool, toolServer } from "./tools";
 import { savedAllows } from "./db";
 
@@ -104,6 +105,9 @@ interface Settings {
   permissionMode?: string;
 }
 
+/** How many times (25 ms apart) a tool gate looks for its call's part before going on without it. */
+const PART_WAITS = 12;
+
 export class OcDriver implements Driver {
   readonly pinsSettings = true;
   private stream = new OcStream();
@@ -137,6 +141,8 @@ export class OcDriver implements Driver {
   private resyncAgain = false;
   /** this session's subagents and theirs, by id: their requests ask here */
   readonly children = new Set<string>();
+  /** stops this session's tool gates (toolGate.ts) */
+  private ungate?: () => void;
   onExit?: (error?: string) => void;
   /** The credential revision its private host runs with (a source session's): the core restarts it when it changes. */
   readonly credentialRevision?: string;
@@ -162,6 +168,7 @@ export class OcDriver implements Driver {
       await d.start(opts);
     } catch (e) {
       d.unsubscribe?.();
+      d.ungate?.();
       throw e;
     }
     return d;
@@ -191,6 +198,8 @@ export class OcDriver implements Driver {
     // Listening first: nothing the session does from here on is missed.
     this.unsubscribe = this.c.subscribe({ event: (e) => this.event(e), resync: () => void this.resync(), lost: (why) => this.lost(why) });
     if (!await this.c.ready()) throw new Error("OpenCode's event stream didn't connect. Try again.");
+    // Checkpoints' steps (SPEC §10): Tether's plugin asks before each call (none in a read-only side chat).
+    if (!this.readOnly) this.ungate = registerGate({ owns: (sid) => !this.closed && (sid === this.nativeId || this.children.has(sid)), gate: (g) => this.toolGate(g) });
     const info: any = await this.c.req("GET", `/session/${this.nativeId}`, this.dir).catch((e) => {
       throw new Error(`OpenCode has no session ${this.nativeId}: ${(e as Error).message}`);
     });
@@ -341,8 +350,28 @@ export class OcDriver implements Driver {
     return this.resyncing;
   }
 
+  /**
+   * A call the plugin reported (toolGate.ts): to the sink of the session it's in, under its tool
+   * part's id. OpenCode may report the part a moment after the plugin asks: waited for, briefly.
+   */
+  private async toolGate(g: GateRequest) {
+    const main = g.sessionID === this.nativeId;
+    const sink = main ? this.sink : (this.kids.sinkOf(g.sessionID) ?? this.sink);
+    const stream = main ? this.stream : this.kids.get(g.sessionID)?.stream;
+    const args = g.args && typeof g.args === "object" ? g.args : {};
+    let part = stream && g.callID ? stream.toolByCall(g.callID) : undefined;
+    for (let i = 0; !part && stream && g.callID && g.phase === "before" && i < PART_WAITS; i++) {
+      await Bun.sleep(25);
+      part = stream.toolByCall(g.callID);
+    }
+    const gate = { ...(part ? { toolId: part.id } : {}), name: g.tool, kind: classifyTool(g.tool, args).kind, input: args };
+    if (g.phase === "before") await sink.beforeTool?.(gate);
+    else sink.afterTool?.({ ...gate, ok: !g.error });
+  }
+
   private lost(why: string) {
     if (this.closed) return;
+    this.ungate?.();
     this.closed = true;
     this.abortAsks();
     this.unsubscribe?.();
@@ -789,6 +818,7 @@ export class OcDriver implements Driver {
 
   async close() {
     this.closed = true;
+    this.ungate?.();
     this.abortAsks();
     this.unsubscribe?.();
   }

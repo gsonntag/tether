@@ -33,6 +33,7 @@ import { sourceSwitchBlockMessage, sourceSwitchBlocker } from "../../../shared/s
 import { AGENT_NAMES, HARNESS_LABELS, type Billing, type HarnessId, type LiveState, type ModelList, type PlanUsage, type Msg, type RequestAnswer } from "../../../shared/transcript";
 import { QueueDeferred, SendCancelled, type Driver, type PlanIdentity, type SendHooks, type Sink, type StartOpts, type SubagentStart } from "./adapter";
 import { BufferedSink } from "./bufferedSink";
+import type { GateCall, ToolGate } from "./toolGates";
 import { AttachmentStore } from "./attachments";
 import type { RequestBroker } from "./broker";
 import { ReadState } from "./inbox";
@@ -3821,7 +3822,24 @@ export class LiveControl {
       subagent: (start) => this.child(s, start),
       relayed: (nativeId) => this.relayed(s.id, nativeId),
       ended: () => {},
+      // Tool gates (core/toolGates.ts): a subagent's calls are on its main session's turn.
+      beforeTool: (t) => {
+        const call = this.gateCall(s, t);
+        return call ? core.o.gates!.runBefore(call) : Promise.resolve();
+      },
+      afterTool: (t) => {
+        const call = this.gateCall(s, t);
+        if (call) core.o.gates!.runAfter({ ...call, ok: t.ok, ...(t.afterOnly ? { afterOnly: true } : {}) });
+      },
     };
+  }
+
+  /** A tool gate as modules get it: on the main session, unless nothing listens or it's provisional. */
+  private gateCall(s: Session, t: ToolGate): GateCall | undefined {
+    if (!this.core.o.gates || s.provisional) return undefined;
+    const root = s.summary.parentSessionId ? this.rootOf(s) : s;
+    if (!root || root.provisional) return undefined;
+    return { ...t, sessionId: root.id, ...(root !== s ? { childSessionId: s.id } : {}), cwd: s.summary.projectPath, at: this.core.now() };
   }
 
   /** Saves which subagents run now under a main session, for the next start after a restart. */

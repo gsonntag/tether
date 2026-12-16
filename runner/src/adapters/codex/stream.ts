@@ -39,7 +39,14 @@ interface ThreadView {
   running?: boolean;
   /** the plan this turn proposed (plan mode's `plan` item) */
   plan?: { id: string; text: string };
+  /** when this turn's calls that may change files started, by item id (their points are taken after them) */
+  started: Map<string, number>;
 }
+
+/** Items whose calls may change files: a point after each (decision 9; the checkpoints pick which). */
+const GATED = new Set(["fileChange", "commandExecution", "mcpToolCall", "dynamicToolCall"]);
+/** Items that aren't calls: they never overlap a call. */
+const NOT_CALLS = new Set(["userMessage", "agentMessage", "reasoning", "plan", "contextCompaction", "subAgentActivity"]);
 
 const firstLine = (s: string, n = 80) => s.trim().split("\n")[0]!.slice(0, n);
 
@@ -52,6 +59,14 @@ export class CodexStream {
   private info = new Map<string, { parent?: string; name?: string; path?: string; role?: string }>();
   /** subagent thread -> its spawn call (the parent's tool part) */
   private spawns = new Map<string, { toolId: string; parent: string; prompt?: string }>();
+  /**
+   * Calls running now, in any thread of the family, and whether each has run alongside another call
+   * or a subagent's turn: Codex's after-only points are clean only between calls that didn't
+   * (decision 9).
+   */
+  private inflight = new Map<string, { thread: string; overlapped: boolean }>();
+  /** a subagent's turn ran since the last call that gets a point ended */
+  private subagentSince = false;
 
   constructor(
     sink: Sink,
@@ -62,7 +77,7 @@ export class CodexStream {
   }
 
   private view(id: string, sink: Sink): ThreadView {
-    return { id, sink, msgs: new Map(), parts: new Map(), patches: new Map() };
+    return { id, sink, msgs: new Map(), parts: new Map(), patches: new Map(), started: new Map() };
   }
 
   get threadId() {
@@ -154,7 +169,7 @@ export class CodexStream {
       case "item/started":
         return this.itemStarted(v, p.item);
       case "item/completed":
-        return this.itemCompleted(v, p.item);
+        return this.itemCompleted(v, p.item, true);
       case "item/agentMessage/delta":
       case "item/plan/delta":
         return this.textDelta(v, p.itemId, "text", p.delta);
@@ -223,11 +238,17 @@ export class CodexStream {
     v.msg = undefined;
     v.msgs.clear();
     v.parts.clear();
+    v.started.clear();
     v.plan = undefined;
     if (v === this.main) {
       this.onTurnStarted?.();
       this.state(v, { status: "running", error: undefined });
-    } else this.childRunning(v);
+    } else {
+      this.childRunning(v);
+      // A subagent working: every call running now overlaps it, and so does the next window.
+      this.subagentSince = true;
+      for (const e of this.inflight.values()) e.overlapped = true;
+    }
   }
 
   private turnCompleted(v: ThreadView, turn: any) {
@@ -249,6 +270,8 @@ export class CodexStream {
     }
     v.turnId = undefined;
     v.msg = undefined;
+    // Calls the turn left running are over.
+    for (const [id, e] of this.inflight) if (e.thread === v.id) this.inflight.delete(id);
     // A plan proposed by a turn that finished (not one stopped or failed): it goes up for review.
     const plan = v === this.main && turn?.status === "completed" ? v.plan : undefined;
     v.plan = undefined;
@@ -304,6 +327,13 @@ export class CodexStream {
         v.patches.set(item.id, item);
         break;
     }
+    if (GATED.has(item.type) && !v.started.has(item.id)) v.started.set(item.id, Date.now());
+    if (!NOT_CALLS.has(item.type) && !this.inflight.has(item.id)) {
+      // Another call running, or another thread's turn (a subagent; for a subagent, a sibling): both overlap.
+      const others = this.inflight.size > 0 || this.runningChildren().some((c) => c !== v);
+      for (const e of this.inflight.values()) e.overlapped = true;
+      this.inflight.set(item.id, { thread: v.id, overlapped: others || v !== this.main });
+    }
     const part = itemPart(item, this.cwd);
     // Text and thinking get their part from their first delta: many stay empty.
     if (part && (part.type === "tool" || shown(part))) this.addPart(v, item.id, part);
@@ -311,7 +341,8 @@ export class CodexStream {
     this.spawned(v, item);
   }
 
-  private itemCompleted(v: ThreadView, item: any) {
+  /** `live`: a notification as it happens (not a turn replayed on joining): its call gets its point. */
+  private itemCompleted(v: ThreadView, item: any, live = false) {
     if (!item?.id) return;
     if (item.type === "userMessage") {
       const u = userMsg(item, Date.now());
@@ -322,9 +353,38 @@ export class CodexStream {
     if (item.type === "fileChange") v.patches.delete(item.id);
     const part = itemPart(item, this.cwd);
     if (part && (shown(part) || v.parts.has(item.id))) this.setPart(v, item.id, part);
+    const call = this.inflight.get(item.id);
+    this.inflight.delete(item.id);
+    if (live && part?.type === "tool" && GATED.has(item.type)) this.gateAfter(v, item, part, !!call?.overlapped);
     this.spawned(v, item);
     this.reports(item);
     if (item.type === "plan" && v === this.main && typeof item.text === "string" && item.text.trim()) v.plan = { id: item.id, text: item.text };
+  }
+
+  /**
+   * Codex has no pre-tool hook Tether uses (decision 9): each call that may change files gets its
+   * point after it ends, so the point before call N is the one after N−1. A patch names its files
+   * (a targeted point); a command doesn't. Declined calls changed nothing.
+   */
+  private gateAfter(v: ThreadView, item: any, part: ToolPart, overlapped: boolean) {
+    const startedAt = v.started.get(item.id);
+    v.started.delete(item.id);
+    // Since the last such call: a subagent's turn (running still, the next window has one too).
+    const overlap = overlapped || this.subagentSince;
+    this.subagentSince = this.runningChildren().length > 0;
+    if (item.status === "declined") return;
+    const paths = item.type === "fileChange" ? (item.changes ?? []).flatMap((c: any) => [c?.path, c?.kind?.move_path].filter((p: unknown): p is string => typeof p === "string" && !!p)) : undefined;
+    v.sink.afterTool?.({
+      toolId: item.id,
+      name: part.name,
+      kind: part.kind,
+      input: part.input,
+      ...(paths?.length ? { paths } : {}),
+      ...(startedAt !== undefined ? { startedAt } : {}),
+      ...(overlap ? { overlap: true } : {}),
+      ok: item.status === "completed" && (item.exitCode == null || item.exitCode === 0),
+      afterOnly: true,
+    });
   }
 
   /** A subagent's spawn call: its threads become child sessions. */

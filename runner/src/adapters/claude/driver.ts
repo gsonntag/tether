@@ -28,6 +28,7 @@ import { ClaudeStream, type SessionCron } from "./stream";
 import { ClaudeCostCounter } from "./cost";
 import { claudeToolServerFor } from "./setup";
 import { readOnlyOptions } from "./readOnly";
+import { toolGateHooks } from "./toolGate";
 
 /** The tool that starts a subagent ("Task" before Claude Code 2.1.x renamed it). */
 const SUBAGENT_TOOLS = "^(Agent|Task)$";
@@ -154,6 +155,8 @@ export class ClaudeDriver implements Driver {
     const tools = claudeToolServerFor(this.projectPath, this.nativeId);
     // A side chat (SPEC §16a): nothing but reading, whatever the mode, settings and the person's hooks allow.
     const ro = readOnlyOptions(opts.readOnly);
+    // Checkpoints' steps (SPEC §10): a point before each file-changing call, the call waiting for it (capped).
+    const gates = toolGateHooks((agentId) => (agentId && this.stream.sinkOfAgent(agentId)) || this.sink, opts.readOnly);
     const append = [tools?.append, ro.append].filter(Boolean).join("\n\n");
     const allowed = [...(existsSync(movedDir(`claude:${this.nativeId}`)) ? [movedReadRule(this.nativeId)] : []), ...(tools?.allow ?? [])];
     this.q = query({
@@ -179,7 +182,14 @@ export class ClaudeDriver implements Driver {
         // Tether's instructions for every session (concise replies, archiving what it starts).
         systemPrompt: { type: "preset", preset: "claude_code", ...(append ? { append } : {}) },
         canUseTool,
-        hooks: { PreToolUse: [...ro.preToolUse, { matcher: SUBAGENT_TOOLS, hooks: [background] }], Stop: [{ hooks: [crons] }], SubagentStop: [{ hooks: [crons] }] },
+        hooks: {
+          // A read-only side chat has no gates (toolGateHooks): it changes no files.
+          PreToolUse: [...ro.preToolUse, { matcher: SUBAGENT_TOOLS, hooks: [background] }, ...gates.PreToolUse],
+          PostToolUse: gates.PostToolUse,
+          PostToolUseFailure: gates.PostToolUseFailure,
+          Stop: [{ hooks: [crons] }],
+          SubagentStop: [{ hooks: [crons] }],
+        },
         env: { ...claudeEnv(opts.credential), ...this.lease.env },
         pathToClaudeCodeExecutable: CLAUDE_BIN,
         stderr: (data: string) => {
