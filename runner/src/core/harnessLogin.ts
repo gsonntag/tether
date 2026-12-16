@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { normalizedOrganization, type HarnessAccount, type HarnessLoginFlow, type HarnessLoginStatus } from "../../../shared/harnessLogin";
 import { HARNESS_LABELS, type HarnessId } from "../../../shared/transcript";
 import { AcpClient } from "../adapters/acp/client";
-import { acpArgv, lastTier, reader } from "../adapters/antigravity/store";
+import { acpArgv, forgetAccount, lastTier, reader } from "../adapters/antigravity/store";
 import { claudeEnv, claudeSubscriptionStatus, clearClaudeLoginStatus } from "../adapters/claude/credentials";
 import { call as codexCall, connect as codexConnect } from "../adapters/codex/daemon";
 import { HARNESS_BINS } from "../adapters/detect";
@@ -278,7 +278,10 @@ export function registerHarnessLogin(ops: OpRegistry, changed: (harness: Harness
   const refresh = async (harness: HarnessId, source?: AccountSource) => {
     if (!source) loginInfos.delete(harness);
     if (harness === "claude" && !source) clearClaudeLoginStatus();
-    if (harness === "antigravity") await reader.close();
+    if (harness === "antigravity") {
+      forgetAccount();
+      await reader.close();
+    }
     changed(harness, source);
   };
   const named = (harness: HarnessId, status: HarnessLoginStatus, source?: AccountSource): HarnessLoginStatus => {

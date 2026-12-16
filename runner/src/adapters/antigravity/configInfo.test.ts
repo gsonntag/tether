@@ -1,5 +1,5 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
-import { noteOpened, reader } from "./store";
+import { forgetAccount, lastTier, noteOpened, reader } from "./store";
 
 const r = reader as any;
 const realUse = r.use;
@@ -31,4 +31,20 @@ test("a fresh cache is used without asking Antigravity", async () => {
     throw new Error("should not be called");
   };
   expect((await reader.configInfo()).config).toEqual([{ id: "model", currentValue: "m2" }]);
+});
+
+test("a sign-in or sign-out forgets the old account's tier and asks again, keeping the options meanwhile", async () => {
+  setSystemTime(new Date("2026-11-28T02:00:00Z"));
+  noteOpened({ configOptions: [{ id: "model", currentValue: "m3" }], _meta: { antigravity: { tier: { name: "Google AI Pro" } } } });
+  expect(lastTier).toBe("Google AI Pro");
+  forgetAccount();
+  expect(lastTier).toBeUndefined();
+  let calls = 0;
+  r.use = async () => {
+    calls++;
+    throw new Error("agy timed out");
+  };
+  expect((await reader.configInfo()).config).toEqual([{ id: "model", currentValue: "m3" }]);
+  expect(calls).toBe(1);
+  expect(lastTier).toBeUndefined();
 });

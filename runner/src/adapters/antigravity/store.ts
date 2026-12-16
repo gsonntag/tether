@@ -113,6 +113,14 @@ export function noteOpened(r: any) {
   const tier = r?._meta?.antigravity?.tier?.name;
   if (typeof tier === "string" && tier) lastTier = tier;
 }
+/**
+ * A sign-in or sign-out: the tier was the old account's, and its options may differ. The options
+ * are kept for the pickers until the next probe answers; the next configInfo() asks again.
+ */
+export function forgetAccount() {
+  lastTier = undefined;
+  lastConfigAt = 0;
+}
 /** Its commands and skills, as a session listed them (`projectPath`: its folder), kept for folders with none open (commandStore.ts). */
 export const noteCommands = (list: { name: string; description?: string }[], projectPath?: string) => keepCommands(list, projectPath);
 
