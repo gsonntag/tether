@@ -1696,13 +1696,18 @@ switched to gets Tether's continue instead (`FALLBACK_CONTINUE_TEXT`, marked as 
 ran out mid-turn, carry on from where it stopped, and check the files and any command it was running
 first. The notice says "The turn already acted, so Tether asked it to continue where it stopped."
 This goes the same way as a replay, whether in place, as a Codex carry or as a return to an earlier
-thread (with its archive line after the continue). A move sends its own "Continue the task where it
-stopped". If that continue also runs out, the chain goes on down in the same way until it reaches
-the end. The person's own message wins. If one waits in an unheld queue when the hop starts, or arrives
-before the harness takes the continue, no continue is sent, and that message goes next. The last
-check is made where the harness takes the message. If it fails there, the new process or thread is
-undone and the step starts again with nothing to send. A held queue stays held. With nothing Tether sent in
-that turn, the chat asks for a new message. A terminal or ongoing background work blocks switching.
+thread (with its archive line after the continue). If that continue also runs out, the chain goes
+on down in the same way until it reaches the end.
+
+The person's own message wins over the continue. If one waits in an unheld queue when the hop
+starts, or arrives before the harness takes the continue, no continue is sent, and that message
+goes next. The last check is made where the harness takes the message. If it fails there, the new
+process or thread is undone and the step starts again with nothing to send. A held queue stays held.
+
+A move to another harness is the exception. It always sends its own "Continue the task where it
+stopped", acted or not, because that opening tells the new session where the history is. A message
+the person left waiting goes right after it. With nothing Tether sent in that turn, the chat asks
+for a new message. A terminal or ongoing background work blocks switching.
 
 On Claude (`capabilities.sourceSwitch`) the next message's process start takes the new source.
 Settings → Accounts can sign in to additional Claude subscriptions. The primary login stays in
