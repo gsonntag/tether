@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { CredentialStore } from "../src/credentials";
 import { CostLedger } from "../src/costs";
-import { applyMerge, AZURE_NAMED_MAX, canonical, carry, copyNew, createFile, findRunnerProcesses, main, MergeFailed, overlapRefusals, parseArgs, planMerge, PROCESS_FIELDS, RECORD, runnerChecks, verifyBackup, writeAtomic, writeRefusal, type Deps, type Options, type RunnerProcess } from "./merge-runner-state";
+import { applyMerge, AZURE_NAMED_MAX, canonical, carry, chained, copyNew, createFile, findRunnerProcesses, main, MergeFailed, onSignal, overlapRefusals, parseArgs, planMerge, PROCESS_FIELDS, RECORD, removeBackupPath, restoreCommands, runnerChecks, verifyBackup, withTemp, writeAtomic, writeRefusal, type Deps, type Options, type RunnerProcess } from "./merge-runner-state";
 
 const NOW = Date.UTC(2026, 11, 16, 12, 0, 0);
 const DAY = 24 * 60 * 60_000;
@@ -259,8 +259,9 @@ describe("--apply", () => {
     expect(Object.keys(rec.sources).some((k) => k.includes("codex-keys") || k.includes("endpoint"))).toBe(false);
     expect(said()).not.toContain("SECRET");
     expect(said()).toContain(`backed up to ${backup}`);
-    // How to undo it, with the real paths.
-    expect(said()).toContain(`To undo the merge later, put the backup back:\n  systemctl --user stop tether-runner\n  mv ${f.into} ${f.into}.after-merge\n  cp -a ${backup}/config ${f.into}\n  systemctl --user start tether-runner`);
+    // How to undo it, with the real paths: only right after a merge that went wrong, one chain of commands.
+    expect(said()).toContain(`Only if this merge went wrong, and before you use the joined runner, put the backup back. That reverts its folders to just before this merge: whatever the runner saved since (sessions' settings, queues, API costs, keys entered, refreshed Claude sign-ins) is lost.\n  systemctl --user stop tether-runner &&\n  mv ${f.into} ${f.into}.after-merge &&\n  cp -a ${backup}/config ${f.into} &&\n  systemctl --user start tether-runner`);
+    expect(said()).not.toContain("later");
   });
 
   test("a second run finds nothing more to merge", () => {
@@ -497,7 +498,7 @@ describe("protected folders that overlap (real paths, links resolved)", () => {
     expect(said()).toContain(`the merge's backup ${moved} is inside --from-data ${f.fromData}`);
     rmSync(join(f.fromData, "fake-harness"), { recursive: true });
     expect([tree(f.from), tree(f.fromData)]).toEqual(before);
-    expect(existsSync(join(home, ".tether.bak-old-20261216-120000"))).toBe(false);
+    expect(existsSync(`${f.from}.bak-old-20261216-120000`)).toBe(false);
   });
 
   test("overlapRefusals and canonical, directly", () => {
@@ -636,7 +637,7 @@ describe("--remove-old", () => {
     const f = merged();
     const before = [tree(f.from), tree(f.fromData)];
     expect(main(args(f, "--remove-old", "--apply"), deps(), home)).toBe(0);
-    const backup = join(home, ".tether.bak-old-20261216-120000");
+    const backup = `${f.from}.bak-old-20261216-120000`;
     expect(verifyBackup(backup)).toEqual([]);
     expect([tree(join(backup, "config")), tree(join(backup, "data"))]).toEqual(before);
     expect(existsSync(f.from)).toBe(false);
@@ -657,7 +658,8 @@ describe("--remove-old", () => {
     expect(main(args(f, "--remove-old", "--apply", "--credentials"), deps(), home)).toBe(0);
     expect(existsSync(f.from)).toBe(false);
     expect(existsSync(f.fromData)).toBe(false);
-    expect(readdirSync(join(home, ".tether"))).toEqual(["runtime"]);
+    // Its backup is beside the old config folder.
+    expect(readdirSync(join(home, ".tether")).sort()).toEqual(["config.bak-old-20261216-120000", "runtime"]);
   });
 
   test("refused when the folders hold anything that isn't the runner's, or a link", () => {
@@ -871,7 +873,7 @@ describe("process-only fields, apply-time checks, failures (review round 2)", ()
     expect(s).toMatch(/^Failed: .*EACCES/m);
     const backup = join(home, ".config", backups()[0]!);
     expect(s).toContain(`The backup ${backup} has the folders as they were before this run (verified).`);
-    expect(s).toContain(`To put it back:\n  systemctl --user stop tether-runner\n  mv ${f.into} ${f.into}.after-merge\n  cp -a ${backup}/config ${f.into}\n  systemctl --user start tether-runner`);
+    expect(s).toContain(`To put it back:\n  systemctl --user stop tether-runner &&\n  mv ${f.into} ${f.into}.after-merge &&\n  cp -a ${backup}/config ${f.into} &&\n  systemctl --user start tether-runner`);
     // No half account under its real name, no temporary copy, no record.
     expect(existsSync(join(f.into, "claude-accounts", "acc1"))).toBe(false);
     expect(readdirSync(join(f.into, "claude-accounts"))).toEqual([]);
@@ -881,8 +883,8 @@ describe("process-only fields, apply-time checks, failures (review round 2)", ()
     expect(main(args(f, "--credentials"), deps(), home)).toBe(0);
     expect(said()).toContain("Claude account acc1 (work@example.com): copied");
     // The printed commands (but systemctl) put the folder back as it was.
-    const cmds = s.split("To put it back:\n")[1]!.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("systemctl"));
-    const r = Bun.spawnSync(["sh", "-ec", cmds.join("\n")]);
+    const cmds = s.split("To put it back:\n")[1]!.split("\n").map((l) => l.trim().replace(/ &&$/, "")).filter((l) => l && !l.startsWith("systemctl"));
+    const r = Bun.spawnSync(["sh", "-ec", cmds.join(" &&\n")]);
     expect(r.exitCode).toBe(0);
     expect(tree(f.into)).toEqual(before);
   });
@@ -1077,7 +1079,7 @@ describe("--remove-old: nothing left out goes (review round 3)", () => {
       expect(main(args(f, "--remove-old", "--apply"), deps(), home)).toBe(1);
       expect(said()).toContain(`${path} wasn't merged (${why}`);
       expect([tree(f.from), tree(f.fromData)]).toEqual(before);
-      expect(existsSync(join(home, ".tether.bak-old-20261216-120000"))).toBe(false);
+      expect(existsSync(`${f.from}.bak-old-20261216-120000`)).toBe(false);
     });
 
   test("the fixture's merge lists each thing it leaves out, by file", () => {
@@ -1232,5 +1234,187 @@ describe("temporary files are created exclusively (review round 3)", () => {
     put(p, "old");
     expect(() => createFile(p, "new")).toThrow(/EEXIST/);
     expect(readFileSync(p, "utf8")).toBe("old");
+  });
+});
+
+describe("--remove-old keeps what the merge doesn't carry; codex-threads.json merged (review round 4)", () => {
+  /** The old runner's Codex threads' records: one only it has, one the same in both (but its time), one in both that differs, one on a private host. */
+  const threads = (f: ReturnType<typeof fixture>) => {
+    put(join(f.from, "codex-threads.json"), {
+      tOnlyOld: { carriedFrom: "tPrev", modelAlias: "default", at: NOW - DAY },
+      tSame: { imported: true, at: NOW - 2 * DAY },
+      tDiffers: { modelAlias: "default", at: NOW - DAY },
+      tPrivate: { source: { id: "src1", source: "openai", projectPath: "/home/me/p" }, at: NOW - DAY },
+    });
+    put(join(f.into, "codex-threads.json"), { tSame: { imported: true, at: NOW }, tDiffers: { placeholder: true, at: NOW }, tCloud: { imported: true, at: NOW } });
+    return join(f.from, "codex-threads.json");
+  };
+  const moved = (f: ReturnType<typeof fixture>) => {
+    put(join(f.from, "modules", "move", "s1", "history.md"), "the whole moved history");
+    return join(f.from, "modules", "move");
+  };
+
+  test("codex-threads.json: records the joined runner lacks are copied by thread id; one it has otherwise, or on a private host, is left out", () => {
+    const f = noConflicts(fixture());
+    const path = threads(f);
+    expect(main(args(f, "--apply"), deps(), home)).toBe(0);
+    const s = said();
+    expect(s).toContain("Codex threads' records: 1 copied; the joined runner's own kept: tDiffers; on a private Codex/OpenCode host, not merged: tPrivate.");
+    const merged = read(join(f.into, "codex-threads.json"));
+    expect(Object.keys(merged).sort()).toEqual(["tCloud", "tDiffers", "tOnlyOld", "tSame"]);
+    expect(merged.tOnlyOld).toEqual({ carriedFrom: "tPrev", modelAlias: "default", at: NOW - DAY });
+    expect(merged.tDiffers).toEqual({ placeholder: true, at: NOW });
+    expect(merged.tSame).toEqual({ imported: true, at: NOW });
+    expect((lstatSync(join(f.into, "codex-threads.json")).mode & 0o777).toString(8)).toBe("600");
+    expect(s).toContain(`${path}: Codex thread tDiffers: the joined runner's record kept; Codex thread tPrivate: on a private Codex/OpenCode host, which isn't merged`);
+    expect(s).toContain("codex-threads.json stays where it is anyway");
+    const rec = read(join(f.into, RECORD));
+    expect(rec.leftOut.filter((l: any) => l.path === path).map((l: any) => l.why)).toEqual(["Codex thread tDiffers: the joined runner's record kept", "Codex thread tPrivate: on a private Codex/OpenCode host, which isn't merged"]);
+    // A second run copies nothing more.
+    out = [];
+    expect(main(args(f), deps(), home)).toBe(0);
+    expect(said()).toContain("Codex threads' records: 0 copied; the joined runner's own kept: tDiffers");
+    // --remove-old keeps the file where it is, so what it left out doesn't stop it.
+    out = [];
+    const before = readFileSync(path, "utf8");
+    expect(main(args(f, "--remove-old", "--apply"), deps(), home)).toBe(0);
+    expect(said()).toContain(`keep    ${path} (Codex threads' records, merged by thread id; kept for any not merged)`);
+    expect(said()).not.toContain("wasn't merged");
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(readdirSync(f.from)).toEqual(["codex-threads.json"]);
+  });
+
+  test("codex-threads.json the runner's reader wouldn't take: not merged, listed; the joined runner's untouched", () => {
+    const f = noConflicts(fixture());
+    put(join(f.from, "codex-threads.json"), { t1: { imported: true, at: NOW } });
+    put(join(f.into, "codex-threads.json"), "{not json");
+    expect(main(args(f, "--apply"), deps(), home)).toBe(0);
+    expect(said()).toContain(`Codex threads' records: not merged (the joined runner's own ${join(f.into, "codex-threads.json")} can't be read as JSON; it is left as it is).`);
+    expect(readFileSync(join(f.into, "codex-threads.json"), "utf8")).toBe("{not json");
+    // runnerChecks refuses a merged file that isn't an object of records.
+    expect(runnerChecks(opts(f), [{ kind: "file", path: join(f.into, "codex-threads.json"), content: "[]" }], NOW)[0]).toContain("codex-threads.json wouldn't load in the runner (it isn't an object of thread records)");
+  });
+
+  test("moved sessions' history (modules/move) isn't merged and --remove-old leaves it where it is, --credentials too", () => {
+    const f = noConflicts(fixture());
+    const move = moved(f);
+    expect(main(args(f, "--apply", "--credentials"), deps(), home)).toBe(0);
+    expect(said()).toContain(`Not merged, and left where it is (--remove-old keeps it): ${move} (moved sessions' history`);
+    expect(said()).not.toMatch(/Not merged \(the old runner's own[^\n]*modules\/move/);
+    rmSync(join(f.fromData, "codex-keys"), { recursive: true });
+    out = [];
+    expect(main(args(f, "--remove-old", "--credentials"), deps(), home)).toBe(0);
+    const s = said();
+    expect(s).toContain(`keep    ${move} (moved sessions' history: their agents were told this path)`);
+    expect(s).toContain(`remove  ${join(f.from, "modules", "links")}`);
+    expect(s).toContain(`remove  ${join(f.from, "modules", "peers")}`);
+    expect(s).not.toContain(`remove  ${join(f.from, "modules")}\n`);
+    out = [];
+    expect(main(args(f, "--remove-old", "--apply", "--credentials"), deps(), home)).toBe(0);
+    expect(said()).toContain("Removed (what is kept above stays where it is).");
+    expect(readFileSync(join(move, "s1", "history.md"), "utf8")).toBe("the whole moved history");
+    expect(readdirSync(f.from)).toEqual(["modules"]);
+    expect(readdirSync(join(f.from, "modules"))).toEqual(["move"]);
+    expect(existsSync(f.fromData)).toBe(false);
+    // The backup has all of it, the history too.
+    expect(readFileSync(join(`${f.from}.bak-old-20261216-120000`, "config", "modules", "move", "s1", "history.md"), "utf8")).toBe("the whole moved history");
+  });
+
+  test("--remove-old's backup is beside the old config folder, wherever that is; one folder is said as one", () => {
+    expect(removeBackupPath({ ...parseArgs([], "/home/me"), from: "/srv/old/cfg/" } as Options, NOW)).toBe("/srv/old/cfg.bak-old-20261216-120000");
+    expect(removeBackupPath({ ...parseArgs([], "/home/me"), backupDir: "/elsewhere/b" } as Options, NOW)).toBe("/elsewhere/b");
+    // A runner whose data folder is its config folder.
+    const f = noConflicts(fixture());
+    for (const n of readdirSync(f.fromData)) renameSync(join(f.fromData, n), join(f.from, n));
+    rmSync(f.fromData, { recursive: true });
+    const one = ["--from", f.from, "--from-data", f.from, "--into", f.into];
+    expect(main([...one, "--apply"], deps(), home)).toBe(0);
+    out = [];
+    expect(main([...one, "--remove-old"], deps(), home)).toBe(0);
+    expect(said()).toContain(`A verified backup of the folder is made first, in ${f.from}.bak-old-20261216-120000 (`);
+  });
+
+  test("a data folder the merge creates: recorded, and the printed way back moves it aside; the commands are one && chain that works", () => {
+    const f = noConflicts(fixture());
+    const intoData = join(home, ".local", "share", "tether");
+    expect(existsSync(intoData)).toBe(false);
+    const before = tree(f.into);
+    expect(main(args(f, "--into-data", intoData, "--apply"), deps(), home)).toBe(0);
+    const s = said();
+    expect(s).toContain(`${intoData} isn't there yet: the merge creates it.`);
+    expect(read(join(intoData, "costs.json")).sessions.onlyOld).toBeDefined();
+    const rec = read(join(f.into, RECORD));
+    expect(rec.createdData).toEqual([intoData]);
+    const backup = rec.backup;
+    expect(readdirSync(backup).sort()).toEqual(["config", "manifest.json"]);
+    const printed = s.split("is lost.\n")[1]!.split("\n").map((l) => l.trim());
+    expect(printed).toEqual([
+      "systemctl --user stop tether-runner &&",
+      `mv ${f.into} ${f.into}.after-merge &&`,
+      `cp -a ${backup}/config ${f.into} &&`,
+      `if [ -e ${intoData} ]; then mv ${intoData} ${intoData}.after-merge; fi &&`,
+      "systemctl --user start tether-runner",
+    ]);
+    // Run as printed (systemctl stood in for by true): both folders as before the merge.
+    const r = Bun.spawnSync(["sh", "-c", printed.join("\n").replaceAll("systemctl --user", "true")]);
+    expect(r.exitCode).toBe(0);
+    expect(tree(f.into)).toEqual(before);
+    expect(existsSync(intoData)).toBe(false);
+    expect(existsSync(`${intoData}.after-merge`)).toBe(true);
+    // A step that fails stops the rest: the runner isn't started on half-restored folders.
+    const stops = Bun.spawnSync(["sh", "-c", chained(["false", "touch " + join(root, "started")]).join("\n")]);
+    expect(stops.exitCode).not.toBe(0);
+    expect(existsSync(join(root, "started"))).toBe(false);
+  });
+
+  test("restoreCommands: a created folder that isn't there (the merge failed before it) is skipped, not an error; null: no unit", () => {
+    const gone = join(root, "never-made");
+    expect(restoreCommands(join(root, "b"), [], null, [gone]).some((c) => c.includes("systemctl"))).toBe(false);
+    const r = Bun.spawnSync(["sh", "-c", chained(restoreCommands(join(root, "b"), [], null, [gone])).join("\n")]);
+    expect(r.exitCode).toBe(0);
+    expect(existsSync(`${gone}.after-merge`)).toBe(false);
+  });
+});
+
+describe("staged copies in $TMPDIR go on SIGINT/SIGTERM too (review round 4)", () => {
+  test("while a temporary folder is in use the signal handlers are on; the handler removes it and exits as the signal would", () => {
+    const outside = process.listenerCount("SIGTERM");
+    let dir = "";
+    let code = -1;
+    withTemp((d) => {
+      dir = d;
+      writeFileSync(join(d, "credentials.json"), SECRET);
+      for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) expect(process.listenerCount(sig)).toBeGreaterThan(0);
+      expect(process.listenerCount("SIGTERM")).toBe(outside + 1);
+      onSignal("SIGINT", (c) => (code = c));
+      expect(existsSync(d)).toBe(false);
+    });
+    expect(code).toBe(130);
+    expect(existsSync(dir)).toBe(false);
+    expect(process.listenerCount("SIGTERM")).toBe(outside);
+  });
+
+  test("a SIGTERM while keys are staged doesn't leave them behind (a real process)", () => {
+    const script = join(root, "stage-and-signal.ts");
+    writeFileSync(
+      script,
+      `import { withTemp } from ${JSON.stringify(join(import.meta.dir, "merge-runner-state.ts"))};
+import { writeFileSync } from "node:fs";
+withTemp((d) => {
+  console.log(d);
+  writeFileSync(d + "/credentials.json", "secret");
+  process.kill(process.pid, "SIGTERM");
+  const t = Date.now();
+  while (Date.now() - t < 300) {}
+});
+`,
+    );
+    const tmp = join(root, "tmp");
+    mkdirSync(tmp);
+    const r = Bun.spawnSync([process.execPath, script], { env: { ...process.env, TMPDIR: tmp } });
+    const dir = r.stdout.toString().trim().split("\n")[0]!;
+    expect(dir.startsWith(tmp)).toBe(true);
+    expect(existsSync(dir)).toBe(false);
+    expect(readdirSync(tmp)).toEqual([]);
   });
 });

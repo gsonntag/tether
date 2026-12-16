@@ -288,7 +288,8 @@ runs none of them for you, and the Mac app never updates or restarts `tether-run
    merge, or the part that can't go is left out and listed. `--apply` first copies the cloud
    runner's folders to `<config folder>.bak-merge-<time>` (the dry run says how big that is; it
    refuses without the room), reads the copy back, and prints how to put it back; it never changes
-   `~/.tether`. Sessions the cloud runner already has keep its settings. Queued messages come held
+   `~/.tether`. Codex threads' records (`codex-threads.json`) the cloud runner lacks are copied by
+   thread id. Sessions the cloud runner already has keep its settings. Queued messages come held
    (resume them in the session); the old runner's open approvals are dropped and listed, and a
    fallback's "continue at reset" isn't carried over. API keys and Claude accounts are listed by
    name, not copied: enter them again in Settings, or add `--credentials` to copy the ones the
@@ -300,27 +301,37 @@ runs none of them for you, and the Mac app never updates or restarts `tether-run
    the merge left out is still there: a session or fallback preset, attachment, cost report or
    short link the cloud runner has its own other one of (the merge lists them; move a file out
    yourself, or delete the entry from the old `runner.json` and merge again). It makes and
-   verifies a backup (`~/.tether.bak-old-<time>`) first. Stored keys, Claude accounts and private
-   Codex/OpenCode hosts stay unless you add `--credentials` (which needs a merge with
-   `--credentials`, and refuses while one the cloud runner has otherwise, or a private host, is there).
-   The cloud runner may keep running for this step.
+   verifies a backup (`~/.tether/config.bak-old-<time>`, beside the old config folder) first.
+   Stored keys, Claude accounts and private Codex/OpenCode hosts stay unless you add
+   `--credentials` (which needs a merge with `--credentials`, and refuses while one the cloud
+   runner has otherwise, or a private host, is there). Moved sessions' history
+   (`~/.tether/config/modules/move`: the agents of sessions moved there were told that path) and
+   `codex-threads.json` always stay where they are. The cloud runner may keep running for this step.
 
 To go back, in this order:
 
 1. Remove the host in the Mac app (only its file and socket go).
-2. Stop the cloud runner, and if you merged, put its folders back from the merge's backup (the
-   folder `--apply` printed, `<config folder>.bak-merge-<time>`: it holds `config/`, `data/` when
-   the data folder is a separate one, and `manifest.json`). `--apply` prints these lines with your
-   folders filled in, and so does a merge that fails:
+2. Stop the cloud runner: `systemctl --user stop tether-runner`.
+
+   **Optional, and only right after a merge that went wrong, before using the cloud runner:** put
+   its folders back from the merge's backup (the folder `--apply` printed,
+   `<config folder>.bak-merge-<time>`: it holds `config/`, `data/` when the data folder is a
+   separate one, and `manifest.json`). This reverts everything in the cloud runner's folders to
+   just before the merge: whatever it saved since is lost (its sessions' settings, queues, API
+   costs, keys entered since, refreshed Claude account sign-ins). Going back doesn't need it
+   otherwise: the merged sessions just stay in the cloud runner. `--apply` prints these lines with
+   your folders filled in, and so does a merge that fails; they are one `&&` chain, so a step that
+   fails stops the rest:
 
    ```sh
-   systemctl --user stop tether-runner
    B=~/.config/tether.bak-merge-<time>          # the merge's backup
-   mv <config folder> <config folder>.after-merge
+   mv <config folder> <config folder>.after-merge &&
    cp -a "$B/config" <config folder>
    # only if "$B/data" exists:
-   mv <data folder> <data folder>.after-merge
+   mv <data folder> <data folder>.after-merge &&
    cp -a "$B/data" <data folder>
+   # only if the merge created the data folder (it said "… isn't there yet: the merge creates it"):
+   mv <data folder> <data folder>.after-merge
    ```
 
 3. Take `TETHER_UPSTREAMS_DIR=1` out of `runner.env`. If you want the old code back:
