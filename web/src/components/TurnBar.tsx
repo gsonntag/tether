@@ -69,7 +69,7 @@ export function StepList({ turn, steps, picked, onPick }: { turn: CheckpointInfo
               <span className="t-step-meta">
                 {s.files === undefined ? "" : s.files === 0 ? "no changes" : files(s.files)}
                 {s.late && (
-                  <span className="t-step-flag" title="Its point finished after the call may have started, so it may already hold the call's first writes.">
+                  <span className="t-step-flag" title="Its point finished after the call may have started, so it may already hold the call's first writes: no restore to this step.">
                     late
                   </span>
                 )}
@@ -166,7 +166,7 @@ export function TurnBar({
       )}
       <div className="t-turnbar-restore">
         {stepR && stepR.label === undefined ? (
-          // Codex's step beside other calls: no clean point (the runner refuses it); the turn's restore still works.
+          // A step beside other calls (Codex), or a late one: no clean point (the runner refuses it); the turn's restore still works.
           <span className="t-turnbar-none" title={stepR.why}>
             No restore to this step
           </span>

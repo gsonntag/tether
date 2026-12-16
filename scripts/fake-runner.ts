@@ -1402,6 +1402,7 @@ async function handle(op: string, a: any): Promise<unknown> {
       const step = a.step ? sc.steps[a.checkpointId]?.find((x) => x.id === a.step) : undefined;
       if (!target || (a.step && !step)) throw new Error("That checkpoint is gone.");
       if (step?.overlap) throw new Error("This step ran alongside other calls, so there's no clean point to restore to. Restore the whole turn instead.");
+      if (step?.late) throw new Error("No restore to this step: its snapshot finished after the step began. Restore the whole turn instead.");
       await Bun.sleep(300);
       const nextN = Math.max(...sc.cps.map((c) => c.n)) + 1;
       const paths = ["test-output.txt", "src/refresh.ts"];

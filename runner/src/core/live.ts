@@ -425,6 +425,36 @@ export class LiveControl {
     await this.queue.add(id, text, attachments);
   }
 
+  /**
+   * A message the person sent, with the lines modules want in front of it (a restore's note,
+   * core/sendNotes.ts): what to hand the harness, and the notes to mark sent once it took it. Every
+   * path a person's message takes asks here (a send, a steer into a running turn, the queue's drain,
+   * a steer that starts the next turn beside background work, a source change's carry); one that
+   * resends a message (a retry, a hop) or is Tether's own gets none.
+   */
+  private noted(id: string, text: string, o: SendOpts): { out: string; notes?: SendNote[] } {
+    // A message carrying them is on its way (a steer right behind a send): not twice.
+    const notes = personSend(o) && !this.notesOut.has(id) ? this.core.o.sendNotes?.pending(id) : undefined;
+    if (!notes) return { out: text };
+    this.notesOut.add(id);
+    return { out: withNotes(notes, text), notes };
+  }
+
+  /** Sessions with a message on its way that carries notes (noted). */
+  private notesOut = new Set<string>();
+
+  /** The harness took the message that carried `notes`: their modules drop them. */
+  private notesSent(notes: SendNote[] | undefined, id: string) {
+    if (!notes) return;
+    this.notesOut.delete(id);
+    this.core.o.sendNotes?.sent(notes, id);
+  }
+
+  /** The message that carried `notes` didn't go (or went and was marked): they wait for the next. */
+  private notesBack(notes: SendNote[] | undefined, id: string) {
+    if (notes) this.notesOut.delete(id);
+  }
+
   /** The runner-wide pause (stopAll): kept in runner.json until resumeAll. */
   pausedAll(): boolean {
     return this.core.o.prefs.paused() === "stopped";
@@ -560,7 +590,14 @@ export class LiveControl {
       if (this.pausedAll()) return this.whilePaused(id, text, attachments, o);
       if (!o.queued && !o.tether && s.state.queueHeldBy !== "terminal") this.queue.release(s);
       s.limitHit = s.lastSend = undefined;
-      return this.steerOut(() => d.steer!(withAttachments(text, attachments), attachments))!;
+      // The person's message, though it goes as a steer: a restore's note goes with it.
+      const { out, notes } = this.noted(id, text, o);
+      try {
+        await this.steerOut(() => d.steer!(withAttachments(out, attachments), attachments))!;
+        return this.notesSent(notes, id);
+      } finally {
+        this.notesBack(notes, id);
+      }
     }
     // Checked and claimed with no await in between, so two sends can't both start a turn.
     if (s.state.status !== "idle" || s.sending) throw new Error(`${AGENT_NAMES[s.summary.harness]} is still working. Stop it first, or wait for it to finish.`);
@@ -576,6 +613,7 @@ export class LiveControl {
     s.setState({ error: undefined });
     this.status(s, "running");
     let pausedLate = false;
+    let notes: SendNote[] | undefined;
     try {
       this.applyNextDeployment(s);
       await this.core.load(s);
@@ -617,8 +655,9 @@ export class LiveControl {
       if (o.retryId && (s.retry?.id !== o.retryId || s.retrySuppressed || s.retry.fingerprint !== this.retryIdentity(s).fingerprint)) throw new SendCancelled();
       // A module's line for the agent (a restore's, core/sendNotes.ts) goes in front of a message the
       // person sent; one that resends a message (a retry, a hop) already has it in its text.
-      const notes = personSend(o) ? this.core.o.sendNotes?.pending(id) : undefined;
-      const out = notes ? withNotes(notes, text) : text;
+      const noted = this.noted(id, text, o);
+      const out = noted.out;
+      notes = noted.notes;
       s.lastSend = { text: out, attachments, ...(o.tether ? { tether: true } : {}) };
       s.retrySuppressed = false;
       s.turnActed = false;
@@ -626,7 +665,7 @@ export class LiveControl {
       s.rateHit = undefined;
       s.clientId = o.clientId;
       await d.send(withAttachments(out, attachments), attachments, shown, o.beforeEnqueue ? { beforeEnqueue: o.beforeEnqueue } : undefined);
-      if (notes) this.core.o.sendNotes!.sent(notes, id);
+      this.notesSent(notes, id);
       s.fresh = false;
       if (this.core.o.prefs.get(id).blank) this.core.o.prefs.set(id, { blank: undefined });
       if (o.continued) this.core.log(`${id}: continued the turn the restart cut off`);
@@ -658,6 +697,7 @@ export class LiveControl {
       if (s.sending === me) s.sending = undefined;
       if (s.sentOut === me) s.sentOut = undefined;
       if (s.cancelSend === me) s.cancelSend = undefined;
+      this.notesBack(notes, id);
       if (s.state.status === "idle" && !s.retry) s.lastSend = undefined;
       // A send keeps a session in memory: it may go now (a start that failed).
       this.core.scheduleEvict(s);
@@ -670,7 +710,7 @@ export class LiveControl {
    * harness has answered it. Until then nothing has changed: anything that fails leaves this thread,
    * its source and the message where they were, with the change still waiting. Nothing falls back.
    */
-  private async carry(s: Session, source: BillingSource, text: string, attachments: Attachment[], o: { queued?: boolean; tether?: boolean }) {
+  private async carry(s: Session, source: BillingSource, text: string, attachments: Attachment[], o: SendOpts) {
     if (s.carrying) throw new Error(`${AGENT_NAMES[s.summary.harness]} is still working. Stop it first, or wait for it to finish.`);
     if (!this.carrier) throw new Error("This runner can't change a session's source.");
     s.carrying = true;
@@ -692,6 +732,10 @@ export class LiveControl {
       if (!permitted()) throw new Error("The fallback step exceeds this session's current permissions.");
     };
     let n: Session | undefined;
+    // The person's message goes to the new thread as Tether's (it starts that thread), so its notes
+    // (a restore's, kept under this session) are put in front here, and taken once the new thread
+    // answered it and is about to take this one's place; a carry that fails leaves them here.
+    const { out: carried, notes } = this.noted(s.id, text, o);
     // The hop's reservation (R6.3'): no other hop on this conversation until the carry ends.
     let releaseLock: (() => void) | undefined;
     try {
@@ -718,7 +762,7 @@ export class LiveControl {
           // Checked again in the same step as the hand-over (O5): a Stop, a chain edit or a lower
           // permission during the load or the start means nothing goes out. A pause too.
           if (stopped()) throw new SendCancelled();
-          await this.send(id, text, attachments, {
+          await this.send(id, carried, attachments, {
             tether: true,
             beforeEnqueue: () => {
               refused = stopped() ? "stopped" : !permitted() ? "permission" : undefined;
@@ -746,6 +790,8 @@ export class LiveControl {
         this.core.unpin(n);
       }
       s.fallbackCarrySnapshot = undefined;
+      // Before the handover, which moves any note still here to the new thread (the "continued" event).
+      this.notesSent(notes, s.id);
       if (hop) {
         if (s.provisionalHop === hop) s.provisionalHop = undefined;
         this.successorOf.delete(n);
@@ -790,6 +836,7 @@ export class LiveControl {
       if (hop && s.provisionalHop === hop) s.provisionalHop = undefined;
       if (hop && n) this.successorOf.delete(n);
       releaseLock?.();
+      this.notesBack(notes, s.id);
       s.carrying = false;
       this.core.unpin(s);
     }
@@ -965,11 +1012,18 @@ export class LiveControl {
     // A command waits for the turn, as in the queue (SPEC §9 Commands).
     if (await this.commands.isCommand(s, text)) return void (await this.queue.add(id, text, attachments));
     const d = s.driver;
-    const out = this.steerOut(() => d.steer!(withAttachments(text, attachments), attachments));
-    // Paused during the awaits above: it waits in the queue instead.
-    if (!out) return void (await this.queue.add(id, text, attachments));
-    s.turnActed = true;
-    await out;
+    // The person's message into the turn (one Tether's own send started, say): a restore's note goes with it.
+    const { out: text2, notes } = this.noted(id, text, {});
+    const out = this.steerOut(() => d.steer!(withAttachments(text2, attachments), attachments));
+    try {
+      // Paused during the awaits above: it waits in the queue instead (the note stays for it).
+      if (!out) return void (await this.queue.add(id, text, attachments));
+      s.turnActed = true;
+      await out;
+      this.notesSent(notes, id);
+    } finally {
+      this.notesBack(notes, id);
+    }
   }
 
   // ---------------- subagents steered through the main agent (SPEC §6a) ----------------

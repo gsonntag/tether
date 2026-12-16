@@ -604,6 +604,36 @@ test("after a restore, the person's next message carries one line for the agent,
   expect((await data("checkpoints", { sessionId: "claude:n" })).checkpoints[0]).toMatchObject({ kind: "turn", prompt: "now fix the test" });
 });
 
+test("a carry (the session goes on under a new id): an unsent note goes with it, kept across a restart", async () => {
+  const d = repo();
+  const bus = new EventBus<CoreEvents>();
+  const ops = new OpRegistry();
+  const sendNotes = new SendNotes(() => {});
+  const dataDir = temp();
+  const look: SessionLook = { summary: { id: "claude:old", projectPath: d, title: "O", mode: "live", status: "idle" } as never, status: "running", requests: [], state: { queue: [] } as never, busy: false, background: false };
+  await gitModule.start({ ops, bus, gates: new ToolGates(() => {}), sendNotes, dataDir, log: () => {}, session: () => look, sessions: { open: async () => look, list: () => [] } } as never);
+  bus.emit("turnStarted", { sessionId: "claude:old" });
+  writeFileSync(join(d, "a.txt"), "edited\n");
+  look.status = "idle";
+  bus.emit("turnEnded", { sessionId: "claude:old" });
+  const r = await ops.handle("restoreCheckpoint" as never, { sessionId: "claude:old", checkpointId: "1" } as never);
+  expect(r.ok).toBe(true);
+  const line = sendNotes.pending("claude:old")![0]!.line;
+  bus.emit("continued", { from: "claude:old", to: "claude:new" });
+  expect(sendNotes.pending("claude:old")).toBeUndefined();
+  const moved = sendNotes.pending("claude:new")!;
+  expect(moved[0]!.line).toBe(line);
+  // Kept on disk under the new id (it has no checkpoints of its own yet).
+  const again = new Checkpoints({ dir: join(dataDir, "checkpoints"), look: () => look, open: async () => look, list: () => [], log: () => {} });
+  expect(again.restoreNote("claude:new")).toMatchObject({ toN: 1 });
+  expect(again.restoreNote("claude:old")).toBeUndefined();
+  sendNotes.sent(moved, "claude:new");
+  expect(sendNotes.pending("claude:new")).toBeUndefined();
+  // Nothing to move: nothing happens.
+  bus.emit("continued", { from: "claude:new", to: "claude:third" });
+  expect(sendNotes.pending("claude:third")).toBeUndefined();
+});
+
 // A big repo: targeted points cost the files named (plus reading the tree); full ones, through the kept index, don't hash a
 // dirty file again. Slow to set up (50,000 files): TETHER_SKIP_SLOW=1 or CI skips it.
 const SLOW = !!process.env.CI || !!process.env.TETHER_SKIP_SLOW;

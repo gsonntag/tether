@@ -34,7 +34,7 @@ export function stepMenuItems(got: ToolCheckpoint | null | undefined, error: str
     { id: "show", label: "Show changes", onClick: act.show },
     r.label !== undefined
       ? { id: "restore", label: r.label, onClick: act.restore, isDisabled: !!got.blocked, ...(got.blocked ? { description: got.blocked } : {}) }
-      : { id: "restore", label: <span title={r.why}>No restore to this step</span>, description: "It ran alongside other calls. Restore the whole turn in Diff.", isDisabled: true },
+      : { id: "restore", label: <span title={r.why}>No restore to this step</span>, description: `${r.short} Restore the whole turn in Diff.`, isDisabled: true },
   ];
 }
 

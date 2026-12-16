@@ -44,7 +44,7 @@ test("the step list: the whole turn, each call (tool and what it did, files), ga
 });
 
 test("picking a step words its restore by its point; one that overlapped has none, and says why", () => {
-  expect(bar({ steps: STEPS, step: "3.2" })).toContain("Restore files to before this step");
+  expect(bar({ steps: STEPS, step: "3.3" })).toContain("Restore files to before this step");
   const codex = [step(1, { name: "shell", kind: "shell", label: "ls", point: "afterPrevious" }), step(2, { name: "shell", kind: "shell", label: "npm test", point: "afterPrevious", overlap: true })];
   const after = bar({ steps: codex, step: "3.1" });
   expect(after).toContain("Restore files to after the previous step");
@@ -53,6 +53,10 @@ test("picking a step words its restore by its point; one that overlapped has non
   expect(over).not.toContain("Restore files to");
   expect(over).toMatch(/<span class="t-turnbar-none" title="This step ran alongside other calls[^"]*Restore the whole turn instead.">No restore to this step<\/span>/);
   expect(over).toContain(">overlapped</span>");
+  // Late (its snapshot finished after the step began): none either, said so.
+  const late = bar({ steps: STEPS, step: "3.2" });
+  expect(late).not.toContain("Restore files to");
+  expect(late).toMatch(/<span class="t-turnbar-none" title="No restore to this step: its snapshot finished after the step began[^"]*Restore the whole turn instead.">No restore to this step<\/span>/);
 });
 
 test("refused while a turn runs, said as for turns", () => {
@@ -102,16 +106,21 @@ test("the card's menu: asked when opened, then Show changes and the restore word
   expect(labels(undefined)).toEqual([{ label: "Looking up its step…", off: true, d: undefined }]);
   expect(labels(null)[0]).toMatchObject({ label: "No checkpoint for this call", off: true });
   expect(labels(undefined, "Runner offline")[0]).toMatchObject({ off: true, d: "Runner offline" });
-  const got: ToolCheckpoint = { checkpointId: "3", step: STEPS[1]! };
+  const got: ToolCheckpoint = { checkpointId: "3", step: { ...STEPS[1]!, late: undefined } };
   expect(labels(got)).toEqual([
     { label: "Show changes", off: false, d: undefined },
     { label: "Restore files to before this step", off: false, d: undefined },
   ]);
-  expect(labels({ ...got, step: { ...STEPS[1]!, point: "afterPrevious" } })[1]!.label).toBe("Restore files to after the previous step");
+  expect(labels({ ...got, step: { ...got.step, point: "afterPrevious" } })[1]!.label).toBe("Restore files to after the previous step");
   expect(labels({ ...got, blocked: "The session is working. Wait for its turn to finish, or stop it." })[1]).toEqual({ label: "Restore files to before this step", off: true, d: "The session is working. Wait for its turn to finish, or stop it." });
-  const over = labels({ ...got, step: { ...STEPS[1]!, point: "afterPrevious", overlap: true } })[1]!;
+  const over = labels({ ...got, step: { ...got.step, point: "afterPrevious", overlap: true } })[1]!;
   expect(over.off).toBe(true);
   expect(over.label).toMatch(/^<span title="This step ran alongside other calls[^"]*">No restore to this step<\/span>$/);
+  expect(over.d).toBe("It ran alongside other calls. Restore the whole turn in Diff.");
+  const late = labels({ ...got, step: STEPS[1]! })[1]!;
+  expect(late.off).toBe(true);
+  expect(late.label).toMatch(/^<span title="No restore to this step: its snapshot finished after the step began[^"]*">No restore to this step<\/span>$/);
+  expect(late.d).toBe("Its snapshot finished after the step began. Restore the whole turn in Diff.");
 });
 
 test("the line for the agent shows over the next message, quietly; the message reads as typed", () => {

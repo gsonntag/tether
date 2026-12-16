@@ -90,3 +90,102 @@ test("a message from the queue is the person's too", async () => {
   for (let i = 0; i < 100 && !sent().length; i++) await Bun.sleep(10);
   expect(sent()).toEqual(["[Tether: files restored] Files were restored.\n\nqueued one"]);
 });
+
+test("a person's steer into a running turn carries it (a turn Tether's own send started)", async () => {
+  const { adapter, core, live, set, taken } = setup();
+  adapter.capabilities = { ...adapter.capabilities, canSteer: true };
+  adapter.addStored("s1", []);
+  // A turn that runs until told otherwise, started on the person's behalf (a peer's message, say).
+  adapter.script = () => [];
+  await live.send("claude:s1", "[From Tether] a peer asks", [], { tether: true });
+  const s = await core.open("claude:s1");
+  expect(s.state.status).toBe("running");
+  set("[Tether: files restored] Files were restored.");
+  await live.steer("claude:s1", "also this");
+  const d = adapter.drivers.find((x) => x.nativeId === "s1")!;
+  expect(d.sent).toEqual(["[From Tether] a peer asks"]);
+  expect(d.steered).toEqual(["[Tether: files restored] Files were restored.\n\nalso this"]);
+  expect(taken).toHaveLength(1);
+  await live.steer("claude:s1", "and this");
+  expect(d.steered.at(-1)).toBe("and this");
+});
+
+test("with only background work running, the person's message goes as a steer and carries it", async () => {
+  const { adapter, core, live, set, taken } = setup();
+  adapter.addStored("s1", []);
+  await live.send("claude:s1", "start");
+  await idle(core, "claude:s1");
+  const d = adapter.drivers.find((x) => x.nativeId === "s1")!;
+  // The main agent is free; a background subagent runs on.
+  d.freeBeside = true;
+  set("[Tether: files restored] Files were restored.");
+  await live.send("claude:s1", "while it runs");
+  expect(d.sent).toEqual(["start"]);
+  expect(d.steered).toEqual(["[Tether: files restored] Files were restored.\n\nwhile it runs"]);
+  expect(taken).toHaveLength(1);
+  // From the queue the same way; Tether's own, none.
+  set("[Tether: files restored] Again.");
+  await live.send("claude:s1", "[From Tether] note", [], { tether: true });
+  expect(d.steered.at(-1)).toBe("[From Tether] note");
+  const release = live.hold("claude:s1", "Restoring files…");
+  await live.send("claude:s1", "queued");
+  release();
+  for (let i = 0; i < 100 && d.steered.length < 3; i++) await Bun.sleep(10);
+  expect(d.steered.at(-1)).toBe("[Tether: files restored] Again.\n\nqueued");
+  expect(taken).toHaveLength(2);
+});
+
+test("a source change's carry: the new thread gets it with the person's message, taken only once the carry is done", async () => {
+  const { adapter, core, live, set, taken } = setup();
+  adapter.capabilities = { ...adapter.capabilities, sourceCarry: true };
+  adapter.addStored("s1", []);
+  await live.send("claude:s1", "before");
+  await idle(core, "claude:s1");
+  let n = 0;
+  let fail = false;
+  live.carrier = async () => {
+    const nativeId = `carried-${++n}`;
+    adapter.addStored(nativeId, []);
+    const id = `claude:${nativeId}`;
+    core.o.prefs.set(id, { carrying: true, projectPath: "/p" });
+    await live.resumeLive(await core.open(id));
+    if (fail) adapter.drivers.at(-1)!.sendError = new Error("new thread down");
+    return id;
+  };
+  set("[Tether: files restored] Files were restored.");
+  // A carry that fails: the note stays for the next message.
+  fail = true;
+  core.o.prefs.set("claude:s1", { nextSource: "anthropic" });
+  await expect(live.send("claude:s1", "on a key")).rejects.toThrow("new thread down");
+  expect(taken).toEqual([]);
+  fail = false;
+  core.o.prefs.set("claude:s1", { nextSource: "anthropic" });
+  await live.send("claude:s1", "on a key");
+  const to = adapter.drivers.find((x) => x.nativeId === "carried-2")!;
+  expect(to.sent).toEqual(["[Tether: files restored] Files were restored.\n\non a key"]);
+  expect(taken).toHaveLength(1);
+  expect((await core.open("claude:s1")).movedTo).toBe("claude:carried-2");
+});
+
+test("a steer right behind a send that carries it doesn't carry it again", async () => {
+  const { adapter, core, live, set, taken } = setup();
+  adapter.capabilities = { ...adapter.capabilities, canSteer: true };
+  adapter.addStored("s1", []);
+  adapter.script = () => [];
+  set("[Tether: files restored] Files were restored.");
+  let let_go!: () => void;
+  const gate = new Promise<void>((r) => (let_go = r));
+  adapter.onDriver = (d) => void (d.beforeSend = () => gate);
+  const first = live.send("claude:s1", "first");
+  const s = await core.open("claude:s1");
+  for (let i = 0; i < 200 && !(s.sending && s.sentOut === s.sending); i++) await Bun.sleep(5);
+  s.setState({ status: "running" });
+  const steer = live.steer("claude:s1", "second");
+  await Bun.sleep(20);
+  let_go();
+  await Promise.all([first, steer]);
+  const d = adapter.drivers.find((x) => x.nativeId === "s1")!;
+  expect(d.sent).toEqual(["[Tether: files restored] Files were restored.\n\nfirst"]);
+  expect(d.steered).toEqual(["second"]);
+  expect(taken).toHaveLength(1);
+});

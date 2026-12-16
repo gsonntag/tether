@@ -24,9 +24,15 @@ export function stepTitle(s: { name: string; label?: string }): string {
   return label && label !== s.name ? `${s.name} ${label}` : s.name;
 }
 
-/** Can a step's files be restored on its own, and how the restore reads (the step list and the tool card alike). */
-export function stepRestore(s: Pick<CheckpointStep, "point" | "overlap">): { label: string } | { label?: undefined; why: string } {
-  if (s.point === "afterPrevious" && s.overlap) return { why: "This step ran alongside other calls (parallel calls, a background command or a subagent), so there's no clean point to restore to. Restore the whole turn instead." };
+/**
+ * Can a step's files be restored on its own, and how the restore reads (the step list and the tool
+ * card alike). None (the runner refuses it) when it overlapped other calls, or when it's late: its
+ * snapshot finished after the step began, so it may hold some of the step's own writes. `short`: the
+ * reason in a few words, `why`: the whole of it.
+ */
+export function stepRestore(s: Pick<CheckpointStep, "point" | "overlap" | "late">): { label: string } | { label?: undefined; short: string; why: string } {
+  if (s.overlap) return { short: "It ran alongside other calls.", why: "This step ran alongside other calls (parallel calls, a background command or a subagent), so there's no clean point to restore to. Restore the whole turn instead." };
+  if (s.late) return { short: "Its snapshot finished after the step began.", why: "No restore to this step: its snapshot finished after the step began, so it may already hold some of the step's own changes. Restore the whole turn instead." };
   return { label: s.point === "afterPrevious" ? "Restore files to after the previous step" : "Restore files to before this step" };
 }
 

@@ -851,6 +851,24 @@ export class Checkpoints {
     return note;
   }
 
+  /**
+   * The session went on under another id (a source change's carry, a renewed thread, a move): a note
+   * not yet sent goes with it, so the person's next message, which goes there now, tells the agent.
+   * The checkpoints themselves stay with the old id.
+   */
+  continued(from: string, to: string) {
+    if (from === to) return;
+    const sc = this.store.get(from);
+    const note = sc?.note;
+    if (!sc || !note) return;
+    const there = this.store.get(to) ?? { sessionId: to, root: sc.root, next: 1, items: [] };
+    // A newer restore of its own there wins.
+    if (!there.note || there.note.at < note.at) there.note = note;
+    this.store.put(there);
+    delete sc.note;
+    this.store.put(sc);
+  }
+
   /** The restore note as the line in front of the person's next message, taken once that went. */
   sendNote(sessionId: string): { line: string; sent(): void } | undefined {
     const note = this.restoreNote(sessionId);
@@ -1070,6 +1088,8 @@ export function startCheckpoints(ctx: ModuleContext): { checkpoints: Checkpoints
     ...(ctx.gates ? [ctx.gates.onBefore((g) => c.beforeTool(g)), ctx.gates.onAfter((g) => c.afterTool(g))] : []),
     // After a restore, the person's next message tells the agent which files went back (decision 8).
     ...(ctx.sendNotes ? [ctx.sendNotes.on((sessionId) => c.sendNote(sessionId))] : []),
+    // A carry (or a renewed thread) goes on under a new id: an unsent note follows it.
+    ctx.bus.on("continued", ({ from, to }) => c.continued(from, to)),
   ];
   ctx.ops.register("checkpoints", ({ sessionId }) => c.list(sessionId));
   ctx.ops.register("checkpointSteps", ({ sessionId, checkpointId }) => {

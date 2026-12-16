@@ -1939,7 +1939,9 @@ have all this (the server passes the flag on); a browser that doesn't ask for st
 
 **The note to the agent** (decision 8). Each restore (and undo) keeps a note: the turn, the step, its
 tool and label, its point, and the paths it wrote or removed. The next message the person sends to
-the session (typed, or from their queue) goes to the harness with one line in front, tagged
+the session (typed, or from their queue; as a new turn, a steer into a running turn, a steer that
+starts the next turn beside background work, or a source change's carry to a new thread) goes to the
+harness with one line in front, tagged
 `[Tether: files restored]`: "Files were restored to how they were before your Bash call "npm test"
 (turn 3, step 2): a.ts, b.ts. Only files changed; this conversation wasn't rewound, so read a file
 again before you edit it." (after the call before, for Codex's points; before turn N, for a turn's;
@@ -1947,8 +1949,10 @@ again before you edit it." (after the call before, for Codex's points; before tu
 paths hold). The core asks for such lines right before a message goes to the harness (send notes,
 `core/sendNotes.ts`, which the checkpoints module answers) and puts them in the message's own text,
 so the transcript, live and as the harness stores it, holds what the agent got, on every device.
-The note is taken only once the harness took the message: a send that fails or is cancelled leaves
-it for the next. Tether's own sends, retries, continues and fallback hops carry none (a retry resends
+The note is taken only once the harness took the message (a carry's, once the new thread answered
+it): a send that fails or is cancelled leaves it for the next, and a steer right behind a send that
+carries it doesn't carry it again. A note not yet sent follows the session when it goes on under a
+new id (a carry, a renewed thread). It goes only to the restored session, not to others in the repo. Tether's own sends, retries, continues and fallback hops carry none (a retry resends
 the text that has it). A newer restore replaces an unsent note. The transcript shows the line
 quietly over the message, never as part of it; the turn's label, titles and the pending copy's match
 leave it out; text a person types that starts with the tag is defanged as Tether's markers are.
@@ -1958,15 +1962,17 @@ leave it out; text a person types that starts with the tag is defanged as Tether
 changed; a subagent's marked), with "Changed outside the agent · N files" between calls (and after
 the last) and late, outside and overlapped as small flags. Picking a step shows its diff; the button
 becomes **Restore files to before this step** (`point: "before"`) or **Restore files to after the
-previous step** (`afterPrevious`); a step with `overlap` has no button but "No restore to this step",
-whose tooltip says why (Whole turn still restores the turn). Restores are refused while anything
+previous step** (`afterPrevious`); a step with `overlap` or `late` has no button but "No restore to
+this step", whose tooltip says why ("its snapshot finished after the step began", for a late one;
+Whole turn still restores the turn). Restores are refused while anything
 runs, said under the button as for turns; the restore is then the newest checkpoint, labelled
 "Restored to before turn 3 · step 2 (Bash npm test)", with **Undo restore**. On a phone the list
 scrolls inside the bar. Tool cards of calls that may change files have a ⋯ (with a mouse only on
 hover or focus, on touch always; none while the call runs, on a subagent's or side chat's
 transcript, for a view-only share, or on an older runner): opening it asks `toolCheckpoint` (no
 fetch per card), then offers **Show changes** (Diff → Turn on that step) and the restore worded as
-above (disabled with the reason while something runs; "No restore to this step" for an overlap).
+above (disabled with the reason while something runs; "No restore to this step" for an overlap or a
+late point, with the reason in a few words).
 A restore from a card says on the card what it did, with **Undo**.
 
 Steps live and die with their turn (14 days, 200 turns). At most 100 per turn (later calls have no
