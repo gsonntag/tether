@@ -66,7 +66,10 @@ function cleanUpstreams(v: unknown): RunnerUpstream[] {
   const out: RunnerUpstream[] = [];
   for (const u of v.slice(0, MAX_UPSTREAMS)) {
     if (!isObj(u) || (u.kind !== "cloud" && u.kind !== "desktop") || typeof u.connected !== "boolean" || typeof u.label !== "string") continue;
-    const label = u.label.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").trim().slice(0, 80);
+    // Control and format characters (bidi overrides, zero-width) out, cut by code points; an entry
+    // whose label is then empty is left out.
+    const label = [...u.label.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim()].slice(0, 80).join("").trim();
+    if (!label) continue;
     out.push({ kind: u.kind, label, connected: u.connected });
   }
   return out;

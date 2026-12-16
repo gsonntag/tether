@@ -56,6 +56,9 @@ describe("wire", () => {
     const upstreams = [{ kind: "desktop", label: "Tether on mac", connected: true, extra: 1 }, { kind: "cloud", label: " a\nb ", connected: false }, { kind: "other", label: "x", connected: true }, { kind: "cloud", label: 5, connected: true }, "x"];
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, upstreams } })) as any).runner.upstreams).toEqual([{ kind: "desktop", label: "Tether on mac", connected: true }, { kind: "cloud", label: "a b", connected: false }]);
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, upstreams: "no" } })) as any).runner.upstreams).toBeUndefined();
+    const oddLabels = [{ kind: "cloud", label: "a\u202eb\u200c", connected: true }, { kind: "cloud", label: "\u200b \u2066", connected: true }, { kind: "desktop", label: "😀".repeat(90), connected: true }];
+    const got = (parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, upstreams: oddLabels } })) as any).runner.upstreams;
+    expect(got.map((u: any) => u.label)).toEqual(["ab", "😀".repeat(80)]);
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, upstreams: Array(40).fill({ kind: "cloud", label: "x", connected: true }) } })) as any).runner.upstreams).toHaveLength(16);
     // stopAll's flags (the desktop app): only their one shape passes.
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, stopAll: true, paused: "stopped" } })) as any).runner).toMatchObject({ stopAll: true, paused: "stopped" });

@@ -183,6 +183,22 @@ describe("runner ids through the front door", () => {
     await until(() => ok.frames.some((m) => m.t === "welcome"));
   });
 
+  test("a raw hello's upstreams over a runner socket: the owner's list has them, an editor's doesn't", async () => {
+    const { base } = app(undefined, { dev: false, identify });
+    const owner = await open(`ws://${base}/api/ws`, as("owner"));
+    const editor = await open(`ws://${base}/api/ws`, as("editor"));
+    const runner = await open(`ws://${base}/api/runner`, as("runner"));
+    // As a runner sends it (unparsed JSON): a good entry, one with a bidi override and zero-width
+    // characters in its label, one whose label is only those, and junk.
+    runner.ws.send(`{"t":"hello","runner":{"id":"box","name":"box","hostname":"box","version":"0","protocol":${PROTOCOL_VERSION},"harnesses":[],"shared":[{"email":"ed@x","access":"drive"}],"upstreams":[{"kind":"desktop","label":"Tether on mac","connected":true},{"kind":"cloud","label":"tether\u202e.example\u200b","connected":false},{"kind":"desktop","label":"\u200b\u2066","connected":true},{"kind":"evil","label":"x","connected":true}]}}`);
+    const listed = (s: { frames: any[] }) => s.frames.filter((m) => m.t === "runners").at(-1)?.runners.find((r: any) => r.id === "box");
+    await until(() => !!listed(owner) && !!listed(editor));
+    expect(listed(owner).upstreams).toEqual([{ kind: "desktop", label: "Tether on mac", connected: true }, { kind: "cloud", label: "tether.example", connected: false }]);
+    expect(listed(editor).access).toBe("drive");
+    expect(listed(editor).upstreams).toBeUndefined();
+    expect(listed(editor).shared).toBeUndefined();
+  });
+
   test("dev mode: the dev runner token is the owner token", async () => {
     const { base } = app();
     const r = await open(`ws://${base}/api/runner`, { headers: { Authorization: "Bearer dev" } });

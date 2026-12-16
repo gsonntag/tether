@@ -189,7 +189,9 @@ describe("runner tokens", () => {
 
   test("localRunnerName: any runner id but app and runner", () => {
     for (const n of ["runner-mac", "instance-20260403-0633", "a", "x.y_z-1", "x".repeat(80)]) expect(localRunnerName(n)).toBe(true);
-    for (const n of ["app", "runner", "", "a:b", "a b", "x".repeat(81), "a/b"]) expect(localRunnerName(n)).toBe(false);
+    for (const n of ["app", "runner", "", "a:b", "a b", "x".repeat(81), "a/b", ".", "..", ".hidden", "-x", "_x"]) expect(localRunnerName(n)).toBe(false);
+    expect(localRunnerName("x".repeat(80))).toBe(true);
+    expect(localRunnerName("0x")).toBe(true);
   });
 
   test("the app token is never a runner; a runner token never opens the app", async () => {
