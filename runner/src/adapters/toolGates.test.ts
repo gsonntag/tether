@@ -5,7 +5,7 @@
 // transcript part, always failing open.
 
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Sink } from "../core/adapter";
@@ -246,3 +246,39 @@ test("OpenCode: the driver gates its session's calls under the tool part's id (o
     fake.stop();
   }
 });
+
+test("OpenCode: a private host passes the runner's gates on to its server, never takes the socket, and stops on SIGTERM", async () => {
+  const dir = temp();
+  const data = join(dir, "data");
+  const home = join(dir, "home");
+  const seen = join(dir, "server-env.json");
+  // A stand-in for `opencode serve`: says what it was given, answers the health check.
+  const bin = join(dir, "opencode");
+  writeFileSync(bin, `#!${process.execPath}\nconst a = process.argv;\nrequire("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ ...process.env, PID: String(process.pid) }));\nBun.serve({ hostname: "127.0.0.1", port: Number(a[a.indexOf("--port") + 1]), fetch: () => new Response("ok") });\n`, { mode: 0o755 });
+  const host = Bun.spawn([process.execPath, join(import.meta.dir, "opencode", "privateHost.ts"), home, "azure", "h1", "https://example.invalid", bin], {
+    // As the runner starts it (sources.ts): its data folder, the gates' socket and token; not under test.
+    env: { PATH: process.env.PATH ?? "", HOME: dir, TETHER_DATA_DIR: data, TETHER_GATEWAY_KEY: "not-a-key", TETHER_OC_MODELS: "[]", TETHER_OC_GATE: join(dir, "runner-gate.sock"), TETHER_OC_GATE_TOKEN: "a".repeat(64) },
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  try {
+    for (let i = 0; i < 150 && !existsSync(join(home, "server.json")); i++) await Bun.sleep(100);
+    expect(existsSync(join(home, "server.json"))).toBe(true);
+    const env = JSON.parse(readFileSync(seen, "utf8"));
+    expect([env.TETHER_OC_GATE, env.TETHER_OC_GATE_TOKEN]).toEqual([join(dir, "runner-gate.sock"), "a".repeat(64)]);
+    // The runner's socket stays the runner's: the host made none of its own.
+    expect(existsSync(data) ? readdirSync(data).filter((f) => f.startsWith("opencode-gate")) : []).toEqual([]);
+    host.kill("SIGTERM");
+    const code = await Promise.race([host.exited, Bun.sleep(5000).then(() => "still running")]);
+    expect(code).not.toBe("still running");
+  } finally {
+    host.kill("SIGKILL");
+    // The stand-in too, should the host have left it.
+    try {
+      process.kill(Number(JSON.parse(readFileSync(seen, "utf8")).PID), "SIGKILL");
+    } catch {}
+    // Its config folder is read-only while it serves.
+    Bun.spawnSync(["chmod", "-R", "u+w", dir]);
+  }
+}, 30_000);
