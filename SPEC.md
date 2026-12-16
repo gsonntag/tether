@@ -1698,8 +1698,9 @@ first. The notice says "The turn already acted, so Tether asked it to continue w
 This goes the same way as a replay, whether in place, as a Codex carry or as a return to an earlier
 thread (with its archive line after the continue). A move sends its own "Continue the task where it
 stopped". If that continue also runs out, the chain goes on down in the same way until it reaches
-the end. The person's own message wins: if one waits in an unheld queue when the hop starts, no
-continue is sent, and that message goes next. A held queue stays held. With nothing Tether sent in
+the end. The person's own message wins. If one waits in an unheld queue when the hop starts, or arrives
+before the continue would go (checked again once the new process or thread is ready), no continue
+is sent, and that message goes next. A held queue stays held. With nothing Tether sent in
 that turn, the chat asks for a new message. A terminal or ongoing background work blocks switching.
 
 On Claude (`capabilities.sourceSwitch`) the next message's process start takes the new source.

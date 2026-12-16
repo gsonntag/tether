@@ -84,6 +84,14 @@ class FallbackStepProblemError extends Error {
   }
 }
 
+/** A carry hop's continue was dropped at the last moment: the person's own message waits to go instead. */
+class PersonFirstError extends Error {
+  constructor() {
+    super("The person's message waits to go next.");
+    this.name = "PersonFirstError";
+  }
+}
+
 class FallbackHandoffTimeoutError extends Error {
   constructor() {
     super("Background work is still running. Stop it, or send a message to try again.");
@@ -2601,12 +2609,13 @@ export class LiveControl {
     settings: StartOpts;
     sourceModel?: string;
     resume: boolean;
-    send?: { text: string; attachments: Attachment[]; tether?: boolean; releaseQueue?: boolean };
+    /** `unless`: asked once the process is up, just before the send; true drops it (the hop commits sending nothing) */
+    send?: { text: string; attachments: Attachment[]; tether?: boolean; releaseQueue?: boolean; unless?: () => boolean };
     onCommitBeforeReplay: (driver: Driver, opts: StartOpts) => void;
     onCommitAfterReplay?: (driver: Driver) => Promise<void> | void;
     onAbort?: () => Promise<void> | void;
   }): Promise<void> {
-    const { origin, target, hopId, chain, index, step, settings, sourceModel, resume, send, onCommitBeforeReplay, onCommitAfterReplay, onAbort } = params;
+    const { origin, target, hopId, chain, index, step, settings, sourceModel, resume, onCommitBeforeReplay, onCommitAfterReplay, onAbort } = params;
     const harness = target.summary.harness;
     const a = this.core.adapter(harness);
     const deployment = hasSourceModels(step.source) ? sourceModel ?? settings.model : undefined;
@@ -2723,6 +2732,8 @@ export class LiveControl {
       if (origin.provisionalHop?.hopId === hopId) origin.provisionalHop.driver = driver;
       const postStartGate = checkGate();
       if (postStartGate) await failBeforeCommit(postStartGate);
+      // The last moment before anything goes: a message the person left waiting since goes instead.
+      const send = params.send?.unless?.() ? undefined : params.send;
 
       const installDriver = (d: Driver) => {
         target.unwatch?.();
@@ -2886,9 +2897,11 @@ export class LiveControl {
     sourceModel?: string;
     progress: FallbackProgress;
     sent: NonNullable<Session["lastSend"]>;
+    /** asked before the new thread is made and again just before the send: true drops the carry (PersonFirstError) */
+    unless?: () => boolean;
     onCommitted: () => void;
   }): Promise<void> {
-    const { origin, hopId, chain, index, step, settings, sourceModel, progress, sent, onCommitted } = params;
+    const { origin, hopId, chain, index, step, settings, sourceModel, progress, sent, unless, onCommitted } = params;
     if (!this.carrier) throw new Error("This runner can't change a session's source.");
     let aborted: "cancelled" | "permission" | undefined;
     let successor: Session | undefined;
@@ -2918,6 +2931,7 @@ export class LiveControl {
       const initialGate = checkGate();
       if (initialGate === "cancelled") throw new SendCancelled();
       if (initialGate === "permission") throw new FallbackStepProblemError("The fallback step exceeds this session's current permissions.");
+      if (unless?.()) throw new PersonFirstError();
 
       const nextModel = hasSourceModels(step.source) ? undefined : settings.model;
       const carrySettings: StartOpts = {
@@ -2949,6 +2963,7 @@ export class LiveControl {
           throw new SendCancelled();
         }
         await this.core.load(n);
+        if (unless?.()) throw new PersonFirstError();
         const seen = new Set(n.transcript!.messages.map((m) => m.id));
         await this.send(id, sent.text, sent.attachments, {
           tether: true,
@@ -2980,6 +2995,7 @@ export class LiveControl {
         this.core.dropFresh(n);
         const finalReason = gateReason ?? checkGate();
         if (finalReason === "cancelled" || (e instanceof SendCancelled && finalReason !== "permission")) throw new SendCancelled();
+        if (e instanceof PersonFirstError && !finalReason) throw e;
         if (finalReason === "permission") throw new FallbackStepProblemError("The fallback step exceeds this session's current permissions.");
         throw new FallbackStepProblemError(redact((e as Error)?.message ?? String(e)));
       } finally {
@@ -3031,12 +3047,15 @@ export class LiveControl {
     sourceModel?: string;
     /** what goes to the returning thread: the message to resend, Tether's continue, or nothing */
     sent: Session["lastSend"];
+    /** asked just before the send: true drops it (provisionalStart's `unless`) */
+    unless?: () => boolean;
     waking: boolean;
     returning: boolean;
     onSay: (text: string) => void;
     onCommitted: () => void;
   }): Promise<boolean> {
-    const { origin: s, hopId, chain, index, step, settings, progress, sourceModel, sent, waking, returning, onSay, onCommitted } = params;
+    const { origin: s, hopId, chain, index, step, settings, progress, sourceModel, sent, unless, waking, returning, onSay, onCommitted } = params;
+    let dropped = false;
     const previous = progress.steps[index];
     if (!previous?.sessionId || previous.sessionId === s.id || !this.fallbackArchive) return false;
     const prefs = this.core.o.prefs;
@@ -3072,7 +3091,7 @@ export class LiveControl {
         settings,
         sourceModel,
         resume: true,
-        send: prompt ? { text: prompt, attachments: sent!.attachments, tether: true } : undefined,
+        send: prompt ? { text: prompt, attachments: sent!.attachments, tether: true, unless: () => (dropped = !!unless?.()) } : undefined,
         onCommitBeforeReplay: () => {
           // Prepare historical session settings and flags only at commit (R6a).
           prefs.set(old.id, { ...settings, model, ...(hasSourceModels(step.source) && model ? { deployment: model } : {}) });
@@ -3089,7 +3108,7 @@ export class LiveControl {
           old.apply({ type: "msg", msg: notice(note) });
           if (waking) this.core.o.bus.emit("fallbackStatus", { sessionId: old.id, status: "resumed" });
           onCommitted();
-          if (!prompt && !returning) this.core.o.bus.emit("fallbackStatus", { sessionId: old.id, status: "waiting" });
+          if ((!prompt || dropped) && !returning) this.core.o.bus.emit("fallbackStatus", { sessionId: old.id, status: "waiting" });
         },
       });
       return true;
@@ -3499,15 +3518,24 @@ export class LiveControl {
         const needsReturn = index < start && progress.steps[index]?.sessionId !== s.id && !!progress.steps[index]?.sessionId;
         if (cross || needsReturn || this.hasBackgroundWork(s)) await this.waitForFallbackHandoff(s, chain);
         // What the step is sent: the message again if the turn didn't act; if it did, resending could
-        // do its work twice, so Tether's continue, unless the person's own message already waits to
-        // go next (it goes instead). A move always sends its own "Continue the task where it stopped".
-        const personWaits = s.state.queue.length > 0 && !s.state.queueHeld;
-        const resend: Session["lastSend"] = sent && !acted ? sent
-          : sent && acted && !personWaits ? { text: FALLBACK_CONTINUE_TEXT, attachments: [], tether: true } : undefined;
-        const tail = !resend
-          ? ` ${acted ? "The turn already acted. " : ""}${acted && sent && personWaits ? "Your waiting message goes next." : "Send a message to continue."}`
-          : resend.text === FALLBACK_CONTINUE_TEXT ? " The turn already acted, so Tether asked it to continue where it stopped."
-          : " Resending your message.";
+        // do its work twice, so Tether's continue. A move always sends its own "Continue the task
+        // where it stopped".
+        let resend: Session["lastSend"] = sent && !acted ? sent
+          : sent && acted ? { text: FALLBACK_CONTINUE_TEXT, attachments: [], tether: true } : undefined;
+        // The person's own message wins over Tether's continue: one waiting in an unheld queue goes
+        // next instead. Asked now and again at the last moment before the continue would go.
+        let yielded = false;
+        const personFirst = () => {
+          if (resend?.text !== FALLBACK_CONTINUE_TEXT || !s.state.queue.length || s.state.queueHeld) return false;
+          resend = undefined;
+          yielded = true;
+          return true;
+        };
+        personFirst();
+        const tail = () => resend
+          ? resend.text === FALLBACK_CONTINUE_TEXT ? " The turn already acted, so Tether asked it to continue where it stopped." : " Resending your message."
+          : yielded ? " The turn already acted. Your waiting message goes next."
+          : ` ${acted ? "The turn already acted. " : ""}Send a message to continue.`;
         if (index < start) {
           releaseHopLock ??= await this.acquireHopLock(this.hopKeys(s), reservation);
           try {
@@ -3521,10 +3549,11 @@ export class LiveControl {
               progress,
               sourceModel,
               sent: resend,
+              unless: personFirst,
               waking,
               returning,
               onSay: () => sayRaw(hopNoticeText(index, this.labelOf(step.harness, step.source), "Returned to",
-                resend?.text === FALLBACK_CONTINUE_TEXT ? tail : "")),
+                resend?.text === FALLBACK_CONTINUE_TEXT || yielded ? tail() : "")),
               onCommitted: () => {
                 switchedSource = true;
                 if (this.fallingBack.get(s) === reservation) this.fallingBack.delete(s);
@@ -3588,8 +3617,43 @@ export class LiveControl {
         if (s.state.mode === "terminal" || s.state.terminal || this.terminal?.blocked(s)) throw new Error(sourceSwitchBlockMessage("terminal"));
         const carries = !!s.capabilities.sourceCarry && step.source !== source;
         const verb = carries ? "Next source:" : "Switched to";
+        if (carries && resend) {
+          releaseHopLock ??= await this.acquireHopLock(this.hopKeys(s), reservation);
+          try {
+            await this.carryFallback({
+              origin: s,
+              hopId: reservation,
+              chain,
+              index,
+              step,
+              settings,
+              sourceModel,
+              progress,
+              sent: resend,
+              unless: personFirst,
+              onCommitted: () => {
+                switchedSource = true;
+                if (waking) this.core.o.bus.emit("fallbackStatus", { sessionId: s.id, status: "resumed" });
+                sayRaw(hopNoticeText(index, label, verb, tail()));
+                if (this.fallingBack.get(s) === reservation) this.fallingBack.delete(s);
+                releaseHopLock?.();
+                releaseHopLock = undefined;
+              },
+            });
+            return true;
+          } catch (e) {
+            // The person's message came first: the source waits for it below, as with nothing to send.
+            if (e instanceof FallbackStepProblemError) {
+              progress.steps[index] = { ...progress.steps[index], retryAt: this.core.now() + FALLBACK_BACKOFF_MS, why: "error" };
+              this.core.o.prefs.set(s.id, { fallbackProgress: progress });
+              this.core.o.prefs.flush();
+              continue;
+            }
+            if (!(e instanceof PersonFirstError)) throw e;
+          }
+        }
         if (carries && !resend) {
-          // Hops with no resend on a carry harness keep pending-source behaviour (R6b') and snapshot for O2' restore on next-message failure.
+          // Hops with nothing to send on a carry harness keep pending-source behaviour (R6b') and snapshot for O2' restore on next-message failure.
           const beforePrefs = this.core.o.prefs.get(s.id);
           const beforeSnap = {
             active: s.state.fallbackChain?.active,
@@ -3634,43 +3698,11 @@ export class LiveControl {
           delete progress.steps[index]?.why;
           this.core.o.prefs.set(s.id, { fallbackProgress: progress });
           this.core.o.prefs.flush();
-          sayRaw(hopNoticeText(index, label, verb, tail));
+          sayRaw(hopNoticeText(index, label, verb, tail()));
           waiting();
           return true;
         }
         releaseHopLock ??= await this.acquireHopLock(this.hopKeys(s), reservation);
-        if (carries && resend) {
-          try {
-            await this.carryFallback({
-              origin: s,
-              hopId: reservation,
-              chain,
-              index,
-              step,
-              settings,
-              sourceModel,
-              progress,
-              sent: resend,
-              onCommitted: () => {
-                switchedSource = true;
-                if (waking) this.core.o.bus.emit("fallbackStatus", { sessionId: s.id, status: "resumed" });
-                sayRaw(hopNoticeText(index, label, verb, tail));
-                if (this.fallingBack.get(s) === reservation) this.fallingBack.delete(s);
-                releaseHopLock?.();
-                releaseHopLock = undefined;
-              },
-            });
-            return true;
-          } catch (e) {
-            if (e instanceof FallbackStepProblemError) {
-              progress.steps[index] = { ...progress.steps[index], retryAt: this.core.now() + FALLBACK_BACKOFF_MS, why: "error" };
-              this.core.o.prefs.set(s.id, { fallbackProgress: progress });
-              this.core.o.prefs.flush();
-              continue;
-            }
-            throw e;
-          }
-        }
         // Same-session non-carry hop via provisionalStart (R1''', R6, G3).
         const lastKey = isCredentialSource(step.source) ? step.source : isCredentialSource(source) ? source : undefined;
         const model = hasSourceModels(step.source) ? sourceModel ?? settings.model : settings.model;
@@ -3686,7 +3718,7 @@ export class LiveControl {
             settings,
             sourceModel,
             resume: !s.fresh,
-            send: resend ? { text: resend.text, attachments: resend.attachments, tether: resend.tether, releaseQueue: !resend.tether } : undefined,
+            send: resend ? { text: resend.text, attachments: resend.attachments, tether: resend.tether, releaseQueue: !resend.tether, unless: personFirst } : undefined,
             onCommitBeforeReplay: () => {
               let cost: SessionCost | undefined;
               if (isCredentialSource(step.source)) {
@@ -3724,7 +3756,7 @@ export class LiveControl {
               this.core.touch(s);
               switchedSource = true;
               if (waking) this.core.o.bus.emit("fallbackStatus", { sessionId: s.id, status: "resumed" });
-              sayRaw(hopNoticeText(index, label, verb, tail));
+              sayRaw(hopNoticeText(index, label, verb, tail()));
             },
             onCommitAfterReplay: () => {
               if (this.fallingBack.get(s) === reservation) this.fallingBack.delete(s);
