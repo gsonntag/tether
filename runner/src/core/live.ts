@@ -226,7 +226,9 @@ export class LiveControl {
       setEffort: (id, e) => this.setEffort(id, e),
       setPermissionMode: (id, m) => this.setPermissionMode(id, m),
       fresh: (s, title) => this.freshSession(s, title),
-      status: (s, st) => this.status(s, st),
+      settled: (s) => {
+        if (s.state.queue.length) this.queue.later(s.id);
+      },
       fork: (s) => (this.forker ? this.forker(s.id) : Promise.reject(new Error("This runner can't fork sessions."))),
       driver: (s) => this.ensureDriver(s, false, true),
       source: (s) => s.state.billing?.label ?? sourceLabel(s.summary.harness, this.sourceOf(s)),
@@ -546,8 +548,6 @@ export class LiveControl {
       // "/plan <text>": Plan mode is on; the text goes as a message of its own, as the command went
       // (from the queue: as the queue's).
       if (then) await this.sendNow(id, then, attachments, { clientId: o.clientId, ...(o.queued ? { queued: o.queued } : {}) });
-      // With background work the session stays running, so no turn's end moves the queue on.
-      else if (s.state.status !== "idle" && s.state.queue.length) this.queue.later(id);
       return;
     }
     if (!o.fallback && !o.continuedFallback && !o.retryId && s.state.status === "idle" && !s.sending && !s.starting &&

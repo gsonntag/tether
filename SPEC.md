@@ -1121,6 +1121,9 @@ only that page knows it, so another device viewing the session sees the button a
 there. A button says how it went (Copied, Couldn't copy, Downloaded). The clipboard and a download
 may need a tap where the browser wants one; the button is there for that.
 
+**No turn.** A command Tether answers runs no turn: the session's status doesn't change, nothing
+is counted in Diff's Turn scope, and the queue behind it moves on.
+
 **Answered at once, even mid-turn.** `/diff`, `/rewind`, `/copy`, `/export`, `/resume`, `/usage`,
 `/login`, `/btw`, `/status` and the questions below change nothing and reach no harness: sent while a
 turn runs (Steer, or Queue), they're answered now and the turn goes on. The rest wait for the turn.

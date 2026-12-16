@@ -18,8 +18,8 @@ export interface CommandHost {
   setPermissionMode(id: string, mode: string): Promise<void>;
   /** /clear, /new: a new session like this one (folder, harness, source, model, effort, mode); its id */
   fresh(s: Session, title?: string): Promise<string>;
-  /** a turn's worth of status change, so the queue moves on */
-  status(s: Session, status: "running" | "idle"): void;
+  /** answered: the queue moves on (no turn ran, so no turn's end says so) */
+  settled(s: Session): void;
   /** /fork: a fork of the whole session (the fork module's); its id */
   fork(s: Session): Promise<string>;
   /** the session's process, started if it isn't (a `harness` route's call) */
@@ -31,8 +31,8 @@ export interface CommandHost {
 
 const said = (text: string, level: Msg["level"] = "info"): Msg => ({ id: `n-${randomUUID()}`, role: "notice", level, ts: Date.now(), parts: [{ type: "text", text }] });
 const acting = (text: string, action: NoticeAction): Msg => ({ ...said(text), action });
-/** 12345 → "12k" */
-const kilo = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+/** 12345 → "12k", 1000000 → "1M" */
+const kilo = (n: number) => (n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 
 export class Commands {
   /** each session's names in the harness's last list for its menu (with no process to ask: lists) */
@@ -86,14 +86,10 @@ export class Commands {
     const { name, route } = r;
     // The page that sent it does the notice's action at once (Msg.actionFor).
     const sender = o.clientId ?? s.clientId;
-    // An instant one during a turn leaves the session's status alone. Otherwise it's a turn's
-    // worth of status change, so the queue moves on.
+    // No turn: the session's status stays as it is (a turn may be running, for an instant one),
+    // and no turn is counted (Diff's Turn scope has none for it). A fork forks finished turns only.
     const instant = instantRoute(route);
-    const toggle = s.state.status === "idle";
     await this.h.core.load(s);
-    // Running while it's answered, so nothing else starts meanwhile: only from idle (an instant one
-    // during a turn, or one beside background work, leaves the status alone).
-    if (toggle) this.h.status(s, "running");
     // The page that sent it: the one that follows /clear (continuedBy).
     const by = sender ?? "";
     s.apply({ type: "msg", msg: { id: randomUUID(), role: "user", ts: Date.now(), localCommand: true, parts: [{ type: "text", text: text.trim() }], ...(o.clientId && instant ? { clientId: o.clientId } : {}) } });
@@ -106,7 +102,7 @@ export class Commands {
     } catch (e) {
       s.apply({ type: "msg", msg: said((e as Error)?.message ?? String(e), "error") });
     }
-    if (toggle) this.h.status(s, "idle");
+    this.h.settled(s);
     return then ? { then } : undefined;
   }
 

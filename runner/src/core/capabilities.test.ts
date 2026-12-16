@@ -952,7 +952,7 @@ describe("Tether's equivalents of the harnesses' commands (SPEC §9 Commands)", 
     adapter.script = () => [idle];
     await live.send(id, "hi");
     await Bun.sleep(5);
-    (await core.open(id)).setState({ context: { used: 23_400, total: 200_000 } });
+    (await core.open(id)).setState({ context: { used: 23_400, total: 1_000_000 } });
     await live.send(id, "/status");
     const text = (last(live, id).parts[0] as any).text as string;
     expect(text).toContain("Harness: Claude Code 2.1.348");
@@ -961,7 +961,7 @@ describe("Tether's equivalents of the harnesses' commands (SPEC §9 Commands)", 
     expect(text).toContain("Mode: Plan");
     expect(text).toContain("Source: Claude plan");
     expect(text).toContain(`Folder: \`${folder}\``);
-    expect(text).toContain("Context: 23k of 200k tokens (12%)");
+    expect(text).toContain("Context: 23k of 1M tokens (2%)");
     expect(adapter.drivers.flatMap((d) => d.sent)).toEqual(["hi"]);
   });
 
@@ -1008,17 +1008,39 @@ describe("Tether's equivalents of the harnesses' commands (SPEC §9 Commands)", 
   });
 
   test("/fork and /branch: the fork module's whole-session fork, linked and opened by the page", async () => {
-    const { live, id } = routed();
+    const { live, core, id } = routed();
     const forked: string[] = [];
-    live.forker = async (from) => (forked.push(from), "claude:f1");
+    // The fork module forks finished turns only: the session must still show idle when it asks.
+    live.forker = async (from) => (forked.push(`${from} ${(await core.open(from)).state.status}`), "claude:f1");
     await live.send(id, "/fork", [], { clientId: "c1" });
-    expect(forked).toEqual([id]);
+    expect(forked).toEqual([`${id} idle`]);
     expect(last(live, id)).toMatchObject({ parts: [{ text: "Forked into a new session." }], link: { sessionId: "claude:f1", label: "Open it" }, action: { kind: "open" }, actionFor: "c1" });
     live.forker = async () => {
       throw new Error("Nothing to fork yet.");
     };
     await live.send(id, "/branch");
     expect(last(live, id)).toMatchObject({ level: "error", parts: [{ text: "Nothing to fork yet." }] });
+  });
+
+  test("a command Tether answers is no turn: none starts (Diff's Turn scope counts none), and the queue behind it moves on", async () => {
+    const { adapter, live, core, id } = routed();
+    let turns = 0;
+    core.o.bus.on("turnStarted", () => void turns++);
+    for (const t of ["/status", "/diff", "/mode", "/copy"]) await live.send(id, t);
+    expect(turns).toBe(0);
+    // Queued behind a turn: each answered in its turn, then the plain message goes.
+    const h = held();
+    adapter.script = (t) => (t === "start" ? [h.step, idle] : [idle]);
+    void live.send(id, "start");
+    await Bun.sleep(5);
+    await live.queue.add(id, "/mode", []);
+    await live.queue.add(id, "/fork", []);
+    await live.queue.add(id, "after", []);
+    live.forker = async () => "claude:f9";
+    h.release();
+    await Bun.sleep(600);
+    expect(adapter.drivers[0]!.sent).toEqual(["start", "after"]);
+    expect((await core.open(id)).state.queue ?? []).toEqual([]);
   });
 
   test("Codex /pwd says the folder", async () => {
