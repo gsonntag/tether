@@ -158,6 +158,11 @@ export interface RestoreResult {
   skipped: Skipped[];
 }
 
+/** Tools that change no files, whatever kind the classifier gives them (Claude Code's own). */
+const NO_FILES = new Set(["askuserquestion", "exitplanmode", "enterplanmode", "bashoutput", "taskoutput", "killshell", "killbash", "taskstop", "listmcpresourcestool", "readmcpresourcetool", "skill", "slashcommand", "croncreate", "crondelete", "cronlist", "schedulewakeup"]);
+/** Whether a call gets a point: one that may change files (decision 6): edits, writes, commands, unknown and MCP tools (not Tether's own). */
+export const stepWanted = (g: { name: string; kind: string }) => (g.kind === "edit" || g.kind === "write" || g.kind === "shell" || g.kind === "other") && !NO_FILES.has(g.name.toLowerCase()) && !g.name.startsWith("mcp__tether__");
+
 /** Steps (points) kept in a turn, at most: later calls in it have no point of their own */
 export const STEPS_PER_TURN = 100;
 /** and in a session: past it, the oldest turns lose their steps (thinned to the turn's before and after) */

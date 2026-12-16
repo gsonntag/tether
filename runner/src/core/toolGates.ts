@@ -16,7 +16,7 @@ export interface ToolGate {
   input: unknown;
   /** the files the call names (an edit's, a patch's), as the harness gives them (absolute, or from the session's folder) */
   paths?: string[];
-  /** when the call started, ms, when that's before it was reported (Codex: an item's start) */
+  /** when the call started, ms, when that's before it was reported (Codex: an item's start; OpenCode: when its plugin asked) */
   startedAt?: number;
   /** the harness saw this call overlap another (parallel calls, a background command, a running subagent, or one between it and the call before): Codex's after-only points */
   overlap?: boolean;

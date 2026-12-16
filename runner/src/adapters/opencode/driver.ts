@@ -17,6 +17,7 @@ import { nativeImages } from "../../core/attachments";
 import { movedDir } from "../../core/moved";
 import { RESOLVED_ELSEWHERE, SendCancelled, type Decision, type Driver, type RequestAsk, type SendHooks, type Sink, type StartOpts } from "../../core/adapter";
 import { classifyTool } from "../toolKind";
+import { stepWanted } from "../../../../shared/checkpoints";
 import { ocId, type OcClient, type OcEvent } from "./client";
 import { daemon, dropDaemon, liveFolders } from "./daemon";
 import { ensureHost, existingHost, hostCost, hostOf, hostRevision, providerOf, retireHost, type HostRef } from "./sources";
@@ -355,16 +356,20 @@ export class OcDriver implements Driver {
    * part's id. OpenCode may report the part a moment after the plugin asks: waited for, briefly.
    */
   private async toolGate(g: GateRequest) {
+    const args = g.args && typeof g.args === "object" ? g.args : {};
+    const kind = classifyTool(g.tool, args).kind;
+    // A call that changes no files (a read, a search) gets no point: answered at once, no part waited for.
+    if (!stepWanted({ name: g.tool, kind })) return;
     const main = g.sessionID === this.nativeId;
     const sink = main ? this.sink : (this.kids.sinkOf(g.sessionID) ?? this.sink);
     const stream = main ? this.stream : this.kids.get(g.sessionID)?.stream;
-    const args = g.args && typeof g.args === "object" ? g.args : {};
     let part = stream && g.callID ? stream.toolByCall(g.callID) : undefined;
     for (let i = 0; !part && stream && g.callID && g.phase === "before" && i < PART_WAITS; i++) {
       await Bun.sleep(25);
       part = stream.toolByCall(g.callID);
     }
-    const gate = { ...(part ? { toolId: part.id } : {}), name: g.tool, kind: classifyTool(g.tool, args).kind, input: args };
+    // When the plugin asked (before the part wait and the trip here): a point done later than the wait from then is late.
+    const gate = { ...(part ? { toolId: part.id } : {}), name: g.tool, kind, input: args, ...(g.phase === "before" && g.at !== undefined ? { startedAt: g.at } : {}) };
     if (g.phase === "before") await sink.beforeTool?.(gate);
     else sink.afterTool?.({ ...gate, ok: !g.error });
   }

@@ -124,8 +124,19 @@ test("Codex: calls that overlap another call or a subagent's turn say so; ones a
   done("f");
   start("g");
   done("g");
+  // Another subagent's turn, then a declined call (no point, changed nothing): the next call's window still holds the subagent's turn.
+  s.handle("turn/started", { threadId: "K", turn: { id: "kt2" } });
+  s.handle("turn/completed", { threadId: "K", turn: { id: "kt2", status: "completed" } });
+  start("x");
+  s.handle("item/completed", { threadId: "T", item: { ...cmd("x", "declined") } });
+  start("h");
+  done("h");
+  // A call whose start wasn't seen: it may have run beside anything.
+  done("i");
+  start("j");
+  done("j");
   const main = sink.afters.map((a) => [a.toolId, !!a.overlap]);
-  expect(main).toEqual([["a", false], ["c", true], ["b", true], ["d", true], ["e", false], ["f", true], ["g", false]]);
+  expect(main).toEqual([["a", false], ["c", true], ["b", true], ["d", true], ["e", false], ["f", true], ["g", false], ["h", true], ["i", true], ["j", false]]);
   expect(sink.children.get("K")!.afters.map((a) => [a.toolId, !!a.overlap])).toEqual([["k1", true]]);
 });
 
@@ -176,9 +187,16 @@ test("OpenCode: the plugin's before waits for the runner, its after doesn't; a w
     await hooks["tool.execute.after"]({ tool: "bash", sessionID: "ses_1", callID: "call_2", args: { command: "ls" } }, { metadata: {} });
     for (let i = 0; i < 20 && got.length < 2; i++) await Bun.sleep(10);
     expect(got).toEqual([
-      { phase: "before", sessionID: "ses_1", callID: "call_1", tool: "edit", args: { filePath: "/w/a.ts" } },
-      { phase: "after", sessionID: "ses_1", callID: "call_2", tool: "bash", args: { command: "ls" } },
+      { phase: "before", sessionID: "ses_1", callID: "call_1", tool: "edit", args: { filePath: "/w/a.ts" }, at: expect.any(Number) },
+      { phase: "after", sessionID: "ses_1", callID: "call_2", tool: "bash", args: { command: "ls" }, at: expect.any(Number) },
     ]);
+    expect(Math.abs(got[0]!.at! - Date.now())).toBeLessThan(5000);
+    // Only what the runner needs: a write's content isn't sent (its key is), a patch's headers are.
+    const big = "x".repeat(10_000);
+    await hooks["tool.execute.before"]({ tool: "write", sessionID: "ses_1", callID: "call_3" }, { args: { filePath: "/w/b.ts", content: big } });
+    await hooks["tool.execute.before"]({ tool: "patch", sessionID: "ses_1", callID: "call_4" }, { args: { patchText: `*** Begin Patch\n*** Update File: a.ts\n@@\n-${big}\n+y\n*** End Patch` } });
+    expect(got.slice(2).map((g) => g.args)).toEqual([{ filePath: "/w/b.ts", content: "" }, { patchText: "*** Begin Patch\n*** Update File: a.ts\n*** End Patch" }]);
+    got.splice(2);
     // Tether's own tools keep their session stamp, and get no gate.
     const out = { args: {} as Record<string, unknown> };
     await hooks["tool.execute.before"]({ tool: "tether_tether_send", sessionID: "ses_1", callID: "c" }, out);
@@ -237,6 +255,17 @@ test("OpenCode: the driver gates its session's calls under the tool part's id (o
     await post({ phase: "after", sessionID: "ses_g", callID: "call_2", tool: "bash", args: { command: "ls" }, error: true });
     for (let i = 0; i < 50 && !sink.afters.length; i++) await Bun.sleep(10);
     expect(sink.afters).toEqual([{ toolId: "prt_2", name: "bash", kind: "shell", input: { command: "ls" }, ok: false }]);
+    // A read changes no files: answered at once (no part waited for), and no gate.
+    const t0 = performance.now();
+    await post({ phase: "before", sessionID: "ses_g", callID: "call_r", tool: "read", args: { filePath: join(dir, "a.ts") } });
+    expect(performance.now() - t0).toBeLessThan(150);
+    expect(sink.befores).toHaveLength(2);
+    // The time the plugin asked goes with the call (the runner's wait counts from it).
+    fake.push({ type: "message.part.updated", properties: { sessionID: "ses_g", part: { id: "prt_5", messageID: "msg_1", sessionID: "ses_g", type: "tool", tool: "edit", callID: "call_5", state: { status: "pending", input: {} } } } });
+    for (let i = 0; i < 100 && !sink.t.findTool("prt_5"); i++) await Bun.sleep(10);
+    await post({ phase: "before", sessionID: "ses_g", callID: "call_5", tool: "edit", args: { filePath: join(dir, "a.ts") }, at: 1234 });
+    expect(sink.befores[2]).toEqual({ toolId: "prt_5", name: "edit", kind: "edit", input: { filePath: join(dir, "a.ts") }, startedAt: 1234 });
+    sink.befores.splice(2);
     // Closed: its calls aren't its any more.
     await d.close();
     await post({ phase: "before", sessionID: "ses_g", callID: "call_3", tool: "edit", args: {} });

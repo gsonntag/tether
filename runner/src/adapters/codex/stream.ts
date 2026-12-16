@@ -369,10 +369,12 @@ export class CodexStream {
   private gateAfter(v: ThreadView, item: any, part: ToolPart, overlapped: boolean) {
     const startedAt = v.started.get(item.id);
     v.started.delete(item.id);
-    // Since the last such call: a subagent's turn (running still, the next window has one too).
-    const overlap = overlapped || this.subagentSince;
-    this.subagentSince = this.runningChildren().length > 0;
+    // A declined call changed nothing and gets no point: the window since the last point goes on.
     if (item.status === "declined") return;
+    // Since the last call with a point: a subagent's turn (running still, the next window has one
+    // too). A call whose start wasn't seen may have run beside anything: it overlaps.
+    const overlap = overlapped || this.subagentSince || startedAt === undefined;
+    this.subagentSince = this.runningChildren().length > 0;
     const paths = item.type === "fileChange" ? (item.changes ?? []).flatMap((c: any) => [c?.path, c?.kind?.move_path].filter((p: unknown): p is string => typeof p === "string" && !!p)) : undefined;
     v.sink.afterTool?.({
       toolId: item.id,

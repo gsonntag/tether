@@ -31,6 +31,8 @@ export interface GateRequest {
   args: unknown;
   /** after: the call failed */
   error?: boolean;
+  /** when the plugin asked, ms (the same machine's clock) */
+  at?: number;
 }
 
 const targets = new Set<GateTarget>();
@@ -89,7 +91,7 @@ async function handle(req: Request, token: string): Promise<Response> {
   const want = Buffer.from(token);
   if (given.length !== want.length || !timingSafeEqual(given, want)) return new Response("forbidden", { status: 403 });
   if ((body.phase !== "before" && body.phase !== "after") || typeof body.sessionID !== "string" || typeof body.tool !== "string") return ok();
-  const g: GateRequest = { phase: body.phase, sessionID: body.sessionID, ...(typeof body.callID === "string" ? { callID: body.callID } : {}), tool: body.tool, args: body.args, ...(body.error ? { error: true } : {}) };
+  const g: GateRequest = { phase: body.phase, sessionID: body.sessionID, ...(typeof body.callID === "string" ? { callID: body.callID } : {}), tool: body.tool, args: body.args, ...(body.error ? { error: true } : {}), ...(typeof body.at === "number" && Number.isFinite(body.at) ? { at: body.at } : {}) };
   const t = [...targets].find((x) => x.owns(g.sessionID));
   if (!t) return ok();
   // Before: answered once the point is taken (the gate caps the wait). After: at once.
