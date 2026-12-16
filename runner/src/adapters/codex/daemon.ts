@@ -28,13 +28,18 @@ export function daemonStartArgv(env: Record<string, string | undefined> = proces
 }
 
 /**
- * A CODEX_HOME that reaches ~/.codex's `packages` through a link: a link to ~/.codex under another
- * name, or `packages` (or its `app-server-daemon`) linked there. A daemon started in it installs its
- * release and points `packages/app-server-daemon/current` at it by this home's path, so ~/.codex's
- * own daemon pin names the other path and breaks when that goes. A check's throwaway home with
- * `packages` linked into ~/.codex did this. The linked path, or undefined. ~/.codex by its own name
- * or its real path is fine.
+ * A CODEX_HOME whose daemon state reaches into ~/.codex through a link below it: `packages` (or its
+ * `app-server-daemon` or `releases`), `app-server-control` or `app-server-daemon` linked there. A
+ * daemon started in it installs releases and points `packages/app-server-daemon/current` (and its
+ * control socket link) at paths under this home, so ~/.codex's own daemon breaks when that home goes.
+ * A check's throwaway home with `packages` linked into ~/.codex did this. The linked path, or
+ * undefined. ~/.codex itself, by any name (its own, its real path, or an alias that resolves to it),
+ * is fine: Codex resolves CODEX_HOME to its real path, so a daemon started through an alias pins
+ * ~/.codex's real paths.
  */
+/** The daemon state below a Codex home that must never be a link into ~/.codex. */
+const LINKABLE = ["packages", "packages/app-server-daemon", "packages/app-server-daemon/releases", "app-server-control", "app-server-daemon"];
+
 export function linkedIntoRealHome(codexHome: string, realHome = join(homedir(), ".codex")): string | undefined {
   const real = (p: string) => {
     try {
@@ -45,18 +50,26 @@ export function linkedIntoRealHome(codexHome: string, realHome = join(homedir(),
   };
   const home = real(realHome);
   if (!home) return undefined;
-  if (real(codexHome) === home) return resolve(codexHome) === resolve(realHome) || resolve(codexHome) === home ? undefined : codexHome;
-  const homePackages = real(join(home, "packages")) ?? join(home, "packages");
-  const inHome = (p: string | undefined) => !!p && (p === homePackages || p.startsWith(homePackages + sep));
-  return [join(codexHome, "packages"), join(codexHome, "packages", "app-server-daemon")].find((p) => inHome(real(p)));
+  if (real(codexHome) === home) return undefined;
+  const inHome = (p: string | undefined) => !!p && (p === home || p.startsWith(home + sep));
+  return LINKABLE.map((rel) => join(codexHome, ...rel.split("/"))).find((p) => inHome(real(p)));
+}
+
+/**
+ * Refuses a Codex home whose daemon state links into ~/.codex: neither starting a daemon there nor
+ * using one already running (it would keep installing releases through the link). `home` and
+ * `realHome` are for tests.
+ */
+export function refuseLinkedHome(home = CODEX_HOME, realHome?: string) {
+  const leak = linkedIntoRealHome(home, realHome);
+  if (leak) throw new Error(`Not using a Codex daemon in ${home}: ${leak} is a link into ~/.codex, and the daemon would repoint ~/.codex's own daemon there. Copy what it needs instead of linking it.`);
 }
 
 /** Starts the daemon when its socket isn't there (at most one start at a time). */
 async function startDaemon(): Promise<void> {
   starting ??= (async () => {
     try {
-      const leak = linkedIntoRealHome(CODEX_HOME);
-      if (leak) throw new Error(`Not starting a Codex daemon in ${CODEX_HOME}: ${leak} is a link into ~/.codex, and the daemon would repoint ~/.codex's own daemon link there. Copy what it needs instead of linking it.`);
+      refuseLinkedHome();
       // Not under systemd (macOS: launchd kills the runner job's process group), started in a
       // session of its own, so what it leaves running isn't in the runner's group.
       const p = Bun.spawn(daemonStartArgv(), { env: childEnv(), stdout: "ignore", stderr: "pipe", stdin: "ignore", detached: survivorStart() === "detached" });
@@ -81,6 +94,7 @@ export function setConnector(f: ((name: string) => Promise<CodexRpc>) | undefine
 /** A new connection to the daemon, starting it first if it isn't running. */
 export async function connect(name = "tether"): Promise<CodexRpc> {
   if (connector) return connector(name);
+  refuseLinkedHome();
   try {
     return await CodexRpc.connect(name);
   } catch (e: any) {
