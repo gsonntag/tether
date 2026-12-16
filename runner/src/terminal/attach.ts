@@ -90,9 +90,9 @@ export class Attaches {
     return this.map.get(key(upstream, id))?.target;
   }
 
-  /** The attaches showing a tmux session. */
-  of(target: string): string[] {
-    return [...this.map.values()].filter((a) => a.target === target).map((a) => a.id);
+  /** The attaches showing a tmux session: each with the upstream that opened it (ids are only unique per upstream). */
+  of(target: string): { upstream: string; id: string }[] {
+    return [...this.map.values()].filter((a) => a.target === target).map((a) => ({ upstream: a.upstream, id: a.id }));
   }
 
   /** Starts a PTY running `argv` (a `tmux attach`) for this attach id of server `upstream`. */

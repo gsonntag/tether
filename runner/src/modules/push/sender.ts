@@ -64,8 +64,28 @@ export class PushSender implements Sender {
     private dev = false,
   ) {}
 
-  setKeys(k: PushKeys | undefined) {
-    if (k) this.keys = k;
+  /** which upstream's keys these are (core/upstreams.ts): the one phones subscribed through */
+  private keysFrom?: string;
+  private saidOther = new Set<string>();
+
+  /**
+   * The VAPID keys a server sent in its welcome. With several upstreams (TETHER_UPSTREAMS_DIR), a
+   * phone's subscription is bound to the server it subscribed through, so the keys are the first
+   * upstream's that sent some, the primary's whenever it does; another upstream's different keys
+   * are ignored (said once), so they never replace the ones the subscriptions need (403s otherwise).
+   * The same upstream may send new keys (a rotation). An upstream without keys changes nothing.
+   */
+  setKeys(k: PushKeys | undefined, upstream = "primary") {
+    if (!k) return;
+    const same = this.keys && this.keys.publicKey === k.publicKey;
+    if (!this.keys || upstream === this.keysFrom || (upstream === "primary" && this.keysFrom !== "primary")) {
+      this.keys = k;
+      this.keysFrom = upstream;
+      return;
+    }
+    if (same || this.saidOther.has(upstream)) return;
+    this.saidOther.add(upstream);
+    this.log(`push: upstream ${upstream} offers other push keys; keeping ${this.keysFrom}'s (phones subscribed through it)`);
   }
 
   ready() {
