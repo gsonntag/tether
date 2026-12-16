@@ -75,3 +75,13 @@ test("falls back to runner.version when build stamp is absent", () => {
   expect(html).not.toContain("Behind");
   expect(html).not.toContain("Different from the app");
 });
+
+test("local mode (the desktop app): no sharing; the cloud's card keeps it", () => {
+  const cloud = renderToStaticMarkup(<RunnerCard runner={runner()} />);
+  expect(cloud).toContain("Email to share with");
+  expect(cloud).toContain("Not shared with anyone.");
+  const local = renderToStaticMarkup(<RunnerCard runner={runner()} sharing={false} />);
+  expect(local).not.toContain("Email to share with");
+  expect(local).not.toContain("Shared with");
+  expect(local).toContain("Rename");
+});

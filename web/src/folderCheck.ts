@@ -1,4 +1,4 @@
-// The New session dialog's folder rule (SPEC §4): a folder that isn't there starts nothing until
+// A new session's folder rule (SPEC §4, DraftSession.tsx): a folder that isn't there starts nothing until
 // the owner confirms it; one that can't be used starts nothing at all.
 
 import type { FolderCheck } from "../../shared/protocol";

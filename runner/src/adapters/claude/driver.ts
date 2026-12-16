@@ -176,7 +176,7 @@ export class ClaudeDriver implements Driver {
         settingSources: ["user", "project", "local"],
         // A side chat runs none of the person's hooks (they could write); the SDK's gate still runs (checked on 2.1.327).
         settings: { ...claudeAuthSettings(this.lease.helper), ...ro.settings },
-        // Tether's instructions for every session (concise replies, texting).
+        // Tether's instructions for every session (concise replies, archiving what it starts).
         systemPrompt: { type: "preset", preset: "claude_code", ...(append ? { append } : {}) },
         canUseTool,
         hooks: { PreToolUse: [...ro.preToolUse, { matcher: SUBAGENT_TOOLS, hooks: [background] }], Stop: [{ hooks: [crons] }], SubagentStop: [{ hooks: [crons] }] },

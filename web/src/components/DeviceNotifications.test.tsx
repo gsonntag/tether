@@ -21,18 +21,8 @@ const runner = (id: string, extra: Partial<KnownRunner> = {}): KnownRunner => ({
   ...extra,
 });
 
-test("shows 'Get texts too' link only when a runner allows texting", () => {
-  // 1. With a managed runner that allows texting:
-  const htmlWithManage = renderToStaticMarkup(
-    <DeviceNotifications runners={[runner("box-managed")]} pushKey="test-push-key" state="off" />,
-  );
-  expect(htmlWithManage).toContain("Get texts too");
-  expect(htmlWithManage).toContain('href="#/settings/texting"');
-
-  // 2. With only a shared runner with drive access:
-  const htmlWithDrive = renderToStaticMarkup(
-    <DeviceNotifications runners={[runner("box-driven", { access: "drive" })]} pushKey="test-push-key" state="off" />,
-  );
-  expect(htmlWithDrive).not.toContain("Get texts too");
-  expect(htmlWithDrive).not.toContain('href="#/settings/texting"');
+test("offers no texts alongside notifications", () => {
+  const html = renderToStaticMarkup(<DeviceNotifications runners={[runner("box-managed")]} pushKey="test-push-key" state="off" />);
+  expect(html).toContain("Turn on");
+  expect(html).not.toContain("Get texts");
 });

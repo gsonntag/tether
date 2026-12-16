@@ -20,6 +20,12 @@ export const SessionCtx = createContext<{
   projectPath?: string;
   fork?: SessionFork;
   streamingAnimation?: boolean;
+  /** a turn runs: the last turn's head says what it does */
+  running?: boolean;
+  /** a model id as the harness's list names it ("claude-haiku-5-5" -> "Haiku 5.5") */
+  modelName?: (id: string) => string;
+  /** the model and effort a message sent now runs with ("Haiku 5.5 · High"), for your newest message */
+  settings?: string;
 }>({ runnerId: "", sessionId: "" });
 export const useSessionCtx = () => useContext(SessionCtx);
 

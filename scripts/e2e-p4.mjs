@@ -24,6 +24,9 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 
 const { chromium } = await import(process.env.PLAYWRIGHT ?? "/home/ubuntu/foliation/web/site/node_modules/playwright/index.mjs");
+// The session's title line and its settings (Model, Effort, Mode and the source sit in the composer's
+// bar, [data-testid=session-settings]); textContent there keeps a chip's name when a narrow bar hides it.
+const headText = (p) => p.evaluate(() => [document.querySelector(".t-header")?.innerText ?? "", document.querySelector('[data-testid="session-settings"]')?.textContent ?? ""].join("\n"));
 const BASE = process.env.BASE ?? "http://127.0.0.1:5183";
 const RUNNER = process.env.RUNNER ?? "tether-dev-p4";
 const SOCKET = process.env.TMUX_SOCKET ?? "tether-dev-p4";
@@ -150,7 +153,7 @@ const waitCapture = async (re, what, ms = 60_000, name = tuiName()) => {
  * list ("Claude Code", "Codex") is what drives the agent from its terminal.
  */
 const pickTerminal = async (p, tap = false) => {
-  const chip = p.locator(".t-chip-term:not(.t-chip-changes)");
+  const chip = p.getByRole("button", { name: "Terminal", exact: true });
   if ((await chip.getAttribute("aria-pressed")) !== "true") await (tap ? chip.tap() : chip.click());
   // The panel opens on a project shell; once it's there (a click on the agent's entry while the
   // shell is still opening is taken back when it opens).
@@ -159,7 +162,7 @@ const pickTerminal = async (p, tap = false) => {
   await (tap ? entry.tap() : entry.click());
 };
 const openPanel = async (p) => {
-  const chip = p.locator(".t-chip-term:not(.t-chip-changes)");
+  const chip = p.getByRole("button", { name: "Terminal", exact: true });
   void chip;
   await pickTerminal(p);
   await p.locator(".t-term-panel").waitFor();
@@ -229,7 +232,7 @@ async function outliveSubagent(p, file) {
   if ((await rpcVia(p, "setPermissionMode", { sessionId: id, mode: "read-only" })).error) fail("setPermissionMode");
   const st = await waitState(p, (x) => x.turnSettings?.who === "subagent" && x.turnSettings?.permissionMode === "full-access", "the subagent's note", 15_000);
   if (!st.turnSettings.looser) fail("not looser");
-  if (!/A subagent still runs with Mode Full access/.test(await p.locator(".t-header").innerText())) fail("the note doesn't name the subagent");
+  if (!/A subagent still runs with Mode Full access/.test(await headText(p))) fail("the note doesn't name the subagent");
   return id;
 }
 
@@ -278,7 +281,7 @@ const steps = {
     for (const f of ["approved.txt", "denied.txt", "tui.txt", "tether.txt", "restart.txt"]) rmSync(scratch(f), { force: true });
     const p = await page(desktop);
     session = await newCodexSession(p);
-    const head = await p.locator(".t-header").innerText();
+    const head = await headText(p);
     if (!/GPT-6-Luna|gpt-6-luna/i.test(head) || !/Ask first/.test(head) || !/Low/.test(head)) fail(`header: ${head}`);
     if (!(await composer(p).getAttribute("placeholder")).includes("Message")) fail("no composer");
     await p.getByText("What should Codex do?").waitFor({ timeout: 10_000 });
@@ -417,17 +420,17 @@ const steps = {
     if ((await rpcVia(p, "setPermissionMode", { sessionId: sessionId(), mode: "auto" })).error) fail("setPermissionMode auto");
     await send(p, "Run `sleep 12` in the shell, then reply with just: SLEPT");
     await p.locator('button[aria-label="Stop"]').waitFor({ timeout: 30_000 });
-    await p.locator(".t-header").getByRole("button", { name: /^Mode:/ }).click();
+    await p.getByRole("button", { name: /^Mode:/ }).click();
     await p.getByRole("menuitemradio", { name: /Read only/ }).click();
     const note = p.locator(".t-turn-settings");
     await note.waitFor({ timeout: 15_000 });
-    const head = await p.locator(".t-header").innerText();
+    const head = await headText(p);
     if (!/Read only from the next turn/.test(head) || !/This turn still runs with Mode Auto/.test(head)) fail(`header mid-turn: ${head}`);
     await button(note, "Stop this turn").waitFor();
     await shot(p, "midturn-desktop");
     await idle(p, 120_000);
     await note.waitFor({ state: "detached", timeout: 10_000 });
-    if (!/Mode\s*Read only/.test(await p.locator(".t-header").innerText())) fail("after the turn the header isn't Read only");
+    if (!/Mode\s*Read only/.test(await headText(p))) fail("after the turn the header isn't Read only");
     await rpcVia(p, "setPermissionMode", { sessionId: sessionId(), mode: "untrusted" });
     ok('Read only picked mid-turn shows "Read only from the next turn", "This turn still runs with Mode Auto" and Stop this turn; after the turn it is just Read only');
     await p.close();
@@ -478,7 +481,7 @@ const steps = {
     const last = readFileSync(find, "utf8").split("\n").filter((l) => l.includes('"token_count"')).map((l) => JSON.parse(l).payload?.info).filter(Boolean).at(-1);
     if (st.context.used !== last.last_token_usage.total_tokens || st.context.total !== last.model_context_window) fail(`state ${JSON.stringify(st.context)}, rollout ${JSON.stringify(last)}`);
     // The plan chip, from the daemon's account/rateLimits/read: this account reports both windows.
-    const plan = p.locator(".t-header .t-usage-chip");
+    const plan = p.locator('[data-testid="session-settings"] .t-usage-chip');
     await plan.waitFor({ timeout: 10_000 });
     const planTitle = await plan.getAttribute("title");
     if (!/^ChatGPT plan · (5h|Week) \d+%$/.test(await plan.innerText()) || !/5-hour \d+%, resets .+ · Weekly \d+%, resets /.test(planTitle)) fail(`plan chip: ${await plan.innerText()} / ${planTitle}`);
@@ -654,14 +657,14 @@ const steps = {
     const id = `codex:${helper("make", SCRATCH, MODEL).split("\n").pop()}`;
     const p = await page(desktop, `${BASE}/#/s/${encodeURIComponent(RUNNER)}/${encodeURIComponent(id)}`);
     await composer(p).waitFor({ timeout: 30_000 });
-    const head = await p.locator(".t-header").innerText();
+    const head = await headText(p);
     if (!/GPT-6-Luna/i.test(head) || !/Effort\s*Low/.test(head) || !/Read only/.test(head)) fail(`the header doesn't show the thread's own settings: ${head}`);
     await send(p, "Reply with just: KEPT");
     await idle(p);
     await p.locator(".t-msg.assistant", { hasText: "KEPT" }).first().waitFor({ timeout: 30_000 });
     const after = JSON.parse(helper("settings", id.slice(6)));
     if (after.sandbox !== "read-only" || after.approvalPolicy !== "on-request" || after.effort !== "low" || after.model !== MODEL) fail(`the thread's settings changed: ${JSON.stringify(after)}`);
-    const head2 = await p.locator(".t-header").innerText();
+    const head2 = await headText(p);
     if (!/Read only/.test(head2) || !/Effort\s*Low/.test(head2)) fail(`header after a turn: ${head2}`);
     ok(`a thread made elsewhere (GPT-6-Luna, Low, read-only) shows its own settings before anything is sent, and a turn from Tether leaves them as they were (${JSON.stringify(after)})`);
     await p.close();
@@ -674,7 +677,7 @@ const steps = {
       await sleep(2000);
       const q = await page(desktop, `${BASE}/#/s/${encodeURIComponent(RUNNER)}/${encodeURIComponent(id2)}`);
       await composer(q).waitFor({ timeout: 30_000 });
-      if (!/Mode\s*Auto/.test(await q.locator(".t-header").innerText())) fail("the second thread isn't Auto");
+      if (!/Mode\s*Auto/.test(await headText(q))) fail("the second thread isn't Auto");
       const r = await rpcVia(q, "setPermissionMode", { sessionId: id2, mode: "read-only" });
       if (r.error) fail(r.error);
       await send(q, "Reply with just: TIGHT");
@@ -682,7 +685,7 @@ const steps = {
       await q.locator(".t-msg.assistant", { hasText: "TIGHT" }).first().waitFor({ timeout: 30_000 });
       const s2 = JSON.parse(helper("settings", id2.slice(6)));
       if (s2.sandbox !== "read-only") fail(`the turn ran with ${JSON.stringify(s2)}, not read-only`);
-      if (!/Mode\s*Read only/.test(await q.locator(".t-header").innerText())) fail("the header doesn't say Read only");
+      if (!/Mode\s*Read only/.test(await headText(q))) fail("the header doesn't say Read only");
       ok(`Read only chosen in Tether while another client held the thread: applied and confirmed before the turn, which ran read-only (${JSON.stringify(s2)})`);
       await q.close();
     } finally {
@@ -722,7 +725,7 @@ const steps = {
       console.log(`    (refused: ${sent.error})`);
       const st = await waitState(q, (x) => x.status === "running" && x.turnSettings?.permissionMode === "full-access", "running, with the turn's own mode shown", 30_000);
       if (!st.turnSettings.looser) fail("not marked as running looser");
-      const head = await q.locator(".t-header").innerText();
+      const head = await headText(q);
       if (!/Read only from the next turn/.test(head) || !/This turn still runs with Mode Full access/.test(head)) fail(`header: ${head}`);
       await button(q.locator(".t-turn-settings"), "Stop this turn").waitFor();
       await idle(q, 120_000);
@@ -789,7 +792,7 @@ const steps = {
     await sleep(500);
     tmux("send-keys", "-t", `=${name}:`, "Enter");
     await waitState(p, (s) => s.permissionMode === "acceptEdits", "accept edits from the TUI's hook", 60_000);
-    const head = await p.locator(".t-header").innerText();
+    const head = await headText(p);
     if (!/Accept edits/.test(head) || !/Set in the terminal/.test(head)) fail(`header: ${head}`);
     const refused = await rpcVia(p, "setPermissionMode", { sessionId: id, mode: "plan" });
     if (!/terminal is driving/.test(refused.error ?? "")) fail(`not refused: ${JSON.stringify(refused)}`);
@@ -962,7 +965,7 @@ const steps = {
       if (await p.locator(".t-turn-settings").count()) fail("a note while the command runs as shown");
       if ((await rpcVia(p, "setPermissionMode", { sessionId: id, mode: "read-only" })).error) fail("setPermissionMode");
       await waitState(p, (x) => x.turnSettings?.who === "background" && x.turnSettings.permissionMode === "full-access" && x.turnSettings.looser && x.turnSettings.count === 1, "the background command's note", 15_000);
-      if (!/A background command still runs with Mode Full access/.test(await p.locator(".t-header").innerText())) fail("the note doesn't speak of the command");
+      if (!/A background command still runs with Mode Full access/.test(await headText(p))) fail("the note doesn't speak of the command");
       await shot(p, "bg-note");
       // A later, tighter turn polling it must not pass for the turn that started it (review 9, I3).
       await send(p, "Using your write_stdin tool on the session that is running the python http.server (the session id you were given), send empty input to poll it, do not start anything new, then reply with just: POLLED");
@@ -1022,7 +1025,7 @@ const steps = {
     };
     const shows = async (mode, what) => {
       await waitState(p, (x) => x.permissionMode === mode, what, 15_000).catch(async (e) => {
-        console.log("permissionMode:", await p.locator(".t-header").innerText());
+        console.log("permissionMode:", await headText(p));
         throw e;
       });
     };
@@ -1067,7 +1070,7 @@ const steps = {
     await replied(p, "R0");
     helper("set", id.slice(6), JSON.stringify({ approvalsReviewer: "auto_review" }));
     await waitState(p, (x) => x.permissionMode === "auto@codex-reviews", "Approve for me shown", 15_000);
-    if (!/Auto \(Codex reviews\)/.test(await p.locator(".t-header").innerText())) fail("the header doesn't say Codex reviews");
+    if (!/Auto \(Codex reviews\)/.test(await headText(p))) fail("the header doesn't say Codex reviews");
     if ((await rpcVia(p, "setPermissionMode", { sessionId: id, mode: "untrusted" })).error) fail("setPermissionMode");
     await send(p, "Use the shell to run exactly: echo rev > rev.txt   Then reply with one word: done.");
     await card(p).waitFor({ timeout: 90_000 });

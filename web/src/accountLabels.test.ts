@@ -1,17 +1,6 @@
 import { expect, test } from "bun:test";
 import type { AccountSource } from "../../shared/credentials";
-import { accountLabelOf, cswapLabel, mergedProbe, probeNote, resolveAccountLabels } from "./accountLabels";
-
-test("a cswap account is labeled by email, its organization only when it isn't the personal one", () => {
-  const source: AccountSource = "account:b8d64ec2-b923-4e94-811e-3f6fe0235a0f";
-  expect(cswapLabel({ state: "signedIn", email: "a@example.test", organization: "a@example.test's Organization", plan: "pro" })).toBe("a@example.test · pro · via cswap");
-  expect(cswapLabel({ state: "signedIn", email: "a@example.test", organization: "Acme Team" })).toBe("a@example.test · Acme Team · via cswap");
-  // cswap stores the email as the organization when it has none: not said twice.
-  expect(cswapLabel({ state: "signedIn", email: "a@example.test", organization: "A@example.test", plan: "Max" })).toBe("a@example.test · Max · via cswap");
-  expect(cswapLabel({ state: "signedIn", email: "a@example.test", organization: "Acme Team", displayName: "Work" })).toBe("Work · via cswap");
-  expect(accountLabelOf({ source, available: true, status: { state: "signedIn", email: "a@example.test", organization: "Acme Team" } })).toBe("a@example.test · Acme Team");
-  expect(accountLabelOf({ source, available: false, managedBy: "cswap", status: { state: "signedIn", email: "a@example.test" } })).toBe("a@example.test · via cswap");
-});
+import { accountLabelOf, mergedProbe, probeNote, resolveAccountLabels } from "./accountLabels";
 
 test("list-level collision pass disambiguates duplicate names by email local part, full email, or short id (G9, G11')", () => {
   const acc1: AccountSource = "account:11111111-1111-4111-8111-111111111111";
@@ -56,4 +45,22 @@ test("the editor's probe: a sign-out from either read wins, unknown never hides 
   expect(probeNote(undefined, { name: "a", label: "a", available: false })).toBe("Sign-in required.");
   expect(probeNote(undefined, { name: "a", label: "a", available: true })).toBeUndefined();
   expect(probeNote("signedIn", undefined)).toBeUndefined();
+});
+
+test("short names: the part before @ only when no other account shares it; a given name always wins", () => {
+  const a = "account:aaaaaaaa-0000-0000-0000-000000000000" as const;
+  const b = "account:bbbbbbbb-0000-0000-0000-000000000000" as const;
+  const c = "account:cccccccc-0000-0000-0000-000000000000" as const;
+  const { entries } = resolveAccountLabels([
+    { source: "subscription", status: { state: "signedIn", email: "first@email.com" } },
+    { source: a, status: { state: "signedIn", email: "first@g.email" } },
+    { source: b, status: { state: "signedIn", email: "other@email.com" } },
+    { source: c, status: { state: "signedIn", email: "first@work.dev", displayName: "Work", accountId: "x" } },
+  ]);
+  expect(entries.subscription?.short).toBe("first@email.com");
+  expect(entries[a]?.short).toBe("first@g.email");
+  expect(entries[b]?.short).toBe("other");
+  expect(entries[c]?.short).toBe("Work");
+  expect(entries[c]?.displayName).toBe("Work");
+  expect(entries[c]?.accountId).toBe("x");
 });

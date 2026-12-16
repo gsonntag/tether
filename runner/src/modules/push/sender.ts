@@ -55,7 +55,8 @@ export class PushSender implements Sender {
   private keys?: PushKeys;
 
   constructor(
-    private appUrl: string,
+    /** the app's URL now (a getter: TETHER_URL_FILE may change it) */
+    private appUrlNow: string | (() => string),
     private log: (line: string) => void,
     /** checked before every push (a name may resolve somewhere else now): why it's refused */
     private vet: (endpoint: string) => Promise<string | undefined> = async () => undefined,
@@ -86,7 +87,7 @@ export class PushSender implements Sender {
       // web-push builds the request (encryption, VAPID); fetch sends it (any proxy applies, and a
       // local test push service on http works).
       const d = webpush.generateRequestDetails({ endpoint: sub.endpoint, keys: sub.keys }, JSON.stringify(payload), {
-        vapidDetails: { subject: pushSubject(k.subject, this.appUrl), publicKey: k.publicKey, privateKey: k.privateKey },
+        vapidDetails: { subject: pushSubject(k.subject, typeof this.appUrlNow === "function" ? this.appUrlNow() : this.appUrlNow), publicKey: k.publicKey, privateKey: k.privateKey },
         TTL: 24 * 3600,
         urgency: payload.kind === "request" ? "high" : "normal",
         // A newer "finished" for a session replaces one not yet delivered; requests all arrive.

@@ -1,14 +1,13 @@
+import { isAccountSource, type AccountSource } from "../../../shared/credentials";
+import type { AppNotice } from "../../../shared/protocol";
 import { ClaudeAccounts } from "../adapters/claude/accounts";
-import { claudeSubscriptionStatus } from "../adapters/claude/credentials";
-import { HARNESS_BINS } from "../adapters/detect";
-import { accountIdentity } from "../accountIdentity";
 import { isCredentialSource } from "../../../shared/credentials";
-import { registerHarnessLogin } from "./harnessLogin";
+import { claudeTier, loginInfo, registerHarnessLogin } from "./harnessLogin";
 // The runner's core, assembled: its event bus, ops, harness facts and connection to the app.
 // index.ts adds modules and process handling; tests build one against a fake server.
 
 import { defang } from "../../../shared/fromTether";
-import { hostname } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { CredentialStore, redact } from "../credentials";
 import { AzureCredentialCopy } from "../azureCredentialCopy";
@@ -26,7 +25,8 @@ import type { Adapter, StartOpts } from "./adapter";
 import { RequestBroker, type PolicyStep } from "./broker";
 import { EventBus } from "./bus";
 import { Connection, type ConnectionOptions } from "./connection";
-import { HubPort } from "./hubPort";
+import type { Endpoint } from "./endpoint";
+import { PeerPort } from "./peerPort";
 import type { CoreEvents } from "./events";
 import { LiveControl } from "./live";
 import { OpRegistry } from "./ops";
@@ -36,6 +36,7 @@ import { readRunnerSettingsFrom } from "./runnerSettings";
 import { cleanRunnerName, type WorktreeRecord } from "../config";
 import { registerSessionOps } from "./sessionOps";
 import { registerShellOps, ShellRuns, type SetupRun } from "./shellRuns";
+import { resumeAll, stopAll } from "./stopAll";
 import type { Session } from "./session";
 import { chosenOf, SessionCore } from "./sessions";
 import type { SpawnPty } from "../terminal/attach";
@@ -45,11 +46,12 @@ import { systemdScopeWrap, Tmux, TMUX_SOCKET } from "../terminal/tmux";
 
 export interface RunnerOptions {
   costsFile?: string;
-  /** Offer the Claude accounts the owner set up with cswap, when it's installed (SPEC §credentials). */
-  cswap?: boolean;
   credentials?: CredentialStore;
-  url: string;
-  token: string;
+  /** the app's base URL and this runner's token, fixed; or `endpoint` */
+  url?: string;
+  token?: string;
+  /** where to dial, read again before every dial (TETHER_URL_FILE, endpoint.ts) */
+  endpoint?: () => Endpoint;
   runnerId: string;
   name: string;
   /** the name a blank rename goes back to (the hostname, or a friendly one); `name` when absent */
@@ -108,6 +110,8 @@ export function createRunner(o: RunnerOptions) {
     ...(currentBuild ? { build: currentBuild } : {}),
     protocol: PROTOCOL_VERSION,
     harnesses: await harnesses,
+    // "~" here: where a session started with No folder runs (newSession resolves it the same way).
+    userHome: homedir(),
     git: true,
     gitActions: true,
     agentDiff: true,
@@ -117,16 +121,15 @@ export function createRunner(o: RunnerOptions) {
     ...(process.env.TETHER_PEERS === "0" ? {} : { spawnedFamily: true }),
     existingWorktrees: true,
     archiveWorktree: true,
-    canText: true,
+    stopAll: true,
+    ...(prefs.paused() ? { paused: prefs.paused() } : {}),
     ...(azureCopy ? { azureCopyKey: azureCopy.publicKey } : {}),
     // The relay shows the runner to these people (shared/access.ts) and only its owners see the list.
     ...(prefs.shared().length ? { shared: prefs.shared() } : {}),
-    ...(hubPort.state ? { textingHub: hubPort.state } : {}),
   });
 
   const conn = new Connection({
-    url: o.url,
-    token: o.token,
+    ...(o.endpoint ? { endpoint: o.endpoint } : { url: o.url, token: o.token }),
     log: o.log,
     hello: helloInfo,
     onRpc: (op, args, loginOwner) => ops.handle(op, args, loginOwner),
@@ -137,18 +140,14 @@ export function createRunner(o: RunnerOptions) {
     // anything until browsers subscribe again: the core stops tails on `disconnected`.
     onState: (connected, push) => (connected ? bus.emit("connected", { push }) : bus.emit("disconnected", {})),
     onViewers: (sessions) => bus.emit("viewers", { sessions }),
-    onTextHub: (hub) => hubPort.gotHub(hub),
-    onTexting: (from, m) => hubPort.gotFrame(from, m),
+    onPeerRunners: (list) => peerPort.gotRunners(list),
+    onPeer: (from, m) => peerPort.gotFrame(from, m),
     ...o.connection,
   });
-  // The server forgets this runner's hub with the connection; it says again after the next hello.
-  bus.on("disconnected", () => hubPort.gotHub(null));
+  // The server forgets the runners it can reach with the connection: none until it says again.
+  bus.on("disconnected", () => peerPort.gotRunners([]));
+  const peerPort = new PeerPort((m) => conn.send(m));
 
-  const hubPort: HubPort = new HubPort(
-    (m) => conn.send(m),
-    () => conn.buffered(),
-    () => void helloInfo().then((runner) => conn.send({ t: "hello", runner })),
-  );
   const prefs = new Prefs(o.prefsFile);
   readRunnerSettingsFrom(() => prefs.settings());
   const costs = new CostLedger(o.costsFile);
@@ -167,14 +166,7 @@ export function createRunner(o: RunnerOptions) {
   });
   // Open requests are kept in runner.json, so they survive a restart (SPEC §7).
   const broker = new RequestBroker(o.policy, { saved: prefs.requests(), closed: prefs.closedRequests(), persist: (open, closed) => prefs.setRequests(open, closed), log: o.log });
-  const claudeAccounts = o.credentials?.file ? new ClaudeAccounts(join(dirname(o.credentials.file), "claude-accounts"), o.cswap ? { cswap: {
-    // The primary login (~/.claude) is the `subscription` source, never a cswap account too.
-    primary: async () => {
-      const status = await claudeSubscriptionStatus(HARNESS_BINS.claude);
-      return status?.authMethod === "claude.ai" && status.loggedIn === true ? accountIdentity(status.email, undefined, status.orgName, status.orgId).accountId : undefined;
-    },
-  } } : {}) : undefined;
-  void claudeAccounts?.refresh();
+  const claudeAccounts = o.credentials?.file ? new ClaudeAccounts(join(dirname(o.credentials.file), "claude-accounts")) : undefined;
   const live = new LiveControl(core, broker, { idleMs: o.core?.idleMs, maxLive: o.core?.maxLive, attachmentsDir: o.attachmentsDir, credentials: o.credentials, claudeAccounts, costs });
   const stopHarnessLogin = registerHarnessLogin(ops, (harness, source) => {
     live.harnessLoginChanged(harness, source);
@@ -198,6 +190,31 @@ export function createRunner(o: RunnerOptions) {
     });
     ops.register("billingSources", (a) => live.sources(a.harness));
     ops.register("refreshPlan", async (a) => { await core.refreshPlan(a.harness); return null; });
+    ops.register("planUsages", async (a) => {
+      const subscribed = core.o.adapters.filter((x) => x.billing);
+      if (a?.refresh) await Promise.all(subscribed.map((x) => core.refreshPlan(x.id).catch(() => undefined)));
+      // Each main login's plan, and for one whose reports carry no identity (Codex, Antigravity) its email.
+      const logins = new Map(await Promise.all(subscribed.map(async (x) => [x.id, await loginInfo(x.id)] as const)));
+      // Each extra Claude plan's exact tier, from its own profile (else what it was signed in as).
+      const accountTiers = new Map(await Promise.all((core.o.adapters.some((x) => x.id === "claude") ? core.allPlanEntries("claude") : []).filter((e) => isAccountSource(e.source)).map(async (e) => {
+        const dir = (() => { try { return claudeAccounts?.configDir(e.source as AccountSource); } catch { return undefined; } })();
+        return [e.source, (dir ? await claudeTier(dir) : undefined) ?? claudeAccounts?.read(e.source as AccountSource)?.plan] as const;
+      })));
+      return {
+        plans: subscribed.flatMap((x) =>
+          core.allPlanEntries(x.id)
+            .filter((e) => e.source === "subscription" || isAccountSource(e.source))
+            .map((e) => {
+              const login = e.source === "subscription" ? logins.get(x.id) : undefined;
+              const email = !e.identity && (x.id === "codex" || x.id === "antigravity") ? login?.email : undefined;
+              // An extra Claude plan: what it was signed in as.
+              const tier = login?.plan ?? (isAccountSource(e.source) ? accountTiers.get(e.source) : undefined);
+              const identity = e.identity ? { email: e.identity.email, organization: e.identity.organization, ...(e.identity.accountId ? { accountId: e.identity.accountId } : {}) } : email ? { email, organization: "" } : undefined;
+              return { harness: x.id, source: e.source, plan: e.plan, ...(identity ? { identity } : {}), ...(tier ? { tier } : {}) };
+            }),
+        ),
+      };
+    });
     ops.register("setSessionSource", async (a) => { await live.setSource(String(a.sessionId ?? ""), a.source); return null; });
   }
   ops.register("runnerSettings", () => prefs.settings());
@@ -237,6 +254,10 @@ export function createRunner(o: RunnerOptions) {
         })
       : undefined;
   registerTerminalOps(ops, terminal);
+  // The desktop app's quit dialog (stopAll.ts); owners only (shared/access.ts MANAGE_OPS).
+  const helloAgain = () => void helloInfo().then((runner) => conn.send({ t: "hello", runner }));
+  ops.register("stopAll", () => stopAll({ core, live, shellRuns, terminal, onPause: helloAgain, log: o.log }));
+  ops.register("resumeAll", () => resumeAll({ core, live, onPause: helloAgain, log: o.log }));
 
   /** how to fork (modules/index.ts ForkOptions) */
   type ForkOptions = { messageId?: string; permissionMode?: string; title?: string; sideOf?: string };
@@ -293,20 +314,11 @@ export function createRunner(o: RunnerOptions) {
         return s ? lookAt(s) : undefined;
       },
       loaded: () => [...core.sessions.values()].map(lookAt),
-      // From runner.json, not the lists (they hold only recent sessions, and none until discovery).
-      texters: () =>
-        prefs
-          .texters()
-          .map((id) => {
-            const row = core.sessions.get(id)?.summary ?? core.book.get(id);
-            return { id, title: prefs.get(id).title ?? row?.title ?? "", at: row?.updatedAt ?? prefs.get(id).at ?? 0 };
-          })
-          .sort((a, b) => b.at - a.at)
-          .map(({ id, title }) => ({ id, title })),
       viewersOf: (id: string) => live.read.viewersOf(id),
+      notifyApp: (n: AppNotice) => void conn.send({ t: "notify", n }),
       apiCost: (id: string) => (costs.has(id) || prefs.get(id).metered ? costs.get(id) : undefined),
       hiddenFolder: (path: string) => core.hidden(path),
-      hub: hubPort,
+      peerLink: peerPort,
       sessions: {
         adapters: () => o.adapters ?? [],
         open: async (id: string) => lookAt(await core.open(id)),
@@ -380,7 +392,6 @@ export function createRunner(o: RunnerOptions) {
           const s = await core.open(id);
           const adapter = core.adapter(s.summary.harness);
           if (!adapter.ask) throw new Error("This session's harness can't generate text.");
-          if (s.summary.harness === "claude") await claudeAccounts?.refresh();
           // The session's own source, as its next start would use it: a missing key stops here.
           const credential = live.credentialFor(s.summary.harness, live.sourceOf(s), live.deploymentOf(s));
           // On a key, what it cost goes in the session's API ledger with its turns'.

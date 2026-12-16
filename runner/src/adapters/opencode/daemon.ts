@@ -35,6 +35,7 @@ import { OcClient, type OcEndpoint } from "./client";
 import { recentDirectories } from "./db";
 import { MODES_PLUGIN, PLUGIN } from "./paths";
 import { isServer, processStart, type ServerId } from "./proc";
+import { survivorStart } from "../../procStart";
 
 const START_MS = 60_000;
 export { MODES_PLUGIN } from "./paths";
@@ -92,10 +93,13 @@ function configEnv(kind: DaemonKind): Record<string, string> {
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 
-/** How the server is started. Under systemd, in a scope of its own, so a runner restart doesn't stop it (as Codex's daemon). */
+/**
+ * How the server is started. Under systemd, in a scope of its own, so a runner restart doesn't stop
+ * it (as Codex's daemon); elsewhere (macOS) detached in a session of its own (start, `serveDetached`).
+ */
 export function serveArgv(port: number, env: Record<string, string | undefined> = process.env, hasSystemdRun = !!Bun.which("systemd-run")): string[] {
   const argv = [HARNESS_BINS.opencode, "serve", "--hostname", "127.0.0.1", "--port", String(port)];
-  if (!env.INVOCATION_ID || !hasSystemdRun) return argv;
+  if (survivorStart(env, hasSystemdRun) === "detached") return argv;
   return ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=tether-opencode-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ...argv];
 }
 
@@ -154,6 +158,21 @@ export function daemon(kind: DaemonKind = "main"): Promise<OcClient> {
     starting.set(kind, s);
   }
   return s;
+}
+
+/**
+ * The running server's client, never starting, replacing or stopping one (stopAll): the joined one,
+ * else the written-down one when it is still the process Tether started (proc.ts) and answers.
+ */
+export async function existingDaemon(kind: DaemonKind = "main"): Promise<OcClient | undefined> {
+  if (override) return new OcClient(override);
+  const c = current.get(kind);
+  if (c && !c.closed) return c;
+  const known = readInfo(kind);
+  const id = known && serverOf(known);
+  if (!known || !id || !(await isServer(id))) return undefined;
+  const fresh = new OcClient(known);
+  return (await fresh.healthy(3000)) ? fresh : undefined;
 }
 
 /** Forgets the client (the server stopped): the next call joins or starts it again. */
@@ -258,6 +277,8 @@ async function start(config: string, kind: DaemonKind): Promise<OcClient> {
   chmodSync(f.pass, 0o600);
   const port = await freePort();
   const proc = Bun.spawn(serveArgv(port), {
+    // Not under systemd (macOS: launchd kills the runner job's process group): a session of its own.
+    detached: survivorStart() === "detached",
     cwd: homedir(),
     env: childEnv({ OPENCODE_SERVER_PASSWORD: password, OPENCODE_DISABLE_AUTOUPDATE: "1", ...configEnv(kind), OPENCODE_CLIENT: "tether" }),
     stdin: "ignore",

@@ -12,7 +12,7 @@ import type { Msg, ProjectInfo, SessionSummary } from "../../../../shared/transc
 import type { Adapter, QuitStep, StartOpts } from "../../core/adapter";
 import { HARNESS_BINS } from "../detect";
 import { childrenOf, contextWindow, fileStamp, getSession, listRoots, quiet, readMsgs, sessionChangedAt, sessionRevision, sessionStamp, storedContext, type OcSession } from "./db";
-import { daemon, knownEndpoint } from "./daemon";
+import { daemon, existingDaemon, knownEndpoint } from "./daemon";
 import { listCommands, OcDriver, OWN_CONFIG } from "./driver";
 import { MODE_CHOICES, modeOf, modeRules, readOnlyRules } from "./modes";
 import { fetchModels, modelList } from "./models";
@@ -22,7 +22,7 @@ import { opencodeFork } from "./fork";
 import { exportHistory } from "./move";
 import { callingNow, setToolServer } from "./tools";
 import { HARNESS_KEYS, type BillingSource } from "../../../../shared/credentials";
-import { discardHost, ensureHost, hostEndpoint, hostOf, hostServer, newHost, rememberHost } from "./sources";
+import { discardHost, ensureHost, existingHost, hostEndpoint, hostOf, hostServer, newHost, rememberHost } from "./sources";
 import { sourceBilling } from "./hostConfig";
 import { isOcSource } from "./gateway";
 import { MOVED_MODEL, runImport } from "./import";
@@ -223,6 +223,16 @@ export const opencodeAdapter: Adapter = {
 
   async listSessions(opts) {
     return listRoots({ ...(opts?.projectPath ? { directory: opts.projectPath } : {}), ...(opts?.since ? { since: opts.since } : {}) }).map((s) => summaryOf(s));
+  },
+
+  // stopAll, when no driver is attached: abort on the session's own server (a keyed source's host,
+  // else the shared one), as the driver's interrupt does. Only a server already running: none
+  // running means no turn there, and nothing is started for it.
+  async interruptDetached(nativeId, projectPath) {
+    const host = hostOf(nativeId);
+    const c = host ? await existingHost(host.id) : await existingDaemon();
+    if (!c) return;
+    await c.req("POST", `/session/${nativeId}/abort`, { directory: projectPath, timeoutMs: 10_000 });
   },
 
   async sessionInfo(nativeId) {

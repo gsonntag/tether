@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { HARNESS_BINS } from "../detect";
 import { CodexRpc, DAEMON_SOCKET } from "./rpc";
 import { childEnv } from "../../childEnv";
+import { survivorStart } from "../../procStart";
 
 const NOT_RUNNING = /isn't running/;
 
@@ -16,10 +17,11 @@ let starting: Promise<void> | undefined;
  * How the daemon is started. Under systemd (the production unit has KillMode=mixed) it starts in a
  * transient scope of its own, as the tmux server does (terminal/tmux.ts), so a runner restart
  * doesn't kill a daemon the runner happened to start: it's the user's daemon from then on.
+ * Elsewhere (macOS) it starts detached, in a session of its own (startDaemon).
  */
 export function daemonStartArgv(env: Record<string, string | undefined> = process.env, hasSystemdRun = !!Bun.which("systemd-run")): string[] {
   const argv = [HARNESS_BINS.codex, "app-server", "daemon", "start"];
-  if (!env.INVOCATION_ID || !hasSystemdRun) return argv;
+  if (survivorStart(env, hasSystemdRun) === "detached") return argv;
   return ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=tether-codex-daemon-${Date.now()}`, ...argv];
 }
 
@@ -27,7 +29,9 @@ export function daemonStartArgv(env: Record<string, string | undefined> = proces
 async function startDaemon(): Promise<void> {
   starting ??= (async () => {
     try {
-      const p = Bun.spawn(daemonStartArgv(), { env: childEnv(), stdout: "ignore", stderr: "pipe", stdin: "ignore" });
+      // Not under systemd (macOS: launchd kills the runner job's process group), started in a
+      // session of its own, so what it leaves running isn't in the runner's group.
+      const p = Bun.spawn(daemonStartArgv(), { env: childEnv(), stdout: "ignore", stderr: "pipe", stdin: "ignore", detached: survivorStart() === "detached" });
       const timer = setTimeout(() => p.kill(), 30_000);
       const code = await p.exited;
       clearTimeout(timer);

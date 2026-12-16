@@ -19,7 +19,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { SIDE_KEEPS } from "../../../shared/sideChat";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { pidAlive, processStart } from "../procStart";
 import { jsonBytes, stripControls } from "../../../shared/limits";
 import {
   endedHow,
@@ -107,23 +108,25 @@ export interface SetupRun {
 
 export const STOPPED_WHY = "The runner stopped while it ran, so it was ended and nothing was sent.";
 
-/** The start time of a process (/proc/<pid>/stat field 22), to tell it from a later one with its pid. */
+/** The start time of a process (procStart.ts: /proc on Linux, ps on macOS), to tell it from a later one with its pid. */
 export function procStart(pid: number): string | undefined {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-  } catch {
-    return undefined;
-  }
+  return processStart(pid);
 }
 
-/** Kills a process group a crashed runner left running, when it is surely still that one. */
+/**
+ * Kills a process group a crashed runner left running, when it is surely still that one. Never when
+ * its start time wasn't written down, or the leader is there but its start time can't be read (the
+ * system wouldn't say): a group that can't be told from a stranger's is left alone.
+ */
 export function killLeftover(pgid: number | undefined, start: string | undefined) {
-  if (!pgid || pgid <= 1) return;
+  if (!pgid || pgid <= 1 || !start) return;
   const now = procStart(pgid);
-  // The leader is still there: only the same process (its start time matches). Gone: the group's id
-  // can't have been reused while members of it live, so whatever answers to it is the command's.
-  if (now !== undefined && now !== start) return;
+  if (now === undefined) {
+    // Unreadable while the leader lives: unknown, so not killed.
+    if (pidAlive(pgid)) return;
+    // The leader is gone: the group's id can't have been reused while members of it live, so
+    // whatever answers to it is the command's.
+  } else if (now !== start) return;
   try {
     process.kill(-pgid, "SIGKILL");
   } catch {}
@@ -273,6 +276,17 @@ export class ShellRuns {
     this.kill(r, "SIGTERM");
     // Even once the shell is gone: what it started and that ignores SIGTERM goes too.
     setTimeout(() => this.kill(r, "SIGKILL"), KILL_MS).unref?.();
+  }
+
+  /** stopAll: every `!` command of this session is stopped, as Stop on each card does. How many. */
+  stopSession(sessionId: string): number {
+    let n = 0;
+    for (const r of this.runs.values()) {
+      if (r.s.id !== sessionId || r.done || r.stopped) continue;
+      this.stop(sessionId, r.id);
+      n++;
+    }
+    return n;
   }
 
   /**

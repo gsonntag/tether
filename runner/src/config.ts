@@ -46,6 +46,11 @@ export interface RunnerConfig {
    * start, the time since is when it was off.
    */
   aliveAt?: number;
+  /**
+   * The desktop app's stopAll paused the whole runner: nothing is sent (queues, retries, scheduled
+   * messages, agents' messages, continuing after a restart) until resumeAll. Kept across restarts.
+   */
+  paused?: "stopped";
 }
 
 /**
@@ -116,8 +121,6 @@ export interface SessionPrefs {
   fallbackChain?: FallbackChain;
   fallbackProgress?: FallbackProgress;
   fallbackResumeAt?: number;
-  /** "Session can text me", ticked by you: it may text the person, and gets plain texts (SPEC §11 Texting). Kept whatever its age */
-  canText?: boolean;
   retryThrottled?: boolean;
   /** the key this session last used or had picked */
   lastKey?: BillingSource;
@@ -158,12 +161,26 @@ export interface SessionPrefs {
 }
 
 /** Loads runner.json, creating it with a fresh id the first time. */
-export function loadConfig(file = CONFIG_FILE): RunnerConfig {
+/** A runner id given from outside (TETHER_RUNNER_ID): the characters a token name allows, and ":" (server/src/runnerIds.ts). */
+export const FIXED_RUNNER_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
+/**
+ * runner.json, made on first start. `fixedId` (TETHER_RUNNER_ID; the desktop app's runners, whose
+ * id must match their token's name) is the runner's id whatever the file said, and is written there.
+ */
+export function loadConfig(file = CONFIG_FILE, fixedId = process.env.TETHER_RUNNER_ID): RunnerConfig {
   let saved: Partial<RunnerConfig> = {};
   try {
     saved = JSON.parse(readFileSync(file, "utf8"));
   } catch (e: any) {
     if (e?.code !== "ENOENT") throw new Error(`Can't read ${file}: ${e?.message ?? e}`);
+  }
+  if (fixedId) {
+    if (!FIXED_RUNNER_ID.test(fixedId)) throw new Error(`TETHER_RUNNER_ID must be 1 to 128 letters, digits, ".", "_", "-" or ":".`);
+    if (saved.runnerId === fixedId) return saved as RunnerConfig;
+    const cfg: RunnerConfig = { ...saved, runnerId: fixedId };
+    saveConfig(cfg, file);
+    return cfg;
   }
   if (typeof saved.runnerId === "string" && saved.runnerId.trim()) return saved as RunnerConfig;
   const cfg: RunnerConfig = { ...saved, runnerId: randomUUID() };

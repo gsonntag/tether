@@ -14,12 +14,33 @@ import { asksWorktree, canPin } from "../runners";
 import { pinMenuLabel } from "../sessionList";
 import { failedSend, loadModels, modelListKey, setArchived, setPinned, useStore } from "../store";
 import { focusComposerOf } from "./SessionView";
+import { EllipsisHorizontalIcon } from "@heroicons/react/24/outline";
 import { sourceModels, DeploymentPicker, SourcePicker } from "./SourcePicker";
+
+/** Archive (or Unarchive) a session from its page: in a worktree Tether made, asks about it first. `via`: for the runner's archive log. */
+export function useArchive(runnerId: string, session: SessionSummary, via: string) {
+  const [busy, setBusy] = useState(false);
+  const archive = async () => {
+    if (busy) return;
+    // In a worktree Tether made: ask what becomes of it first (ArchiveWorktreeDialog).
+    if (asksWorktree(useStore.getState().runners, runnerId, session)) return useStore.setState({ archiveAsk: { runnerId, session } });
+    setBusy(true);
+    try {
+      await setArchived(runnerId, session.id, !session.archived, undefined, via);
+    } catch (e) {
+      // Shown once, in the chat, like the session's other errors.
+      failedSend(runnerId, session.id, `Archive failed: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { archive, busy };
+}
 
 /** The session's menu, in the header: Side chat, Fork (SPEC §16), Change session harness and its dialog (SPEC §15), Pin, Archive. */
 export function SessionMenu({ runnerId, session, state, canMove, canFork, onSideChat }: { runnerId: string; session: SessionSummary; state: LiveState; canMove: boolean; canFork?: boolean; onSideChat?: () => void }) {
   const [open, setOpen] = useState(false);
-  const [archiveBusy, setArchiveBusy] = useState(false);
+  const { archive, busy: archiveBusy } = useArchive(runnerId, session, "the session menu");
   const forking = useForking(session.id);
   const [pinBusy, setPinBusy] = useState(false);
   const pinLabel = pinMenuLabel(session, useStore((s) => canPin(s.runners, runnerId)));
@@ -34,26 +55,12 @@ export function SessionMenu({ runnerId, session, state, canMove, canFork, onSide
       setPinBusy(false);
     }
   };
-  const archive = async () => {
-    if (archiveBusy) return;
-    // In a worktree Tether made: ask what becomes of it first (ArchiveWorktreeDialog).
-    if (asksWorktree(useStore.getState().runners, runnerId, session)) return useStore.setState({ archiveAsk: { runnerId, session } });
-    setArchiveBusy(true);
-    try {
-      await setArchived(runnerId, session.id, !session.archived, undefined, "the session menu");
-    } catch (e) {
-      // Shown once, in the chat, like the session's other errors.
-      failedSend(runnerId, session.id, `Archive failed: ${(e as Error).message}`);
-    } finally {
-      setArchiveBusy(false);
-    }
-  };
   return (
     <>
       <DropdownMenu
         renderTrigger={(p) => (
-          <button type="button" className="t-chip t-chip-more" {...p} aria-label="Session menu">
-            <span aria-hidden>⋯</span>
+          <button type="button" className="t-chip t-chip-more" {...p} aria-label="Session menu" title="More">
+            <EllipsisHorizontalIcon aria-hidden />
           </button>
         )}
       >

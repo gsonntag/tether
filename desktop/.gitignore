@@ -1,0 +1,5 @@
+node_modules/
+build/
+out/
+smoke/output/
+test/output/

@@ -394,8 +394,9 @@ test("ops: actions in one repo run one at a time, whichever of its folders they 
   writeFileSync(join(d, "a.txt"), "two\n");
   const m = await module(d, { looks: [lookOf("s2", sub)] });
   const [a, b] = await Promise.all([m.call<GitActionResult>("gitCommit", { message: "From the top" }), m.call<GitActionResult>("gitCommit", { message: "From sub" }, "s2")]);
-  // the first takes everything; the second, after it, finds nothing left
-  expect([a.ok, b.error]).toEqual([true, "Nothing to commit."]);
+  // Whichever gets the repo first takes everything; the other, after it, finds nothing left. (Which
+  // one is first isn't fixed: on macOS the folder from "sub" can win.)
+  expect([a, b].map((r) => (r.ok ? "committed" : r.error)).sort()).toEqual(["Nothing to commit.", "committed"]);
   writeFileSync(join(d, "a.txt"), "three\n");
   writeFileSync(join(sub, "b.txt"), "b\n");
   await Promise.all([m.call<GitActionResult>("gitCommit", { message: "One" }), (async () => (writeFileSync(join(d, "c.txt"), "c\n"), m.call<GitActionResult>("gitCommit", { message: "Two" }, "s2")))()]);

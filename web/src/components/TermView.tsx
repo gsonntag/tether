@@ -9,6 +9,7 @@ import { on, rpc } from "../connection";
 import { useStore } from "../store";
 import { Swipe, TermConn, type TermDeps, type TermStatus, type TermTarget } from "../terminal";
 import { copyable, plainDragSelects } from "../termSelect";
+import { copyByCommand, copyText } from "../clipboard";
 
 const deps: TermDeps = {
   rpc,
@@ -250,39 +251,3 @@ export const TermView = forwardRef<
   );
 });
 
-/** To the clipboard, whichever way this page can (the selection isn't touched). */
-async function copyText(text: string) {
-  if (window.isSecureContext && navigator.clipboard?.writeText) await navigator.clipboard.writeText(text).catch(() => copyByCommand(text));
-  else copyByCommand(text);
-}
-
-/** Copies through the browser's own copy command (plain http, no Clipboard API). */
-function copyByCommand(text: string): boolean {
-  // Answering the copy event keeps focus in the terminal: moving it would send tmux focus reports.
-  let answered = false;
-  const answer = (e: ClipboardEvent) => {
-    e.clipboardData?.setData("text/plain", text);
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    answered = true;
-  };
-  document.addEventListener("copy", answer, true);
-  try {
-    document.execCommand("copy");
-  } catch {}
-  document.removeEventListener("copy", answer, true);
-  if (answered) return true;
-  // Some browsers fire no copy event without a selection: a hidden text box then.
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.setAttribute("readonly", "");
-  ta.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
-  document.body.appendChild(ta);
-  ta.select();
-  let ok = false;
-  try {
-    ok = document.execCommand("copy");
-  } catch {}
-  ta.remove();
-  return ok;
-}

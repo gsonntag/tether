@@ -1,0 +1,3 @@
+[test]
+# macOS: $TMPDIR is /var/folders/…, a link to /private/var/folders/…; see testSetup.ts.
+preload = ["./src/testSetup.ts"]

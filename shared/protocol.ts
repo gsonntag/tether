@@ -1,3 +1,4 @@
+import type { PeerLinkFrame, PeerRunner } from "./peerLink";
 import type { HarnessAccount, HarnessLoginFlow, HarnessLoginStatus } from "./harnessLogin";
 // The wire format between browsers, the relay (server) and runners (SPEC §5).
 //
@@ -39,8 +40,7 @@ import type { TokenRates } from "./costs";
 import type { AutoUpdateStatus, HarnessReport } from "./harnessUpdates";
 import type { PartChunk } from "./limits";
 import type { UsageReport } from "./usage";
-import type { HubFrame, TextingHubInfo, TextingHubState } from "./textingHub";
-import type { HarnessId, ModelList, Msg, ProjectInfo, RequestAnswer, SessionEvent, SessionSnapshot, SessionSummary } from "./transcript";
+import type { HarnessId, ModelList, Msg, PlanUsage, ProjectInfo, RequestAnswer, SessionEvent, SessionSnapshot, SessionSummary } from "./transcript";
 
 /** Close code the server uses for a runner connection that a newer one with the same id replaced. */
 export const CLOSE_REPLACED = 4000;
@@ -108,6 +108,8 @@ export interface RunnerInfo {
   connectedAt?: number;
   /** a runner from before the Home agent was removed: its Home agent's folder, whose chats browsers leave out of the lists. Remove once no runner sends it */
   homeFolder?: string;
+  /** the runner's home folder ("~" there): a session started with No folder runs in it, and lists show it as No folder. Absent: an older runner */
+  userHome?: string;
   /** it has the git module (gitDiff, the Changes pane). Absent: an older runner */
   git?: boolean;
   /** it has git actions (gitStatus, Commit, Push, Open PR, the PR chip). Absent: an older runner */
@@ -124,16 +126,16 @@ export interface RunnerInfo {
   existingWorktrees?: boolean;
   /** it takes setSessionArchived's `worktree` (SPEC §4: archiving asks whether to delete the worktree). Absent: an older runner, and no question */
   archiveWorktree?: boolean;
-  /** it takes `setCanText` (SPEC §11 Texting: the "Session can text me" box). Absent: an older runner, and no box */
-  canText?: boolean;
   /** Public key for receiving an encrypted Azure configuration from another runner. */
   azureCopyKey?: string;
   /** the people its owner shared it with (shared/access.ts); only sent to its owners */
   shared?: RunnerGrant[];
-  /** it's the texting hub (SPEC §11 Texting): it texts for its owner's other runners too, and whether texts can go now */
-  textingHub?: TextingHubState;
   /** set by the server for each browser: what you may do on it. Absent: you own it (shared/access.ts) */
   access?: "drive" | "view";
+  /** it takes `stopAll` and `resumeAll`. Absent: an older runner */
+  stopAll?: boolean;
+  /** "stopped": stopAll paused it, so nothing is sent until resumeAll. Absent: not paused */
+  paused?: "stopped";
 }
 
 /**
@@ -144,6 +146,14 @@ export interface RunnerInfo {
 export interface SpawnedFamily {
   parent?: { id: string; title: string };
   children: SessionSummary[];
+}
+
+/** What stopAll did: the sessions it stopped, and the ones it couldn't confirm idle (by name, with why). */
+export interface StopAllResult {
+  stopped: { id: string; title: string }[];
+  notStopped: { id: string; title: string; why: string }[];
+  /** "resumed": a resumeAll came while it ran, so it stopped nothing more (the runner isn't paused) */
+  cancelled?: "resumed";
 }
 
 /** Runner-wide settings (the Settings page), kept in runner.json. */
@@ -199,11 +209,15 @@ export interface Ops {
   billingSources: { args: { harness: HarnessId }; result: SourceChoices };
   /** a session's source from its next process start (only with capabilities.sourceSwitch) */
   setSessionSource: { args: { sessionId: string; source: BillingSource }; result: null };
-  /** the "Session can text me" box: only a ticked session texts the person, or gets plain texts and a place in the picker (SPEC §11 Texting) */
   setRetryThrottled: { args: { sessionId: string; on: boolean }; result: null };
-  setCanText: { args: { sessionId: string; canText: boolean }; result: null };
   /** asks the harness for its plan limits if it has a cheap read; the answer comes as session state */
   refreshPlan: { args: { harness: HarnessId }; result: null };
+  /**
+   * Every subscription's plan limits this runner knows (each harness's login, and each extra Claude
+   * plan), with whose account it is when the harness says (Home's Usage, deduplicated across runners
+   * by that identity). `refresh`: reads each harness's main login again first. Owner-only (identity).
+   */
+  planUsages: { args: { refresh?: boolean }; result: { plans: { harness: HarnessId; source: string; plan: PlanUsage; identity?: { email: string; organization: string; accountId?: string }; /** the subscription's tier as its harness names it ("max", "pro", "plus") */ tier?: string }[] } };
   renameSession: { args: { sessionId: string; title: string }; result: null };
   /**
    * Keeps a session out of Recent; archived sessions remain searchable. `worktree` (archiving only,
@@ -221,6 +235,16 @@ export interface Ops {
   setRunnerName: { args: { name: string }; result: { name: string } };
   /** who else may use the runner and how, replacing the list (kept in runner.json; owners only, shared/access.ts) */
   setRunnerAccess: { args: { people: RunnerGrant[] }; result: { people: RunnerGrant[] } };
+  /**
+   * Stops every session on the runner (the desktop app's "Stop sessions and quit"; owners only,
+   * RunnerInfo.stopAll). First the whole runner is paused (RunnerInfo.paused, kept in runner.json
+   * across restarts): nothing is sent until `resumeAll`, what is sent meanwhile waits in its queue.
+   * Then what runs is interrupted, background work stopped and handoff TUIs quit; it answers once
+   * every session is idle or after 15 s, with the ones it couldn't confirm idle.
+   */
+  stopAll: { args: Record<string, never>; result: StopAllResult };
+  /** Ends stopAll's pause (the desktop app calls it at launch). Sessions' own held queues stay held until each is resumed. Owners only */
+  resumeAll: { args: Record<string, never>; result: { paused: false } };
   /** Each harness's installed and newest version and how it was installed (cached a few minutes; `refresh` looks again). Updates in progress show on their rows */
   harnessVersions: { args: { refresh?: boolean }; result: HarnessReport };
   /** "Update all harnesses when all agents idle": `on` turns it on or off (kept on the runner, default off); none just answers */
@@ -366,7 +390,7 @@ export interface Ops {
   cloneRepo: { args: { repo: string; path: string }; result: { cloneId: string } };
   /** How a clone is going (polled; kept a while after it ends). */
   cloneStatus: { args: { cloneId: string }; result: CloneStatus };
-  /** The clones still running (a New session dialog opened again picks one back up). */
+  /** The clones still running (a new session's folder menu opened again picks one back up). */
   activeClones: { args: Record<string, never>; result: { clones: ActiveClone[] } };
   /** Stops a running clone; what it wrote is removed. */
   cancelClone: { args: { cloneId: string }; result: null };
@@ -376,6 +400,12 @@ export interface Ops {
    * releases a queue held after Stop. `clientId`: the browser's id for its optimistic copy of the
    * message; the message the harness adds for it carries it (Msg.clientId) so the copy is replaced.
    */
+  /**
+   * Searches what was said in every stored session (the harness's own transcript files, read raw):
+   * newest sessions first, a few snippets each, within a time budget (`partial`: it stopped early).
+   * Read-only.
+   */
+  searchTranscripts: { args: { query: string; limit?: number }; result: { hits: TranscriptHit[]; partial?: boolean } };
   send: { args: { sessionId: string; text: string; attachments?: Attachment[]; stop?: boolean; clientId?: string }; result: null };
   /**
    * A message into the running turn (capabilities.canSteer); on a subagent, into its own turn
@@ -419,28 +449,12 @@ export interface Ops {
   pushStatus: { args: { endpoint: string }; result: { subscribed: boolean; ready: boolean } };
   /** Sends a test notification to one subscription. */
   pushTest: { args: { endpoint: string }; result: null };
-  /** Texting (iMessage through Photon, SPEC §11 Texting): how it's set on this runner. Never the keys. */
-  textingStatus: { args: {}; result: TextingStatus };
-  /** Changes texting's settings; an empty string clears a field. The link restarts. */
-  setTexting: { args: { enabled?: boolean; phone?: string; projectId?: string; projectSecret?: string }; result: TextingStatus };
-  /** Sends a test text to the phone. */
-  textingTest: { args: {}; result: null };
   /** Who started a session with tether_start and whom it started (SPEC §6a, §9a): read only. */
   spawnedFamily: { args: { sessionId: string }; result: SpawnedFamily };
   /** What a short link's code (`#/l/<code>`, runner modules/links) opens on this runner (the browser takes the runner to be the one it asked); null: not one of its codes, or expired. */
   resolveLink: { args: { code: string }; result: { sessionId: string } | null };
   /** The session's short-link code on this runner (made, or its own renewed), for the address bar; null when none can be kept. */
   linkFor: { args: { sessionId: string }; result: { code: string } | null };
-  /** Messaging connectors (iMessage, Discord, …; SPEC §11 Texting): each one's settings and status. Never a secret. */
-  messagingStatus: { args: {}; result: MessagingStatus };
-  /** Changes one connector's settings (`values`: its forms' inputs; an empty string clears one) or turns it on or off. Its link restarts. */
-  setConnector: { args: { id: string; enabled?: boolean; values?: Record<string, string> }; result: MessagingStatus };
-  /** Where Tether's texts go: one connector, or (none) wherever the person last wrote. */
-  setMessagingPrefer: { args: { prefer: string | null }; result: MessagingStatus };
-  /** Sends a test message on one connector. */
-  testConnector: { args: { id: string }; result: null };
-  /** Makes this runner the texting hub, which texts for its owner's other runners too (or stops it). */
-  setTextingHub: { args: { on: boolean }; result: MessagingStatus };
   /**
    * A `!` command from the composer (SPEC §9 Shell commands): runs `command` now with `$SHELL -c` in
    * the session's folder, whatever the agent is doing. Its card (a message with `shell`, id `id`)
@@ -567,6 +581,20 @@ export interface PushKeys {
 }
 
 /** What a notification carries to the service worker (web/public/sw.js). */
+/**
+ * A notification for the desktop app (Tether on the Mac shows it with the system's notifications):
+ * what a push says, plus `viewed` when a device is looking at that session right now, and kind
+ * "message" for what an agent asked to tell the person (notify_person).
+ */
+export interface AppNotice {
+  kind: "request" | "finished" | "failed" | "message";
+  title: string;
+  body: string;
+  sessionId?: string;
+  tag?: string;
+  viewed?: boolean;
+}
+
 export interface PushPayload {
   kind: "request" | "finished" | "failed" | "test";
   title: string;
@@ -650,6 +678,8 @@ export type ServerToBrowser =
   | { t: "hello"; user: User; protocol: number; push?: { publicKey: string }; build?: RunnerBuild }
   /** every connected runner, sent on connect and whenever the set changes */
   | { t: "runners"; runners: RunnerInfo[] }
+  /** a runner's notification, for the desktop app (local mode only) */
+  | { t: "notify"; runnerId: string; n: AppNotice }
   | ResultMsg
   | { t: "event"; runnerId: string; sessionId: string; seq: number; event: SessionEvent }
   | { t: "summary"; runnerId: string; summary: SummaryUpdate }
@@ -682,10 +712,10 @@ export type ServerToRunner =
   | { t: "viewers"; sessions: Record<string, string[]> }
   /** answers the runner's keepalive ping */
   | { t: "pong" }
-  /** the runner that texts for this one (shared/textingHub.ts), sent on connect and whenever it changes; null: none */
-  | { t: "textHub"; hub: TextingHubInfo | null }
-  /** a texting hub frame from runner `from` (this one's hub, or one of its spokes) */
-  | { t: "texting"; from: string; m: HubFrame };
+  /** the person's other runners this one can reach sessions on (shared/peerLink.ts), on connect and whenever it changes */
+  | { t: "peerRunners"; runners: PeerRunner[] }
+  /** a peer link frame from runner `from` */
+  | { t: "peer"; from: string; m: PeerLinkFrame };
 
 export type RunnerToServer =
   | { t: "hello"; runner: Omit<RunnerInfo, "connectedAt"> }
@@ -696,58 +726,21 @@ export type RunnerToServer =
   | { t: "termEnd"; attachId: string; reason?: string }
   /** keepalive; the server answers pong, so a dead connection shows up as silence */
   | { t: "ping" }
-  /** a texting hub frame for runner `to`: this runner's hub, or one of the runners it's the hub for */
-  | { t: "texting"; to: string; m: HubFrame };
+  /** a notification for the desktop app (AppNotice); the server passes it on only in local mode */
+  | { t: "notify"; n: AppNotice }
+  /** a peer link frame for runner `to`, another of the person's (shared/peerLink.ts) */
+  | { t: "peer"; to: string; m: PeerLinkFrame };
 
-/** One of a connector's settings forms: some inputs saved together. */
-export interface ConnectorForm {
-  key: string;
-  label: string;
-  /** what's set now, never a secret: "••••1234", "Set · from runner.env", "Not set" */
-  status: string;
-  /** set in runner.env: read-only here */
-  fromEnv?: boolean;
-  inputs: { key: string; placeholder: string; secret?: boolean; type?: "text" | "tel"; optional?: boolean }[];
-  /** it can be cleared (an Unset button) */
-  unset?: boolean;
-  /** a line under it */
-  note?: string;
-}
-
-/** A messaging connector on a runner, as the web sees it (secrets stay on the runner). */
-export interface ConnectorStatus {
-  id: string;
-  label: string;
-  enabled: boolean;
-  /** everything it needs is set */
-  configured: boolean;
-  connected: boolean;
-  lastError?: string;
-  about: string;
-  forms: ConnectorForm[];
-}
-
-export interface MessagingStatus {
-  connectors: ConnectorStatus[];
-  /** the connector Tether's texts go to; unset: the one the person last wrote on */
-  prefer?: string;
-  /** the one the person last wrote on */
-  lastUsed?: string;
-  /** this runner texts for its owner's other runners too (SPEC §11 Texting) */
-  hub?: boolean;
-  /** another runner texts for this one: its name, and whether texts can go now */
-  via?: { id: string; name: string; up: boolean };
-}
-
-/** Texting's settings on a runner, as the web sees them (secrets stay on the runner). */
-export interface TextingStatus {
-  enabled: boolean;
-  /** the phone's last 4 digits */
-  phoneLast4?: string;
-  /** the Photon project's id and secret are both set */
-  keysSet: boolean;
-  /** what holds a field: the runner's environment (runner.env) wins over what was saved here */
-  fromEnv: { phone: boolean; keys: boolean };
-  connected: boolean;
-  lastError?: string;
+/** A session with text matching a transcript search (searchTranscripts). */
+export interface TranscriptHit {
+  sessionId: string;
+  title: string;
+  projectPath: string;
+  harness: string;
+  updatedAt: number;
+  archived?: boolean;
+  /** how many matching messages it has (counted up to a cap) */
+  count: number;
+  /** the first few: who said it and the words around the match */
+  snippets: { role: "user" | "assistant"; text: string }[];
 }

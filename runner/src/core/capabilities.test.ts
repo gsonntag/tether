@@ -627,3 +627,26 @@ describe("commands (capabilities.commands)", () => {
     expect(texts(live, "claude:s1")).toContain("/config needs the terminal.");
   });
 });
+
+describe("a stored session's mode (the harness's own store against the one Tether kept)", () => {
+  test("changed in the harness's own UI after Tether last touched it: the store's mode wins, and Tether forgets its own", async () => {
+    const { adapter, core, prefs } = setup();
+    adapter.addStored("s1", []);
+    prefs.set("claude:s1", { projectPath: "/p", permissionMode: "default" });
+    const kept = prefs.get("claude:s1").at!;
+    adapter.sessionDefaults = { permissionMode: "auto", permissionModeAt: kept + 60_000 };
+    const s = await core.open("claude:s1");
+    expect(s.state.permissionMode).toBe("auto");
+    expect(prefs.get("claude:s1").permissionMode).toBeUndefined();
+  });
+
+  test("set in Tether after the store's: Tether's stays", async () => {
+    const { adapter, core, prefs } = setup();
+    adapter.addStored("s1", []);
+    prefs.set("claude:s1", { projectPath: "/p", permissionMode: "plan" });
+    adapter.sessionDefaults = { permissionMode: "auto", permissionModeAt: prefs.get("claude:s1").at! - 60_000 };
+    const s = await core.open("claude:s1");
+    expect(s.state.permissionMode).toBe("plan");
+    expect(prefs.get("claude:s1").permissionMode).toBe("plan");
+  });
+});

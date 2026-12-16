@@ -223,11 +223,14 @@ test("odd names: '-', a path both deleted and untracked, a name that isn't UTF-8
   const d = repo();
   writeFileSync(join(d, "-"), "dash\n");
   sh(d, "rm", "-q", "--cached", "a.txt");
-  writeFileSync(Buffer.from([...Buffer.from(join(d, "bad-")), 0xff, 0x2e, 0x74]), "x\n");
+  // macOS's APFS refuses a name that isn't UTF-8 (EILSEQ): there the rest is checked without it.
+  const badName = process.platform !== "darwin";
+  if (badName) writeFileSync(Buffer.from([...Buffer.from(join(d, "bad-")), 0xff, 0x2e, 0x74]), "x\n");
   const r = await gitDiff(d, "uncommitted");
   const dash = r.files.find((f) => f.path === "-");
   expect(dash!.hunks?.[0]!.lines).toEqual(["+dash"]);
   expect(r.files.filter((f) => f.path === "a.txt").map((f) => f.status).sort()).toEqual(["deleted", "untracked"]);
+  if (!badName) return;
   const bad = r.files.find((f) => f.path.startsWith("bad-"));
   expect(bad).toMatchObject({ badPath: true });
   expect(bad!.hunks).toBeUndefined();

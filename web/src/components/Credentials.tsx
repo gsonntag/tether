@@ -4,6 +4,8 @@ import { HarnessLogin } from "./HarnessLogin";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Heading } from "@astryxdesign/core/Heading";
+import { Icon } from "@astryxdesign/core/Icon";
+import { Cog6ToothIcon } from "@heroicons/react/24/outline";
 import { ShowSidebarButton } from "./SidebarToggle";
 import type { CredentialSlot as Status, CredentialSource, CredentialStatus } from "../../../shared/credentials";
 import { rpc } from "../connection";
@@ -14,40 +16,41 @@ import { AzureSettings } from "./AzureSettings";
 import { DeviceNotifications } from "./DeviceNotifications";
 import { DisplaySettings } from "./DisplaySettings";
 import { HarnessUpdates } from "./HarnessUpdates";
-import { TextingSettings } from "./TextingSettings";
 import { UsageSettings } from "./UsageSettings";
 
 import type { KnownRunner } from "../runners";
 import { PAGE_LABELS, resolveSettingsPage, runnersForPage, visibleSettingsPages, type SettingsPage } from "../settings";
 import { RunnersSettings } from "./RunnersSettings";
 
-/** The Runner menu's "All runners" (Usage only). */
-const ALL = "*all";
 
 const labels: Record<CredentialSource, string> = { anthropic: "Anthropic API key", openai: "OpenAI API key", azure: "API key", bedrock: "Bedrock API key" };
 
-/** Settings, per runner: Runners (names and sharing), Credentials (Anthropic and OpenAI keys), Azure (its key, resource and deployments) Messaging (iMessage, Discord) and this device's Notifications. */
+/** Settings, per runner: Runners (names and sharing), Credentials (Anthropic and OpenAI keys), Azure (its key, resource and deployments) and this device's Notifications. */
 export function Settings({ page: asked, loginTarget, runners: propRunners, role: propRole }: { page: SettingsPage; loginTarget?: { runnerId?: string; harness?: HarnessId }; runners?: KnownRunner[]; role?: string }) {
   const storeRunners = useStore((s) => s.runners);
   const storeRole = useStore((s) => s.user?.role);
+  const local = useStore((s) => s.local);
   const allRunners = propRunners ?? storeRunners;
   const role = propRole ?? storeRole;
-  const visiblePages = visibleSettingsPages(allRunners, role);
-  const page = resolveSettingsPage(asked, allRunners, role);
+  const visiblePages = visibleSettingsPages(allRunners, role, local);
+  const page = resolveSettingsPage(asked, allRunners, role, local);
   // The URL keeps the asked page: before hello and the runner list arrive nothing looks usable, so
   // rewriting it to the fallback would stick and lose every reload or deep link.
   const pageRunners = runnersForPage(allRunners, page);
 
-  const [chosen, setChosen] = useState(loginTarget?.runnerId ?? "");
-  // Usage can show every runner together: its first choice, and where it starts.
-  const allUsageRunners = page === "usage" && pageRunners.length > 1 && (chosen === ALL || !chosen);
-  const runner = pageRunners.find((r) => r.id === chosen) ?? pageRunners.find((r) => r.online) ?? pageRunners[0];
+  // No Runner menu of its own: a page shows every runner it applies to, one section each (the
+  // sidebar already says which runners there are). Usage adds them up in one view.
+  const many = pageRunners.length > 1;
+  const body = (runner: KnownRunner) =>
+    !runner.online ? <div className="t-inline-status">{local ? "Not connected." : "Runner offline."}</div> : page === "accounts" ? <RunnerAccounts runnerId={runner.id} /> : page === "azure" ? <AzureSettings runnerId={runner.id} /> : page === "bedrock" ? <BedrockSettingsPage runnerId={runner.id} /> : page === "agents" ? <AgentSettings runnerId={runner.id} /> : <RunnerCredentials runnerId={runner.id} first={runner.id === loginTarget?.runnerId ? loginTarget?.harness : undefined} />;
   return (
-    <main className="t-settings-page">
-      <div className="t-page-title">
+    <main className="t-page t-settings-page">
+      <div className="t-page-head">
         <ShowSidebarButton />
+        <Icon icon={Cog6ToothIcon} size="sm" />
         <Heading level={1}>Settings</Heading>
       </div>
+      <div className="t-page-body">
       <div className="t-settings-body">
       <nav className="t-settings-nav" aria-label="Settings">
         {visiblePages.map((p) => (
@@ -65,12 +68,25 @@ export function Settings({ page: asked, loginTarget, runners: propRunners, role:
       <DisplaySettings />
       </> : page === "runners" ? <>
       <Heading level={2}>Runners</Heading>
-      <RunnersSettings />
+      <RunnersSettings local={local} />
       </> : page === "updates" ? <HarnessUpdates /> : <>
       <Heading level={2}>{page === "bedrock" ? "Amazon Bedrock" : PAGE_LABELS[page]}</Heading>
-      {pageRunners.length > 1 && <label className="t-field">Runner<select className="t-select" value={allUsageRunners ? ALL : runner?.id ?? ""} onChange={(e) => setChosen(e.target.value)}>{page === "usage" && <option value={ALL}>All runners</option>}{pageRunners.map((r) => <option key={r.id} value={r.id}>{r.name || r.id}{page === "usage" && !r.online ? " (offline)" : ""}</option>)}</select></label>}
-      {allUsageRunners ? <UsageSettings key={ALL} runners={pageRunners.map((r) => ({ id: r.id, name: r.name || r.id, online: r.online }))} /> : !runner ? <div className="t-inline-status">No runner connected.</div> : !runner.online ? <div className="t-inline-status">Runner offline.</div> : page === "accounts" ? <RunnerAccounts key={runner.id} runnerId={runner.id} /> : page === "azure" ? <AzureSettings key={runner.id} runnerId={runner.id} /> : page === "bedrock" ? <BedrockSettingsPage key={runner.id} runnerId={runner.id} /> : page === "texting" ? <TextingSettings key={runner.id} runnerId={runner.id} /> : page === "agents" ? <AgentSettings key={runner.id} runnerId={runner.id} /> : page === "usage" ? <UsageSettings key={runner.id} runners={[{ id: runner.id, name: runner.name || runner.id, online: true }]} /> : <RunnerCredentials key={runner.id} runnerId={runner.id} first={runner.id === loginTarget?.runnerId ? loginTarget?.harness : undefined} />}
+      {!pageRunners.length ? (
+        <div className="t-inline-status">No runner connected.</div>
+      ) : page === "usage" ? (
+        <UsageSettings runners={pageRunners.map((r) => ({ id: r.id, name: r.name || r.id, online: r.online }))} />
+      ) : !many ? (
+        body(pageRunners[0]!)
+      ) : (
+        pageRunners.map((r) => (
+          <section key={r.id} className="t-settings-runner" aria-label={r.name || r.id}>
+            <h3 className="t-settings-runner-name">{r.name || r.id}</h3>
+            {body(r)}
+          </section>
+        ))
+      )}
       </>}
+      </div>
       </div>
       </div>
     </main>

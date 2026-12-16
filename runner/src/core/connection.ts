@@ -8,13 +8,19 @@
 
 import { capEvent, guardFrame } from "../../../shared/limits";
 import { redactValue } from "../credentials";
-import { parseHubFrame, type HubFrame, type TextingHubInfo } from "../../../shared/textingHub";
+import { parsePeerFrame, parsePeerRunners, type PeerLinkFrame, type PeerRunner } from "../../../shared/peerLink";
+import { describeEndpoint, dialTarget, type Endpoint } from "./endpoint";
 import { CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_RUNNER_ID, type AzureCopyRequest, type PushKeys, type ResultMsg, type RunnerInfo, type RunnerToServer, type ServerToRunner } from "../../../shared/protocol";
 
 export interface ConnectionOptions {
-  /** the app's base URL, e.g. https://tether--me.foliation.dev or http://localhost:8790 */
-  url: string;
-  token: string;
+  /** the app's base URL, e.g. https://tether--me.foliation.dev or http://localhost:8790 (or `endpoint`) */
+  url?: string;
+  token?: string;
+  /**
+   * Where to dial, asked before every dial (TETHER_URL_FILE, endpoint.ts); takes the place of
+   * `url` and `token`. A throw counts as a failed dial: it backs off and tries again.
+   */
+  endpoint?: () => Endpoint;
   /** what to say in hello, asked on every connect */
   hello: () => Promise<Omit<RunnerInfo, "connectedAt">>;
   onRpc: (op: string, args: unknown, loginOwner?: string) => Promise<{ ok: true; data: unknown } | { ok: false; error: string }>;
@@ -26,10 +32,10 @@ export interface ConnectionOptions {
   onState?: (connected: boolean, push?: PushKeys) => void;
   /** which devices look at which sessions (presence) */
   onViewers?: (sessions: Record<string, string[]>) => void;
-  /** the runner that texts for this one (shared/textingHub.ts), or none */
-  onTextHub?: (hub: TextingHubInfo | null) => void;
-  /** a texting hub frame from runner `from` */
-  onTexting?: (from: string, m: HubFrame) => void;
+  /** the person's other runners this one can reach sessions on (shared/peerLink.ts) */
+  onPeerRunners?: (runners: PeerRunner[]) => void;
+  /** a peer link frame from runner `from` */
+  onPeer?: (from: string, m: PeerLinkFrame) => void;
   log?: (line: string) => void;
   heartbeatMs?: number;
   /** no frame from the server for this long means the connection is dead */
@@ -42,16 +48,10 @@ export interface ConnectionOptions {
   protocolBackoffMs?: number;
   /** how long to wait after the server refused our runner id for this token */
   runnerIdBackoffMs?: number;
+  /** the wait before dial number `attempt` + 1 (tests); backoffDelay by default */
+  backoff?: (attempt: number) => number;
   WebSocket?: typeof WebSocket;
   fetch?: typeof fetch;
-}
-
-/** The hub the server named, checked (null: none). */
-function textHubOf(h: unknown): TextingHubInfo | null {
-  if (!h || typeof h !== "object") return null;
-  const v = h as Record<string, unknown>;
-  if (typeof v.id !== "string" || !v.id) return null;
-  return { id: v.id, name: typeof v.name === "string" && v.name ? v.name.slice(0, 200) : v.id, up: v.up === true, images: v.images === true };
 }
 
 /** 1 s, 2 s, 4 s … up to 30 s, each ±20% so a fleet of runners doesn't reconnect in lockstep. */
@@ -71,11 +71,14 @@ export class Connection {
   private helloName = "";
   /** the last runner-id refusal explained in the log, so retries don't repeat it */
   private idRefusal = "";
+  /** the last endpoint problem logged, so retries don't repeat it */
+  private epProblem = "";
   private readonly log: (line: string) => void;
   private readonly WS: typeof WebSocket;
   private readonly fetch: typeof fetch;
 
   constructor(private opts: ConnectionOptions) {
+    if (!opts.endpoint && (!opts.url || !opts.token)) throw new Error("a connection needs url and token, or endpoint");
     this.log = opts.log ?? ((l) => console.log(l));
     this.WS = opts.WebSocket ?? WebSocket;
     this.fetch = opts.fetch ?? fetch;
@@ -122,13 +125,28 @@ export class Connection {
     if (frame !== null) ws.send(frame);
   }
 
+  /** Where to dial now: the endpoint file as it is now, or the fixed url and token. */
+  private endpoint(): Endpoint {
+    return this.opts.endpoint ? this.opts.endpoint() : { url: this.opts.url!, token: this.opts.token! };
+  }
+
   private dial() {
-    const target = this.opts.url.replace(/^http/, "ws").replace(/\/$/, "") + "/api/runner";
+    let ep: Endpoint;
+    try {
+      ep = this.endpoint();
+    } catch (e: any) {
+      const why = String(e?.message ?? e);
+      if (why !== this.epProblem) this.log(`no endpoint to dial: ${why}`);
+      this.epProblem = why;
+      return this.scheduleRetry();
+    }
+    this.epProblem = "";
+    const target = dialTarget(ep);
     let opened = false;
     let sock: WebSocket;
     try {
       // Bun's WebSocket takes headers; a browser's wouldn't, but this only runs in Bun.
-      sock = new this.WS(target, { headers: { Authorization: `Bearer ${this.opts.token}` } } as any);
+      sock = new this.WS(target, { headers: { Authorization: `Bearer ${ep.token}` } } as any);
     } catch (e: any) {
       this.log(`can't connect to ${target}: ${e?.message ?? e}`);
       return this.scheduleRetry();
@@ -177,7 +195,7 @@ export class Connection {
         this.ready = true;
         this.attempt = 0;
         this.idRefusal = "";
-        this.log(`connected to ${this.opts.url} as ${this.helloName}`);
+        this.log(`connected to ${describeEndpoint(ep)} as ${this.helloName}`);
         this.opts.onState?.(true, m.push);
       } else if (m.t === "viewers") this.opts.onViewers?.(m.sessions ?? {});
       else if (m.t === "rpc") void this.answer(sock, m.id, m.op, m.args, m.loginOwner);
@@ -186,10 +204,12 @@ export class Connection {
       }
       else if (m.t === "detach") this.opts.onDetach?.(m.attachIds);
       else if (m.t === "unwatched") this.opts.onUnwatched?.(m.sessionIds);
-      else if (m.t === "textHub") this.opts.onTextHub?.(textHubOf(m.hub));
-      else if (m.t === "texting") {
-        const f = parseHubFrame(m.m);
-        if (f && typeof m.from === "string") this.opts.onTexting?.(m.from, f);
+      else if (m.t === "peerRunners") {
+        const list = parsePeerRunners(m.runners);
+        if (list) this.opts.onPeerRunners?.(list);
+      } else if (m.t === "peer") {
+        const f = parsePeerFrame(m.m);
+        if (f && typeof m.from === "string") this.opts.onPeer?.(m.from, f);
       }
     };
 
@@ -223,7 +243,7 @@ export class Connection {
         return this.scheduleRetry(wait);
       }
       if (was || opened) this.log(`disconnected (${ev.code}${ev.reason ? ` ${ev.reason}` : ""})`);
-      else void this.diagnose();
+      else void this.diagnose(ep);
       this.scheduleRetry();
     };
     sock.onerror = () => {};
@@ -259,7 +279,7 @@ export class Connection {
     }
   }
 
-  private scheduleRetry(delay = backoffDelay(this.attempt++)) {
+  private scheduleRetry(delay = (this.opts.backoff ?? backoffDelay)(this.attempt++)) {
     if (this.stopped) return;
     clearTimeout(this.retry);
     this.log(`retrying in ${(delay / 1000).toFixed(1)}s`);
@@ -267,14 +287,15 @@ export class Connection {
   }
 
   /** The upgrade failed before opening: say why, as far as plain HTTP can tell. */
-  private async diagnose() {
-    const url = this.opts.url.replace(/\/$/, "") + "/api/runner";
+  private async diagnose(ep: Endpoint) {
+    const url = "socket" in ep ? "http://localhost/api/runner" : ep.url.replace(/\/$/, "") + "/api/runner";
+    const where = "socket" in ep ? `${describeEndpoint(ep)} /api/runner` : url;
     try {
-      const res = await this.fetch(url, { headers: { Authorization: `Bearer ${this.opts.token}` }, signal: AbortSignal.timeout(10_000) });
-      if (res.status === 401 || res.status === 403) this.log(`the server refused TETHER_TOKEN (${res.status}): check the token and that it's a runner service token`);
-      else this.log(`couldn't open a WebSocket to ${url} (HTTP ${res.status})`);
+      const res = await this.fetch(url, { headers: { Authorization: `Bearer ${ep.token}` }, signal: AbortSignal.timeout(10_000), ...("socket" in ep ? { unix: ep.socket } : {}) } as RequestInit);
+      if (res.status === 401 || res.status === 403) this.log(`the server refused ${this.opts.endpoint ? "the runner token" : "TETHER_TOKEN"} (${res.status}): check the token and that it's a runner service token`);
+      else this.log(`couldn't open a WebSocket to ${where} (HTTP ${res.status})`);
     } catch (e: any) {
-      this.log(`can't reach ${url}: ${e?.message ?? e}`);
+      this.log(`can't reach ${where}: ${e?.message ?? e}`);
     }
   }
 }

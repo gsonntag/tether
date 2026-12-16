@@ -1,14 +1,16 @@
 import { accessOf } from "../runners";
+import { runningStatus } from "../turns";
 import { SessionMenu } from "./MoveDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Spinner } from "@astryxdesign/core/Spinner";
 import { Icon } from "@astryxdesign/core/Icon";
-import { EyeIcon } from "@heroicons/react/24/outline";
+import { CommandLineIcon, DocumentTextIcon, EyeIcon, FolderIcon } from "@heroicons/react/24/outline";
 import { useNow } from "./useNow";
 import { watchingDetail, watchingLine } from "../watching";
 import { AGENT_NAMES, HARNESS_LABELS } from "../../../shared/transcript";
+import { effortLabel, modelLabel } from "../../../shared/labels";
 import { shouldAnimateStreaming, useStreamingAnimationSetting } from "../streamingSettings";
 import { rpc } from "../connection";
 import { setSessionCovered } from "../presence";
@@ -25,7 +27,10 @@ import { dropRows, SessionCtx } from "./sessionContext";
 import { canFork, forkRunning, forkSession, useForking } from "../fork";
 import { btwQuestion, BTW_NO_FILES, canSideChat, withBtw } from "../sideChat";
 import { SideChatChips, SideChatPanel, useSideChats, type SideState } from "./SideChatPanel";
-import { SessionHeader } from "./SessionHeader";
+import { SessionControls, SessionHeader } from "./SessionHeader";
+import { PageFrame } from "./PageFrame";
+import { HarnessGlyph } from "./SessionRow";
+import type { PanelTabs, SideTab } from "./PanelStrip";
 import { Transcript } from "./Transcript";
 import { useFamily } from "./useChildren";
 import { useFitViewport } from "./useFitViewport";
@@ -34,6 +39,8 @@ import { PanelHandle } from "./WidthHandle";
 import { ChangesPane } from "./ChangesPane";
 import { PrChip, usePr } from "./PrChip";
 import { reviewSent } from "../reviewStore";
+import { connectHostOf } from "../hostConnect";
+import { hostOfRunner, useHosts } from "../desktop";
 import { RateLimitRetry } from "./RateLimitRetry";
 
 /** A session to focus the composer of once it opens (a new session just created). */
@@ -41,6 +48,7 @@ let focusNext: string | undefined;
 export const focusComposerOf = (runnerId: string, sessionId: string) => (focusNext = viewKey(runnerId, sessionId));
 /** A session to open with its terminal panel showing (a new session started in the terminal). */
 let terminalNext: string | undefined;
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 export const openTerminalOf = (runnerId: string, sessionId: string) => (terminalNext = viewKey(runnerId, sessionId));
 
 export function SessionView({ runnerId, sessionId }: { runnerId: string; sessionId: string }) {
@@ -54,6 +62,24 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   const models = useStore((s) => (harness ? s.modelLists[modelListKey(runnerId, harness)] : undefined));
   const linkOpen = useStore((s) => s.link === "open");
   const runnerOnline = useStore((s) => s.runners.find((r) => r.id === runnerId)?.online);
+  // Desktop app: the SSH host behind this runner. Not connected: it connects now, once per visit (a
+  // Disconnect pressed while here stands), instead of the session saying its runner is offline.
+  const host = useHosts((s) => hostOfRunner(s.hosts, runnerId));
+  const tried = useRef(false);
+  useEffect(() => {
+    if (runnerOnline !== false || !host || tried.current) return;
+    tried.current = true;
+    connectHostOf(runnerId);
+  }, [runnerOnline, host?.id]);
+  // ⌘J (or ⌃`) terminal, ⌘⇧G diff, ⌘⇧E files: each opens its panel, or closes it when it's showing.
+  // Set below, once the session is open (the panels are defined there).
+  const panelKeys = useRef<((e: KeyboardEvent) => void) | undefined>(undefined);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => panelKeys.current?.(e);
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, []);
+  const hostWait = runnerOnline === false && host ? (host.state === "attention" ? `${host.name} needs attention. Open it from the sidebar.` : `Connecting to ${host.name}…`) : undefined;
   /** the runner has the git module (an older one doesn't: no Changes button) */
   const runnerGit = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.git);
   /** and its git actions (Commit, Push, Open PR, the PR chip) */
@@ -81,6 +107,9 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   });
   /** The Changes pane (SPEC §10 Changes): in the terminal panel's place, one or the other. */
   const [changes, setChanges] = useState(false);
+  /** the Changes pane's tab in front, and one the header asked for (its Files button) */
+  const [changesTab, setChangesTab] = useState<"changes" | "files">("changes");
+  const [changesWant, setChangesWant] = useState<{ tab: "changes" | "files"; n: number }>();
   /** the side chat in the panel's place (SPEC §16a), for this session */
   const [sideFor, setSideFor] = useState<{ k: string; side: SideState } | null>(null);
   const side = sideFor?.k === k ? sideFor.side : null;
@@ -167,15 +196,22 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   const [streamingSetting] = useStreamingAnimationSetting();
   const loadedCount = view?.window?.messages.length ?? 0;
   const animateStreaming = shouldAnimateStreaming(streamingSetting, loadedCount);
+  // The transcript's turn heads: what runs now, and models by the names the harness gives them.
+  const turnRuns = !!view?.state && view.state.mode !== "terminal" && (view.state.status !== "idle" || view.state.requests.length > 0);
+  const settings = view?.state ? [modelLabel(view.state.model, models?.models, view.state.modelResolved), view.state.effort && effortLabel(view.state.effort)].filter(Boolean).join(" · ") : undefined;
+  const modelList = models?.models;
   const ctx = useMemo(
     () => ({
       runnerId,
       sessionId,
       projectPath: summary?.projectPath,
       streamingAnimation: animateStreaming,
+      running: turnRuns,
+      settings,
+      modelName: (id: string) => modelList?.find((m) => m.resolved === id || m.id === id)?.label ?? id,
       ...(forks && forksHere ? { fork: { running: forkBusy, from: (messageId: string) => void forkSession(runnerId, sessionId, messageId) } } : {}),
     }),
-    [runnerId, sessionId, summary?.projectPath, animateStreaming, forks, forksHere, forkBusy],
+    [runnerId, sessionId, summary?.projectPath, animateStreaming, forks, forksHere, forkBusy, turnRuns, settings, modelList],
   );
   // The session's PR (SPEC §10 Git actions): its chip in the header, and the pane's Open PR.
   const prs = usePr(runnerId, sessionId, { enabled: runnerGitActions && !!summary && !summary.parentSessionId && !summary.sideOf, paneOpen: changes, status: view?.state?.status ?? "idle" });
@@ -185,15 +221,17 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   if (!view?.window || !view.state || !summary) {
     if (view?.error)
       return (
-        <EmptyState
-          title="Can't open this session"
-          description={runnerOnline === false ? "Its runner is offline. It opens here as soon as the runner is back." : view.error}
-        />
+        <PageFrame title={summary?.title}>
+          <EmptyState
+            title="Can't open this session"
+            description={hostWait ?? (runnerOnline === false ? "Its runner is offline. It opens here as soon as the runner is back." : view.error)}
+          />
+        </PageFrame>
       );
     return (
-      <div className="t-session" style={{ alignItems: "center", justifyContent: "center" }}>
-        <Spinner size="lg" label={runnerOnline === false ? "Waiting for the runner…" : "Opening…"} />
-      </div>
+      <PageFrame title={summary?.title}>
+        <Spinner size="lg" label={hostWait ?? (runnerOnline === false ? "Waiting for the runner…" : "Opening…")} />
+      </PageFrame>
     );
   }
 
@@ -266,52 +304,92 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   // ❯_ opens a project shell beside the chat (SPEC §8); nothing is handed over. Open, it closes the
   // panel (or, on a phone where the panel is tucked behind the chat, shows it again).
   // A side chat has no terminal (SPEC §16a).
-  const terminalChip = !summary.parentSessionId && !summary.sideOf && (
+  const hasPanel = !summary.parentSessionId && !summary.sideOf;
+  const toggleTerminal = () => {
+    setAsk(null);
+    if (panel) setPanel(panelShown ? null : { ...panel, hidden: false });
+    else openShell();
+  };
+  /** Changes or Files beside the chat, in the terminal panel's place (one or the other). */
+  /** `tab`: the one to show; none: the pane opens on the tab used last (kept per device). */
+  const showChanges = (tab?: "changes" | "files") => {
+    setAsk(null);
+    setPanel(null);
+    // In the side chat's place too: tucked away (Side chats opens it again), not closed.
+    setSide(null);
+    setChanges(true);
+    // Without one, no ask: a pane opening now shows its stored tab.
+    setChangesWant((w) => (tab ? { tab, n: (w?.n ?? 0) + 1 } : undefined));
+  };
+  panelKeys.current = (e) => {
+    if (!hasPanel || e.altKey) return;
+    const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+    const k = e.key.toLowerCase();
+    const terminal = (mod && !e.shiftKey && k === "j") || (e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === "Backquote");
+    const tab = mod && e.shiftKey ? (k === "g" ? "changes" : k === "e" ? "files" : undefined) : undefined;
+    if (!terminal && !(tab && runnerGit)) return;
+    e.preventDefault();
+    if (terminal) {
+      if (changes && !panelShown) setChanges(false);
+      return toggleTerminal();
+    }
+    if (changes && changesTab === tab) return setChanges(false);
+    showChanges(tab);
+  };
+  const terminalChip = hasPanel && (
     <button
       type="button"
       className="t-chip t-chip-term"
       aria-label="Terminal"
       aria-pressed={panelShown}
-      title={panel ? undefined : `A shell in this folder, beside the chat. ${agent} stays driven from here.`}
-      onClick={() => {
-        setAsk(null);
-        if (panel) setPanel(panelShown ? null : { ...panel, hidden: false });
-        else openShell();
-      }}
+      title={`${panel ? "Terminal" : `A shell in this folder, beside the chat. ${agent} stays driven from here.`} (${isMac ? "⌘J" : "Ctrl+J"})`}
+      onClick={toggleTerminal}
     >
-      <span aria-hidden>❯_</span>
+      <CommandLineIcon aria-hidden />
       <span>Terminal</span>
     </button>
   );
   // Changes: the folder's git diff beside the chat, in the terminal panel's place.
   // A side chat is read-only and has no terminal (SPEC §16a): no Changes either.
-  const changesChip = !summary.parentSessionId && !summary.sideOf && runnerGit && (
+  const changesChip = hasPanel && runnerGit && (
     <button
       type="button"
       className="t-chip t-chip-term t-chip-changes"
-      aria-label="Changes"
+      aria-label="Diff"
       aria-pressed={changes}
-      title={changes ? undefined : "This folder's git changes, beside the chat"}
-      onClick={() => {
-        setAsk(null);
-        if (!changes) {
-          setPanel(null);
-          // In the side chat's place too: tucked away (Side chats opens it again), not closed.
-          setSide(null);
-        }
-        setChanges(!changes);
-      }}
+      title={`${changes ? "Diff" : "This folder's git diff, beside the chat"} (${isMac ? "⌘⇧G" : "Ctrl+Shift+G"})`}
+      // Closed: the pane as it was left (Changes or Files). Open on Files: to Changes. Open on Changes: closes.
+      onClick={() => (!changes ? showChanges() : (setAsk(null), setChanges(false)))}
     >
-      <span aria-hidden>±</span>
-      <span>Changes</span>
+      <DocumentTextIcon aria-hidden />
+      <span>Diff</span>
     </button>
   );
+  /** The side panel's tab strip: Terminal, Changes, Files, as this runner has them. */
+  const panelTabs: PanelTabs = {
+    tabs: [...(hasPanel ? (["terminal"] as SideTab[]) : []), ...(runnerGit ? (["changes"] as SideTab[]) : []), ...(runnerGit && runnerFiles ? (["files"] as SideTab[]) : [])],
+    onPick: (t) => {
+      if (t === "terminal") {
+        setChanges(false);
+        if (panel) setPanel({ ...panel, hidden: false });
+        else openShell();
+      } else showChanges(t);
+    },
+  };
   const isChild = !!summary.parentSessionId;
-  const offline = !linkOpen ? "Reconnecting…" : runnerOnline === false ? "The runner is offline." : undefined;
+  const offline = !linkOpen ? "Reconnecting…" : runnerOnline === false ? (hostWait ?? "The runner is offline.") : undefined;
   const starting = !inTerminal && !isChild ? startRow({ state, pending, label: HARNESS_LABELS[summary.harness], hasMessages: view.window.messages.length > 0 }) : undefined;
   const empty = !running && !starting && !pending.length && view.window.messages.length === 0 && !view.window.hasOlder && (
-    <div className="t-inline-status" style={{ padding: "16px 0" }}>
-      {isChild ? "Nothing here yet." : `No messages yet. What should ${agent} do?`}
+    <div className="t-empty-session">
+      <span className="t-empty-mark" aria-hidden="true">
+        <HarnessGlyph harness={summary.harness} />
+      </span>
+      <h2>{isChild ? "Nothing here yet." : `What should ${agent} do?`}</h2>
+      {!isChild && (
+        <p>
+          No messages yet. {HARNESS_LABELS[summary.harness]} works in <strong title={summary.projectPath}>{summary.projectPath}</strong>.
+        </p>
+      )}
     </div>
   );
   const beside = isChild ? 0 : (state.backgroundSubagents ?? 0);
@@ -329,7 +407,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
         <>Waiting for you below.</>
       ) : (
         <>
-          {animateStreaming ? <Spinner size="sm" /> : <span className="t-css-spinner" aria-hidden />} {beside ? `Waiting for ${beside} background subagent${beside === 1 ? "" : "s"}…` : isChild ? "Working…" : `${agent} is working…`}
+          {animateStreaming ? <Spinner size="sm" /> : <span className="t-css-spinner" aria-hidden />} {beside ? `Waiting for ${beside} background subagent${beside === 1 ? "" : "s"}…` : (runningStatus(view?.window?.messages ?? []) ?? (isChild ? "Working…" : `${agent} is working…`))}
         </>
       )}
     </div>
@@ -371,7 +449,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     <SessionCtx.Provider value={ctx}>
       <div className={`t-session-split${panel || changes ? " with-terminal" : side ? " with-side" : ""}${cover || (side && noRoom) ? " t-term-cover" : ""}`} ref={rootRef}>
       <div className="t-session">
-        <SessionHeader runnerId={runnerId} session={summary} state={state} models={models} children={children} startedBy={startedBy} extra={<>{!isChild && <SessionMenu runnerId={runnerId} session={summary} state={state} canMove={!!view.capabilities?.move && !summary.sideOf} canFork={canFork(summary, view.capabilities, state)} onSideChat={sides ? () => void openSide("") : undefined} />}<PrChip lookup={prs.pr} />{changesChip}{terminalChip}</>} sideChats={<SideChatChips chats={sideChats} onOpen={reopenSide} />} capabilities={view.capabilities} />
+        <SessionHeader runnerId={runnerId} session={summary} state={state} models={models} viewOnly={viewOnly} children={children} startedBy={startedBy} extra={<><PrChip lookup={prs.pr} />{terminalChip}{changesChip}{!isChild && <SessionMenu runnerId={runnerId} session={summary} state={state} canMove={!!view.capabilities?.move && !summary.sideOf} canFork={canFork(summary, view.capabilities, state)} onSideChat={sides ? () => void openSide("") : undefined} />}</>} sideChats={<SideChatChips chats={sideChats} onOpen={reopenSide} />} capabilities={view.capabilities} />
         {ask && !panelShown && (
           <div className="t-term-ask" role="group" aria-label="Open the terminal">
             <span>{ask.text}</span>
@@ -445,6 +523,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
           <Composer
             ref={composer}
             draftKey={k}
+            controls={<SessionControls runnerId={runnerId} session={summary} state={state} models={models} capabilities={view.capabilities} />}
             running={running}
             mainFree={beside > 0}
             waiting={waiting && state.status !== "running"}
@@ -520,6 +599,9 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
           cover={cover}
           git={runnerGitActions ? prs : undefined}
           agentScope={agentScope} filesTab={runnerFiles}
+          tabs={panelTabs}
+          want={changesWant}
+          onTab={setChangesTab}
           onClose={() => setChanges(false)}
           onSent={() => {
             // On a phone the composer is under the pane: back to the chat with the message in the box.
@@ -537,6 +619,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
           setPanel={setPanel}
           cover={cover}
           shared={shared}
+          tabs={panelTabs}
           onOpenTui={() => openTerminal()}
           onClose={() => {
             setAsk(null);

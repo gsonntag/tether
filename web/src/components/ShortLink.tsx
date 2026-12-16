@@ -14,8 +14,17 @@ import { linkCache } from "../linkCache";
 import { navigate } from "../route";
 import { ASK_TIMEOUT_MS, askRunner, Lookup } from "../shortLink";
 import { useStore } from "../store";
+import { PageFrame } from "./PageFrame";
 
 export function ShortLink({ code }: { code: string }) {
+  return (
+    <PageFrame>
+      <LinkLook code={code} />
+    </PageFrame>
+  );
+}
+
+function LinkLook({ code }: { code: string }) {
   const runners = useStore((s) => s.runners);
   const link = useStore((s) => s.link);
   const online = useMemo(() => runners.filter((r) => r.online).map((r) => r.id), [runners]);

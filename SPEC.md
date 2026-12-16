@@ -85,7 +85,7 @@ share only ever views. Settings → Runners shows each runner's version (short g
 ("Behind <branch> by N commits: pull and restart the runner to update"); in production the server has no `.git/`,
 so the runner's own `behind` count drives the note, with a server build comparison as fallback in dev mode. The list lives on the runner (runner.json `sharedWith`, op
 `setRunnerAccess`) and the relay enforces it on every frame (shared/access.ts: `VIEW_OPS`, and
-`MANAGE_OPS` that stay the owner's: sharing, name, keys, texting, updates, runner settings, usage). Settings
+`MANAGE_OPS` that stay the owner's: sharing, name, keys, updates, runner settings, usage). Settings
 pages and runner pickers show only what the person's access allows (`shared/access.ts`); pages with no usable
 runners are hidden from the menu, and shared people see only their own device notifications. View never includes the git or files modules' ops (they read the folder,
 secrets too) or making short links. A runner not shared with you leaves no trace: the server never
@@ -111,6 +111,70 @@ claim any id not starting with `runner-` (`CLOSE_RUNNER_ID` otherwise; server/sr
 `turnStarted`, `turnEnded`, `message`, `toolCall`, `requestOpened`, `requestClosed`, `modeChanged`
 (live, terminal or stored), `error`. Modules subscribe to these. The core never imports a module.
 
+## 3a. The Mac app (`desktop/`)
+
+The same UI as the web app, with the Mac as the server and no Foliation. One repo: `desktop/` holds
+the Electron app; `server/`, `runner/` and `web/` are shared with the web app, which keeps working
+as it was. v1 covers this Mac and SSH hosts; no cloud runners or Foliation sign-in in the app.
+
+```
+Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1) on 127.0.0.1:<port>
+                       ▲ ws (token)                     ▲ Unix socket (TETHER_LOCAL_SOCKET)
+                 Local runner (~/.tether-desktop)       └── ssh -R ── SSH host's runner (~/.tether)
+```
+
+- **Local mode** (`server/src/local.ts`). No sign-in: the window holds a per-launch key as the
+  `tether_local_key` cookie, and the server answers only `127.0.0.1:<port>`/`localhost:<port>` with
+  exactly that Origin. Runner tokens are in `runner-tokens.json` (mode 600: `app` and one
+  `runner-<name>` per runner). It serves `web/dist` itself. The web UI asks `/api/me` whether it is
+  local (`web/src/localMode.ts`) and shows the local-only parts (SSH hosts, host pages, connect on
+  demand, Add host, desktop notifications) only then; the account menu, runner sharing and Web Push
+  are the web app's only.
+- **Local runner.** The app copies its runtime to `~/.tether-desktop` (a short path: Codex's private
+  socket must fit in 104 bytes) and runs it as a launchd agent (`dev.tether.desktop.runner`), a
+  systemd user unit (`tether-desktop-runner-<hash>`) or a detached process. It reads its URL and token
+  from `TETHER_URL_FILE` before every dial. Every runner the app starts is a desktop runner
+  (`TETHER_DESKTOP_RUNNER`): its own config and data folders, tmux socket (`tether-desktop`) and
+  private `TMUX_TMPDIR`, so it never adopts another runner's terminals. It's named **Local**.
+- **Quitting** with sessions running asks: **Stop sessions and quit** (`stopAll`, §9) or **Move
+  sessions to background** (the runner keeps going; reopening catches up). The app calls `resumeAll`
+  at launch, the only thing that clears a pause.
+- **SSH hosts** (`desktop/electron/host*.cjs`). Added by ssh alias or `user@host`. Setup is a
+  checklist: ssh reachable, the Tether folder (`~/.tether`, real and owned, never a link), Bun, the
+  runtime, the runner as a service (systemd user `tether-desktop-runner.service`, launchd
+  `dev.tether.desktop.host-runner`, else detached), and the tunnel (`ssh -R` from a socket on the host
+  to the app's Unix socket). Every ssh carries `StrictHostKeyChecking=yes`, `UpdateHostKeys=no`,
+  `RemoteCommand=none`, `ControlMaster=no` and `ControlPath=none`. The host's state is stamped with
+  the app's instance id; a host set up by Tether on another computer is left alone until **Take
+  over**. **Remove** deletes only the app's own entries in `~/.tether`.
+- **Connecting a host.** Each host has **Always connect** (off for new hosts; hosts saved before keep
+  how they connected). Only those connect when Tether opens. The rest show a gray dot, "Not
+  connected" and **Connect** (the sidebar row, the host page's header, Home's runner card).
+  Right-click a host's sidebar row for Connect or Disconnect, New session there, or its page.
+  Disconnect ends the tunnel only: the runner there keeps working, and nothing reconnects it until
+  Connect (or the next launch with Always connect). A dropped connection retries until Disconnect.
+  Opening one of a host's sessions, or marking it read, connects the host (`web/src/hostConnect.ts`)
+  instead of saying the runner is offline.
+- **A host's page** has its checklist and tools (Always connect, Connect or Disconnect, Check again,
+  Update runner, Remove) and a **Terminal** on its right half: a shell in the host's home folder
+  (reusing one already open there); End closes it.
+- **Notifications.** The runner's notifier (the push module) also sends each notice as a `notify`
+  frame; in local mode the server passes it to the windows that see that runner, and the app shows it
+  with the system's notifications (`desktop/electron/notices.cjs`): when a session needs you,
+  finishes or fails, and `notify_person` notes (§9a). Not shown while the window is in front on that
+  session; clicking one opens it.
+- **Packaging.** `node desktop/scripts/package.mjs [darwin-arm64] [linux-arm64]` builds `web/`, a
+  runtime with a pinned Bun (`desktop/scripts/bun-release.json`), then `electron-forge package` into
+  `desktop/out/`. A Mac build made on a Mac is signed ad hoc; there's no Developer ID yet.
+- **Tests.** `cd desktop && npm test` (`node --test`, a fake ssh for host setup);
+  `xvfb-run -a node smoke/smoke.mjs` (the packaged app, a fake harness); `test/ssh-e2e.mjs` against a
+  Docker host; `smoke/mac-real.mjs`, `mac-host.mjs`, `mac-peers.mjs` on a real Mac.
+
+**Known gaps.** An SSH host that also runs the web app's runner (`tether-runner`) gets a second one
+(`tether-desktop-runner`); both read the same `~/.claude` sessions, so one session can be driven
+from both apps at once. Merging the two is a follow-up. Moving a session to another runner isn't
+planned now.
+
 ## 4. Domain model
 
 - **Runner:** one machine. `id`, hostname, available harnesses, connected flag.
@@ -122,9 +186,11 @@ claim any id not starting with `runner-` (`CLOSE_RUNNER_ID` otherwise; server/sr
   queued messages stays listed, and a hidden session opens by id as usual. Unset, nothing is hidden
   but the removed Home agent's old folder (`<config>/modules/homeAgent/workspace`), always hidden, so
   its old chats stay out of the lists as they always were.
-  New session can make a folder: the dialog asks the runner (`checkFolder`), warns when it doesn't
-  exist yet, and only a confirmed `createFolder` on `newSession` makes it, parents too. Only a path
-  starting with `/` or `~/` is made.
+  New session can make a folder: the draft's folder menu asks the runner (`checkFolder`), offers
+  "Create this folder" when it doesn't exist yet, and only a confirmed `createFolder` on `newSession`
+  makes it, parents too. Only a path starting with `/` or `~/` is made. **No folder** starts in the
+  runner's home folder (`projectPath: "~"`, no check, no worktree); the runner says where that is
+  (`RunnerInfo.userHome`), and lists and headers call sessions there "No folder".
 - **A worktree per session** (`modules/worktrees`). For a folder in git with a commit
   (`workspaceInfo`), New session offers **Workspace**: *This folder* (default) or *New worktree*,
   with a branch (shown, and sent, as `tether/<slug>`: a slug of the session's title or brief, a
@@ -938,6 +1004,19 @@ Later, a Claude `PreToolUse` hook can route terminal approvals through the same 
     send does; it shows on Home as working). A held one is a paused queue (Needs you). A
     message for later doesn't block a source change, a move or an automatic update; a source
     change or a move takes the queue with it to the new session.
+- **Stopping a whole runner** (`stopAll`, the desktop app's "Stop sessions and quit"; owners
+  only). The runner is paused first (`paused: "stopped"` in runner.json, in its hello as
+  `RunnerInfo.paused`), and every path that starts a turn checks it: a send before it claims the
+  session and again right before the harness gets the message, steers and relays to subagents,
+  fallback hops, the queue, rate limit retries and continuing after a restart. What is sent while
+  paused waits in the queue (nothing is lost, nothing is an error); a steer is refused. Then sends
+  already on their way settle, every working session is stopped (Stop, which holds its queue, plus
+  its background work and `!` commands; a handoff TUI is quit as Back to Tether quits it; a shared
+  terminal's session with no driver is interrupted on its own server), and it answers once all are
+  idle or after 15 s, naming the ones it couldn't confirm idle. Only `resumeAll` ends the pause
+  (the desktop app calls it at launch), never a send or a restart; each session's own held queue
+  then still waits for its Resume, and scheduled messages that came due while paused wait for you
+  (`held: "stopped"`).
 - **Shell commands** (P5b): text starting with `!` is a shell command (below).
 - **Attachments** (images and files, by paste, drop, picker or camera) are in the core because phone
   screenshots are a main use. Chunks go over RPC and are stored under
@@ -1102,6 +1181,19 @@ event (with the message's text) and the queued message's id from `SessionActions
   the last 3 days and every live session); an explicit id reaches an older session too (opened
   through `SessionActions.open`). Never archived sessions or subagents.
 
+- **Other computers (the Mac app).** While Tether on the Mac is open, its local server relays peer
+  frames between its runners (`shared/peerLink.ts`; only between one person's runners, only with
+  peer links on, which only local mode turns on: the cloud app refuses them). `tether_sessions` also
+  lists the other computers' sessions as `<id>@<runner>`, and `tether_send` and `tether_ask` reach
+  them. The other runner checks what it would for one of its own (reach, permissions, caps); an ask
+  waits there for that session's turn and its answer comes back over the link. The sender is named
+  `<id>@<runner>`, so a reply finds its way back.
+
+- **`notify_person {message}`.** One short sentence for the person, shown as a desktop notification by
+  the Mac app (a `message` notice on the bus, §3a). Empty and long notes are refused; the answer says
+  it's shown only while Tether on the Mac is open. Web Push never carries these. Agents no longer text
+  the person.
+
 - **Tools.** Every live session gets a stdio MCP server named
   `tether` (`mcp.ts`, run with the runner's `bun`) with `tether_sessions` (id, title, folder,
   agent, idle / working / waiting, last activity; filter by project or text), `tether_send {to,
@@ -1193,7 +1285,7 @@ event (with the message's text) and the queued message's id from `SessionActions
   stricter session reach a looser caller through the child). A request it (or its subagent) waits
   on, still open after 0.8 s, or a terminal prompt, is passed on once a turn and counts as a
   report. Reports carry the hops the start carried, so they neither grow nor reset the caller's
-  chain. It stops reporting when the person types into it, runs a `!` command, texts it or presses
+  chain. It stops reporting when the person types into it, runs a `!` command or presses
   Stop, after 20 reports, or when the caller is archived; the child itself goes on as a normal
   session either way. Caps: at most 5 children still at work per caller (one idle after its turn
   doesn't count; starts side by side reserve their slot at once); a child may start children, a
@@ -1213,7 +1305,7 @@ event (with the message's text) and the queued message's id from `SessionActions
   turn or request, a rate-limit retry, its setup, any queued message, scheduled or held, background
   work: "wait for its report, or tether_send it to stop"), once the person took it over, and when
   it's pinned. The person takes a child over (released `person`, for good) when they type into it,
-  run a `!` command, text it, press Stop, take it to its terminal, or unarchive it (Unarchive, or a
+  run a `!` command, press Stop, take it to its terminal, or unarchive it (Unarchive, or a
   message they send it); whatever it was released for before.
   **Cascade:** a child whose starter is archived (by the person: the core's `archived` event; done
   with it: `tether_archive`; at its next report, for one that worked then; and the peers sweep,
@@ -1233,11 +1325,7 @@ event (with the message's text) and the queued message's id from `SessionActions
   process start: with **Concise replies** on (a runner setting, Settings → Agents, default on),
   "end each turn with a short reply: 1–3 sentences, outcome first, then a link; details (≤ ~5
   bullets) only for a decision or a failure; no test counts, file lists or recaps unless asked";
-  always, "to text the person, use `text_person`" and "archive a session you started with
-  `tether_archive` once you're done with it".
-- **`text_person(message)`** on the same server texts the person through the texting module (§11
-  Texting, "Agents texting the person"), only when the session's **Session can text me** box is
-  ticked; otherwise it returns an error saying so (put it in the reply instead), and the rule says so.
+  always, "archive a session you started with `tether_archive` once you're done with it".
 
 ## 10. UI
 
@@ -1250,34 +1338,76 @@ event (with the message's text) and the queued message's id from `SessionActions
   runner that doesn't send `worktreeBranch`); Projects folds a worktree folder a session is known to be
   in (any the browser knows, whatever the search) into its main checkout; `listSessions` for a main
   checkout also lists the sessions in each worktree runner.json records with it as `repo`, of any age.
-  Search results and a project's list stay flat. New session (pick a project,
-  harness, model). Archive and pin (Archiving, Pinning below).
-- **Session view:** the transcript (markdown, thinking folded, tool cards rendered by `kind` with
-  diffs and shell output), the requests dock, the queue, the composer, and a header with model, effort,
-  permission mode, the context chip ("Context 42%", tooltip "84k of 200k context"), the usage chip (what it
-  draws from, and on a plan its 5-hour window when known, "ChatGPT plan · 5h 10%"; its weekly window,
-  "Claude plan · Week 63%", when there's no 5-hour figure or the week is at 100% or reported exhausted
-  (a Claude `rate_limit_event` rejected on `seven_day`); tooltip the windows and
-  their resets) and, pinned at the right outside the chips, the **Changes** and **Terminal** buttons.
-  The context and usage chips come last in the row, so on a phone they are what scrolls out of view. Always follow the bottom unless you scroll up.
+  Search results and a project's list stay flat. A folder inside another listed folder of the same
+  runner (path containment, not a name prefix) sits under it, labelled by the path from it; the
+  runner's home folder holds none. New session (the sidebar's button, ⌘N, a host page, or the "+" on
+  a runner or folder row) opens a draft at once, `#/new/<runner>?path=<folder>`: it looks like an
+  empty session, with the runner and folder in its header (the folder's menu: projects, a typed path,
+  No folder, Add project, Workspace) and Agent (the runner's harnesses), Source, Model, Effort and
+  Mode as chips in the composer's bar; the "⋯" menu starts it in its terminal. The first message
+  creates the session (`newSession`, or `newWorktreeSession`) and goes with the normal send; the
+  session takes the draft's place in the history. The runner, each runner's folder, the agent and each
+  agent's mode, model and effort are remembered per device; so is a pick in a running session's Model,
+  Effort or Mode chip, as that agent's default for its next session. A runner with no agent installed
+  can't start a session (the box says so), and an agent the runner doesn't have is refused before
+  starting. Settings (and on the web the account menu: Switch account, Sign out) sit at the top of
+  the sidebar; there's no bottom bar. Archive and pin (Archiving, Pinning below).
+- **Session view:** the transcript (markdown; thinking shown open as plain gray text, "Thinking" in
+  gray while it starts; tool cards rendered by `kind` with diffs and shell output, each shown once its
+  input has arrived), the requests dock, the queue, the composer, and a header. Messages carry no
+  "You" or agent name, mark or model. A finished turn's first reply has its status over it
+  (Completed, Failed, Stopped); a running turn has none, and one line under the transcript says what
+  it does ("Using Bash", else "Claude is working…"), the turn's only spinner. The reply that ends a
+  finished turn has **Copy** (its answer: the text after its last tool call, parts cut for size
+  fetched whole) beside Fork from here. The header has no subagent chip (subagents are under the
+  session in the sidebar) and no Context chip: how full the context is shows as a ring next to Model
+  from 70% full (tooltip "84k of 200k context"). Model, Effort, Mode and the plan chip are in the
+  composer's bar, always on one line: short of room they drop their names, the plan chip drops its
+  limits (in its menu), under 460px attaching and the shell prompt fold into "+" as on a phone, and
+  past that the row scrolls sideways. There's no key-hint line under the box. Pinned at the right:
+  **Diff** and **Terminal**. Always follow the bottom unless you scroll up.
+- **The plan menu:** the plan chip (what the session draws from, and on a plan its 5-hour window when
+  known, "ChatGPT plan · 5h 10%"; its weekly window when there's no 5-hour figure or the week is at
+  100% or reported exhausted) opens a compact popover: the limits, the plan or key (switch here),
+  **If this plan runs out** (the Fallback chain below), **Add Claude plan…**, **Add API key…** and
+  **Rename this plan…**. The old fallback dialog and header button are gone.
+- **Menus** (Model, Effort, Mode, row menus): compact 13px rows, small descriptions, a check by the
+  chosen option.
+- **Transcript search:** ⌘⇧F (Ctrl+Shift+F), or Enter in the sidebar's search, opens a panel on the
+  right that searches what was said in every session on the online runners (`searchTranscripts
+  {query, limit?}`, `runner/src/modules/search`: each stored session's own file read raw, newest
+  first, a line parsed only when it holds the words, up to 40 sessions or 5 s, then `partial`). A title
+  match counts too. Subagents and hidden folders are left out. The panel stays open while results
+  are opened; on a phone it covers the page, so opening one closes it (reopened, it has the words).
+- **Shortcuts** (Ctrl in place of ⌘ off a Mac): ⌘N new session, ⌘J (or Ctrl+\`) terminal, ⌘⇧G Diff,
+  ⌘⇧E all files, ⌘⇧F search.
 - **Terminal panel:** full screen on phones, beside or instead of the transcript on desktop.
-- **Changes pane:** the session folder's git diff, in the terminal panel's place (Changes below).
-- **Home** (P5): one ranked inbox: requests, then finished-unread, then working. An archived session
-  stays while it needs you or is working.
+- **Diff pane:** the session folder's git diff, in the terminal panel's place (Changes below). Read
+  and comment only; no editing.
+- **Home** (P5): a quick start first (the new-session draft's message box: runner and folder over it,
+  agent, model, effort and mode in its bar; sending starts the session). Then **Usage**: a card per
+  subscription with its 5-hour and weekly bars and tier (`planUsages`: the harness's own tier name;
+  Claude's from `claude auth status`'s `planTier`, so `max_20x` reads **Ultra**), merged across
+  runners by account (Claude's identity, Codex's and Antigravity's login email, else identical
+  windows), runner names under the account. Then one ranked inbox: requests, then finished-unread,
+  then working (an archived session stays while it needs you or is working). Then the runners as
+  cards (status, kind in the Mac app, agents with versions on hover; in its menu Ping (not for the
+  Mac's own runner), Rename, Forget (not for a host's runner) and a host's Connect/Disconnect).
+- **Settings** has no Runner dropdown: each page shows a section per runner (Usage adds them up).
 - **Responsive:** one layout that works at 375 px. Every action reachable by touch.
 
 ### Credentials and billing safety
 
-Billing settings belong to a runner. **Credentials** (`#/settings/credentials`) shows the selected
-runner's Claude Code, Codex and Antigravity sign-in states, plus its keys: **Anthropic API key** for
+Billing settings belong to a runner. **Credentials** (`#/settings/credentials`) shows, in each
+runner's section, its Claude Code, Codex and Antigravity sign-in states, plus its keys: **Anthropic API key** for
 Claude and **OpenAI API key** for Codex. Owners can sign in, sign in again and sign out. Claude Code
 and Antigravity open the harness's authorization link in a browser tab and accept the returned code in
 Tether. Codex shows a device code for its authorization page. Each flow expires and can be cancelled.
 OpenCode signs in to its providers itself (`opencode auth login`): its section shows the providers
 its own auth file names (never what it holds), and that its sessions can use the Anthropic and
 OpenAI keys above, Azure and Bedrock models marked OpenCode instead (§6 **OpenCode**, Keys).
-The relay sends the challenge only to the requesting browser. The harness keeps its credentials in the
-selected runner's existing CLI profile. An auth failure in a session offers its owner a link back to
+The relay sends the challenge only to the requesting browser. The harness keeps its credentials in that
+runner's existing CLI profile. An auth failure in a session offers its owner a link back to
 that runner's Credentials, in the transcript and Home inbox.
 
 **Azure** (`#/settings/azure`, below) holds Azure's key, its resource and its deployments for Codex. **Bedrock**
@@ -1319,7 +1449,7 @@ before switching: under the plan's name, each window the harness reported, "Week
 `account/rateLimits/read`, at most once a minute; Claude has only its latest report. The chip itself
 keeps its rule: plan % only on a plan session.
 
-**Fallback chain.** The header pill opens the editor. The session starts off, and the runner
+**Fallback chain.** It's edited in the plan menu (the message box's plan chip), under "If this plan runs out"; each change saves at once. The session starts off, and the runner
 saves its switch, ordered steps and progress across restarts. Each step selects a harness, login
 or key, model, effort and permission mode. The default permission mode maps the session's current
 mode to the target harness. A hop checks that its permission mode is at or below the session's
@@ -1363,27 +1493,9 @@ with links to the primary directory's projects, history and user configuration. 
 refreshes the login in each directory. Removing an extra account deletes its directory without
 calling Claude logout. Sessions bound to the removed source need a new source before they can send.
 
-The runner also offers Claude accounts the owner set up with **cswap** (claude-swap), when it is on
-PATH or in `~/.local/bin` (`TETHER_CSWAP=0` turns this off). Discovery uses only `cswap list --json`
-(schema 1), cached for 30 seconds, at startup and whenever sources or accounts are listed. No cswap,
-or output Tether can't read, means no extra accounts. Each cswap account is an `account:<id>` source
-whose id is derived from its email and organization UUID, never its slot number, so `cswap swap` or
-`cswap move` keep it. If discovery fails (a timeout, an error, unreadable output), the accounts found before are kept and a session bound to one Tether can no longer see keeps its saved retry; it still can't start until cswap answers. cswap's active account (its default login, `~/.claude`) is skipped, as are
-accounts with the same identity as the primary login or one of Tether's own accounts. Accounts cswap
-reports as `relogin_required` or `no_credentials` are listed as unavailable with the hint "Run `cswap
-add` after logging in"; API-key slots are not listed.
-
-A cswap account runs in cswap's own per-account profile, so Tether and the owner's `cswap run` share
-one profile and one credential copy. Tether runs `cswap run <n> --share-history` (with a `claude`
-shim first on PATH that reports `CLAUDE_CONFIG_DIR` for one marker argument) when it first discovers
-the account and again before each start, so cswap creates or refreshes the profile and keeps its
-`projects/` and `history.jsonl` linked to `~/.claude`. A profile whose `projects/` isn't the shared
-one is not offered, because a fallback hop or a source change couldn't resume the conversation there.
-Tether writes nothing into the profile: the identity the terminal launcher checks is kept in the
-runner's state (`claude-accounts/.cswap/<id>.json`). Starts confirm the account with `claude auth
-status` in the profile, as for Tether's own accounts. Settings → Accounts labels these by email (with
-the organization when it isn't the personal one) and "via cswap", and hides Sign in and Remove: cswap
-manages them.
+Each plan can be given a name on that runner (Settings → Accounts, or **Rename this plan…** in the
+message box's plan menu); a blank name goes back to the email. The plan chip shows the name, else
+the email's part before "@" when no other signed-in plan shares it, else the whole email.
 
 The new-session picker defaults to the last selected Claude subscription when available. The source
 chip can switch accounts in place, and the SDK and tmux terminal run under the selected account.
@@ -1636,7 +1748,7 @@ place, so there is nothing to wait for.
 
 ### Changes
 
-**Changes** in the session header opens the folder's git diff where the terminal panel goes (one or
+**Diff** in the session header (⌘⇧G) opens the folder's git diff where the terminal panel goes (one or
 the other): beside the transcript, a full-screen sheet on a phone. Only runners whose hello says
 `git: true` get the button. Scopes: **Uncommitted** (working tree and index against `HEAD`,
 untracked files included), **Branch** (since the merge base with `origin/HEAD`, else `main` or
@@ -1681,7 +1793,7 @@ lines say "removed; lines in HEAD" or the branch's base) over its lines in a dif
 can be edited before it's sent; on a phone the sheet closes to show it. The comments stay, marked
 as in the message box, until a message quoting their place is sent (the runner took it). **Take
 back**, editing a comment, or a box that no longer quotes it (a reload empties the box) puts it back
-in the tray. Git actions (below) sit under its header; Files (below) is a tab beside Changes.
+in the tray. Git actions (below) sit under its header; Files (below) is its **All files** toggle.
 
 ### Checkpoints
 
@@ -1832,9 +1944,9 @@ on branches that have it). Out of scope: replying to review comments, GitLab and
 
 ### Files
 
-Runners whose hello says `files: true` give the Changes pane a **Changes | Files** tab row in place
-of its title (kept per device; Files, once opened, stays mounted, so switching tabs keeps its place).
-Files is the session folder as a tree, a folder at a time (`listDir { sessionId, path, hidden? }`:
+Runners whose hello says `files: true` give the Diff pane an **All files** toggle in its actions
+(⌘⇧E opens it too): the folder's tree in the diff's place. Files has no tab or header button of its
+own. It is the session folder as a tree, a folder at a time (`listDir { sessionId, path, hidden? }`:
 folders first, then by name; 2,000 entries, the rest counted), a filter by name, and a viewer. The
 eye toggle (per device) shows dot files and, in a repo, what git ignores (`check-ignore`), dimmed;
 outside a repo heavy folders (`node_modules`, `.venv`, `dist`, …) count as ignored. `.git` is never
@@ -2062,8 +2174,7 @@ Then a bar chart by day (tokens stacked by input, output, cache write and cache 
 its numbers behind a visible **Show the numbers** button, and tables by harness and model and by
 project (the top 8, the rest as one row, and TETHER_HIDE_PROJECTS folders as one unnamed row). A table's first column stays put while a phone scrolls it sideways.
 
-With more than one runner, the Runner menu's first choice is **All runners**, where Usage starts:
-the browser asks every online runner for its report and adds them up (`combineUsage`,
+With more than one runner, Usage adds them up (Settings has no Runner menu): the browser asks every online runner for its report and adds them up (`combineUsage`,
 `shared/usage.ts`): totals and days summed, models by harness and model, projects by folder and
 re-ranked (top 8, the rest as one row, hidden as one), plan limits named by runner, the scan running
 if any is and read as long ago as the oldest. A **By runner** table follows the chart. A runner that's
@@ -2183,181 +2294,9 @@ clears on the other.
 **P5: Daily-driver features.** Steer and queue, attachments, web push notifications (requests,
 finished, failed), and the Home inbox. After P5, v2 replaces v1 in production.
 
-**Texting (a module, `runner/src/modules/texting`).** iMessages through Photon Spectrum for a
-request, "needs you", a failed turn, a turn whose last message asks the person something, and the
-agent's answer after the person texted it (a turn that just finishes doesn't text), each with a link
-to the session; skipped while the session is viewed. Only from a session whose **Session can text
-me** box is ticked (a per-session checkbox, off by default for new sessions, in the header's phone
-chip for its owner: `setCanText`, a manage op; `SessionPrefs.canText` → `LiveState.canText`, kept
-however old, carried to a successor, a TUI's `/clear` too; a subagent goes by its main session's; an
-archived session doesn't text): an unticked session texts nothing, not its requests, not its turns'
-ends, not its `text_person`, and the person's texts reach only ticked sessions. The
-first start with the box ticks, once, every session that held a number, was among Tether's
-remembered texts or was written by text (`texting.json` `canTextMigrated`), keeping its number. A
-runner without it says nothing (`RunnerInfo.canText`) and shows no box. A request's text is
-one plain question in the agent's voice, under ~100 characters, with the session's link on its own
-line below: "[2] Can I clean up the hide-checkin worktree? y/n", "[3] Can I run the jungle test
-suite? y/n". The words come from the tool call's own `description` (Claude Code's Bash) or a
-deterministic reading of the command (`texting/summary.ts`: its programs, the riskiest first). No
-command text, no harness warning, no explanation: those stay in Tether behind the link. A question
-carries its options; a plan asks "Can I go ahead with the plan to …?". Known secrets are redacted. Replies route by number: each text
-starts with its session's number (1-9, kept while the session is open, 30 minutes after its last
-text); `n text` or a threaded reply goes straight there; plain text goes to the open session last
-texted or answered. A threaded reply to a text whose session isn't open any more (or to a message
-Tether doesn't know) never goes by plain routing (a "y" mustn't approve another session's
-request): it's held and the picker asks. With none open, plain text is held and answered with a numbered picker of the
-ticked sessions (numbers offered for them, newest activity first, open 30 minutes; plain text never
-goes to an offered number unpicked); with none ticked, "No session can text you". A number that
-isn't open is held the same way, its picker listing only the open sessions still waiting (one
-answered by text or in Tether since its last text drops out; its number still works). Unticking a
-session drops its number: `n text` or a threaded reply to it gets "[n] can't text you anymore" for
-30 minutes (until the number is taken again).
-Tether owns every reply on the thread: the text-me skill (`textme`), which used to text from the
-same number and split replies with Tether through `~/.local/state/imessage-thread/`, is gone, and
-agents text only through Tether (`text_person`, below). On an open request, `y` allows
-(approves a plan), `n` denies, a letter answers a question, and anything else is the person's words
-to the agent (a denial's reason, which the agent reads and answers). Otherwise a reply is the
-person's own message (`live.tell`, defanged). A reply passed on gets a ✅ reaction (tapback) on the
-person's phone, and no text back. One runner holds the link; keys live on it
-(`texting.json`, mode 600, or `runner.env`).
-
-*One number for every computer* (the texting hub: `shared/textingHub.ts`, `texting/hubChannel.ts`,
-`texting/hubWire.ts`). A person with several runners turns **Text for all my computers** on for one
-of them in Settings → Messaging (`setTextingHub`, an owner's op; `texting.json` `hub`). That runner's
-hello says so with whether it can text now (`textingHub: {up, images}`, said again when that
-changes). The relay names each runner's hub (`{t: "textHub", hub}` on connect and whenever it
-changes; none for a hub itself): a connected hub of the same person's (the same token, or tokens
-with the same people in TETHER_RUNNER_OWNERS), one that can text first, then the longest connected.
-It passes `{t: "texting"}` frames only between a runner and its hub; a call to anyone else is
-answered "That computer is offline." The other runners (spokes) need no messaging set up: their
-last channel is the hub's (`hubChannel.ts`), used when no connector of their own is connected.
-- Out: a spoke's text goes to the hub with the session it's about; the hub numbers it in its own
-  router (the session kept as `\u0001<runner>\u0001<session>`), so every computer's sessions share
-  one set of numbers and one picker, sends it on its connector, and notes it for threaded replies.
-  An image after a text, a request's text and `text_person` go the same way. Answered on the
-  spoke (in Tether, a new turn, a closed request), its slot changes on the hub too. The spoke
-  gates its own sessions' texts by their box, and turns away a reply the hub hands one that's
-  unticked ("[n] can't text you anymore"). It tells the hub the whole set of its ticked sessions,
-  with names (at start, whenever its hub (re)connects, and when a box changes): the hub's picker
-  offers them (`texting.json` `remoteTexters`, 7 days after last heard), and the numbers of the
-  spoke's other sessions go.
-- In: a reply the hub's router gives to a spoke's session goes there (`deliver`), with the ✅
-  handed back and the files the person sent (fetched and checked on the hub: HEIC made JPEG). The
-  spoke takes it as its own connector's message: a request's y/n, or words and files to the agent.
-  What it answers goes back the way the person wrote (`hub:<connector>`, the hub's DM or the
-  channel a message was written in, under the channel rule below).
-- Files travel in 256 KB pieces before the call that carries them, paced so the socket's buffer
-  stays under 2 MB (the relay closes one past 12 MB): up to 25 MB a file, 64 MB half-sent from one
-  runner, dropped 2 minutes after their last piece.
-- The hub down (offline, or no connector connected): no texts go, and the app shows a yellow
-  "Texting is unavailable" banner while it knows of one of your runners as the hub.
-
-*Connectors* (`texting/connector.ts`, listed in `texting/connectors.ts`). Texts travel over
-messaging connectors: iMessage (`imessage.ts`, Photon) and a Discord bot (`discord.ts`, its Gateway
-WebSocket and REST API with no library: identify with GUILD_MESSAGES, DIRECT_MESSAGES and
-MESSAGE_CONTENT, heartbeats, resume after a drop, reconnect with backoff; a refused token or intent
-stops it with why). A connector is only a transport: its settings (secrets write-only), a link that
-hears the person and sends text (and images, where it takes them), and its status. Everything above
-(numbers, the picker, y/n, threaded replies, rate caps) is one router for all of them.
-Tether's texts go to the connector chosen under **Send to**, else the one the person last wrote on,
-else the first connected (one that's on and really connected). Whatever follows the person's
-message about a session goes back on the connector it came by, saved per session
-(`replyVia`, with the DM it came from). A shared place (a Discord channel others read) gets Tether's
-direct reply to that message (the picker, a problem with it) and the answer of the one turn it
-started, under one rule: the channel message counts only if the session was
-idle with nothing queued when it came; any other input (a DM, Tether's web, a report, a request
-answer, a held text picked from elsewhere, another turn) ends that claim; only the turn it started
-may answer there, once. In doubt, the DM. Reports, failures, requests and text_person go privately. Files the person sends are stored with the session like
-composer uploads and go with their words; held with the picker's
-text, they go where it goes, and any that go nowhere (the hold moves on or expires, a reply that
-isn't delivered) are reported. Discord: only the owner user ids set may drive it, in a DM or the one
-channel set, where only a message that starts by mentioning the bot or replies to one of its
-messages counts; anyone else, bots, webhooks and the bot itself are ignored silently. Tether's own
-messages go to the owner's DM; only an answer to something written in the channel goes there.
-Messages are split at 2000 characters, masked links are spelled out (and any left escaped);
-mentions never ping. At most 900 fresh identifies a day across reconnects; a resume URL off
-discord.gg is never used. Its settings live in `texting.json` under `connectors.discord`
-(mode 600) or `runner.env` (`TETHER_DISCORD_TOKEN`, `TETHER_DISCORD_OWNER_IDS`,
-`TETHER_DISCORD_CHANNEL_ID`); it's off until set. Tether's secrets (`TETHER_TOKEN`, the connectors'
-keys) aren't passed to agents' environments: every process the runner starts gets `childEnv()`
-(`runner/src/childEnv.ts`). Agents run as the same user, so files the runner can read they can too. A token set in `runner.env` also stays in
-`/proc/<runner pid>/environ`, readable to same-user processes: the settings page (`texting.json`) is
-the recommended place for it. A session sees Discord's words marked
-`[From Discord] ` (shown "via Discord"). Ops: `messagingStatus`, `setConnector`,
-`setMessagingPrefer`, `testConnector` (the iMessage-only `textingStatus`/`setTexting`/`textingTest`
-stay for an older web).
-
-*Who a text belongs to*, in order (`texting/router.ts`):
-1. A threaded reply belongs to the session that sent the message it answers (a request's text
-   answers only that request, #66).
-2. `n text` (and just `n`) goes to session n.
-3. Plain text goes to the open session last texted or answered (but with two or more open requests
-   it's held and the picker asks, so a plain "y" can't approve the wrong one), or gets the numbered
-   picker of ticked sessions; with none ticked, "No session can text you".
-There is no Home agent to text: its old chats are ordinary sessions in a hidden folder (§2 Project),
-reached by a text only when their box is ticked; agents can't message them or start sessions in that
-folder (`tether_send`, `tether_start` refuse any hidden folder's).
-
-*Files and images.* Files the person sends on any connector (iMessage attachments through Photon,
-Discord's from its CDN) go as the *Connectors* paragraph says, stored by the runner as an upload is
-(`core/attachments.ts` storeFile: a safe name, an image's extension made its type's, the
-session's 2 GB, read-only, never over another file), which reads them itself, outside every
-session's sandbox. Each read is
-bounded: at most its cap (10 MB an image, 25 MB a file), counted as it streams whatever size it
-claimed, and 30 s (iMessage's download; Discord's own limits; the stash's outer bound), so a stalled
-download can't hold up the text queue; one that fails is skipped and the person is told. An image
-is what its bytes say (PNG, JPEG, GIF, WebP, HEIC): one that only claims to be is stored as a plain
-file. HEIC is turned into JPEG with ImageMagick when the runner has it, and so is a PNG, JPEG or WebP
-over 2048 px on its long edge (ATTACH_IMAGE_EDGE) or too big for the model APIs (NATIVE_IMAGE_MAX),
-scaled to fit: `convert` told the input's coder, run with only PATH and its own temporary folder
-in its environment (never the runner's tokens), `-limit memory 256MiB -limit map 512MiB -limit
-disk 256MiB -limit area 128MP -limit width 16KP -limit height 16KP -limit time …`, its temporary
-files in a `tether-magick-*` folder of its own that's removed after (ones older than an hour are
-swept when texting starts), at most 2 at once (a finished one hands its slot straight on), waiting
-and running within 30 s, output capped. Without it (or when it fails, or no slot frees in time) a big
-image goes as it came, and a HEIC by path, named `.heic` whatever the sender called it, with a note
-saying so in the message (`phoneLine.ts` heicNote). Files alone are "(sent a file)"; while a request
-waits they go to the agent and the request still waits on the person; with an answer to a request
-they follow it (queued after its turn). Files held with a text the picker holds go where it goes,
-or with whatever text takes the held one over (`2 what's wrong here`), and a
-caption sent after its photo takes the photo along. Held files are kept in memory only: after a
-runner restart they're gone, and the person is told so when the held text goes (a hold of only
-files isn't passed on as words). Held files the person never sends on (no pick within 10 minutes)
-are dropped and the person is told then, once. A send that fails says so and that the file didn't
-go, in one text. A voice note, contact card, poll or app card (iMessage) gets one short text per
-message ("Only text and files get through, so I left the rest out."); the words with it still go.
-Reactions and read receipts are ignored. Every call into a connector made while handling the
-person's text (a send, the ✅, opening iMessage's chat) gives up after 30 s (`PHOTON.ms`): logged,
-and the queue goes on; a text whose send timed out may have gone, so text_person tells the agent
-not to send it again.
-
-Out, images are read by the runner itself, outside every session's sandbox, and go only to the
-person: their DM on Discord, their phone on iMessage. `text_person` takes an optional `image` where
-the connector takes images (`Connector.images`:
-iMessage, each image its own message after the words; Discord, an attachment): an absolute path to
-a .png/.jpg/.gif/.webp/.heic file, opened once without following a final symlink or blocking on a
-FIFO, checked on that handle (a regular file of at most 10 MB whose first bytes match), sent as the
-bytes checked (`Outbound.files`; a path handed to a connector, `Outbound.images`, is checked the
-same way). The file is read once, where it's sent. Every refusal says the same thing (no telling
-which paths exist), a refused image doesn't use up the agent's text cap, and a session past 5
-refusals in 10 minutes has every image refused before anything goes; nothing goes.
-
-On iMessage only texts from the person's own number are heard (`link.ts` fromOwner): the sender's
-Apple address must be a phone number (no `@`; an Apple ID email is never taken, whatever digits it
-has) that is exactly the configured phone once both are in E.164 (`+1 555-123-4567` is
-`+15551234567`); another country's number ending in the same digits isn't. (Discord: the owner user
-ids.) A link sent with its preview (`richlink`) is its URL as words.
-A text heard twice (same message id) is taken once.
-
-*Agents texting the person.* Texts go through Tether (the text-me skill is removed): every
-session Tether runs has `text_person(message)` (§9a). A session texts when its **Session can text
-me** box is ticked; unticked, the tool refuses and nothing goes. Requests' own texts follow the same
-box. A session's text is stamped with its number like any other (`[n] …`, status "texted you", the
-link as usual) and goes out even while the session is open in Tether, cut at 300 characters, and
-capped at 3 per sender and 10 in all per 10 minutes (a refused or failed one is the tool's error,
-and says to put it in the reply instead). A reply routes like a reply to any of Tether's texts
-(threaded, `n text`, the open session last texted; ✅, taken once), so it reaches that session as
-the person's message, and its answer comes back by text.
+**Texting was removed.** Agents no longer text the person (SMS, iMessage, Discord), there is no
+texting hub between runners, and no "Session can text me" box. Older transcripts still show messages
+that came in by text as the person's, marked "via iMessage" / "via Discord" (`shared/fromTether.ts`).
 
 **P5b: Shell from the main UI.** `!` commands in the composer (§9 Shell commands): run at once on the
 runner, a card with live output, Stop, and the output sent to the agent through the queue (waiting

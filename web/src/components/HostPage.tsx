@@ -1,0 +1,478 @@
+// An SSH host's page (the desktop app; docs/notes/desktop-plan.md, PR 4), after Railyard's
+// HostPage: its status and setup checklist (with the fixes the app can run or help with), the
+// harnesses its runner found with their versions and sign-in, its sessions, and the connection's
+// tools: Always connect, Connect or Disconnect, Check again, Update runner, Remove. A host that isn't
+// connected has Connect in its header too.
+// Everything about the host comes from the app's main process (desktop.ts); its runner's harnesses
+// and sessions come from the server like any runner's.
+
+import { useEffect, useMemo, useState } from "react";
+import { Button } from "@astryxdesign/core/Button";
+import { Icon } from "@astryxdesign/core/Icon";
+import { CheckIcon, ChevronRightIcon, CommandLineIcon, ExclamationTriangleIcon, PlusIcon, ServerIcon, SignalIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import { TermView } from "./TermView";
+import { harnessLoginHref, type HarnessLoginStatus } from "../../../shared/harnessLogin";
+import { HARNESS_LABELS, type HarnessId } from "../../../shared/transcript";
+import { rpc } from "../connection";
+import { bridgeError, HOST_STATE_LABEL, hostConnection, hostDot, hostsBridge, splitSteps, useHosts, type HostAction, type HostStep, type HostView } from "../desktop";
+import { navigate, openSession } from "../route";
+import { folderName, recentSessions } from "../sessionList";
+import { newSessionDraft, useStore } from "../store";
+import { FixTerminal } from "./FixTerminal";
+import { PageFrame } from "./PageFrame";
+import { HarnessGlyph, shortAgo } from "./SessionRow";
+import { ShowSidebarButton } from "./SidebarToggle";
+import { useNow } from "./useNow";
+
+export function HostPage({ hostId }: { hostId: string }) {
+  const host = useHosts((s) => s.hosts.find((h) => h.id === hostId));
+  const loaded = useHosts((s) => s.loaded);
+  const runner = useStore((s) => (host?.runnerId ? s.runners.find((r) => r.id === host.runnerId && r.online) : undefined));
+  const [terminal, setTerminal] = useState(false);
+  if (!host) return <PageFrame title="Host">{loaded ? <div className="t-inline-status">This host isn't in the list any more.</div> : <div className="t-inline-status">Loading…</div>}</PageFrame>;
+  return (
+    <div className="t-page t-host-page" data-host={host.id}>
+      <div className="t-page-head">
+        <ShowSidebarButton />
+        <Icon icon={ServerIcon} size="sm" />
+        <h1>{host.name}</h1>
+        <span className="t-host-alias">{host.alias}</span>
+        <span className={`t-host-dot ${hostDot(host.state)}`} role="img" aria-label={HOST_STATE_LABEL[host.state]} title={HOST_STATE_LABEL[host.state]} />
+        <span className="t-grow" />
+        {!runner && hostConnection(host) === "connect" && host.setupDone && (
+          <button type="button" className="t-head-button" onClick={() => void hostsBridge()?.connect(host.id)}>
+            <Icon icon={SignalIcon} size="sm" />
+            <span>Connect</span>
+          </button>
+        )}
+        {runner && (
+          <button type="button" className="t-head-button" aria-pressed={terminal} onClick={() => setTerminal((t) => !t)}>
+            <Icon icon={CommandLineIcon} size="sm" />
+            <span>Terminal</span>
+          </button>
+        )}
+        {runner && (
+          <button type="button" className="t-head-button" onClick={() => newSessionDraft({ runnerId: runner.id })}>
+            <Icon icon={PlusIcon} size="sm" />
+            <span>New session on {host.name}</span>
+          </button>
+        )}
+      </div>
+      <div className="t-host-split">
+        <div className="t-page-body">
+          <div className="t-page-column">
+            <StatusSection host={host} />
+            <HarnessesSection host={host} online={!!runner} harnesses={runner?.harnesses ?? []} />
+            <SessionsSection host={host} />
+            <ToolsSection host={host} />
+          </div>
+        </div>
+        {terminal && runner && <HostTerminal runnerId={runner.id} folder={runner.userHome ?? "~"} name={host.name} onClose={() => setTerminal(false)} />}
+      </div>
+    </div>
+  );
+}
+
+function StatusSection({ host }: { host: HostView }) {
+  const { passed, current, later } = splitSteps(host.steps);
+  const [showPassed, setShowPassed] = useState(false);
+  const links = host.steps.flatMap((s) => s.links ?? []);
+  const status = host.state === "connected" ? "Connected" : host.state === "attention" && !current ? "Not set up yet" : HOST_STATE_LABEL[host.state];
+  return (
+    <section className="t-section" aria-labelledby="t-host-status">
+      <div className="t-section-head">
+        <h2 id="t-host-status">Status</h2>
+      </div>
+      <div className="t-host-status" aria-live="polite">
+        {status}
+        {/* Why the connection is down; a failed step says it itself below. */}
+        {host.detail && host.state !== "connected" && !(current && current.status !== "running") ? <span className="t-host-detail"> · {host.detail}</span> : null}
+      </div>
+      {host.steps.length > 0 && (
+        <div className="t-checklist" aria-label="Setup checklist">
+          {passed.length > 0 && (
+            <>
+              <button type="button" className="t-check-summary" aria-expanded={showPassed} onClick={() => setShowPassed(!showPassed)}>
+                <span className={`t-tree-chev${showPassed ? " open" : ""}`} aria-hidden="true">
+                  <Icon icon={ChevronRightIcon} size="sm" />
+                </span>
+                <Icon icon={CheckIcon} size="sm" />
+                {passed.length === host.steps.length ? `Setup: all ${passed.length} checks passed` : `${passed.length} check${passed.length === 1 ? "" : "s"} passed`}
+              </button>
+              {showPassed && (
+                <ul className="t-check-list">
+                  {passed.map((s) => (
+                    <li key={s.id} className="t-check-ok">
+                      <Icon icon={CheckIcon} size="sm" />
+                      <span className="t-check-label">{s.label}</span>
+                      {s.note && <span className="t-check-note">{s.note}</span>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+          {current && <CurrentStep host={host} step={current} />}
+          {later.length > 0 && <div className="t-check-later">Not checked yet: {later.map((s) => s.label).join(", ")}</div>}
+          {links.map((l) => (
+            <a key={`${l.runnerId}:${l.harness}`} className="t-link" href={harnessLoginHref(l.runnerId, l.harness)}>
+              {l.label}
+            </a>
+          ))}
+        </div>
+      )}
+      {host.error && (
+        <div className="t-inline-status error" role="alert">
+          {host.error}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** The step running now, or the one that needs the person: what's wrong, and its fix. */
+function CurrentStep({ host, step }: { host: HostView; step: HostStep }) {
+  if (step.status === "running") {
+    return (
+      <div className="t-check-current running" data-step={step.id}>
+        <span className="t-spinner" aria-hidden="true" />
+        <span className="t-check-label">{step.label}</span>
+        {step.note && <span className="t-check-note">{step.note}</span>}
+      </div>
+    );
+  }
+  return (
+    <div className="t-check-current failed" data-step={step.id} role="group" aria-label={step.label}>
+      <div className="t-check-title">
+        <Icon icon={ExclamationTriangleIcon} size="sm" />
+        <span className="t-check-label">{step.label}</span>
+      </div>
+      {step.message && <p className="t-check-message">{step.message}</p>}
+      {step.log && step.log.length > 0 && <pre className="t-check-log">{step.log.join("\n")}</pre>}
+      {step.action ? <StepFix host={host} action={step.action} /> : <CheckAgain host={host} />}
+    </div>
+  );
+}
+
+function CheckAgain({ host, label = "Check again" }: { host: HostView; label?: string }) {
+  return <Button label={label} size="sm" variant="secondary" isDisabled={!!host.busy} onClick={() => void hostsBridge()?.check(host.id)} />;
+}
+
+/** A step's fix: a host key to compare and trust, linger with one click, or a terminal running the command. */
+function StepFix({ host, action }: { host: HostView; action: HostAction }) {
+  const bridge = hostsBridge();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [terminal, setTerminal] = useState<HostAction>();
+  const run = async (f: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await f();
+    } catch (e) {
+      setError(bridgeError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!bridge) return null;
+  if (action.id === "accept_host_key") {
+    return host.hostKey ? (
+      <HostKeyFix host={host} />
+    ) : (
+      <div className="t-fix">
+        {action.description && <p className="t-fix-text">{action.description}</p>}
+        <div className="t-fix-actions">
+          <Button label={busy ? "Fetching the key…" : action.label} size="sm" variant="primary" isDisabled={busy || !!host.busy} onClick={() => void run(() => bridge.scanHostKey(host.id))} />
+          <CheckAgain host={host} />
+        </div>
+        {error && <div className="t-inline-status error">{error}</div>}
+      </div>
+    );
+  }
+  if (action.kind === "one-click") {
+    return (
+      <div className="t-fix">
+        {action.description && <p className="t-fix-text">{action.description}</p>}
+        <div className="t-fix-actions">
+          <Button label={busy ? "Working…" : action.label} size="sm" variant="primary" isDisabled={busy || !!host.busy} onClick={() => void run(() => (action.id === "enable_linger" ? bridge.enableLinger(host.id) : action.id === "take_over" ? bridge.takeOver(host.id) : bridge.check(host.id)))} />
+          <CheckAgain host={host} />
+        </div>
+        {error && <div className="t-inline-status error">{error}</div>}
+      </div>
+    );
+  }
+  // Assisted: a terminal here runs the exact command; the person types what it asks.
+  const assisted = (a: HostAction, primary: boolean) => (
+    <div className="t-fix" key={a.id}>
+      {a.description && <p className="t-fix-text">{a.description}</p>}
+      {a.command && <code className="t-fix-command">{a.command}</code>}
+      <div className="t-fix-actions">
+        <Button label={a.label} size="sm" variant={primary ? "primary" : "secondary"} isDisabled={!!terminal || !!host.busy} onClick={() => setTerminal(a)} />
+        {primary && <CheckAgain host={host} />}
+      </div>
+    </div>
+  );
+  return (
+    <>
+      {assisted(action, true)}
+      {action.secondary && assisted(action.secondary, false)}
+      {terminal && <FixTerminal hostId={host.id} fix={terminal.id} onClose={() => setTerminal(undefined)} />}
+    </>
+  );
+}
+
+/** The host's key as ssh-keyscan fetched it: compare, then trust it (exactly these keys) or not. */
+function HostKeyFix({ host }: { host: HostView }) {
+  const bridge = hostsBridge()!;
+  const scan = host.hostKey!;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const ed = scan.keys.find((k) => k.type === "ssh-ed25519");
+  const where = scan.port === 22 ? scan.hostname : `${scan.hostname} port ${scan.port}`;
+  return (
+    <div className="t-fix t-host-key">
+      <p className="t-fix-text">
+        {host.alias} ({where}) presents this host key. Compare the fingerprint with the host's before you trust it: on the host, <code>ssh-keygen -lf /etc/ssh/ssh_host_{ed ? "ed25519" : (scan.keys[0]?.name ?? "ed25519").toLowerCase()}_key.pub</code> prints it.
+      </p>
+      <dl className="t-fingerprints">
+        {scan.keys.map((k) => (
+          <div key={k.fingerprint} className="t-fingerprint">
+            <dt>{k.name}</dt>
+            <dd>
+              <code>{k.fingerprint}</code>
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <div className="t-fix-actions">
+        <Button
+          label={busy ? "Trusting…" : "Trust and connect"}
+          size="sm"
+          variant="primary"
+          isDisabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            setError(undefined);
+            try {
+              await bridge.acceptHostKey(
+                host.id,
+                scan.keys.map((k) => k.fingerprint),
+              );
+            } catch (e) {
+              setError(bridgeError(e));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+        <Button label="Don't trust" size="sm" variant="secondary" isDisabled={busy} onClick={() => void bridge.rejectHostKey(host.id)} />
+      </div>
+      {error && <div className="t-inline-status error">{error}</div>}
+    </div>
+  );
+}
+
+const SIGN_IN_TEXT: Partial<Record<HarnessLoginStatus["state"], string>> = { signedIn: "Signed in", signedOut: "Not signed in", unavailable: "Not installed", unknown: "Sign-in unknown" };
+
+function HarnessesSection({ host, online, harnesses }: { host: HostView; online: boolean; harnesses: { id: HarnessId; version: string }[] }) {
+  const linkOpen = useStore((s) => s.link === "open");
+  const [status, setStatus] = useState<Record<string, HarnessLoginStatus["state"]>>({});
+  const key = harnesses.map((h) => h.id).join(",");
+  useEffect(() => {
+    if (!online || !linkOpen || !host.runnerId) return;
+    let gone = false;
+    for (const h of harnesses) {
+      void rpc(host.runnerId, "harnessLoginStatus", { harness: h.id }, 15_000).then(
+        (s) => !gone && setStatus((x) => ({ ...x, [h.id]: s.state })),
+        () => !gone && setStatus((x) => ({ ...x, [h.id]: "unknown" })),
+      );
+    }
+    return () => {
+      gone = true;
+    };
+  }, [online, linkOpen, host.runnerId, key]);
+  return (
+    <section className="t-section" aria-labelledby="t-host-harnesses">
+      <div className="t-section-head">
+        <h2 id="t-host-harnesses">Harnesses</h2>
+      </div>
+      {!online || !host.runnerId ? (
+        <div className="t-host-quiet">Shown once {host.name} is connected.</div>
+      ) : harnesses.length === 0 ? (
+        <div className="t-host-quiet">No harness found on {host.name}. Install Claude Code, Codex, Antigravity or OpenCode there.</div>
+      ) : (
+        <div className="t-list" role="list" aria-label={`Harnesses on ${host.name}`}>
+          {harnesses.map((h) => (
+            <div key={h.id} className="t-list-row t-host-harness" role="listitem">
+              <HarnessGlyph harness={h.id} />
+              <span className="t-list-title">{HARNESS_LABELS[h.id] ?? h.id}</span>
+              <span className="t-list-sub">{h.version}</span>
+              <span className="t-grow" />
+              <span className="t-list-sub">{status[h.id] ? SIGN_IN_TEXT[status[h.id]!] : "Checking…"}</span>
+              {status[h.id] === "signedOut" && (
+                <a className="t-link" href={harnessLoginHref(host.runnerId!, h.id)}>
+                  Sign in…
+                </a>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function SessionsSection({ host }: { host: HostView }) {
+  const summaries = useStore((s) => s.summaries);
+  const now = useNow();
+  const rows = useMemo(() => (host.runnerId ? recentSessions(summaries, "", host.runnerId).slice(0, 12) : []), [summaries, host.runnerId]);
+  return (
+    <section className="t-section" aria-labelledby="t-host-sessions">
+      <div className="t-section-head">
+        <h2 id="t-host-sessions">Sessions</h2>
+      </div>
+      {rows.length === 0 ? (
+        <div className="t-host-quiet">No sessions on {host.name} yet.</div>
+      ) : (
+        <div className="t-list" role="list" aria-label={`Sessions on ${host.name}`}>
+          {rows.map((r) => (
+            <button key={r.id} type="button" role="listitem" className="t-list-row t-host-session" onClick={() => openSession(r.runnerId, r.id)}>
+              <HarnessGlyph harness={r.harness} />
+              <span className="t-list-title">{r.title || "Untitled"}</span>
+              <span className="t-grow" />
+              <span className="t-list-sub">
+                {folderName(r.projectPath)} · {r.status === "running" ? "working" : shortAgo(r.updatedAt, now)}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ToolsSection({ host }: { host: HostView }) {
+  const bridge = hostsBridge()!;
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const run = async (f: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await f();
+    } catch (e) {
+      setError(bridgeError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const connected = hostConnection(host) === "disconnect";
+  return (
+    <section className="t-section" aria-labelledby="t-host-tools">
+      <div className="t-section-head">
+        <h2 id="t-host-tools">Connection and tools</h2>
+      </div>
+      <label className="t-check-row">
+        <input type="checkbox" checked={host.always} onChange={(e) => void run(() => bridge.setAlways(host.id, e.currentTarget.checked))} />
+        Always connect
+        <span className="t-host-quiet">{host.always ? "whenever Tether opens" : "off: Tether connects only when you press Connect"}</span>
+      </label>
+      <div className="t-fix-actions">
+        {connected ? <Button label="Disconnect" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => void run(() => bridge.disconnect(host.id))} /> : <Button label="Connect" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => void run(() => bridge.connect(host.id))} />}
+        <Button label="Check again" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => void run(() => bridge.check(host.id))} />
+        <Button label={host.busy === "update" ? "Updating…" : "Update runner"} size="sm" variant="secondary" isDisabled={busy || !!host.busy || !host.updateAvailable} onClick={() => void run(() => bridge.update(host.id))} />
+        <Button label="Remove host" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => setConfirm(true)} />
+      </div>
+      <div className="t-host-quiet">
+        {host.runtimeId ? `Runner ${host.runtimeId}${host.updateAvailable ? `; this app has ${host.appRuntimeId}` : ""}` : "The runner isn't installed yet."}
+        {host.mode ? ` · ${host.mode === "systemd" ? "systemd user service" : host.mode === "launchd" ? "launchd agent" : "background process"}` : ""}
+        {host.osVersion ? ` · ${host.osVersion}` : ""}
+      </div>
+      <div className="t-host-quiet">
+        Quitting Tether (or Disconnect) leaves {host.name}'s runner working; it reconnects {host.always ? "when Tether opens" : "when you press Connect"}. If {host.name} also runs a cloud Tether runner, both see the same harness sessions: don't drive one session from both at once.
+      </div>
+      {confirm && (
+        <div className="t-fix t-remove-confirm" role="group" aria-label="Remove host">
+          <p className="t-fix-text">
+            Remove {host.name}? Tether stops its runner there and deletes <code>~/.tether</code> (the runner, its service and its settings). Sessions running there stop. The harnesses' own transcripts stay.
+          </p>
+          <div className="t-fix-actions">
+            <Button
+              label={host.busy === "remove" ? "Removing…" : "Remove"}
+              size="sm"
+              variant="primary"
+              isDisabled={busy || !!host.busy}
+              onClick={() =>
+                void run(async () => {
+                  await bridge.remove(host.id);
+                  navigate({ page: "home" });
+                })
+              }
+            />
+            {error && (
+              <Button
+                label="Remove from this list only"
+                size="sm"
+                variant="secondary"
+                isDisabled={busy || !!host.busy}
+                onClick={() =>
+                  void run(async () => {
+                    await bridge.remove(host.id, true);
+                    navigate({ page: "home" });
+                  })
+                }
+              />
+            )}
+            <Button label="Cancel" size="sm" variant="ghost" icon={<Icon icon={XMarkIcon} size="sm" />} isDisabled={busy} onClick={() => (setConfirm(false), setError(undefined))} />
+          </div>
+        </div>
+      )}
+      {error && (
+        <div className="t-inline-status error" role="alert">
+          {error}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/**
+ * A shell on the host, in its home folder, on the right half of its page: the one already open
+ * there (a project shell of the home folder), else a new one. Closing the panel leaves it running;
+ * End closes it.
+ */
+function HostTerminal({ runnerId, folder, name, onClose }: { runnerId: string; folder: string; name: string; onClose: () => void }) {
+  const [shell, setShell] = useState<string>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    let gone = false;
+    setShell(undefined);
+    setError(undefined);
+    void rpc(runnerId, "listShells", { projectPath: folder })
+      .then(({ shells }) => shells[0] ?? rpc(runnerId, "newShell", { projectPath: folder }))
+      .then((s) => !gone && setShell(s.id))
+      .catch((e) => !gone && setError((e as Error).message));
+    return () => void (gone = true);
+  }, [runnerId, folder]);
+  const end = () => {
+    if (shell) void rpc(runnerId, "closeShell", { shellId: shell }).catch(() => {});
+    onClose();
+  };
+  return (
+    <aside className="t-host-term" aria-label={`Terminal on ${name}`}>
+      <div className="t-host-term-head">
+        <Icon icon={CommandLineIcon} size="sm" />
+        <span className="t-grow">Terminal on {name}</span>
+        <button type="button" className="t-link" onClick={end} disabled={!shell}>End</button>
+        <button type="button" className="t-side-icon" aria-label="Close terminal" title="Close (keeps it running)" onClick={onClose}>
+          <Icon icon={XMarkIcon} size="sm" />
+        </button>
+      </div>
+      <div className="t-host-term-body">
+        {error ? <div className="t-inline-status error">{error}</div> : shell ? <TermView key={shell} runnerId={runnerId} cover={false} target={{ shellId: shell }} onStatus={(st) => st === "ended" && onClose()} /> : <div className="t-inline-status">Opening a shell…</div>}
+      </div>
+    </aside>
+  );
+}

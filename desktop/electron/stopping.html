@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'" />
+    <title>Stopping sessions</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #1a1b1e; color: #e4e5e8; font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+      body { display: flex; align-items: center; justify-content: center; gap: 12px; }
+      .spin { width: 16px; height: 16px; border: 2px solid #2b2d32; border-top-color: #a1a5af; border-radius: 50%; animation: s 0.8s linear infinite; }
+      @keyframes s { to { transform: rotate(360deg); } }
+    </style>
+  </head>
+  <body>
+    <div class="spin" aria-hidden="true"></div>
+    <div role="status">Stopping sessions on This Mac…</div>
+  </body>
+</html>

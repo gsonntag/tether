@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { saveConfig } from "../config";
 import { ClaudeAccounts } from "../adapters/claude/accounts";
-import { fakeCswap } from "../adapters/claude/cswapFixture";
 import { CredentialStore } from "../credentials";
 import { EventBus } from "./bus";
 import type { CoreEvents } from "./events";
@@ -94,51 +93,6 @@ describe("automatic rate limit retry integration", () => {
     expect(restored.state.retry).toBeUndefined();
     expect(second.prefs.get(id).retry).toBeUndefined();
     expect(adapter.drivers).toHaveLength(0);
-  });
-
-  test("a cswap account's saved retry survives a restart before discovery finishes", async () => {
-    const fx = fakeCswap();
-    const prior = process.env.CLAUDE_CONFIG_DIR;
-    process.env.CLAUDE_CONFIG_DIR = fx.shared;
-    cleanups.push(async () => { if (prior === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = prior; });
-    fx.write([{ number: 2, email: "two@example.test" }]);
-    const state = mkdtempSync(join(tmpdir(), "tether-retry-cswap-"));
-    const extra = () => ({ credentials: new CredentialStore(join(state, "credentials.json")), claudeAccounts: new ClaudeAccounts(join(state, "claude-accounts"), { cswap: { bin: fx.bin, claude: "/bin/false" } }) });
-    const first = setup({ extra: extra() });
-    const id = "claude:cswap";
-    first.adapter.addStored("cswap", []);
-    await first.live.sourceForNew("claude", undefined);
-    const source = (first.live as any).opts.claudeAccounts.list()[0].source;
-    first.prefs.set(id, { source });
-    const retryAt = Date.now() + 60_000;
-    first.adapter.script = () => [limit(1, retryAt)];
-    await first.live.send(id, "wait for the plan");
-    const original = await first.core.open(id);
-    await until(() => !!original.state.retry);
-    await first.live.closeAll();
-    first.core.stop();
-
-    const adapter = new FakeAdapter();
-    adapter.addStored("cswap", []);
-    const second = setup({ prefsPath: first.prefsPath, adapter, extra: extra() });
-    await second.live.restoreRetries();
-    expect((await second.core.open(id)).state.retry).toMatchObject({ nextAt: retryAt });
-    expect(second.prefs.get(id).retry).toBeDefined();
-    await second.live.closeAll();
-    second.core.stop();
-
-    // cswap failing at the restart: unknown, not gone, so the retry stays too.
-    process.env.FAKE_CSWAP_BROKEN = "boom";
-    process.env.FAKE_CSWAP_CODE = "1";
-    try {
-      const third = setup({ prefsPath: first.prefsPath, adapter: (() => { const a = new FakeAdapter(); a.addStored("cswap", []); return a; })(), extra: extra() });
-      await third.live.restoreRetries();
-      expect((await third.core.open(id)).state.retry).toMatchObject({ nextAt: retryAt });
-      expect(() => third.live.credentialFor("claude", source)).toThrow("couldn't be read");
-    } finally {
-      delete process.env.FAKE_CSWAP_BROKEN;
-      delete process.env.FAKE_CSWAP_CODE;
-    }
   });
 
   test("the option is available before a new key session sends its first message", async () => {

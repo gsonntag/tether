@@ -3,9 +3,10 @@
 // (Bedrock) it was started for, whose credential revision is what it runs on.
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { processStart } from "../../procStart";
 import { FakeServe } from "./fakeServe";
 
 const dir = mkdtempSync(join(tmpdir(), "tether-oc-sources-"));
@@ -25,10 +26,8 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const birth = (pid: number) => {
-  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-  return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-};
+// As sources.ts reads it: /proc on Linux, ps on macOS.
+const birth = (pid: number) => processStart(pid);
 
 function host(id: string, record: object, running: boolean) {
   const home = mod.hostHome(id);

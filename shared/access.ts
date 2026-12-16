@@ -23,6 +23,7 @@ export const VIEW_OPS: ReadonlySet<OpName> = new Set<OpName>([
   "fullPart",
   "listProjects",
   "listSessions",
+  "searchTranscripts",
   // Who started whom (tether_start): titles and statuses, as listSessions shows.
   "spawnedFamily",
   // A short link's session (making one, linkFor, stores a code: not a view op).
@@ -35,7 +36,7 @@ export const VIEW_OPS: ReadonlySet<OpName> = new Set<OpName>([
 
 /**
  * The ops only the runner's owners may use: who it's shared with, and the owner's own
- * runner-wide setup (keys, texting to their phone, updates, name, settings, usage).
+ * runner-wide setup (keys, updates, name, settings, usage).
  */
 export const MANAGE_OPS: ReadonlySet<OpName> = new Set<OpName>([
   "setRunnerAccess",
@@ -52,20 +53,14 @@ export const MANAGE_OPS: ReadonlySet<OpName> = new Set<OpName>([
   "copyAzure",
   "setBedrock",
   "testAzure",
-  "textingStatus",
-  "setTexting",
-  "textingTest",
-  "messagingStatus",
-  "setConnector",
-  "setMessagingPrefer",
-  "testConnector",
-  "setTextingHub",
-  // Which sessions may text the owner's phone.
-  "setCanText",
   "harnessAutoUpdate",
   "harnessUpdate",
   "harnessVersions",
   "usage",
+  "planUsages",
+  // The desktop app's quit dialog: stop (and later resume) every session on the runner.
+  "stopAll",
+  "resumeAll",
 ]);
 
 /**

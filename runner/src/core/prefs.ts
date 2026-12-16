@@ -27,8 +27,8 @@ const MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 2000;
 /** A message scheduled far ahead (SPEC §9) keeps its session's entry however old it is. */
 const timed = (p: SessionPrefs) => Array.isArray(p.queue) && p.queue.some((m) => typeof m?.at === "number");
-/** Entries kept whatever their age: a replaced thread (the only thing that says so), a pin, an archive, a scheduled message, a session that may text. */
-const keep = (p: SessionPrefs) => !!(p.carried || p.pinned || p.archived || p.canText || p.fallbackChain || p.retryThrottled || timed(p));
+/** Entries kept whatever their age: a replaced thread (the only thing that says so), a pin, an archive, a scheduled message. */
+const keep = (p: SessionPrefs) => !!(p.carried || p.pinned || p.archived || p.fallbackChain || p.retryThrottled || timed(p));
 /** Carried, scheduled and pinned entries first, so the cap cuts them last. Archived ones sort by age with the rest: they never expire, so ranking them up too would crowd out every new entry. */
 const rank = (p: SessionPrefs) => (p.carried ? 3 : timed(p) ? 2 : p.pinned ? 1 : 0);
 
@@ -43,6 +43,8 @@ export class Prefs {
   private runnerSettings: RunnerSettings;
   private alive?: number;
   private sharedWith: RunnerGrant[];
+  /** stopAll's runner-wide pause (RunnerConfig.paused): nothing is sent until resumeAll */
+  private pause?: "stopped";
 
   constructor(
     private file = CONFIG_FILE,
@@ -56,6 +58,19 @@ export class Prefs {
     this.alive = typeof cfg.aliveAt === "number" && Number.isFinite(cfg.aliveAt) ? cfg.aliveAt : undefined;
     for (const [id, p] of Object.entries(this.map)) this.index(id, undefined, p.sideOf);
     this.sharedWith = cleanGrants(cfg.sharedWith);
+    this.pause = cfg.paused === "stopped" ? "stopped" : undefined;
+  }
+
+  /** stopAll's runner-wide pause, as saved: "stopped" until resumeAll clears it (a restart keeps it). */
+  paused(): "stopped" | undefined {
+    return this.pause;
+  }
+
+  /** Sets or clears the runner-wide pause: written at once, so a crash right after still has it. */
+  setPaused(v: "stopped" | undefined) {
+    this.pause = v;
+    this.dirty = true;
+    this.flush();
   }
 
   /** When the runner was last seen running (as saved: from before this start, until set). */
@@ -242,11 +257,6 @@ export class Prefs {
     return Object.entries(this.map).filter(([, p]) => p.pinned && !p.movedTo && !p.carried && !p.carrying).map(([id]) => id);
   }
 
-  /** Sessions whose "Session can text me" box is ticked, but one that went on under another id or is archived. */
-  texters(): string[] {
-    return Object.entries(this.map).filter(([, p]) => p.canText && !p.movedTo && !p.carried && !p.carrying && !p.archived).map(([id]) => id);
-  }
-
   retrying(): string[] {
     return Object.entries(this.map).filter(([, p]) => p.retry !== undefined).map(([id]) => id);
   }
@@ -281,9 +291,9 @@ export class Prefs {
     // Reread, so a name edited by hand meanwhile isn't overwritten.
     const cfg = read(this.file);
     if (!cfg.runnerId) return; // not a runner's file: never invent one here
-    const { requests: _, closedRequests: __, settings: ___, aliveAt: ____, ...rest } = cfg;
+    const { requests: _, closedRequests: __, settings: ___, aliveAt: ____, paused: _____, ...rest } = cfg;
     saveConfig(
-      { ...rest, ...patch, runnerId: cfg.runnerId, ...(this.alive !== undefined ? { aliveAt: this.alive } : {}), ...(Object.keys(this.runnerSettings).length ? { settings: this.runnerSettings } : {}), sessions: this.map, ...(this.open.length ? { requests: this.open } : {}), ...(this.closed.length ? { closedRequests: this.closed } : {}) },
+      { ...rest, ...patch, runnerId: cfg.runnerId, ...(this.pause ? { paused: this.pause } : {}), ...(this.alive !== undefined ? { aliveAt: this.alive } : {}), ...(Object.keys(this.runnerSettings).length ? { settings: this.runnerSettings } : {}), sessions: this.map, ...(this.open.length ? { requests: this.open } : {}), ...(this.closed.length ? { closedRequests: this.closed } : {}) },
       this.file,
     );
   }

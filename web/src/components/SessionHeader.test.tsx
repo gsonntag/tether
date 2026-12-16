@@ -10,7 +10,7 @@ import type { LiveState, SessionSummary } from "../../../shared/transcript";
 
 const { clearAccountLabelCache, seedAccountLabelCache } = await import("../accountLabel");
 const { useStore } = await import("../store");
-const { SessionHeader } = await import("./SessionHeader");
+const { SessionControls, SessionHeader } = await import("./SessionHeader");
 
 afterEach(() => {
   clearAccountLabelCache();
@@ -21,16 +21,17 @@ const session = { id: "claude:a", harness: "claude", nativeId: "a", projectPath:
 const state = { mode: "live", status: "idle", requests: [], queue: [], model: "haiku", fallbackChain: { enabled: true, active: 1, steps: [{ harness: "claude", source: "plan", model: "opus" }, { harness: "antigravity", source: "plan", model: "m" }] } } as unknown as LiveState;
 
 function render(s: SessionSummary, st: LiveState = state) {
-  return renderToStaticMarkup(<SessionHeader runnerId="r" session={s} state={st} children={[]} />);
+  // The title row, and the settings that sit in the composer's bar.
+  return renderToStaticMarkup(
+    <>
+      <SessionHeader runnerId="r" session={s} state={st} children={[]} />
+      <SessionControls runnerId="r" session={s} state={st} />
+    </>,
+  );
 }
 
-test("the fallback chain chip sits with the scrolling choices, not beside the source chip", () => {
-  const html = render(session);
-  const options = html.indexOf('class="t-chip-options"');
-  const chip = html.indexOf("t-fallback-chip");
-  expect(options).toBeGreaterThan(-1);
-  expect(chip).toBeGreaterThan(options);
-  expect(html).toContain("Fallback chain · 2/2 · Antigravity");
+test("the fallback chain is in the plan menu, not a chip of its own", () => {
+  expect(render(session)).not.toContain("t-fallback-chip");
 });
 
 test("subagents and side chats have no fallback chain chip", () => {
@@ -84,6 +85,28 @@ test("an owner's chip keeps the account name beside plan limits (G8)", () => {
     plan: { fiveHour: { percent: 40, resetsAt: now + 3_600_000 } } } as unknown as LiveState;
   const html = render(session, st);
   expect(html).toContain("40%");
-  expect(html).toContain(`t-chip-account">Work · Max`);
+  // In the composer's bar the account goes by its short name; the whole one is its tooltip and label.
+  expect(html).toContain(`t-chip-account">Work<`);
   expect(html).toContain("Work · Max");
+});
+
+test("with no composer (a subagent, a read-only harness) the header line says what it runs on", () => {
+  const st = { ...state, fallbackChain: undefined, billing: { kind: "plan", label: "Claude plan" }, effort: "high", permissionMode: "default" } as unknown as LiveState;
+  const child = renderToStaticMarkup(<SessionHeader runnerId="r" session={{ ...session, parentSessionId: "claude:p" }} state={st} children={[]} />);
+  expect(child).toContain("t-header-meta");
+  expect(child).toContain("Claude plan");
+  const ro = renderToStaticMarkup(<SessionHeader runnerId="r" session={session} state={st} children={[]} capabilities={{ canSteer: false, terminal: "none", subagents: { view: false, stop: false, steer: false }, transcriptOnly: "Read only." } as any} />);
+  expect(ro).toContain("Claude plan");
+  expect(ro).toMatch(/t-settings-chip[^>]*>[^<]*High/);
+  // a main session with a composer keeps them in the composer, not here
+  expect(renderToStaticMarkup(<SessionHeader runnerId="r" session={session} state={st} children={[]} />)).not.toContain("Claude plan");
+});
+
+test("a session shared to view only shows its source and settings, read-only, on the header line", () => {
+  const st = { ...state, fallbackChain: undefined, billing: { kind: "plan", label: "Claude plan" }, effort: "high", permissionMode: "default" } as unknown as LiveState;
+  const html = renderToStaticMarkup(<SessionHeader runnerId="r" session={session} state={st} children={[]} viewOnly capabilities={{ canSteer: true, terminal: "handoff", subagents: { view: true, stop: true, steer: false }, sourceSwitch: true } as any} />);
+  expect(html).toContain("Claude plan");
+  expect(html).toMatch(/t-settings-chip[^>]*>[^<]*High/);
+  // nothing to switch: the chip has no source menu
+  expect(html).not.toContain("t-source-chip");
 });

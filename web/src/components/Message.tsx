@@ -5,22 +5,30 @@ import { HarnessLoginLink } from "./HarnessLogin";
 // quiet notice. Parts cut short to travel get "Show all", which loads them whole (fullPart).
 
 import { clock, whenLabel } from "../schedule";
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { imageSize } from "../imageSize";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Markdown } from "./Markdown";
 import { hardBreaks } from "../breaks";
 import { checked } from "../parts";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { ExclamationTriangleIcon, InformationCircleIcon, PaperClipIcon } from "@heroicons/react/24/outline";
+import { CheckCircleIcon, ExclamationTriangleIcon, InformationCircleIcon, PaperClipIcon, StopCircleIcon, XCircleIcon } from "@heroicons/react/24/outline";
+import { Spinner } from "@astryxdesign/core/Spinner";
+import { HARNESS_LABELS } from "../../../shared/transcript";
+import type { TurnState } from "../turns";
+import { HarnessGlyph } from "./SessionRow";
 import { formatSize, isImageType, splitAttachments, type Attachment } from "../../../shared/attachments";
 import type { Msg, Part } from "../../../shared/transcript";
 import { fromTexted, TEXTED_VIA, undefang, type TextedKind } from "../../../shared/fromTether";
 import { useFullParts, useRowState, useSessionCtx } from "./sessionContext";
 import { ShellCard, ShellSent } from "./ShellCard";
 import { ToolCard } from "./ToolCard";
-import { openSession } from "../route";
+import { openPeer, openSession } from "../route";
 import { useForking } from "../fork";
+import { copyText } from "../clipboard";
+import { replyText, replyTextParts } from "../copyReply";
+import { fetchFullPart } from "../../../shared/limits";
+import { rpc } from "../connection";
 import { resetTime } from "../../../shared/labels";
 import { localizeUsageLimitRetry } from "../usageLimitTime";
 
@@ -40,17 +48,21 @@ function CutNote({ loading, onLoad, error }: { loading: boolean; onLoad: () => v
 }
 
 
-/** Folded thinking; opened stays opened when the row is unmounted and mounted again. */
-function Thinking({ text, streaming, cut, rowKey }: { text: string; streaming: boolean; cut?: React.ReactNode; rowKey: string }) {
-  const [open, setOpen] = useRowState(`think:${rowKey}`, false);
+/**
+ * Thinking, shown open as plain gray text: a model sometimes answers there, and folded the person
+ * never saw it. Before any text arrives it reads "Thinking".
+ */
+function Thinking({ text, streaming, cut }: { text: string; streaming: boolean; cut?: React.ReactNode; rowKey: string }) {
+  // Not folded: it's part of the chat like the rest (and a model sometimes answers there).
   return (
-    <details className="t-think" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>{streaming && !text ? "Thinking…" : "Thinking"}</summary>
-      <div className="t-think-body">{text}</div>
+    <div className="t-think">
+      {text ? <div className="t-think-body">{text}</div> : streaming ? <div className="t-think-body t-think-wait">Thinking</div> : null}
       {cut}
-    </details>
+    </div>
   );
 }
+
+const emptyInput = (input: unknown) => input == null || (typeof input === "object" && Object.keys(input as object).length === 0);
 
 /** One part, inside its own error boundary: a part that can't render shows a note, not a blank app. */
 function PartView(props: { part: Part; streaming: boolean; cut?: React.ReactNode; root?: string; rowKey: string }) {
@@ -82,6 +94,8 @@ function PartBody({ part, streaming, cut, root, rowKey }: { part: Part; streamin
     case "image":
       return part.data ? <Attached mimeType={part.mimeType} data={part.data} /> : <span className="t-cut">An image too large to show here. {cut}</span>;
     case "tool":
+      // A call still being written (its input streams in): nothing until it has one, so no empty "Bash" card.
+      if (streaming && part.status === "running" && emptyInput(part.input)) return null;
       return <ToolCard part={part} root={root} extra={cut} />;
   }
 }
@@ -92,6 +106,21 @@ function Attached({ mimeType, data }: { mimeType: string; data: string }) {
   // as wide as it is, the column allows, and its height cap allows (--t-img-max), at its ratio
   const style = size ? { aspectRatio: `${size.w} / ${size.h}`, width: `min(100%, ${size.w}px, calc(var(--t-img-max) * ${size.w / size.h}))`, height: "auto" } : undefined;
   return <img className="t-img" alt="Attached image" src={`data:${mimeType};base64,${data}`} style={style} />;
+}
+
+const STATE_ICON: Record<TurnState, typeof CheckCircleIcon> = { done: CheckCircleIcon, working: CheckCircleIcon, failed: XCircleIcon, stopped: StopCircleIcon };
+
+/** Over the first reply of a turn: only the turn's status ("Using Bash", "Completed"), no name or model (the composer has those). */
+function TurnHeadRow({ status, state, model }: { status: string; state: TurnState; model?: string }) {
+  const { streamingAnimation } = useSessionCtx();
+  return (
+    <div className="t-agent-head t-agent-head-bare" title={model}>
+      <span className={`t-agent-status ${state}`} role={state === "working" ? "status" : undefined}>
+        {state === "working" ? streamingAnimation === false ? <span className="t-css-spinner" aria-hidden /> : <Spinner size="sm" aria-hidden /> : <Icon icon={STATE_ICON[state]} size="sm" />}
+        {status}
+      </span>
+    </div>
+  );
 }
 
 /** Fork from here (SPEC §16), "Forking…" while the session is being forked. */
@@ -105,7 +134,52 @@ function ForkHere({ onFork }: { onFork: () => void }) {
   );
 }
 
-export const Message = memo(function Message({ msg, failed, forkable }: { msg: Msg; failed?: boolean; forkable?: boolean }) {
+/**
+ * Copy on the reply that ends a turn: its answer's text (copyReply.ts), parts cut for size fetched
+ * whole first. "Copied" for a moment after; "Couldn't copy" when the browser refused.
+ */
+function CopyReply({ msgId, parts, full }: { msgId: string; parts: Part[]; full: Record<number, Part> }) {
+  const { runnerId, sessionId } = useSessionCtx();
+  const [state, setState] = useState<"idle" | "busy" | "copied" | "failed">("idle");
+  useEffect(() => {
+    if (state !== "copied" && state !== "failed") return;
+    const t = setTimeout(() => setState("idle"), 1500);
+    return () => clearTimeout(t);
+  }, [state]);
+  const copy = async () => {
+    setState("busy");
+    try {
+      const indexes = replyTextParts(parts);
+      const whole = [...parts];
+      for (const i of indexes) {
+        if (full[i] || !isCut(parts[i]!)) continue;
+        whole[i] = await fetchFullPart((offset) => rpc(runnerId, "fullPart", { sessionId, msgId, part: i, offset }));
+      }
+      setState((await copyText(replyText(whole, indexes))) ? "copied" : "failed");
+    } catch {
+      setState("failed");
+    }
+  };
+  return (
+    <button type="button" className="t-link t-copy-reply" title="Copy this reply" disabled={state === "busy"} onClick={() => void copy()}>
+      {state === "copied" ? "Copied" : state === "failed" ? "Couldn't copy" : "Copy"}
+    </button>
+  );
+}
+
+export const Message = memo(function Message({ msg, failed, forkable, endsTurn, turn, turnState, turnModel, meta }: {
+  msg: Msg;
+  failed?: boolean;
+  forkable?: boolean;
+  /** a reply that ends a finished turn: it gets Copy */
+  endsTurn?: boolean;
+  /** a reply that starts a turn: its one-line status ("Completed", "Using Bash"), state and model */
+  turn?: string;
+  turnState?: TurnState;
+  turnModel?: string;
+  /** yours: the model (and effort) it ran with, beside "You" */
+  meta?: string;
+}) {
   const { projectPath, runnerId, sessionId, fork } = useSessionCtx();
   const harness = parseSessionId(sessionId)?.harness;
   const loginLink = harness && <HarnessLoginLink runnerId={runnerId} harness={harness} />;
@@ -169,7 +243,7 @@ export const Message = memo(function Message({ msg, failed, forkable }: { msg: M
             {from.sessionId && (
               <>
                 {" · "}
-                <button type="button" className="t-link" onClick={() => openSession(runnerId, from.sessionId!)}>
+                <button type="button" className="t-link" onClick={() => openPeer(runnerId, from.sessionId!)}>
                   Open it
                 </button>
               </>
@@ -217,7 +291,12 @@ export const Message = memo(function Message({ msg, failed, forkable }: { msg: M
     const chips = files.filter((f) => !(hasImages && isImageType(f.mimeType)));
     return (
       <div className="t-msg user">
-        {via && <div className="t-via">via {TEXTED_VIA[via]}</div>}
+        {/* No "You" over your own messages: only how it came, when it wasn't typed here. */}
+        {via && (
+          <div className="t-msg-meta">
+            <span className="t-via">via {TEXTED_VIA[via]}</span>
+          </div>
+        )}
         {shownParts.map((p, i) =>
           p.type === "text" ? (
             p.text ? (
@@ -251,16 +330,23 @@ export const Message = memo(function Message({ msg, failed, forkable }: { msg: M
     );
   }
   return (
-    <div className="t-msg assistant">
-      <div className="t-parts">
+    <div className={`t-msg assistant${turn ? " t-turn-start" : ""}`}>
+      {turn && <TurnHeadRow status={turn} state={turnState ?? "done"} model={turnModel} />}
+      {/* The reply itself, without its turn head (the e2e scripts read it). */}
+      <div className="t-parts" data-testid="reply">
         {parts.map((p, i) => (
           <PartView key={i} rowKey={`${msg.id}:${i}`} part={p} streaming={!!msg.streaming && i === parts.length - 1} cut={cutFor(i)} root={projectPath} />
         ))}
         {missing.length > 0 && <CutNote loading={missing.some((i) => loading.includes(i))} error={error} onLoad={() => load(missing)} />}
         {msg.error && <div className="t-msg-error">{localizeUsageLimitRetry(msg.error, undefined, msg.ts)}{needsHarnessLogin(msg.error) && <>{" "}{loginLink}</>}</div>}
-        {forkable && fork && (
-          // A new session whose conversation ends here (SPEC §16); this one stays as it is.
-          <ForkHere onFork={() => fork.from(msg.id)} />
+        {((forkable && fork) || endsTurn) && (
+          <div className="t-reply-actions">
+            {endsTurn && <CopyReply msgId={msg.id} parts={parts} full={full} />}
+            {forkable && fork && (
+              // A new session whose conversation ends here (SPEC §16); this one stays as it is.
+              <ForkHere onFork={() => fork.from(msg.id)} />
+            )}
+          </div>
         )}
       </div>
     </div>

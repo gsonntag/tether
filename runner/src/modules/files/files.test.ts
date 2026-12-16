@@ -152,7 +152,9 @@ test("names: unicode, very long, not UTF-8", async () => {
   const long = "l".repeat(250);
   writeFileSync(join(d, long), "long\n");
   expect(await readFile(root, long)).toMatchObject({ kind: "text" });
-  // A name that isn't UTF-8 is listed, marked, and can't be opened by any string.
+  // A name that isn't UTF-8 is listed, marked, and can't be opened by any string. (macOS's APFS
+  // refuses such a name outright, so there it can't exist.)
+  if (process.platform === "darwin") return;
   Bun.spawnSync(["python3", "-c", `open(b'${d}/bad\\xff\\xfe.txt','w').write('x')`]);
   const bad = (await listDir(root, "", false)).entries.find((e) => e.name.startsWith("bad"));
   expect(bad).toMatchObject({ badName: true });

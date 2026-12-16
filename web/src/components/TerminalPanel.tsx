@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateA
 import { Button } from "@astryxdesign/core/Button";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Icon } from "@astryxdesign/core/Icon";
-import { ArrowUpIcon, ChatBubbleLeftRightIcon, DocumentDuplicateIcon, PlusIcon, XMarkIcon } from "@heroicons/react/24/solid";
+import { ArrowUpIcon, ChatBubbleLeftRightIcon, DocumentDuplicateIcon, PlusIcon } from "@heroicons/react/24/outline";
 import type { ShellInfo } from "../../../shared/protocol";
 import { AGENT_NAMES, HARNESS_LABELS, type LiveState, type SessionSummary } from "../../../shared/transcript";
 import { rpc } from "../connection";
@@ -23,6 +23,7 @@ import { useStore } from "../store";
 import { KEYS, SHELL_TAB, shellOpened, type TermStatus } from "../terminal";
 import { raisesKeyboard, TermView, type TermViewHandle } from "./TermView";
 import { useFitViewport } from "./useFitViewport";
+import { PanelStrip, type PanelTabs } from "./PanelStrip";
 
 export type PanelTab = "tui" | typeof SHELL_TAB | string;
 
@@ -59,6 +60,7 @@ export function TerminalPanel({
   onClose,
   ask,
   shared,
+  tabs,
 }: {
   runnerId: string;
   session: SessionSummary;
@@ -74,6 +76,8 @@ export function TerminalPanel({
   ask?: React.ReactNode;
   /** the harness's TUI joins the session beside Tether (capabilities.terminal "shared") rather than taking it over */
   shared: boolean;
+  /** the side panel's tabs (PanelStrip.tsx) */
+  tabs?: PanelTabs;
 }) {
   const [shells, setShells] = useState<ShellInfo[]>([]);
   const [shellsLoaded, setShellsLoaded] = useState(false);
@@ -261,9 +265,14 @@ export function TerminalPanel({
 
   return (
     <div className={`t-term-panel${panel.hidden ? " hidden" : ""}`} role="region" aria-label="Terminal" ref={root}>
-      <div className="t-term-head">
-        <span className="t-term-title">{title}</span>
-        <div className="t-term-actions">
+      <PanelStrip
+        tabs={tabs}
+        active="terminal"
+        closeLabel="Close terminal panel"
+        closeTip="Close (the terminal keeps running)"
+        onClose={onClose}
+        actions={
+          <>
           {handoff && (
             <Button
               label={returning ? "Going back…" : "Back to Tether"}
@@ -292,9 +301,9 @@ export function TerminalPanel({
               {needsYou && <span className="t-dot waiting" role="img" aria-label="Needs you" />}
             </span>
           )}
-          <IconButton label="Close terminal panel" tooltip="Close (the terminal keeps running)" size="sm" variant="ghost" icon={<Icon icon={XMarkIcon} />} onClick={onClose} />
-        </div>
-      </div>
+          </>
+        }
+      />
       {metered && <div className="t-term-api-badge"><strong>{state.billing!.label}</strong><span title={cost.detail}>{cost.text}</span></div>}
       {panel.tab === "tui" && (!state.billing || state.billing.kind === "unknown") && <div className="t-inline-status">Billing unknown</div>}
       {ask}

@@ -1,20 +1,20 @@
 // The tools every agent gets for talking to other sessions, and to the person by text (SPEC §9a), as MCP describes them. The
 // stdio server (mcp.ts) lists these; the runner (index.ts) runs them.
 
-import { PEER_TOOLS, TEXT_PERSON } from "../../../../shared/peers";
+import { PEER_TOOLS, NOTIFY_PERSON } from "../../../../shared/peers";
 
 /** Longest an ask waits for its answer, and its default (minutes). */
 export const ASK_MAX_MIN = 60;
 export const ASK_DEFAULT_MIN = 15;
 
-const to = { type: "string", description: 'The session: its id (like "claude:…", "codex:…" or "antigravity:…", from tether_sessions) or its exact title.' };
+const to = { type: "string", description: 'The session: its id (like "claude:…", "codex:…" or "antigravity:…", from tether_sessions) or its exact title. A session on another of the person\'s computers: its id with "@computer", as tether_sessions lists it (like "claude:…@runner-dev").' };
 const text = { type: "string", description: "The message. It reaches the other agent as written, marked as coming from you." };
 
 export const TOOL_DEFS = [
   {
     name: PEER_TOOLS.sessions,
     description:
-      "Lists the other coding sessions on this machine that you can message: id, title, project folder, agent (Claude Code, Codex or Antigravity), whether it's idle, working or waiting on the person, and when it was last active.",
+      "Lists the other coding sessions on this machine that you can message: id, title, project folder, agent (Claude Code, Codex or Antigravity), whether it's idle, working or waiting on the person, and when it was last active. While Tether on the person's Mac is open, it also lists the sessions on their other computers (the Mac and its SSH hosts), each id ending in @computer: tether_send and tether_ask reach those too.",
     inputSchema: {
       type: "object",
       properties: {
@@ -74,6 +74,12 @@ export const TOOL_DEFS = [
     inputSchema: { type: "object", properties: { to: { type: "string", description: "The session you started: its id (from tether_start's answer or its reports) or its title." } }, required: ["to"] },
   },
   {
+    name: NOTIFY_PERSON,
+    description:
+      "Shows the person a desktop notification from you (in Tether on their Mac, when it's open), for something they should know now while they aren't watching: a long task done, a decision only they can make. One short sentence. Use it rarely; not for questions you can ask in your reply, and never for secrets.",
+    inputSchema: { type: "object", properties: { message: { type: "string", description: "The notification's text: one short sentence." } }, required: ["message"] },
+  },
+  {
     name: PEER_TOOLS.broadcast,
     description:
       "Sends one note to the other sessions in this session's project (at most 20), or with a status. Other projects only when you pass `project`, or `scope: \"all\"` for every project. Fire-and-forget: nobody's answer comes back. Use it rarely, for something every session needs to know (for example: main changed, rebase before pushing).",
@@ -86,19 +92,6 @@ export const TOOL_DEFS = [
         status: { type: "string", enum: ["idle", "working", "waiting"], description: "Only sessions that are idle, working, or waiting on the person." },
       },
       required: ["text"],
-    },
-  },
-  {
-    name: TEXT_PERSON,
-    description:
-      "Texts the person through Tether, in the messaging app it reaches them on, marked with this session's number. Use it only when they asked to be texted (\"text me when it's done\") or you're blocked on something only they can answer. Keep it to one short sentence (it's cut at 300 characters), outcome first, with a link if there is one. Optionally send one image after it (a screenshot, a chart): its absolute path in `image` (PNG, JPEG, GIF, WebP or HEIC, at most 10 MB; other files are refused). If they reply, their reply comes to this session as a message (files they send come as attachments). Only works when the person ticked \"Session can text me\" on this session; otherwise nothing is sent and it returns an error.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        message: { type: "string", description: "The text: one short sentence." },
-        image: { type: "string", description: "Optional: the absolute path of an image file to send after the text (.png, .jpg, .gif, .webp or .heic, at most 10 MB)." },
-      },
-      required: ["message"],
     },
   },
 ];

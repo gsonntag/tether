@@ -12,6 +12,7 @@ import type { BillingSource } from "../../../../shared/credentials";
 import type { SessionCost } from "../../../../shared/costs";
 import { bedrockEndpoint } from "../../bedrock";
 import { childEnv } from "../../childEnv";
+import { processStart, survivorStart } from "../../procStart";
 import { CostLedger } from "../../costs";
 import { CredentialStore, type CredentialSnapshot } from "../../credentials";
 import { HARNESS_BINS } from "../detect";
@@ -68,15 +69,8 @@ export function rememberHost(nativeId: string, host: HostRef | undefined) {
 
 // ---------- the host process ----------
 
-const birthOf = (pid: number): string | undefined => {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    return fields[0] === "Z" ? undefined : fields[19];
-  } catch {
-    return undefined;
-  }
-};
+/** When the process started (procStart.ts: /proc on Linux, ps on macOS); a zombie counts as gone. */
+const birthOf = (pid: number): string | undefined => processStart(pid, { zombieGone: true });
 const processFile = (id: string) => join(hostHome(id), "process.json");
 function processRecord(id: string): ProcessRecord | undefined {
   try {
@@ -199,7 +193,8 @@ async function start(host: HostRef, credential: CredentialSnapshot, asked?: stri
   chmodSync(home, 0o700);
   rmSync(join(home, "server.json"), { force: true });
   const argv = [process.execPath, join(import.meta.dir, "privateHost.ts"), home, host.source, host.id, endpoint, Bun.which(HARNESS_BINS.opencode)!, ...(host.source === "bedrock" ? [credential.file ?? "", credential.revision] : [])];
-  const unit = process.env.INVOCATION_ID && Bun.which("systemd-run") ? `tether-oc-key-${host.id}-${randomUUID().slice(0, 8)}.scope` : undefined;
+  // Under systemd a scope of its own; elsewhere (macOS) detached in a session of its own (below).
+  const unit = survivorStart() === "systemd" ? `tether-oc-key-${host.id}-${randomUUID().slice(0, 8)}.scope` : undefined;
   const command = unit ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${unit}`, ...argv] : argv;
   const models = [...new Set([...(model && !model.includes("/") && model !== "default" ? [model] : []), ...hostModels(credential)])];
   const env: Record<string, string | undefined> = {

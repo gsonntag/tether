@@ -1,4 +1,4 @@
-// Short links (`<appUrl>/#/l/<code>`) for what Tether texts the person, in place of the long
+// Short links (`<appUrl>/#/l/<code>`) to sessions, in place of the long
 // `#/s/<runnerId>/<sessionId>`. The mapping lives here on the runner (links.json in the module's
 // folder, mode 600): the server is a stateless relay. A code is 8 random base62 characters; it
 // lasts LINK_TTL_MS from the last time it was handed out (the same session's code is reused and its

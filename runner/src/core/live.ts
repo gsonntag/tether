@@ -80,6 +80,8 @@ export const IDLE_CLOSE_MS = 5 * 60_000;
 /** What the quiet wait after a restart shows (SPEC §4). */
 export const waitingText = (harness: HarnessId): string => `Waiting for ${AGENT_NAMES[harness]} from before the restart to finish…`;
 const SETUP_TEXT = "The worktree's setup is still running.";
+/** stopAll's runner-wide pause (RunnerConfig.paused): what is sent meanwhile waits in the queue. */
+export const PAUSED_TEXT = "Tether was stopped from the desktop app. Nothing is sent until it is resumed.";
 const SETUP_FAILED_TEXT = "The worktree's setup failed.";
 const notice = (text: string, level: Msg["level"] = "info"): Msg => ({ id: `n-${randomUUID()}`, role: "notice", level, ts: Date.now(), parts: [{ type: "text", text }] });
 
@@ -190,7 +192,7 @@ export class LiveControl {
       extended: (s) => s.state.retryThrottled === true && !isSubscriptionSource(this.sourceOf(s)),
       revision: (s) => core.adapter(s.summary.harness).storeRevision?.(s.summary.nativeId, s.summary.projectPath),
       blocked: (s) => s.state.mode === "terminal" || !!s.state.terminal || !!s.state.requests.length || !!this.terminal?.blocked(s) || !!core.o.prefs.get(s.id).nextSource || this.restartWaits.has(s.id),
-      held: (s) => !!this.heldWhy(s.id),
+      held: (s) => !!this.heldWhy(s.id) || this.pausedAll(),
       send: (s, r) => this.send(s.id, r.text, r.attachments, { tether: r.tether, retryId: r.id }),
       exhausted: (s, r, error) => {
         if (!this.canAdvanceFallback(s)) return false;
@@ -209,7 +211,7 @@ export class LiveControl {
       waiting: (id) => this.restartWaits.has(id),
       paused: (id) => {
         const s = core.sessions.get(id);
-        return !!this.heldWhy(id) || (!!s && (this.fallingBack.has(s) || s.provisional || s.handoffGate));
+        return this.pausedAll() || !!this.heldWhy(id) || (!!s && (this.fallingBack.has(s) || s.provisional || s.handoffGate));
       },
       settingUp: (id) => core.sessions.get(id)?.state.setup === "running",
       handoffWait: (id) => this.handoffWaits.get(id)?.promise,
@@ -245,7 +247,7 @@ export class LiveControl {
 
   /**
    * Ends a retry chain before it recovers. A waiting chain's turn already ended as "recovering",
-   * which listeners (peers, texting) skipped: its real end is now, as a stop. A Tether
+   * which listeners (peers) skipped: its real end is now, as a stop. A Tether
    * send that replaces the chain neither holds the queue nor ends the turn: its own turn's end does.
    */
   private cancelRetrySession(s: Session, o: { tether?: boolean; due?: "stopped" } = {}) {
@@ -311,8 +313,6 @@ export class LiveControl {
 
   /** Reconcile before timers and queues resume. Uncertain dispatches require a person to continue. */
   async restoreRetries() {
-    // A retry's saved identity names its source: cswap's accounts must be discovered first.
-    await this.opts.claudeAccounts?.refresh();
     for (const id of this.core.o.prefs.retrying()) {
       const saved = this.core.o.prefs.get(id).retry;
       let s: Session | undefined;
@@ -415,6 +415,45 @@ export class LiveControl {
     await this.queue.add(id, text, attachments);
   }
 
+  /** The runner-wide pause (stopAll): kept in runner.json until resumeAll. */
+  pausedAll(): boolean {
+    return this.core.o.prefs.paused() === "stopped";
+  }
+
+  /** Steers and relays handed to a harness and not answered yet: stopAll lets them settle before it interrupts. */
+  private steersOut = new Set<Promise<unknown>>();
+
+  /** How many steers (or relays) are on their way into a harness now. */
+  steersInFlight(): number {
+    return this.steersOut.size;
+  }
+
+  /**
+   * Hands a steer to the harness, unless the runner is paused (stopAll): the check and the call are
+   * in one step, with nothing awaited between, so a pause set during the steer's earlier awaits
+   * still stops it. Tracked until the harness answers. Undefined: paused, nothing was handed over.
+   */
+  private steerOut(go: () => Promise<void>): Promise<void> | undefined {
+    if (this.pausedAll()) return undefined;
+    const p = go();
+    this.steersOut.add(p);
+    const done = () => void this.steersOut.delete(p);
+    p.then(done, done);
+    return p;
+  }
+
+  /**
+   * A send while the runner is paused (stopAll). The queue's own message stays in the queue where
+   * it was (QueueDeferred); a fallback hop's, a retry's or a restart's continuation is cancelled
+   * (each is gated on the pause too); anything else (yours, an agent's, a request's answer, a
+   * relay) waits in the queue for resumeAll.
+   */
+  private async whilePaused(id: string, text: string, attachments: Attachment[], o: SendOpts): Promise<void> {
+    if (o.queued) throw new QueueDeferred();
+    if (o.retryId || o.fallback || o.hopId || o.continuedFallback || o.provisional || o.continued) throw new SendCancelled();
+    await this.queue.add(id, text, attachments);
+  }
+
   private async sendNow(id: string, text: string, attachments: Attachment[] = [], o: SendOpts = {}) {
     if (!text?.trim() && !attachments.length) throw new Error("Type a message first.");
     if (text.length > MESSAGE_TEXT_MAX) throw new Error("That message is too long.");
@@ -461,6 +500,9 @@ export class LiveControl {
       if (o.queued) throw new Error(held);
       return void (await this.queue.add(id, text, attachments));
     }
+    // The whole runner is paused (stopAll): nothing starts a turn. What is sent waits in the queue
+    // (the queue's own message stays where it was); nothing is thrown away and it isn't an error.
+    if (this.pausedAll()) return this.whilePaused(id, text, attachments, o);
     // A new worktree's setup runs, or failed (SPEC §4): nothing goes before it's done, or you say
     // Send anyway (Resume); what you send waits, held.
     if (!o.continued && s.state.setup) {
@@ -503,9 +545,12 @@ export class LiveControl {
     // (Not with a deployment waiting: that goes with the next process start.)
     // (Nor on a process that isn't current, a stale Codex host say: the next send restarts it.)
     if (!s.sending && s.driver?.steer && s.driver.onlyBackground?.() && !this.core.o.prefs.get(id).nextDeployment && this.revisionOf(s) === s.credentialRevision) {
+      const d = s.driver;
+      // Paused (stopAll) during the awaits above: it waits like any send made while paused.
+      if (this.pausedAll()) return this.whilePaused(id, text, attachments, o);
       if (!o.queued && !o.tether && s.state.queueHeldBy !== "terminal") this.queue.release(s);
       s.limitHit = s.lastSend = undefined;
-      return s.driver.steer(withAttachments(text, attachments), attachments);
+      return this.steerOut(() => d.steer!(withAttachments(text, attachments), attachments))!;
     }
     // Checked and claimed with no await in between, so two sends can't both start a turn.
     if (s.state.status !== "idle" || s.sending) throw new Error(`${AGENT_NAMES[s.summary.harness]} is still working. Stop it first, or wait for it to finish.`);
@@ -520,6 +565,7 @@ export class LiveControl {
     // Running from now: starting Claude can take seconds, and Stop works meanwhile (cancelSend).
     s.setState({ error: undefined });
     this.status(s, "running");
+    let pausedLate = false;
     try {
       this.applyNextDeployment(s);
       await this.core.load(s);
@@ -542,6 +588,12 @@ export class LiveControl {
       if (d.turnRunning?.()) {
         s.sending = undefined;
         throw new Error(`${AGENT_NAMES[s.summary.harness]} is still working on a turn started elsewhere. Stop it first, or wait for it to finish.`);
+      }
+      // Paused (stopAll) while this send was on its way: it doesn't go (whilePaused, below). Nothing
+      // is awaited from here to the harness, so a pause can't slip in after this check.
+      if (this.pausedAll()) {
+        pausedLate = true;
+        throw new SendCancelled();
       }
       this.core.touch(s, { updatedAt: this.core.now() });
       // Handed to the harness from here: its turn starts (a change now is against that turn).
@@ -585,6 +637,7 @@ export class LiveControl {
         if (s.retry?.phase === "waiting") return;
       }
       if (s.sending === me && !s.retry) s.lastSend = undefined;
+      if (pausedLate) return this.whilePaused(id, text, attachments, o);
       throw e;
     } finally {
       if (s.sending === me) s.sending = undefined;
@@ -613,7 +666,8 @@ export class LiveControl {
       ? { hopId: Symbol("fallback carry"), abort: () => { cancelled = true; } } : undefined;
     if (hop) s.provisionalHop = hop;
     const chain = s.state.fallbackChain;
-    const stopped = () => cancelled || !!hop && (s.retrySuppressed || this.stopping || s.state.fallbackChain !== chain);
+    // Paused (stopAll) stops any carry: the new thread must not answer while nothing may be sent.
+    const stopped = () => cancelled || this.pausedAll() || !!hop && (s.retrySuppressed || this.stopping || s.state.fallbackChain !== chain);
     // R6b'': the step's permission is checked again up to the replacement; lowered meanwhile, the step backs off.
     const permitted = () => {
       const mode = this.core.o.prefs.get(s.id).nextFallbackSettings?.permissionMode;
@@ -632,6 +686,7 @@ export class LiveControl {
       if (nextFallbackSettings?.permissionMode && !this.fallbackModeAllowed(s, nextFallbackSettings.permissionMode)) {
         throw new Error("The fallback step exceeds this session's current permissions.");
       }
+      if (this.pausedAll()) throw new SendCancelled();
       const id = await this.carrier(s.id, source, nextModel, nextFallbackSettings);
       n = await this.core.open(id);
       if (hop) {
@@ -646,13 +701,14 @@ export class LiveControl {
         let refused: "stopped" | "permission" | undefined;
         try {
           // Checked again in the same step as the hand-over (O5): a Stop, a chain edit or a lower
-          // permission during the load or the start means nothing goes out.
+          // permission during the load or the start means nothing goes out. A pause too.
+          if (stopped()) throw new SendCancelled();
           await this.send(id, text, attachments, {
             tether: true,
-            ...(hop ? { beforeEnqueue: () => {
+            beforeEnqueue: () => {
               refused = stopped() ? "stopped" : !permitted() ? "permission" : undefined;
               return !refused;
-            } } : {}),
+            },
           });
         } catch (e) {
           if (refused === "permission") allowed();
@@ -688,6 +744,14 @@ export class LiveControl {
         }
       } else await this.replaceWith(s, n);
     } catch (e) {
+      // Paused (stopAll) before the new thread answered: it was dropped above, and the message
+      // waits in this session's queue (the queue's own stays where it was), so nothing completes
+      // the source change without an answer.
+      if (e instanceof SendCancelled && this.pausedAll() && !s.fallbackCarrySnapshot) {
+        if (o.queued) throw new QueueDeferred();
+        await this.queue.add(s.id, text, attachments);
+        return;
+      }
       const snap = s.fallbackCarrySnapshot;
       if (snap) {
         s.fallbackCarrySnapshot = undefined;
@@ -858,6 +922,13 @@ export class LiveControl {
     this.sideCommand(id, text);
     const s = await this.core.open(id);
     const parentId = s.summary.parentSessionId;
+    // Paused (stopAll): a message to a subagent is refused (it has no queue); one to the main
+    // session waits in its queue, as any send made while paused. Checked again right before the
+    // harness gets it (steerOut), since a pause may land during the awaits in between.
+    if (this.pausedAll()) {
+      if (parentId) throw new Error(PAUSED_TEXT);
+      return void (await this.queue.add(id, text, attachments));
+    }
     if (parentId) {
       const how = s.capabilities.subagents.steer;
       if (!how) throw new Error("Subagents can't take messages here. Message the main session instead.");
@@ -866,7 +937,10 @@ export class LiveControl {
       if (!s.childRunning || !parent?.driver) throw new Error("This subagent has finished. Message the main session instead.");
       if (how === "via-parent") return this.relay(parent, s, withAttachments(text, attachments));
       if (!parent.driver.steerSubagent) throw new Error("Subagents can't take messages here. Message the main session instead.");
-      return parent.driver.steerSubagent(s.summary.nativeId, withAttachments(text, attachments), attachments);
+      const d = parent.driver;
+      const out = this.steerOut(() => d.steerSubagent!(s.summary.nativeId, withAttachments(text, attachments), attachments));
+      if (!out) throw new Error(PAUSED_TEXT);
+      return out;
     }
     if (!s.capabilities.canSteer) throw new Error(`${AGENT_NAMES[s.summary.harness]} can't take a message while it works. Wait for it to finish.`);
     // A send still on its way (Claude Code starting): this follows that message, into its turn.
@@ -875,8 +949,12 @@ export class LiveControl {
     if (s.state.status === "idle" || !s.driver?.steer) throw new Error("Nothing is running to steer. Send it as a new message instead.");
     // A command waits for the turn, as in the queue (SPEC §9 Commands).
     if (await this.commands.isCommand(s, text)) return void (await this.queue.add(id, text, attachments));
+    const d = s.driver;
+    const out = this.steerOut(() => d.steer!(withAttachments(text, attachments), attachments));
+    // Paused during the awaits above: it waits in the queue instead.
+    if (!out) return void (await this.queue.add(id, text, attachments));
     s.turnActed = true;
-    await s.driver.steer(withAttachments(text, attachments), attachments);
+    await out;
   }
 
   // ---------------- subagents steered through the main agent (SPEC §6a) ----------------
@@ -897,8 +975,12 @@ export class LiveControl {
     this.relays.set(parent.id, list);
     child.apply({ type: "msg", msg: { id: msgId, role: "user", ts: this.core.now(), relay: "sending", parts: [{ type: "text", text }] } });
     try {
-      if (parent.state.status !== "idle" && d.steer) await d.steer(ask);
-      else await this.send(parent.id, ask, [], { tether: true });
+      if (parent.state.status !== "idle" && d.steer) {
+        const out = this.steerOut(() => d.steer!(ask));
+        // Paused (stopAll): a relay has nowhere to wait; it fails, as one the main agent didn't pass on.
+        if (!out) throw new Error(PAUSED_TEXT);
+        await out;
+      } else await this.send(parent.id, ask, [], { tether: true });
     } catch (e) {
       this.relayDone(parent.id, entry, "failed");
       throw e;
@@ -1018,8 +1100,13 @@ export class LiveControl {
     };
   }
 
-  async interrupt(id: string) {
+  /**
+   * Stop. `whilePaused` (stopAll): only while the runner is still paused, checked after each await
+   * before anything is stopped, so a resumeAll meanwhile stops nothing more.
+   */
+  async interrupt(id: string, o?: { whilePaused?: boolean }) {
     const s = await this.core.open(id);
+    if (o?.whilePaused && !this.pausedAll()) return;
     if (s.retry) this.cancelRetrySession(s, { due: "stopped" });
     this.cancelFallbackTimer(id);
     const hopOwner = this.successorOf.get(s);
@@ -1032,7 +1119,8 @@ export class LiveControl {
     if (this.fallingBack.has(s) || hop) s.retrySuppressed = true;
     if (hop) {
       hop.abort("cancelled");
-      if (hop.successor && hop.successor !== s) await this.interrupt(hop.successor.id).catch(() => {});
+      if (hop.successor && hop.successor !== s) await this.interrupt(hop.successor.id, o).catch(() => {});
+      if (o?.whilePaused && !this.pausedAll()) return;
       // Stopped during provisional startup while idle: hold waiting queue items "stopped" so they
       // don't drain on the exhausted source after abort, while leaving session state otherwise untouched.
       if (s.state.status === "idle" && !s.sending && !s.summary.parentSessionId) {
@@ -1244,6 +1332,16 @@ export class LiveControl {
         if (s.state.queueHeldBy === "restart") this.queue.release(s);
         this.core.log(`${id}: the cut-off turn had finished or was stopped; not continued`);
         return this.queue.later(id);
+      }
+      // Paused (stopAll): not continued, as if you had pressed Stop. What waits stays held.
+      if (this.pausedAll()) {
+        this.endWait(s);
+        this.core.o.prefs.set(id, { running: undefined, continues: undefined, liveSubagents: undefined });
+        this.core.o.prefs.flush();
+        this.queue.hold(s, "stopped");
+        s.apply({ type: "msg", msg: notice("The cut-off turn wasn't continued: Tether was stopped from the desktop app.") });
+        this.core.log(`${id}: paused (stopAll); the cut-off turn isn't continued`);
+        return;
       }
       this.core.o.prefs.set(id, { liveSubagents: undefined });
       if (lost.length) this.core.log(`${id}: the restart stopped ${lost.length} subagent(s); asking for them again`);
@@ -1706,9 +1804,7 @@ export class LiveControl {
     const source = this.sourceOf(s);
     if (isAccountSource(source)) {
       const accounts = this.opts.claudeAccounts;
-      // While cswap can't be read, a session on one of its accounts keeps its identity (a saved retry
-      // stays); starting it still needs the account (credentialFor).
-      return (accounts?.read(source) || accounts?.cswapUncertain(source)) && !accounts.signingIn.has(source) ? this.subscriptionRevision(s.summary.harness, source) : undefined;
+      return accounts?.read(source) && !accounts.signingIn.has(source) ? this.subscriptionRevision(s.summary.harness, source) : undefined;
     }
     return (source === "subscription" ? this.subscriptionRevisions.get(this.subscriptionScope(s.summary.harness, source)) : undefined)
       ?? this.opts.credentials?.snapshot(source, this.deploymentOf(s))?.revision;
@@ -1726,15 +1822,12 @@ export class LiveControl {
       const accounts = this.opts.claudeAccounts;
       const identity = harness === "claude" ? accounts?.read(source) : undefined;
       if (!store || !accounts || !identity || accounts.signingIn.has(source)) {
-        const hint = harness !== "claude" ? undefined : accounts?.cswapAccount(source)?.problem ?? (accounts?.cswapUncertain(source) ? "cswap couldn't be read just now; try again." : undefined);
-        throw new Error(`The chosen Claude subscription account is unavailable.${hint ? ` ${hint}` : ""} Check Accounts or change Source. Nothing was sent.`);
+        throw new Error("The chosen Claude subscription account is unavailable. Check Accounts or change Source. Nothing was sent.");
       }
       const { accountId, email, organization } = identity;
       const configDir = accounts.configDir(source);
-      const cswap = accounts.cswapAccount(source) && accounts.cswap;
       return { source, revision: this.subscriptionRevision(harness, source), file: store.file, claudeAccount: {
         configDir, accountId, email, organization, identityFile: accounts.identityFile(source),
-        ...(cswap ? { prepare: () => cswap.prepare(source, configDir) } : {}),
       } };
     }
     if (!store) return undefined;
@@ -1760,7 +1853,7 @@ export class LiveControl {
     const billing = this.core.adapter(harness).billing;
     if (!billing || !this.opts.credentials) return { options: [] };
     const status = this.opts.credentials.status();
-    const [login] = await Promise.all([billing.loggedIn().catch(() => false), harness === "claude" ? this.opts.claudeAccounts?.refresh() : undefined]);
+    const login = await billing.loggedIn().catch(() => false);
     const ready = (source: CredentialSource) => {
       if (source === "bedrock") return !!this.opts.credentials?.snapshot(source) && this.sourceModels(harness, source).length > 0;
       if (source === "azure") return this.sourceModels(harness, source).some((d) => !!this.opts.credentials?.snapshot("azure", d.name));
@@ -1795,8 +1888,6 @@ export class LiveControl {
    * Without an explicit source, use the last selected Claude login or the primary subscription.
    */
   async sourceForNew(harness: HarnessId, asked: unknown): Promise<BillingSource> {
-    // Right after a restart, wait for cswap's accounts before choosing or checking one.
-    if (harness === "claude" && (asked === undefined || isAccountSource(asked))) await this.opts.claudeAccounts?.refresh();
     if (asked === undefined) {
       const last = this.core.o.prefs.lastSubscription(harness);
       return harness === "claude" && isAccountSource(last) && this.opts.claudeAccounts?.read(last) && !this.opts.claudeAccounts.signingIn.has(last) ? last : "subscription";
@@ -2257,19 +2348,6 @@ export class LiveControl {
     });
   }
 
-  /**
-   * The "Session can text me" box (SPEC §11 Texting): only a ticked session texts the person.
-   * Texting hears of it (canTextChanged): unticked, its number is dropped.
-   */
-  async setCanText(id: string, on: boolean) {
-    const s = await this.core.open(id);
-    if (s.summary.parentSessionId) throw new Error("A subagent texts as its main session.");
-    this.core.o.prefs.set(id, { canText: on || undefined });
-    this.core.o.prefs.flush();
-    s.setState({ canText: on || undefined });
-    this.core.o.bus.emit("canTextChanged", { sessionId: id, canText: on });
-  }
-
   async setRetryThrottled(id: string, on: boolean) {
     const s = await this.core.open(id);
     if (s.summary.parentSessionId || s.summary.sideOf || isSubscriptionSource(this.sourceOf(s))) {
@@ -2283,12 +2361,12 @@ export class LiveControl {
 
   /** What a session's successor on another id keeps (a fork's link back too, SPEC §16; its worktree record, SPEC §4). */
   keptPrefs(s: Session) {
-    const { canText, retryThrottled, lastKey, fallbackChain, fallbackProgress, forkedFrom, sideOf, worktree } = this.core.o.prefs.get(s.id);
+    const { retryThrottled, lastKey, fallbackChain, fallbackProgress, forkedFrom, sideOf, worktree } = this.core.o.prefs.get(s.id);
     // A side chat's successor is one too, read-only (SPEC §16a): failing closed.
     // The worktree goes on with the conversation: cleanup counts the successor as its user (the old id, moved on, no more).
     // Not a Keep: that was the person's answer on archiving the old id.
     const withoutKeep = ({ keep: _keep, ...rec }: NonNullable<typeof worktree>) => rec;
-    return { ...(canText ? { canText } : {}), ...(retryThrottled === true ? { retryThrottled } : {}), ...(lastKey ? { lastKey } : {}), ...(fallbackChain ? { fallbackChain } : {}), ...(fallbackProgress ? { fallbackProgress } : {}), ...(forkedFrom ? { forkedFrom } : {}), ...(sideOf ? { sideOf } : {}), ...(worktree ? { worktree: withoutKeep(worktree) } : {}) };
+    return { ...(retryThrottled === true ? { retryThrottled } : {}), ...(lastKey ? { lastKey } : {}), ...(fallbackChain ? { fallbackChain } : {}), ...(fallbackProgress ? { fallbackProgress } : {}), ...(forkedFrom ? { forkedFrom } : {}), ...(sideOf ? { sideOf } : {}), ...(worktree ? { worktree: withoutKeep(worktree) } : {}) };
   }
 
   private fallbackModeAllowed(s: Session, mode: string, harness = s.summary.harness): boolean {
@@ -2355,7 +2433,7 @@ export class LiveControl {
     let gateReason: "cancelled" | "permission" | "stale" | undefined;
 
     const checkGate = (): "cancelled" | "permission" | undefined => {
-      if (aborted === "cancelled" || origin.retrySuppressed || this.stopping || origin.state.fallbackChain !== chain || origin.provisionalHop?.hopId !== hopId) {
+      if (aborted === "cancelled" || origin.retrySuppressed || this.stopping || this.pausedAll() || origin.state.fallbackChain !== chain || origin.provisionalHop?.hopId !== hopId) {
         return "cancelled";
       }
       if (aborted === "permission" || !settings.permissionMode || !this.fallbackModeAllowed(origin, settings.permissionMode, step.harness)) {
@@ -2608,7 +2686,7 @@ export class LiveControl {
     let committed = false;
 
     const checkGate = (): "cancelled" | "permission" | undefined => {
-      if (aborted === "cancelled" || origin.retrySuppressed || this.stopping || origin.state.fallbackChain !== chain || origin.provisionalHop?.hopId !== hopId) {
+      if (aborted === "cancelled" || origin.retrySuppressed || this.stopping || this.pausedAll() || origin.state.fallbackChain !== chain || origin.provisionalHop?.hopId !== hopId) {
         return "cancelled";
       }
       if (aborted === "permission" || !settings.permissionMode || !this.fallbackModeAllowed(origin, settings.permissionMode, step.harness)) {
@@ -2890,7 +2968,7 @@ export class LiveControl {
 
   private canAdvanceFallback(s: Session, hit?: { resetsAt?: number }) {
     const prefs = this.core.o.prefs.get(s.id);
-    return !!s.state.fallbackChain?.enabled && (!!s.capabilities.sourceSwitch || !!this.fallbackMover && !!s.capabilities.move) && !prefs.nextSource && !s.summary.parentSessionId &&
+    return !this.pausedAll() && !!s.state.fallbackChain?.enabled && (!!s.capabilities.sourceSwitch || !!this.fallbackMover && !!s.capabilities.move) && !prefs.nextSource && !s.summary.parentSessionId &&
       !prefs.sideOf && !this.fallingBack.has(s) && (!hit || isSubscriptionSource(this.sourceOf(s)));
   }
 
@@ -2902,10 +2980,6 @@ export class LiveControl {
   private async probeAccount(source: AccountSource): Promise<HarnessLoginStatus> {
     if (this.opts.probeClaudeAccount) return this.opts.probeClaudeAccount(source);
     if (!this.opts.claudeAccounts) return { state: "signedOut" };
-    // cswap's own discovery already says whether the account is signed in, and its prepare refreshes stale
-    // credentials before each start, so probing the profile directly could skip a usable account.
-    const cswap = this.opts.claudeAccounts.cswapAccount(source);
-    if (cswap) return cswap.configDir && !cswap.problem ? { state: "signedIn", ...cswap.identity } : { state: "signedOut" };
     return probeClaudeAccount(this.opts.claudeAccounts, source);
   }
 
@@ -3502,8 +3576,6 @@ export class LiveControl {
    */
   async startOpts(s: Session, observe = false): Promise<StartOpts> {
     const a = this.core.adapter(s.summary.harness);
-    // Right after a restart, cswap's accounts may not be discovered yet.
-    if (!observe && s.summary.harness === "claude" && isAccountSource(this.sourceOf(s))) await this.opts.claudeAccounts?.refresh();
     if (!a.unset) return this.chosen(s, observe);
     const opts = this.chosen(s, observe);
     const known = await a.defaults(s.summary.projectPath, s.summary.nativeId).catch(() => ({}) as StartOpts);

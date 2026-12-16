@@ -114,7 +114,6 @@ export function claudeKeyLease(credential?: CredentialSnapshot, onCost?: (cost: 
 
 /** auth status is read-only: no turn and no trust prompt. Async so its helper can reach the lease. */
 export async function confirmClaudeTerminal(binary: string, credential: CredentialSnapshot | undefined, settings: Record<string, unknown>, cwd?: string, providerEnv?: Record<string, string>): Promise<Billing> {
-  await credential?.claudeAccount?.prepare?.();
   const status = await claudeAuthStatus(binary, credential, settings, cwd, providerEnv);
   if (credential?.claudeAccount) confirmClaudeStatusIdentity(status, credential.claudeAccount);
   return confirmClaudeBilling(status, credential);
@@ -158,7 +157,6 @@ export async function expectedClaudeIdentity(binary: string, credential?: Creden
   const source = credential?.source;
   if (!source || !isSubscriptionSource(source)) return;
   const expected = credential.claudeAccount;
-  await expected?.prepare?.();
   const status = await claudeSubscriptionStatus(binary, expected?.configDir);
   if (expected) confirmClaudeStatusIdentity(status, expected);
   confirmClaudeBilling(status, credential);

@@ -3,9 +3,6 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OpRegistry } from "../../core/ops";
-import { Texter } from "../texting";
-import type { OpenLink } from "../texting/link";
-import { TextingStore } from "../texting/store";
 import { linksModule } from ".";
 import { CODE_LENGTH, LINK_TTL_MS, randomCode, ShortLinks } from "./store";
 
@@ -216,62 +213,5 @@ describe("linkFor op", () => {
     expect(((await ops.handle("linkFor", { sessionId: "codex:b" })) as any).data.code).not.toBe(code);
     expect(await ops.handle("linkFor", { sessionId: "" })).toEqual({ ok: true, data: null });
     expect(await ops.handle("linkFor", {})).toEqual({ ok: true, data: null });
-  });
-});
-
-describe("texting", () => {
-  test("a text's link is the short one", async () => {
-    const texts: string[] = [];
-    const open: OpenLink = async () => ({ send: async (t) => (texts.push(t), "m1"), closed: new Promise(() => {}), stop: async () => {} });
-    const links = new ShortLinks(undefined, () => 1, () => "Ab3dE6gH");
-    const t = new Texter(
-      {
-        log: () => {},
-        runnerId: "box",
-        appUrl: "https://tether.example/",
-        links,
-        session: () => ({ summary: { id: "claude:a", projectPath: "/p" }, status: "idle", requests: [], state: { requests: [], canText: true } }) as any,
-        viewersOf: () => [],
-        sessions: { tell: async () => {}, answer: async () => {} },
-      },
-      new TextingStore(undefined, { TETHER_PHOTON_PROJECT_ID: "p", TETHER_PHOTON_PROJECT_SECRET: "s-0123456789", TETHER_TEXT_PHONE: "+13105551234" }),
-      open,
-      () => 1_000_000,
-    );
-    await t.start();
-    await t.turnEnded("claude:a", "boom");
-    expect(texts).toHaveLength(1);
-    expect(texts[0]).toEndWith("\nhttps://tether.example/#/l/Ab3dE6gH");
-    expect(links.resolve("Ab3dE6gH")).toEqual({ sessionId: "claude:a" });
-  });
-
-  test("when the short link can't be kept, the text has the long one", async () => {
-    const dir = tmp();
-    try {
-      const file = join(dir, "links.json");
-      const links = new ShortLinks(file, () => 1);
-      mkdirSync(file);
-      const texts: string[] = [];
-      const open: OpenLink = async () => ({ send: async (t) => (texts.push(t), "m1"), closed: new Promise(() => {}), stop: async () => {} });
-      const t = new Texter(
-        {
-          log: () => {},
-          runnerId: "box",
-          appUrl: "https://tether.example/",
-          links,
-          session: () => ({ summary: { id: "claude:a", projectPath: "/p" }, status: "idle", requests: [], state: { requests: [], canText: true } }) as any,
-          viewersOf: () => [],
-          sessions: { tell: async () => {}, answer: async () => {} },
-        },
-        new TextingStore(undefined, { TETHER_PHOTON_PROJECT_ID: "p", TETHER_PHOTON_PROJECT_SECRET: "s-0123456789", TETHER_TEXT_PHONE: "+13105551234" }),
-        open,
-        () => 1_000_000,
-      );
-      await t.start();
-      await t.turnEnded("claude:a", "boom");
-      expect(texts[0]).toEndWith("\nhttps://tether.example/#/s/box/claude%3Aa");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
   });
 });

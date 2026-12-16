@@ -1,6 +1,5 @@
 import { accountIdentity } from "../accountIdentity";
-import { CSWAP_MANAGED, type ClaudeAccounts } from "../adapters/claude/accounts";
-import { CSWAP_RELOGIN } from "../adapters/claude/cswap";
+import type { ClaudeAccounts } from "../adapters/claude/accounts";
 import { isAccountSource, type AccountSource } from "../../../shared/credentials";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -62,6 +61,44 @@ async function agyCall(method: string) {
   } finally {
     await acp.close();
   }
+}
+
+const LOGIN_EMAIL_MS = 5 * 60_000;
+const loginInfos = new Map<HarnessId, { at: number; info: Promise<{ email?: string; plan?: string }> }>();
+/**
+ * The email a harness's main login is signed in with (Codex and Antigravity don't tag their plan
+ * reports with it, for telling accounts apart across runners) and its plan ("max", "plus"). Read at
+ * most every five minutes.
+ */
+export function loginInfo(harness: HarnessId): Promise<{ email?: string; plan?: string }> {
+  const had = loginInfos.get(harness);
+  if (had && Date.now() - had.at < LOGIN_EMAIL_MS) return had.info;
+  // Claude: its exact tier ("max_20x") when it says, not only the family ("max").
+  if (harness === "claude") {
+    const info = claudeTier().then((plan) => (plan ? { plan } : {}));
+    loginInfos.set(harness, { at: Date.now(), info });
+    return info;
+  }
+  const info = loginStatus(harness).then(
+    (s) => (s.state === "signedIn" ? { ...(s.email?.trim() ? { email: s.email.trim() } : {}), ...(s.plan?.trim() ? { plan: s.plan.trim() } : {}) } : {}),
+    () => ({}),
+  );
+  loginInfos.set(harness, { at: Date.now(), info });
+  return info;
+}
+
+const claudeTiers = new Map<string, { at: number; tier: Promise<string | undefined> }>();
+/** A Claude login's tier as `claude auth status` gives it (planTier, else subscriptionType); `configDir`: an extra plan's. Read at most every five minutes. */
+export function claudeTier(configDir?: string): Promise<string | undefined> {
+  const key = configDir ?? "";
+  const had = claudeTiers.get(key);
+  if (had && Date.now() - had.at < LOGIN_EMAIL_MS) return had.tier;
+  const tier = (Bun.which(HARNESS_BINS.claude) ? claudeSubscriptionStatus(HARNESS_BINS.claude, configDir) : Promise.resolve(undefined)).then(
+    (s: any) => (s?.authMethod === "claude.ai" && s.loggedIn === true ? (typeof s.planTier === "string" && s.planTier) || (typeof s.subscriptionType === "string" && s.subscriptionType) || undefined : undefined),
+    () => undefined,
+  );
+  claudeTiers.set(key, { at: Date.now(), tier });
+  return tier;
 }
 
 async function loginStatus(harness: HarnessId, configDir?: string): Promise<HarnessLoginStatus> {
@@ -245,25 +282,15 @@ export function registerHarnessLogin(ops: OpRegistry, changed: (harness: Harness
   ops.register("listHarnessAccounts", async ({ harness }) => {
     assertHarness(harness);
     if (harness !== "claude" || !accounts) return [];
-    await accounts.refresh();
-    const listed = accounts.list();
-    const own = await Promise.all(listed.map(async ({ source, identity }): Promise<HarnessAccount> => {
+    return Promise.all(accounts.list().map(async ({ source, identity }): Promise<HarnessAccount> => {
       const current = await accountStatus(source).catch((): HarnessLoginStatus => ({ state: "unknown" }));
       const status = named(harness, { state: "signedIn", ...identity, ...(current.state === "signedIn" ? current : {}) }, source);
       const probe: HarnessAccount["probe"] = current.state === "signedIn" ? "signedIn" : current.state === "signedOut" ? "signedOut" : "unknown";
-      const cswap = accounts.cswapAccount(source);
-      return { source, status, available: current.state === "signedIn", probe, ...(cswap ? { managedBy: "cswap", ...(current.state === "signedIn" ? {} : { hint: CSWAP_RELOGIN }) } : {}) };
+      return { source, status, available: current.state === "signedIn", probe };
     }));
-    // cswap accounts Tether can't use now still show, with what to do in cswap.
-    const unusable = (accounts.cswap?.accounts() ?? []).filter((a) => !listed.some(({ source }) => source === a.source) &&
-      !listed.some(({ identity }) => identity.accountId === a.identity.accountId)).map(({ source, identity, problem }): HarnessAccount => ({
-      source, status: named(harness, { state: "signedIn", ...identity }, source), available: false, managedBy: "cswap", ...(problem ? { hint: problem } : {}),
-    }));
-    return [...own, ...unusable];
   });
   ops.register("removeHarnessAccount", async ({ harness, source }) => {
     if (harness !== "claude" || !accounts || !isAccountSource(source)) throw new Error("Unknown Claude account.");
-    if (accounts.cswapAccount(source)) throw new Error(CSWAP_MANAGED);
     if (busy.has(harness) || accountInUse?.(source)) throw new Error("Close the account's terminal or wait for its current turn, then try again.");
     const identity = accounts.read(source);
     if (!identity) throw new Error("Unknown Claude account.");
@@ -314,7 +341,6 @@ export function registerHarnessLogin(ops: OpRegistry, changed: (harness: Harness
     if (current && resumable?.owner === owner && resumable.view.state === "pending") return { flowId: current };
     if (busy.has(harness)) throw new Error("A sign-in or sign-out is already running.");
     if (target !== undefined && (harness !== "claude" || !accounts || (target !== "new" && !isAccountSource(target)))) throw new Error("Unknown Claude account.");
-    if (target && target !== "new" && accounts?.cswapAccount(target)) throw new Error(CSWAP_MANAGED);
     const expected = target && target !== "new" ? accounts?.read(target) : undefined;
     if (target && target !== "new" && (!expected || accountInUse?.(target))) throw new Error("Account unavailable or still in use. Close its terminal and wait for its current turn.");
     const source = target === "new" ? accounts!.create() : target;

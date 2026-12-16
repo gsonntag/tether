@@ -10,7 +10,7 @@ import type { Adapter, QuitStep, StartOpts } from "../../core/adapter";
 import { HARNESS_BINS } from "../detect";
 import { codexAsk } from "./ask";
 import { call } from "./daemon";
-import { CODEX_HOME, DAEMON_SOCKET } from "./rpc";
+import { CODEX_HOME, CodexRpc, DAEMON_SOCKET } from "./rpc";
 import { codexBackgroundRuns, codexHistory, codexNoStore, codexPlan, codexProjects, codexSessionInfo, codexSessions, codexStoredBilling, codexStoredContext, codexSubagents, readThread, threadSettings, watchThread } from "./discovery";
 import { codexCommandRoute, commandList, enabledSkills } from "./commands";
 import { CodexDriver, codexTools, createThread } from "./driver";
@@ -142,6 +142,26 @@ export const codexAdapter: Adapter = {
     return { nativeId: await createThread(projectPath, opts), opts };
   },
   noStore: codexNoStore,
+  // stopAll, when no driver is attached: the thread's own app-server (an API source's private one,
+  // else the shared daemon), its running turn found as the driver does (driver.ts latestTurn).
+  async interruptDetached(nativeId) {
+    const source = remembered(nativeId)?.source;
+    // Never starts a daemon: one that isn't running runs no turn.
+    let rpc: CodexRpc;
+    try {
+      rpc = await CodexRpc.connect("tether-stop-all", source ? sourceSocket(source) : DAEMON_SOCKET);
+    } catch (e: any) {
+      if (/isn't running/.test(String(e?.message))) return;
+      throw e;
+    }
+    try {
+      const t: any = await rpc.call("thread/turns/list", { threadId: nativeId, limit: 1, sortDirection: "desc", itemsView: "summary" }, 10_000);
+      const turn = t?.data?.[0];
+      if (turn?.status === "inProgress") await rpc.call("turn/interrupt", { threadId: nativeId, turnId: turn.id }, 10_000);
+    } finally {
+      rpc.close();
+    }
+  },
 
   // Terminal (SPEC §8, shared): Codex's TUI joins the same thread through the daemon (`--remote`;
   // without it the TUI runs its own app-server and finds the thread "open in another app"), beside

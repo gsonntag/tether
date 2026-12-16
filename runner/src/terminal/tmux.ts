@@ -15,6 +15,8 @@
 // Commands run with Tether's secrets removed from the environment: the tmux server keeps the
 // environment of the process that started it, and every shell in it inherits that.
 
+import { survivorStart } from "../procStart";
+
 export type TermKind = "tui" | "shell";
 
 /** A tmux session Tether started, as its @tether_* options describe it. */
@@ -42,7 +44,8 @@ export interface ExecResult {
   stderr: string;
 }
 
-export type Exec = (argv: string[], opts?: { input?: string }) => Promise<ExecResult>;
+/** `detached`: in a session of its own (setsid), so it isn't in the runner's process group. */
+export type Exec = (argv: string[], opts?: { input?: string; detached?: boolean }) => Promise<ExecResult>;
 
 /** The socket Tether's terminals live on. */
 export const TMUX_SOCKET = process.env.TETHER_TMUX_SOCKET || "tether";
@@ -58,7 +61,7 @@ export function cleanEnv(env: Record<string, string | undefined> = process.env):
 }
 
 export const defaultExec: Exec = async (argv, opts) => {
-  const p = Bun.spawn(argv, { env: cleanEnv(), stdin: opts?.input !== undefined ? new TextEncoder().encode(opts.input) : "ignore", stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn(argv, { env: cleanEnv(), stdin: opts?.input !== undefined ? new TextEncoder().encode(opts.input) : "ignore", stdout: "pipe", stderr: "pipe", ...(opts?.detached ? { detached: true } : {}) });
   const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   return { code, stdout, stderr };
 };
@@ -147,9 +150,13 @@ export interface TmuxOptions {
   log?: (line: string) => void;
 }
 
-/** Under a systemd unit, start the tmux server in its own scope so stopping the runner leaves it. */
+/**
+ * Under a systemd unit, start the tmux server in its own scope so stopping the runner leaves it.
+ * Anywhere else (macOS under launchd) the start-server client runs detached (Tmux.ensureServer), and
+ * tmux's server daemonizes into a session of its own anyway.
+ */
 export function systemdScopeWrap(socket: string): ((argv: string[]) => string[]) | undefined {
-  if (!process.env.INVOCATION_ID || !Bun.which("systemd-run")) return undefined;
+  if (survivorStart() !== "systemd") return undefined;
   return (argv) => ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=tether-tmux-${socket.replace(/[^A-Za-z0-9_-]/g, "-")}-${Date.now()}`, ...argv];
 }
 
@@ -227,7 +234,7 @@ export class Tmux {
       await prev?.catch(() => {});
       if (!(await this.running())) {
         const argv = this.argv("start-server", ";", "set", "-g", "exit-empty", "off");
-        const r = await this.exec(this.wrapStart ? this.wrapStart(argv) : argv);
+        const r = await this.exec(this.wrapStart ? this.wrapStart(argv) : argv, this.wrapStart ? undefined : { detached: true });
         if (r.code !== 0) throw new Error(`tmux start-server: ${(r.stderr || r.stdout).trim() || `exit ${r.code}`}`);
         this.configured = false;
       }

@@ -13,6 +13,7 @@ import { remember, remembered, rememberedThreads } from "./remember";
 import { CodexRpc } from "./rpc";
 import { bedrockEndpoint } from "../../bedrock";
 import { childEnv } from "../../childEnv";
+import { processStart, survivorStart } from "../../procStart";
 
 export type ApiSource = "openai" | "azure" | "bedrock";
 export const isApiSource = (source: unknown): source is ApiSource => source === "openai" || source === "azure" || source === "bedrock";
@@ -40,9 +41,8 @@ export const BEARER_FILE = "bearer";
 /** Where a private source's proxy bearer is kept (mode 600 in a 700 folder): a TUI reads it there. */
 export const privateBearerFile = (source: PrivateSource) => join(sourceHome(source), BEARER_FILE);
 const recordFile = (source: PrivateSource) => join(sourceHome(source), "daemon.json");
-const birthOf = (pid: number): string | undefined => {
-  try { const stat = readFileSync(`/proc/${pid}/stat`, "utf8"); const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" "); return fields[0] === "Z" ? undefined : fields[19]; } catch { return undefined; }
-};
+/** When the process started (procStart.ts: /proc on Linux, ps on macOS); a zombie counts as gone. */
+const birthOf = (pid: number): string | undefined => processStart(pid, { zombieGone: true });
 function processRecord(source: PrivateSource): ProcessRecord | undefined {
   try { const r = JSON.parse(readFileSync(recordFile(source), "utf8")); return r.pid > 0 && birthOf(r.pid) === r.birth ? r : undefined; } catch { return undefined; }
 }
@@ -145,7 +145,8 @@ async function ensurePrivate(source: PrivateSource, credential?: CredentialSnaps
     if (!use.file || !use.deployment) throw new Error("Choose a Bedrock model in Settings, Bedrock.");
     argv.push(use.file, use.revision, use.deployment);
   }
-  const unit = process.env.INVOCATION_ID && Bun.which("systemd-run") ? `tether-key-${source.id}.scope` : undefined;
+  // Under systemd a scope of its own; elsewhere (macOS) detached in a session of its own (below), as before.
+  const unit = survivorStart() === "systemd" ? `tether-key-${source.id}.scope` : undefined;
   const command = unit ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${unit}`, ...argv] : argv;
   const p = spawn(command[0]!, command.slice(1), { env: { ...privateEnvironment(home, undefined, source.source), ...(source.source === "bedrock" ? { AWS_CONFIG_FILE: process.env.AWS_CONFIG_FILE, AWS_SHARED_CREDENTIALS_FILE: process.env.AWS_SHARED_CREDENTIALS_FILE } : { TETHER_GATEWAY_KEY: use.key }), ...(use.pricing ? { TETHER_GATEWAY_PRICING: JSON.stringify(use.pricing) } : {}), ...(use.deployment ? { TETHER_GATEWAY_DEPLOYMENT: use.deployment } : {}), ...(source.source === "azure" ? { TETHER_GATEWAY_BLOCK_ANTHROPIC: use.blockAnthropic === false ? "0" : "1", ...(use.file ? { TETHER_GATEWAY_FILE: use.file } : {}) } : {}) }, detached: true, stdio: "ignore", cwd: source.projectPath });
   let failed = false;

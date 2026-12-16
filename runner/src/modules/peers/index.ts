@@ -5,14 +5,13 @@
 // (shared/fromTether.ts) so the transcript shows who wrote it. Nothing asks the person; loops are
 // capped instead (caps.ts).
 //
-// The same server carries text_person (the texting module texts the person for the session, through
-// phoneLine.ts, only when its "Session can text me" box is ticked), and with it Tether's instructions for every session it runs (instructions.ts: concise
-// replies, texting only through text_person).
+// The same server carries Tether's instructions for every session it runs (instructions.ts).
 
 import { join } from "node:path";
 import { markTitle, parseSessionMessage, peerHops, sessionMessage } from "../../../../shared/fromTether";
 import { MESSAGE_TEXT_MAX } from "../../../../shared/limits";
-import { matching, PEER_SERVER, PEER_TOOLS, reachable, statusWord, TEXT_PERSON } from "../../../../shared/peers";
+import { matching, NOTIFY_PERSON, PEER_SERVER, PEER_TOOLS, reachable, statusWord } from "../../../../shared/peers";
+import { remoteId, splitRemote, type PeerLinkOp, type PeerRunner } from "../../../../shared/peerLink";
 import { runnerSettings } from "../../core/runnerSettings";
 import { sessionInstructions } from "./instructions";
 import { AGENT_NAMES, HARNESS_LABELS, type HarnessId, type Msg, type SessionSummary } from "../../../../shared/transcript";
@@ -24,8 +23,20 @@ import { BROADCAST_MAX, PeerCaps } from "./caps";
 import { peerSecret, peerToken, PeerSocket, type PeerAnswer, type PeerCall } from "./server";
 import { ASK_DEFAULT_MIN, ASK_MAX_MIN } from "./tools";
 import { Children } from "./children";
-import { IMAGE_REFUSED, ImageFailures } from "../texting/images";
-import { CANT_TEXT } from "../phoneLine";
+
+/** A session another computer can message, as `list` sends it. */
+interface RemoteRow {
+  id: string;
+  title: string;
+  harness: string;
+  projectPath: string;
+  status: string;
+  updatedAt: number;
+}
+
+/** How long another computer's list, and its answer to a tether_send, may take. */
+const LIST_MS = 8_000;
+const SEND_MS = 30_000;
 
 /** How much of an answer an ask returns. */
 export const ANSWER_MAX = 20_000;
@@ -72,17 +83,14 @@ export class Peers {
   private asks: Ask[] = [];
 
   constructor(
-    private ctx: Pick<ModuleContext, "sessions" | "session" | "log" | "phoneLine" | "hiddenFolder"> & { ops?: Pick<ModuleContext["ops"], "call">; dataDir?: string } & Pick<ConstructorParameters<typeof Children>[0], "worktreeCleaned" | "worktreeKeeps">,
+    private ctx: Pick<ModuleContext, "sessions" | "session" | "log" | "hiddenFolder"> & Partial<Pick<ModuleContext, "peerLink" | "runnerId">> & { notifyPerson?: (sessionId: string, message: string) => void } & { ops?: Pick<ModuleContext["ops"], "call">; dataDir?: string } & Pick<ConstructorParameters<typeof Children>[0], "worktreeCleaned" | "worktreeKeeps">,
     now: () => number = Date.now,
   ) {
     this.caps = new PeerCaps(now);
     this.children = new Children(ctx);
-    this.imageFails = new ImageFailures(now);
     this.now = now;
   }
   private now: () => number;
-  /** text_person images refused, per session */
-  private imageFails: ImageFailures;
 
   // ---------------- events ----------------
 
@@ -149,19 +157,13 @@ export class Peers {
         return this.children.archive(from, str(a.to));
       case PEER_TOOLS.broadcast:
         return this.broadcastFrom(from, str(a.text), { project: str(a.project), status: str(a.status), scope: str(a.scope) });
-      case TEXT_PERSON: {
-        // The image is read and checked once, where it's sent (texting's personText). Refusals
-        // count here: past a few, every image is refused (no probing the machine's paths).
-        const image = str(a.image).trim();
-        if (image && !this.imageFails.allowed(from)) return { text: `${IMAGE_REFUSED} Nothing was sent.`, isError: true };
-        // Only a session whose "Session can text me" box is ticked texts.
-        const look = this.ctx.session(from);
-        if (look && (!look.state?.canText || look.summary.archived)) return { text: CANT_TEXT, isError: true };
-        const phone = this.ctx.phoneLine?.phone;
-        if (!phone) return { text: "Texting is off in Tether, so nothing was sent. Say it in your reply instead.", isError: true };
-        const r = await phone.text(from, str(a.message), image ? { image } : {});
-        if (image && r.isError && r.text.startsWith(IMAGE_REFUSED)) this.imageFails.failed(from);
-        return r;
+      case NOTIFY_PERSON: {
+        const message = str(a.message).trim();
+        if (!message) return { text: "The message is empty.", isError: true };
+        if (message.length > 500) return { text: "That's too long for a notification: one short sentence.", isError: true };
+        if (!this.ctx.notifyPerson) return { text: "Notifications are off on this computer. Say it in your reply instead.", isError: true };
+        this.ctx.notifyPerson(from, message);
+        return { text: "Sent. Tether on the person's Mac shows it as a notification if it's open; it isn't saved anywhere else, so say anything they need later in your reply too." };
       }
       default:
         return { text: `There's no tool ${c.tool}.`, isError: true };
@@ -213,12 +215,34 @@ export class Peers {
   }
 
   private async list(from: string, project: string, query: string): Promise<string> {
-    const q = query.trim().toLowerCase();
-    const rows = this.others(from).filter((s) => this.inProject(s, project) && (!q || s.title.toLowerCase().includes(q)));
-    if (!rows.length) return project || q ? "No other session matches." : "There are no other sessions.";
+    const rows = this.rows(from, project, query);
     const now = this.now();
-    const shown = rows.slice(0, 50).map((s) => `- ${s.id} · "${markTitle(s.title)}" · ${HARNESS_LABELS[s.harness] ?? s.harness} · ${s.projectPath} · ${s.mode === "terminal" ? "in its terminal" : statusWord(s)} · ${ago(s.updatedAt, now)}`);
-    return [...shown, ...(rows.length > 50 ? [`… and ${rows.length - 50} more: narrow it with project or query.`] : [])].join("\n");
+    const line = (r: RemoteRow, id = r.id) => `- ${id} · "${markTitle(r.title)}" · ${HARNESS_LABELS[r.harness as HarnessId] ?? r.harness} · ${r.projectPath} · ${r.status} · ${ago(r.updatedAt, now)}`;
+    const more = (n: number) => (n > 50 ? [`… and ${n - 50} more: narrow it with project or query.`] : []);
+    const local = [...rows.slice(0, 50).map((r) => line(r)), ...more(rows.length)];
+    const others = this.ctx.peerLink?.runners ?? [];
+    if (!others.length) return local.length ? local.join("\n") : project || query.trim() ? "No other session matches." : "There are no other sessions.";
+    // The person's other computers (while Tether on the Mac is open): asked at once, each briefly.
+    const remote = await Promise.all(
+      others.map(async (r) => {
+        try {
+          const got = (await this.ctx.peerLink!.request(r.id, "list", { project, query }, LIST_MS)) as { rows?: RemoteRow[]; more?: number };
+          const list = Array.isArray(got?.rows) ? got.rows : [];
+          return [`On ${r.name} (@${r.id}):`, ...(list.length ? list.map((x) => line(x, remoteId(x.id, r.id))) : ["  (no session matches)"]), ...more(got?.more ?? 0)];
+        } catch (e) {
+          return [`On ${r.name} (@${r.id}): couldn't list its sessions (${(e as Error).message})`];
+        }
+      }),
+    );
+    return [`On this computer:`, ...(local.length ? local : ["  (no other session matches)"]), ...remote.flat()].join("\n");
+  }
+
+  /** The sessions `from` (here, or on another computer: "") can message, as rows, newest first. */
+  private rows(from: string, project: string, query: string): RemoteRow[] {
+    const q = query.trim().toLowerCase();
+    return this.others(from)
+      .filter((s) => this.inProject(s, project) && (!q || s.title.toLowerCase().includes(q)))
+      .map((s) => ({ id: s.id, title: s.title, harness: s.harness, projectPath: s.projectPath, status: s.mode === "terminal" ? "in its terminal" : statusWord(s), updatedAt: s.updatedAt }));
   }
 
   /**
@@ -277,6 +301,122 @@ export class Peers {
   }
 
   /**
+   * tether_send or tether_ask to a session on another of the person's computers (`<id>@<runner>`):
+   * this side's caps, then the other runner checks the rest (it can be reached, the permissions,
+   * its own caps) and queues it (fromRemote).
+   */
+  private async toRemote(from: string, to: string, text: string, ask: boolean, minutes: number, signal?: AbortSignal): Promise<PeerAnswer> {
+    const { sessionId, runner: name } = splitRemote(to);
+    const runner = name ? this.ctx.peerLink?.find(name) : undefined;
+    if (!runner || !this.ctx.runnerId)
+      return { text: `There's no computer "${name}" to reach: sessions on other computers can be messaged only while Tether on the person's Mac is open and that computer is connected. tether_sessions lists the ones you can reach.`, isError: true };
+    const target = remoteId(sessionId, runner.id);
+    const why = this.caps.check(from, target, ask ? "ask" : "send");
+    if (why) return this.refused(from, why);
+    const hops = this.caps.hopsFrom(from);
+    const undo = this.caps.count(from);
+    const close = ask ? this.caps.open(from, target) : () => {};
+    const me = await this.sender(from);
+    const wait = Math.min(Math.max(minutes || ASK_DEFAULT_MIN, 1), ASK_MAX_MIN) * 60_000;
+    const asked = this.ctx.peerLink!.request(runner.id, "deliver", { to: sessionId, text, ask, minutes: wait / 60_000, hops, from: { id: remoteId(from, this.ctx.runnerId), title: me.title, level: me.level } }, ask ? wait + 60_000 : SEND_MS);
+    const stopped = new Promise<"stopped">((resolve) => signal?.addEventListener("abort", () => resolve("stopped")));
+    try {
+      const r = (await Promise.race([asked, stopped])) as "stopped" | { who?: string; where?: string; text?: string; isError?: boolean; refused?: boolean };
+      if (r === "stopped") return { text: "Stopped waiting.", isError: true };
+      // The other runner names the session as it knows it: here it is <id>@<runner> (the transcript's card links to it).
+      const here = (t?: string) => t?.replace(`(${sessionId})`, `(${target})`);
+      if (r.refused) {
+        undo();
+        return this.refused(from, here(r.text) ?? "The other computer refused it.");
+      }
+      if (!ask) return { text: `Sent to ${here(r.who) ?? target} on ${runner.name}. ${r.where ?? ""}`.trim() };
+      return { text: here(r.text) ?? "No answer.", ...(r.isError ? { isError: true } : {}) };
+    } catch (e) {
+      undo();
+      return { text: `${ask ? "The question" : "The message"} didn't reach ${target}: ${(e as Error).message}`, isError: true };
+    } finally {
+      close();
+    }
+  }
+
+  /**
+   * A request from a session on another of the person's computers (shared/peerLink.ts): `list`
+   * the sessions here it can message, or `deliver` its message or question to one, with the same
+   * checks as one from here. A question's answer is the request's answer.
+   */
+  async fromRemote(runner: PeerRunner, op: PeerLinkOp, a: Record<string, unknown>): Promise<unknown> {
+    const str = (v: unknown) => (typeof v === "string" ? v : "");
+    if (op === "list") {
+      const rows = this.rows("", str(a.project), str(a.query));
+      return { rows: rows.slice(0, 50), more: rows.length };
+    }
+    const f = typeof a.from === "object" && a.from ? (a.from as Record<string, unknown>) : {};
+    const fromId = str(f.id);
+    // Its name here is `<its session>@<its runner>`: only the runner it came from may speak for it.
+    if (splitRemote(fromId).runner !== runner.id) throw new Error("A message from another computer must name its own session.");
+    const level = (Object.values(LEVELS) as number[]).includes(Number(f.level)) ? (Number(f.level) as Level) : LEVELS.readOnly;
+    const me = { id: fromId, title: `${str(f.title) || "Untitled"} (on ${runner.name})`, level };
+    const text = str(a.text);
+    this.checkText(text);
+    const t = await this.target("", str(a.to));
+    const refuse = (why: string) => ({ refused: true, text: why });
+    const no = await this.forbiddenFor(me, t);
+    if (no) return refuse(no);
+    const ask = a.ask === true;
+    const why = this.caps.check(fromId, t.id, ask ? "ask" : "send");
+    if (why) return refuse(why);
+    this.caps.count(fromId);
+    const hops = Number(a.hops) > 0 ? Math.floor(Number(a.hops)) : 1;
+    if (!ask) {
+      const d = await this.deliver(t, sessionMessage(me, text, this.hint(me, `from a session on ${runner.name}, another of the person's computers, not the person. To answer, use tether_send with to "${fromId}"; only if an answer is needed.`), false, hops));
+      return { who: this.who(t.id, t.title), where: d.where };
+    }
+    const close = this.caps.open(fromId, t.id);
+    const terminal = this.ctx.session(t.id)?.state.mode === "terminal";
+    const hint = terminal
+      ? `a question from a session on ${runner.name}, another of the person's computers, not the person. Answer it with tether_send to "${fromId}".`
+      : `a question from a session on ${runner.name}, another of the person's computers, not the person. Your final reply this turn goes back to it automatically.`;
+    let d: Awaited<ReturnType<Peers["deliver"]>>;
+    try {
+      d = await this.deliver(t, sessionMessage(me, text, this.hint(me, hint), false, hops));
+    } catch (e) {
+      close();
+      throw e;
+    }
+    if (d.terminal) {
+      close();
+      return { text: `Queued for ${this.who(t.id, t.title)}, not waiting for the answer: ${d.where} It was asked to answer with tether_send.` };
+    }
+    const wait = Math.min(Math.max(Number(a.minutes) || ASK_DEFAULT_MIN, 1), ASK_MAX_MIN) * 60_000;
+    return new Promise<PeerAnswer>((resolve) => {
+      const pending: Ask = {
+        from: fromId,
+        to: t.id,
+        msgId: d.msgId,
+        delivered: false,
+        done: (r) => {
+          clearTimeout(timer);
+          close();
+          resolve(r);
+        },
+      };
+      this.asks.push(pending);
+      const timer = setTimeout(() => {
+        const still = pending.delivered ? "is still working on it" : "hasn't got to it yet (it waits in its queue)";
+        this.finish(pending, { text: `No answer within ${Math.round(wait / 60_000)} minutes: ${this.who(t.id, t.title)} ${still}. Ask again later, or check with tether_sessions.`, isError: true });
+      }, wait);
+    });
+  }
+
+  /** forbidden, for a sender on another computer: its level as its runner said. */
+  private async forbiddenFor(me: { level: Level }, to: SessionSummary): Promise<string | undefined> {
+    const target = this.level(await this.ctx.sessions.open(to.id).catch(() => undefined));
+    if (target !== undefined && target <= me.level) return undefined;
+    const theirs = target === undefined ? "permissions Tether can't tell" : LEVEL_WORDS[target];
+    return `This session doesn't have permission to message ${this.who(to.id, to.title)}: it runs with ${theirs}, looser than this session's (${LEVEL_WORDS[me.level]}). Nothing was sent.`;
+  }
+
+  /**
    * Why `from` may not message `to`, if it may not: a session can't reach one whose permissions are
    * looser than its own (an unknown sender: the strictest; an unknown target: the loosest), so it
    * can't get done through another what it isn't allowed to do itself.
@@ -307,6 +447,7 @@ export class Peers {
 
   async send(from: string, to: string, text: string): Promise<PeerAnswer> {
     this.checkText(text);
+    if (splitRemote(to.trim()).runner) return this.toRemote(from, to.trim(), text, false, 0);
     const t = await this.target(from, to);
     const no = await this.forbidden(from, t);
     if (no) return this.refused(from, no);
@@ -328,6 +469,7 @@ export class Peers {
 
   async ask(from: string, to: string, text: string, minutes: number, signal?: AbortSignal): Promise<PeerAnswer> {
     this.checkText(text);
+    if (splitRemote(to.trim()).runner) return this.toRemote(from, to.trim(), text, true, minutes, signal);
     const t = await this.target(from, to);
     const no = await this.forbidden(from, t);
     if (no) return this.refused(from, no);
@@ -472,7 +614,9 @@ export const peersModule: Module = {
     if (process.env.TETHER_PEERS === "0") return;
     // tether_archive waits a little for what the worktree cleanup decided, to tell the starter.
     const cleaned = new CleanupWaits();
-    const peers = new Peers({ ...ctx, worktreeCleaned: (id) => cleaned.wait(id) });
+    const peers = new Peers({ ...ctx, worktreeCleaned: (id) => cleaned.wait(id), notifyPerson: (sessionId, message) => ctx.bus.emit("personNotice", { sessionId, message }) });
+    // Sessions on the person's other computers reach these through the server (shared/peerLink.ts).
+    const offLink = ctx.peerLink?.onRequest((runner, op, args) => peers.fromRemote(runner, op, args));
     const secret = peerSecret(ctx.dataDir);
     // A harness that can say which session makes a call (OpenCode: its running tool calls) is asked.
     const verify = async (from: string, tool: string) => {
@@ -521,6 +665,7 @@ export const peersModule: Module = {
       clearTimeout(first);
       clearInterval(every);
       offs.forEach((off) => off());
+      offLink?.();
       unset.forEach((u) => u?.());
       socket.stop();
     };
