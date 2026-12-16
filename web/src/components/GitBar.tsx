@@ -166,7 +166,7 @@ export function GitBar({
     <div className="t-gitbar">
       <div className="t-gitbar-row">
         <span className="t-gitbar-branch" title={st.root}>
-          {branchLine(st)}
+          <BranchLine line={branchLine(st)} />
         </span>
         <div className="t-gitbar-buttons">
           {!step && !busy && <span className="t-gitbar-clean">Nothing to commit or push</span>}
@@ -279,5 +279,17 @@ export function GitBar({
         </div>
       )}
     </div>
+  );
+}
+
+/** The branch line with its name stressed: "main" in the text's colour, " → origin/main · up to date" quieter. */
+function BranchLine({ line }: { line: string }) {
+  const cut = line.search(/ → | · /);
+  if (cut < 0) return <span className="t-gitbar-name">{line}</span>;
+  return (
+    <>
+      <span className="t-gitbar-name">{line.slice(0, cut)}</span>
+      <span className="t-gitbar-rest">{line.slice(cut)}</span>
+    </>
   );
 }

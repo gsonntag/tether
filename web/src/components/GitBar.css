@@ -16,13 +16,14 @@
 .t-gitbar-branch {
   flex: 1 1 160px;
   min-width: 0;
-  font-family: var(--t-mono);
   font-size: 12px;
   color: var(--t-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.t-gitbar-name { color: var(--t-text); font-weight: 500; }
+.t-gitbar-rest { color: var(--t-quiet); }
 .t-gitbar-buttons {
   display: flex;
   gap: 6px;
