@@ -26,6 +26,11 @@ describe("reconcile", () => {
     expect(reconcile(list, [said("a0"), user("u1", "same", { clientId: "other" })])).toBe(list);
   });
 
+  test("untagged, a message that went with a restore's line for the agent in front is still the copy's", () => {
+    const list = [copy("c1", "go on", { after: "a0" })];
+    expect(reconcile(list, [said("a0"), user("u1", "[Tether: files restored] Files were restored to how they were before turn 1 of this conversation: a.txt.\n\ngo on")])).toEqual([]);
+  });
+
   test("a failed copy stays (Retry, Edit) unless its message came after all", () => {
     const list = [copy("c1", "hi", { status: "failed", error: "boom" })];
     expect(reconcile(list, [user("u1", "hi")])).toBe(list);

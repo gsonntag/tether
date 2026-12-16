@@ -16,6 +16,8 @@ import { EventBus } from "../../core/bus";
 import type { CoreEvents } from "../../core/events";
 import { OpRegistry } from "../../core/ops";
 import { ToolGates } from "../../core/toolGates";
+import { SendNotes } from "../../core/sendNotes";
+import { RESTORE_NOTE_TAG, splitRestoreNote } from "../../../../shared/restoreNote";
 import { gitModule } from "../git";
 
 const dirs: string[] = [];
@@ -540,6 +542,103 @@ test("the git module: gates give steps, and the ops answer with them", async () 
   // An older browser's call (no step): the whole turn, as before.
   expect((await data("gitDiff", { sessionId: "claude:o", scope: "turn", checkpoint: "1" })).base).toBe("turn 1: before → after");
   expect((await ops.handle("restoreCheckpoint" as never, { sessionId: "claude:o", checkpointId: "1", step: 3 } as never)).ok).toBe(false);
+});
+
+test("after a restore, the person's next message carries one line for the agent, taken once it went (decision 8)", async () => {
+  const d = repo();
+  const bus = new EventBus<CoreEvents>();
+  const ops = new OpRegistry();
+  const gates = new ToolGates(() => {});
+  const sendNotes = new SendNotes(() => {});
+  const look: SessionLook = { summary: { id: "claude:n", projectPath: d, title: "N", mode: "live", status: "idle" } as never, status: "running", requests: [], state: { queue: [] } as never, busy: false, background: false };
+  await gitModule.start({ ops, bus, gates, sendNotes, dataDir: temp(), log: () => {}, session: () => look, sessions: { open: async () => look, list: () => [] } } as never);
+  bus.emit("turnStarted", { sessionId: "claude:n" });
+  const edit = { toolId: "toolu_e", name: "Edit", kind: "edit" as const, input: { file_path: join(d, "a.txt") }, sessionId: "claude:n", cwd: d, at: Date.now() };
+  await gates.runBefore(edit);
+  writeFileSync(join(d, "a.txt"), "edited\n");
+  gates.runAfter({ ...edit, ok: true });
+  const bash = { toolId: "toolu_b", name: "Bash", kind: "shell" as const, input: { command: "echo made > made.txt" }, sessionId: "claude:n", cwd: d, at: Date.now() };
+  await gates.runBefore(bash);
+  writeFileSync(join(d, "made.txt"), "made\n");
+  gates.runAfter({ ...bash, ok: true });
+  look.status = "idle";
+  bus.emit("turnEnded", { sessionId: "claude:n" });
+  const data = async (op: string, args: object) => {
+    const r = await ops.handle(op as never, args as never);
+    if (!r.ok) throw new Error(JSON.stringify(r));
+    return r.data as any;
+  };
+  await data("checkpoints", { sessionId: "claude:n" });
+  // No restore yet: nothing to say.
+  expect(sendNotes.pending("claude:n")).toBeUndefined();
+  const r = await data("restoreCheckpoint", { sessionId: "claude:n", checkpointId: "1", step: "1.2" });
+  expect(r.checkpoint).toMatchObject({ toStep: "1.2", toName: "Bash", toLabel: "echo made > made.txt" });
+  expect(existsSync(join(d, "made.txt"))).toBe(false);
+  expect(read(d, "a.txt")).toBe("edited\n");
+  const notes = sendNotes.pending("claude:n")!;
+  expect(notes).toHaveLength(1);
+  const line = notes[0]!.line;
+  expect(line).toBe(`${RESTORE_NOTE_TAG} Files were restored to how they were before your Bash call "echo made > made.txt" (turn 1, step 2): made.txt. Only files changed; this conversation wasn't rewound, so read a file again before you edit it.`);
+  expect(line).not.toContain("\n");
+  expect(splitRestoreNote(`${line}\n\nnext`)).toEqual({ note: line.slice(RESTORE_NOTE_TAG.length + 1), text: "next" });
+  // Asked again (a send that failed): still there. Gone once one went.
+  expect(sendNotes.pending("claude:n")![0]!.line).toBe(line);
+  sendNotes.sent(notes, "claude:n");
+  expect(sendNotes.pending("claude:n")).toBeUndefined();
+
+  // An undo says so; a note taken for an older restore leaves a newer one.
+  const u = await data("restoreCheckpoint", { sessionId: "claude:n", checkpointId: r.checkpoint.id });
+  const undoNotes = sendNotes.pending("claude:n")!;
+  expect(undoNotes[0]!.line).toStartWith(`${RESTORE_NOTE_TAG} A file restore (to before your Bash call "echo made > made.txt" (turn 1, step 2)) was undone; files are back as they were before it: made.txt.`);
+  await data("restoreCheckpoint", { sessionId: "claude:n", checkpointId: "1" });
+  sendNotes.sent(undoNotes, "claude:n");
+  const turnNote = sendNotes.pending("claude:n")![0]!.line;
+  expect(turnNote).toStartWith(`${RESTORE_NOTE_TAG} Files were restored to how they were before turn 1 of this conversation: `);
+  expect(u.checkpoint.kind).toBe("restore");
+  // The turn's label leaves the line out (it's not what the message asks).
+  look.status = "running";
+  bus.emit("turnStarted", { sessionId: "claude:n" });
+  bus.emit("message", { sessionId: "claude:n", msg: { id: "m2", role: "user", ts: 0, parts: [{ type: "text", text: `${turnNote}\n\nnow fix the test` }] } });
+  look.status = "idle";
+  bus.emit("turnEnded", { sessionId: "claude:n" });
+  expect((await data("checkpoints", { sessionId: "claude:n" })).checkpoints[0]).toMatchObject({ kind: "turn", prompt: "now fix the test" });
+});
+
+test("a carry (the session goes on under a new id): an unsent note goes with it, kept across a restart", async () => {
+  const d = repo();
+  const bus = new EventBus<CoreEvents>();
+  const ops = new OpRegistry();
+  const sendNotes = new SendNotes(() => {});
+  const dataDir = temp();
+  const look: SessionLook = { summary: { id: "claude:old", projectPath: d, title: "O", mode: "live", status: "idle" } as never, status: "running", requests: [], state: { queue: [] } as never, busy: false, background: false };
+  await gitModule.start({ ops, bus, gates: new ToolGates(() => {}), sendNotes, dataDir, log: () => {}, session: () => look, sessions: { open: async () => look, list: () => [] } } as never);
+  bus.emit("turnStarted", { sessionId: "claude:old" });
+  writeFileSync(join(d, "a.txt"), "edited\n");
+  look.status = "idle";
+  bus.emit("turnEnded", { sessionId: "claude:old" });
+  const r = await ops.handle("restoreCheckpoint" as never, { sessionId: "claude:old", checkpointId: "1" } as never);
+  expect(r.ok).toBe(true);
+  const line = sendNotes.pending("claude:old")![0]!.line;
+  bus.emit("continued", { from: "claude:old", to: "claude:new" });
+  expect(sendNotes.pending("claude:old")).toBeUndefined();
+  const moved = sendNotes.pending("claude:new")!;
+  expect(moved[0]!.line).toBe(line);
+  // Kept on disk under the new id (it has no checkpoints of its own yet).
+  const again = new Checkpoints({ dir: join(dataDir, "checkpoints"), look: () => look, open: async () => look, list: () => [], log: () => {} });
+  expect(again.restoreNote("claude:new")).toMatchObject({ toN: 1 });
+  expect(again.restoreNote("claude:old")).toBeUndefined();
+  sendNotes.sent(moved, "claude:new");
+  expect(sendNotes.pending("claude:new")).toBeUndefined();
+  // Nothing to move: nothing happens.
+  bus.emit("continued", { from: "claude:new", to: "claude:third" });
+  expect(sendNotes.pending("claude:third")).toBeUndefined();
+  // A message that carried the note went through a handover, which moved the note on before the
+  // message was marked sent: taken where it went, not sent again with the next message there.
+  await ops.handle("restoreCheckpoint" as never, { sessionId: "claude:old", checkpointId: "1" } as never);
+  const carried = sendNotes.pending("claude:old")!;
+  bus.emit("continued", { from: "claude:old", to: "claude:fourth" });
+  sendNotes.sent(carried, "claude:old");
+  expect(sendNotes.pending("claude:fourth")).toBeUndefined();
 });
 
 // A big repo: targeted points cost the files named (plus reading the tree); full ones, through the kept index, don't hash a

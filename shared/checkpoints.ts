@@ -41,8 +41,10 @@ export interface CheckpointInfo {
   gapAfter?: number;
   /** a restore: the step whose before it put back ("<n>.<k>"), when it was a step's */
   toStep?: string;
-  /** a restore to a step: that step's label ("Edit src/a.ts"), for the restore's own */
+  /** a restore to a step: that step's label (its command or paths), for the restore's own */
   toLabel?: string;
+  /** a restore to a step: that step's tool ("Bash"), for the restore's own label */
+  toName?: string;
   /** a restore to a step: which point it put back (before that step, or after the one before it: Codex) */
   toPoint?: "before" | "afterPrevious";
 }
@@ -117,6 +119,8 @@ export interface RestoreNote {
   toN?: number;
   toStep?: string;
   toLabel?: string;
+  /** that step's tool ("Bash") */
+  toName?: string;
   /** before that step, or after the step before it (Codex) */
   toPoint?: "before" | "afterPrevious";
   /** the paths it wrote or removed (the first RESTORE_NOTE_PATHS), and how many */

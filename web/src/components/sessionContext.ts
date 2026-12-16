@@ -10,6 +10,15 @@ export interface SessionFork {
   from(messageId: string): void;
 }
 
+/** A tool card's ⋯ (SPEC §10 Checkpoints): its step's diff in Diff → Turn, and word that a card restored files. */
+export interface SessionSteps {
+  show(checkpointId: string, step: string): void;
+  /** files were restored (a card's, or Diff's): the newest restore's mark */
+  restored(): number;
+  /** bumped by each restore and each turn that starts: a card's Undo is offered while it's its own restore's */
+  epoch: number;
+}
+
 /**
  * Which session the transcript below belongs to (for fullPart and links to subagents). `fork`: its
  * replies that end a turn offer Fork from here.
@@ -26,6 +35,8 @@ export const SessionCtx = createContext<{
   modelName?: (id: string) => string;
   /** the model and effort a message sent now runs with ("Haiku 5.5 · High"), for your newest message */
   settings?: string;
+  /** the runner has checkpoint steps and this is a main session you can change: tool cards get a ⋯ */
+  steps?: SessionSteps;
   /** a notice's action (a command's answer, SPEC §9 Commands): its button does it */
   act?: (msg: Msg) => void;
   /** shared with you to view only (shared/access.ts): no Run or Cancel on a question */

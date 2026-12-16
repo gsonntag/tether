@@ -40,6 +40,7 @@ import { resumeAll, stopAll } from "./stopAll";
 import type { Session } from "./session";
 import { chosenOf, SessionCore } from "./sessions";
 import { ToolGates } from "./toolGates";
+import { SendNotes } from "./sendNotes";
 import type { SpawnPty } from "../terminal/attach";
 import { TerminalControl } from "../terminal/control";
 import { registerTerminalOps } from "../terminal/ops";
@@ -155,8 +156,10 @@ export function createRunner(o: RunnerOptions) {
   readRunnerSettingsFrom(() => prefs.settings());
   const costs = new CostLedger(o.costsFile);
   const gates = new ToolGates(o.log);
+  const sendNotes = new SendNotes(o.log);
   const core = new SessionCore({
     gates,
+    sendNotes,
     costs,
     adapters: o.adapters ?? [],
     bus,
@@ -315,9 +318,11 @@ export function createRunner(o: RunnerOptions) {
     harnesses: () => harnesses,
     terminal,
     gates,
+    sendNotes,
     /** what modules may know about sessions (modules/index.ts ModuleContext) */
     look: {
       gates,
+      sendNotes,
       session: (id: string) => {
         const s = core.sessions.get(id);
         return s ? lookAt(s) : undefined;

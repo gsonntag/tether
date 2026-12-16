@@ -111,7 +111,8 @@ export class CheckpointStore {
   put(v: SessionCheckpoints) {
     this.cache.set(v.sessionId, v);
     const f = this.file(v.sessionId);
-    if (!v.items.length) return void rmSync(f, { force: true });
+    // Nothing to keep (a note moved here from a carried session is kept, with no checkpoints of its own).
+    if (!v.items.length && !v.note) return void rmSync(f, { force: true });
     const tmp = `${f}.tmp`;
     writeFileSync(tmp, JSON.stringify(v), { mode: 0o600 });
     chmodSync(tmp, 0o600);

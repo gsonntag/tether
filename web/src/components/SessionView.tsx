@@ -103,6 +103,8 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   const agentScope = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.agentDiff);
   const runnerGitActions = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.gitActions);
   const runnerFiles = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.files);
+  /** and checkpoint steps (an older runner: turns only, no ⋯ on tool cards) */
+  const runnerSteps = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.checkpointSteps);
   /** it types a picked TUI-only command into the harness's terminal (openTerminal's `type`) */
   const runnerTypes = useStore((s) => !!s.runners.find((r) => r.id === runnerId)?.folderCommands);
   // Shared with you to view only (shared/access.ts): the transcript, with no way to change it.
@@ -138,6 +140,14 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   /** the Changes pane's tab in front, and one the header asked for (its Files button) */
   const [changesTab, setChangesTab] = useState<"changes" | "files">("changes");
   const [changesWant, setChangesWant] = useState<{ tab: "changes" | "files"; scope?: DiffScope; n: number }>();
+  /** a tool card's Show changes: the Turn scope on that step; and restores from a card, counted (the pane reads again) */
+  const [stepWant, setStepWant] = useState<{ checkpointId: string; step: string; n: number }>();
+  const [cardRestores, setCardRestores] = useState(0);
+  /** each restore (a card's, Diff's) and each turn that starts: a card's Undo goes once another came (SessionSteps.epoch) */
+  const [stepEpoch, setStepEpoch] = useState(0);
+  const stepEpochRef = useRef(0);
+  const bumpStepEpoch = useCallback(() => setStepEpoch(++stepEpochRef.current), []);
+  const showChangesRef = useRef<(tab?: "changes" | "files") => void>(() => {});
   /** the side chat in the panel's place (SPEC §16a), for this session */
   const [sideFor, setSideFor] = useState<{ k: string; side: SideState } | null>(null);
   const side = sideFor?.k === k ? sideFor.side : null;
@@ -244,6 +254,29 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   const turnRuns = !!view?.state && view.state.mode !== "terminal" && (view.state.status !== "idle" || view.state.requests.length > 0);
   const settings = view?.state ? [modelLabel(view.state.model, models?.models, view.state.modelResolved), view.state.effort && effortLabel(view.state.effort)].filter(Boolean).join(" · ") : undefined;
   const modelList = models?.models;
+  // A tool card's ⋯ (Show changes, restore to its step): a main session with Diff, on a runner with steps, yours to change.
+  const stepActions = useMemo(
+    () =>
+      runnerSteps && runnerGit && shellsHere && !viewOnly
+        ? {
+            show: (checkpointId: string, step: string) => {
+              setStepWant((w) => ({ checkpointId, step, n: (w?.n ?? 0) + 1 }));
+              showChangesRef.current("changes");
+            },
+            restored: () => {
+              setCardRestores((n) => n + 1);
+              bumpStepEpoch();
+              return stepEpochRef.current;
+            },
+            epoch: stepEpoch,
+          }
+        : undefined,
+    [runnerSteps, runnerGit, shellsHere, viewOnly, stepEpoch, bumpStepEpoch],
+  );
+  // A turn that starts: what a card restored is the agent's to read now, so its Undo goes (Diff keeps one).
+  useEffect(() => {
+    if (turnRuns) bumpStepEpoch();
+  }, [turnRuns, bumpStepEpoch]);
   // A notice's action (a command's answer, SPEC §9 Commands): its button, and at once for this
   // page's own sends. Set below, once the session is open (the panels are defined there).
   const doAction = useRef<((msg: Msg) => void) | undefined>(undefined);
@@ -259,10 +292,11 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
       settings,
       modelName: (id: string) => modelList?.find((m) => m.resolved === id || m.id === id)?.label ?? id,
       ...(forks && forksHere ? { fork: { running: forkBusy, from: (messageId: string) => void forkSession(runnerId, sessionId, messageId) } } : {}),
+      ...(stepActions ? { steps: stepActions } : {}),
       act,
       viewOnly,
     }),
-    [runnerId, sessionId, summary?.projectPath, animateStreaming, forks, forksHere, forkBusy, turnRuns, settings, modelList, viewOnly],
+    [runnerId, sessionId, summary?.projectPath, animateStreaming, forks, forksHere, forkBusy, turnRuns, settings, modelList, stepActions, viewOnly],
   );
   // The session's PR (SPEC §10 Git actions): its chip in the header, and the pane's Open PR.
   const prs = usePr(runnerId, sessionId, { enabled: runnerGitActions && !!summary && !summary.parentSessionId && !summary.sideOf, paneOpen: changes, status: view?.state?.status ?? "idle" });
@@ -415,6 +449,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     // Without one, no ask: a pane opening now shows its stored tab.
     setChangesWant((w) => (tab ? { tab, ...(scope ? { scope } : {}), n: (w?.n ?? 0) + 1 } : undefined));
   };
+  showChangesRef.current = showChanges;
   panelKeys.current = (e) => {
     if (!hasPanel || e.altKey) return;
     const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
@@ -717,6 +752,10 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
           tabs={panelTabs}
           want={changesWant}
           onTab={setChangesTab}
+          stepsOn={runnerSteps}
+          wantStep={stepWant}
+          reload={cardRestores}
+          onRestored={bumpStepEpoch}
           onClose={() => setChanges(false)}
           onSent={() => {
             // On a phone the composer is under the pane: back to the chat with the message in the box.
