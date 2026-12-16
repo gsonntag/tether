@@ -778,6 +778,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
           shellsLoaded={sh.loaded}
           newShell={sh.newShell}
           shellGone={sh.shellGone}
+          local={sh.local}
           error={sh.error}
           onClose={() => {
             setAsk(null);

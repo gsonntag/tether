@@ -948,6 +948,14 @@ isn't held, the composer keeps messaging the agent, and no "open in the terminal
 - **Before the first message.** A new session's draft has ❯_ (and ⌘J) too: the chosen folder's
   shells, in the same panel (no Diff yet). Shells belong to the folder, so the shell in front comes
   along when the first message starts the session there (not into a new worktree, another folder).
+- **This Mac's shells on an SSH host** (the Mac app only, §3a). In a session or a draft on an SSH
+  host's runner, + is a small menu: **New shell on <host>** (the folder's, as above) and **New shell
+  on Local** (the Local runner's name): a shell in the Mac's home folder, made, listed, attached and
+  closed through the Local runner, so a command can run on either computer. Its tab reads
+  "Local · Shell 1" with a computer icon, after the host's (its tab key is `local:<id>`: shell ids are
+  each runner's own). This Mac's shells in its home folder show beside every host session; closing
+  one brings the host's first shell forward, else this Mac's, and the last closes the panel. ❯_ still
+  opens the host's shell. Sessions on the Local runner and the web app keep the plain +.
 - Closing the last shell closes the panel. On a phone the shells scroll in their row, with + and
   Diff in view after them.
 

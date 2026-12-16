@@ -494,6 +494,7 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
           shellsLoaded={sh.loaded}
           newShell={sh.newShell}
           shellGone={sh.shellGone}
+          local={sh.local}
           error={sh.error}
           onClose={() => setPanel(null)}
         />
