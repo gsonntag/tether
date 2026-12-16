@@ -613,7 +613,11 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   .t-row:hover .t-row-archive, .t-row:focus-within .t-row-archive { opacity: 1; pointer-events: auto; }
   /* A pinned row keeps its pin in view: its meta leaves room for it. */
   .t-row.t-pinned .t-row-pin { opacity: 1; pointer-events: auto; background: transparent; }
-  .t-row.t-pinned .t-row-meta { margin-right: 20px; }
+  /* Its pin takes the end of the row (Archive comes beside it on hover), and the meta stops short of
+     it: the pin never covers the runner or the time. */
+  .t-row.t-pinned .t-row-pin { right: 3px; }
+  .t-row.t-pinned .t-row-archive:not(.t-row-pin) { right: 27px; }
+  .t-row.t-pinned .t-row-meta { margin-right: 26px; }
   .t-row:hover .t-row-meta, .t-row:focus-within .t-row-meta { visibility: hidden; }
 }
 /* busy: after the reveal rules, so they don't override it */
