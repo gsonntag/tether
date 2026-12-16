@@ -41,6 +41,14 @@ function setup(caps: Partial<HarnessCapabilities> = {}, o: { idleMs?: number; pr
 }
 
 /** A turn that waits until released (so steering has something running to go into). */
+async function until(f: () => boolean, ms = 3000) {
+  const end = Date.now() + ms;
+  while (!f()) {
+    if (Date.now() > end) throw new Error("timed out");
+    await Bun.sleep(5);
+  }
+}
+
 function held(): { step: Step; release: () => void } {
   let release!: () => void;
   const gate = new Promise<void>((r) => (release = r));
@@ -626,7 +634,7 @@ describe("commands (capabilities.commands)", () => {
     expect(d.steered).toEqual(["plain words"]);
     expect(live["core"].sessions.get("claude:s1")!.state.queue?.map((q) => q.text)).toEqual(["/compact", "/config"]);
     h.release();
-    await Bun.sleep(400);
+    await until(() => (live["core"].sessions.get("claude:s1")!.state.queue ?? []).length === 0 && texts(live, "claude:s1").includes("/config needs the terminal."));
     delete (FakeDriver.prototype as any).isCommand;
     expect(d.sent).toEqual(["start", "/compact"]);
     expect(live["core"].sessions.get("claude:s1")!.state.queue ?? []).toEqual([]);
@@ -709,7 +717,7 @@ describe("Tether's own commands: /mode, /plan, /clear (SPEC §9 Commands)", () =
     const d = adapter.drivers[0]!;
     expect(d.steered).toEqual([]);
     h.release();
-    await Bun.sleep(400);
+    await until(() => d.sent.length === 2);
     expect(d.sent).toEqual(["start", "look first"]);
     expect((await core.open("claude:s1")).state.permissionMode).toBe("plan");
   });
@@ -738,6 +746,66 @@ describe("Tether's own commands: /mode, /plan, /clear (SPEC §9 Commands)", () =
     // /new and the harness's own other names do the same.
     await live.send("claude:s1", "/reset");
     expect(old.state.continuedIn).not.toBe(fresh);
+  });
+
+  test("while only background work runs, Tether's commands are answered, sent or queued, and never steered to the harness as text", async () => {
+    const { adapter, live, core } = routed();
+    await live.setPermissionMode("claude:s1", "default");
+    // The main agent's turn is over; a background subagent keeps the session running.
+    adapter.script = (t) => (t === "start" ? [] : [idle]);
+    await live.send("claude:s1", "start");
+    const d = adapter.drivers[0]!;
+    d.freeBeside = true;
+    const s = await core.open("claude:s1");
+    await until(() => !s.sending && s.state.status === "running");
+    await live.send("claude:s1", "/plan");
+    expect(s.state.permissionMode).toBe("plan");
+    expect(s.state.status).toBe("running");
+    // Queued: /clear, then /mode; the queue moves on after each though no turn ends.
+    await live.queue.add("claude:s1", "/clear Later", []);
+    await live.queue.add("claude:s1", "/mode default", []);
+    d.sink.mainFree?.();
+    await until(() => !!s.state.continuedIn && s.state.permissionMode === "default" && s.state.queue.length === 0);
+    expect(d.steered).toEqual([]);
+    expect(d.sent).toEqual(["start"]);
+    expect(s.state.status).toBe("running");
+    // No page sent the queued /clear: no view follows it, the notice's link is there.
+    expect(s.state.continuedBy).toBe("");
+    expect(texts(live, "claude:s1")).toEqual(expect.arrayContaining(["/plan", "Mode: Plan", "/clear Later", "Started a new session with the same settings.", "/mode default", "Mode: Ask first"]));
+    d.freeBeside = false;
+  });
+
+  test("/clear names the page that sent it (continuedBy): only that page follows; a TUI's continuedIn clears it", async () => {
+    const { live, core } = routed();
+    await live.send("claude:s1", "/clear", [], { clientId: "page-1" });
+    const s = await core.open("claude:s1");
+    expect(s.state.continuedIn).toBeTruthy();
+    expect(s.state.continuedBy).toBe("page-1");
+    s.setState({ continuedIn: "claude:elsewhere" });
+    expect(s.state.continuedBy).toBeUndefined();
+  });
+
+  test("/clear in a worktree joins it as one more user; its name (the first line) is kept in prefs", async () => {
+    const { live, core, prefs, folder } = routed();
+    prefs.set("claude:s1", { projectPath: folder, worktree: { path: folder, branch: "feat/x", repo: "/repo" } });
+    await live.send("claude:s1", "/new Part two\nmore notes");
+    const fresh = (await core.open("claude:s1")).state.continuedIn!;
+    expect(prefs.get(fresh).worktree).toEqual({ path: folder, branch: "feat/x", repo: "/repo", joined: true });
+    expect(prefs.get(fresh).title).toBe("Part two");
+    expect((await core.open(fresh)).summary.title).toBe("Part two");
+  });
+
+  test("/clear starts on the source and model waiting for the next send", async () => {
+    const { live, core, prefs } = routed();
+    await live.setModel("claude:s1", "haiku");
+    prefs.set("claude:s1", { nextSource: "anthropic", nextModel: "default" });
+    await live.send("claude:s1", "/clear");
+    const fresh = (await core.open("claude:s1")).state.continuedIn!;
+    expect(prefs.get(fresh).source).toBe("anthropic");
+    prefs.set("claude:s1", { nextSource: "anthropic", nextModel: "haiku" });
+    await live.send("claude:s1", "/clear");
+    const again = (await core.open("claude:s1")).state.continuedIn!;
+    expect((await core.open(again)).state.model).toBe("haiku");
   });
 
   test("a side chat can't /clear", async () => {
@@ -774,7 +842,7 @@ describe("each harness's own routes, through the core (SPEC §9 Commands)", () =
     expect(d.steered).toEqual([]);
     expect((await core.open(id)).state.queue?.map((q) => q.text)).toEqual([cmd]);
     hold.release();
-    await Bun.sleep(400);
+    await until(() => texts(live, id).at(-1) === answer);
     expect(d.sent).toEqual(["start"]);
     expect((await core.open(id)).state.queue ?? []).toEqual([]);
     expect(texts(live, id).slice(-2)).toEqual([cmd, answer]);
@@ -783,6 +851,51 @@ describe("each harness's own routes, through the core (SPEC §9 Commands)", () =
   test("Codex /init typed mid-turn waits for the turn, then needs the terminal; it never reaches the model", () => midTurn("codex", "/init", "/init needs the terminal."));
   test("OpenCode /undo typed mid-turn waits, then is answered; it never goes as prompt text", () => midTurn("opencode", "/undo", "/undo needs the terminal."));
   test("Antigravity (which can't steer) /diff typed mid-turn waits in the queue instead of being refused, then is answered", () => midTurn("antigravity", "/diff", "/diff needs the terminal."));
+
+  test("Antigravity: its own advertised /plan (a workflow) typed mid-turn waits for the turn, then goes to agy", async () => {
+    const { adapter, live, core, id } = harness("antigravity");
+    (FakeDriver.prototype as any).isCommand = async (t: string) => t.startsWith("/plan");
+    try {
+      const hold = held();
+      adapter.script = (t) => (t === "start" ? [hold.step, idle] : [idle]);
+      void live.send(id, "start");
+      await Bun.sleep(5);
+      await live.steer(id, "/plan the refactor");
+      expect((await core.open(id)).state.queue?.map((q) => q.text)).toEqual(["/plan the refactor"]);
+      hold.release();
+      const d = adapter.drivers[0]!;
+      await until(() => d.sent.length === 2);
+      expect(d.sent).toEqual(["start", "/plan the refactor"]);
+    } finally {
+      delete (FakeDriver.prototype as any).isCommand;
+    }
+  });
+
+  test("a TUI-only name the harness itself lists goes to it, not \"needs the terminal\"", async () => {
+    const { adapter, live, id } = harness("opencode");
+    adapter.listCommands = async () => [{ name: "status", description: "my own status command" }, { name: "debug", description: "a skill" }];
+    adapter.script = () => [idle];
+    await live.send(id, "/timeline");
+    expect(texts(live, id).at(-1)).toBe("/timeline needs the terminal.");
+    await live.commands.list(id);
+    await live.send(id, "/debug now");
+    await until(() => (adapter.drivers[0]?.sent ?? []).length === 1);
+    expect(adapter.drivers[0]!.sent).toEqual(["/debug now"]);
+  });
+
+  test("the menu's Tether rows carry the harness's own names for them", async () => {
+    const oc = harness("opencode");
+    oc.adapter.listCommands = async () => [];
+    const rows = await oc.live.commands.list(oc.id);
+    expect(rows.find((c) => c.name === "model")?.aliases).toEqual(["models", "mo"]);
+    expect(rows.find((c) => c.name === "effort")?.aliases).toEqual(["variants"]);
+    expect(rows.find((c) => c.name === "mode")?.aliases).toEqual(["agents"]);
+    const cl = harness("claude");
+    cl.adapter.listCommands = async () => [];
+    const crow = await cl.live.commands.list(cl.id);
+    expect(crow.find((c) => c.name === "mode")?.aliases).toEqual(["permissions"]);
+    expect(crow.find((c) => c.name === "clear")?.aliases).toEqual(["reset"]);
+  });
 
   test("Antigravity: plain words mid-turn are still refused (it can't steer)", async () => {
     const { adapter, live, id } = harness("antigravity");

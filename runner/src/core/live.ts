@@ -515,8 +515,10 @@ export class LiveControl {
       const until = this.core.now() + 15_000;
       while ((s.state.status !== "idle" || s.sending) && !s.driver?.onlyBackground?.() && this.core.now() < until) await Bun.sleep(100);
     }
-    // A command Tether answers itself (the model, the terminal's): no turn.
-    if (s.state.status === "idle" && !s.sending && !o.tether && !o.continued && this.commands.routed(s, text)) {
+    // A command Tether answers itself (the model, the terminal's): no turn. Also while only
+    // background work runs: the main agent is free, and the command must never be steered to the
+    // harness as text below.
+    if ((s.state.status === "idle" || s.driver?.onlyBackground?.()) && !s.sending && !o.tether && !o.continued && this.commands.routed(s, text)) {
       const me = {};
       s.sending = me;
       s.clientId = o.clientId;
@@ -526,8 +528,11 @@ export class LiveControl {
       } finally {
         s.sending = undefined;
       }
-      // "/plan <text>": Plan mode is on; the text goes as a message of its own.
-      if (then) await this.sendNow(id, then, attachments, { clientId: o.clientId });
+      // "/plan <text>": Plan mode is on; the text goes as a message of its own, as the command went
+      // (from the queue: as the queue's).
+      if (then) await this.sendNow(id, then, attachments, { clientId: o.clientId, ...(o.queued ? { queued: o.queued } : {}) });
+      // With background work the session stays running, so no turn's end moves the queue on.
+      else if (s.state.status !== "idle" && s.state.queue.length) this.queue.later(id);
       return;
     }
     if (!o.fallback && !o.continuedFallback && !o.retryId && s.state.status === "idle" && !s.sending && !s.starting &&
@@ -1218,8 +1223,11 @@ export class LiveControl {
   async freshSession(s: Session, title?: string): Promise<string> {
     const prefs = this.core.o.prefs.get(s.id);
     if (prefs.sideOf || s.summary.sideOf) throw new Error("A side chat can't start a new session. Use /clear in the main session.");
-    const { model, effort, permissionMode } = s.state;
-    const { sessionId } = await this.newSession({ harness: s.summary.harness, projectPath: s.summary.projectPath, source: this.sourceOf(s), ...(model && model !== "default" ? { model } : {}), ...(effort ? { effort } : {}), ...(permissionMode ? { permissionMode } : {}) }, true);
+    const { effort, permissionMode } = s.state;
+    // What its next send would run on: a source change waiting (and its model), a deployment picked mid-turn.
+    const source = prefs.nextSource ?? this.sourceOf(s);
+    const model = prefs.nextDeployment && hasSourceModels(source) ? prefs.nextDeployment : prefs.nextSource && prefs.nextModel ? prefs.nextModel : s.state.model;
+    const { sessionId } = await this.newSession({ harness: s.summary.harness, projectPath: s.summary.projectPath, source, ...(model && model !== "default" ? { model } : {}), ...(effort ? { effort } : {}), ...(permissionMode ? { permissionMode } : {}) }, true);
     const n = await this.core.open(sessionId);
     const rec = prefs.worktree;
     if (rec) this.core.setWorktree(n, { path: rec.path, branch: rec.branch, repo: rec.repo, joined: true, ...(rec.handMade ? { handMade: true } : {}) });

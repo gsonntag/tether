@@ -13,8 +13,9 @@ test("Tether's own on OpenCode, by its names too: /models /mo, /variants, /agent
   for (const n of ["new", "clear"]) expect(route(n)).toEqual({ fresh: true });
 });
 
-test("the server's commands and the rest go to OpenCode; /plan isn't Tether's here", () => {
-  for (const n of ["init", "review", "plan", "permissions"]) expect(route(n)).toBeUndefined();
+test("the server's commands and the rest go to OpenCode; /plan is its plan agent (Tether's Plan mode)", () => {
+  for (const n of ["init", "review", "permissions"]) expect(route(n)).toBeUndefined();
+  expect(route("plan")).toEqual({ plan: true });
 });
 
 test("its TUI's own commands need the terminal: they never reach the model as text", () => {

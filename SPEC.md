@@ -1101,14 +1101,14 @@ Tether answers some itself, the same on each harness (`Adapter.commandRoute`, `t
 | `/rename <title>` | the session's title |
 | `/mode [name]` | the permission mode, by its id or its name (`/mode accept edits`, `/mode acceptEdits`); bare, it says the mode; a name that isn't offered says so and lists the modes |
 | `/plan [text]` | Plan mode on; bare when already in it, says so. With text: Plan mode on, then the text goes as a message of its own. A harness with no Plan mode says so and sends nothing |
-| `/clear [name]`, `/new [name]` | a new session in the same folder with the same harness, source, model, effort and mode, started at once, named `name` if given; the web opens it (the old session's `continuedIn`, and a notice with a link). The old one stays as it was. In a worktree the new session is one more of its users |
+| `/clear [name]`, `/new [name]` | a new session in the same folder with the same harness, source, model, effort and mode (a source change or deployment still waiting for the next send: that one), started at once, named by the argument's first line if given; the page that sent it opens it (the old session's `continuedIn`, with `continuedBy` naming that send), every other view keeps the notice's **Open it** link. The old one stays as it was. In a worktree the new session is one more of its users |
 
 Each harness's own names for them, from its TUI:
 
 | | Claude Code | Codex | Antigravity | OpenCode |
 |---|---|---|---|---|
 | `/mode` | `/permissions` | `/permissions` | `/permissions` | `/agents` (Tether's modes are agents) |
-| `/plan` | Plan mode | Plan mode (collaboration mode plan, read-only) | not Tether's: agy's own planning workflow, sent to agy | not Tether's |
+| `/plan` | Plan mode | Plan mode (collaboration mode plan, read-only) | not Tether's: agy's own planning workflow, sent to agy | Plan mode (its plan agent) |
 | `/clear` `/new` | also `/reset` | | | |
 | `/model` `/effort` | | | | also `/models` `/mo`, `/variants` |
 
@@ -1122,7 +1122,14 @@ never reach it from the chat, and whatever Claude Code itself refuses ("isn't av
 environment", worded the same); on Codex the TUI's commands the app-server has no call for
 (`/init` too: Tether doesn't copy the TUI's AGENTS.md prompt); on Antigravity its TUI commands that
 ACP doesn't advertise (`/diff`, `/resume`, `/rewind`, …); on OpenCode its TUI's own commands that
-aren't the server's (`/undo`, `/compact`, …). Without this they would reach the model as text.
+aren't the server's (`/undo`, `/compact`, …). Without this they would reach the model as text. A
+name the harness itself lists wins over this (an OpenCode custom command or skill called `/status`,
+an agy workflow called `/context`): it goes to the harness. The menu's Tether rows carry the
+harness's own names for them as aliases (`/permissions`, `/models`, `/reset`), so typing those finds them.
+
+While only background work runs (a background subagent or task keeps the session running), the main
+agent is free: Tether's own commands are answered then too, sent or from the queue, and never
+steered to the harness as text.
 
 **`/goal` on Claude.** "Goal set: …" shows, and Claude works. Each time it would stop, Claude Code
 evaluates the condition: not met, "Not done yet: <reason>" shows and Claude goes on. Met, "Goal

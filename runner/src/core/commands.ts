@@ -2,7 +2,7 @@
 // Branches only on what the adapter says, never on the harness.
 
 import { randomUUID } from "node:crypto";
-import { findMode, needsTerminal, parseCommand, withTetherCommands, type CommandRoute, type HarnessCommand } from "../../../shared/commands";
+import { findMode, needsTerminal, parseCommand, TETHER_NAMES, withTetherCommands, type CommandRoute, type HarnessCommand } from "../../../shared/commands";
 import { modelLabel } from "../../../shared/labels";
 import type { ModelList, Msg } from "../../../shared/transcript";
 import type { Session } from "./session";
@@ -23,6 +23,9 @@ export interface CommandHost {
 const said = (text: string, level: Msg["level"] = "info"): Msg => ({ id: `n-${randomUUID()}`, role: "notice", level, ts: Date.now(), parts: [{ type: "text", text }] });
 
 export class Commands {
+  /** each session's names in the harness's last list for its menu (with no process to ask: lists) */
+  private listed = new Map<string, Set<string>>();
+
   constructor(private h: CommandHost) {}
 
   async list(id: string): Promise<HarnessCommand[]> {
@@ -30,7 +33,8 @@ export class Commands {
     const a = this.h.core.adapter(s.summary.harness);
     if (!a.capabilities.commands || !a.listCommands) return [];
     const list = await a.listCommands(s.summary.projectPath, s.driver);
-    return a.commandRoute ? withTetherCommands(list, (name, args) => a.commandRoute!(name, args)) : list;
+    this.listed.set(s.id, new Set(list.map((c) => c.name)));
+    return a.commandRoute ? withTetherCommands(list, (name, args) => a.commandRoute!(name, args), TETHER_NAMES[s.summary.harness]) : list;
   }
 
   /** Text that waits for the turn instead of steering it. */
@@ -44,6 +48,9 @@ export class Commands {
     const c = parseCommand(text);
     const a = this.h.core.adapter(s.summary.harness);
     const route = c && a.capabilities.commands ? a.commandRoute?.(c.name, c.args) : undefined;
+    // A TUI-only name the harness itself lists (an OpenCode custom command called /status, an agy
+    // workflow called /context) is the harness's: it goes there, never "needs the terminal".
+    if (c && route && "terminal" in route && (s.driver?.lists?.(c.name) || this.listed.get(s.id)?.has(c.name))) return undefined;
     return c && route ? { name: c.name, route } : undefined;
   }
 
@@ -60,18 +67,23 @@ export class Commands {
     if (!r) return;
     const { name, route } = r;
     await this.h.core.load(s);
-    this.h.status(s, "running");
+    // Running while it's answered, so nothing else starts meanwhile; not when background work keeps
+    // it running already (its status isn't the command's to end).
+    const idle = s.state.status === "idle";
+    if (idle) this.h.status(s, "running");
+    // The page that sent it (the command's message takes the id below): the one that follows /clear.
+    const by = s.clientId ?? "";
     s.apply({ type: "msg", msg: { id: randomUUID(), role: "user", ts: Date.now(), localCommand: true, parts: [{ type: "text", text: text.trim() }] } });
     let then: string | undefined;
     try {
       const out = await this.answer(s, name, route);
       if (out.msg) s.apply({ type: "msg", msg: out.msg });
-      if (out.fresh) s.setState({ continuedIn: out.fresh });
+      if (out.fresh) s.setState({ continuedIn: out.fresh, continuedBy: by });
       then = out.then;
     } catch (e) {
       s.apply({ type: "msg", msg: said((e as Error)?.message ?? String(e), "error") });
     }
-    this.h.status(s, "idle");
+    if (idle) this.h.status(s, "idle");
     return then ? { then } : undefined;
   }
 

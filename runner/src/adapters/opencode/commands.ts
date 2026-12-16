@@ -2,7 +2,7 @@
 // custom commands, MCP prompts and skills), which run through POST /session/:id/command. Its TUI's
 // own commands aren't on the server, and Tether answers the ones it has itself.
 
-import { parseCommand, tetherRoute, type CommandRoute } from "../../../../shared/commands";
+import { parseCommand, TETHER_NAMES, tetherRoute, type CommandRoute } from "../../../../shared/commands";
 
 /**
  * OpenCode's TUI commands and their aliases (1.19.6), which its server doesn't list. Typed while a
@@ -18,9 +18,9 @@ export const isTuiCommand = (text: string) => TUI_ONLY.has(parseCommand(text)?.n
 
 /**
  * /model (OpenCode's /models, /mo), /effort (its /variants: a model's variant is Tether's effort),
- * /rename, /mode (its /agents: Tether's modes are agents), /clear and /new. Its other TUI commands
+ * /rename, /mode (its /agents: Tether's modes are agents), /plan (its plan agent), /clear and /new. Its other TUI commands
  * have no server call Tether makes: "needs the terminal", never prompt text.
  */
 export function opencodeCommandRoute(name: string, args: string): CommandRoute | undefined {
-  return tetherRoute(name, args, { model: ["models", "mo"], effort: ["variants"], mode: ["agents"] }) ?? (TUI_ONLY.has(name) ? { terminal: true } : undefined);
+  return tetherRoute(name, args, TETHER_NAMES.opencode) ?? (TUI_ONLY.has(name) ? { terminal: true } : undefined);
 }

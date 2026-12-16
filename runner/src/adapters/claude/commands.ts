@@ -3,7 +3,7 @@
 
 import { query, type SlashCommand } from "@anthropic-ai/claude-agent-sdk";
 import { open } from "node:fs/promises";
-import { needsTerminal, parseCommand, tetherRoute, type CommandRoute, type HarnessCommand } from "../../../../shared/commands";
+import { needsTerminal, parseCommand, TETHER_NAMES, tetherRoute, type CommandRoute, type HarnessCommand } from "../../../../shared/commands";
 import { CLAUDE_BIN } from "./bin";
 import { claudeAuthSettings, claudeEnv } from "./credentials";
 
@@ -41,7 +41,7 @@ export function isTuiCommand(text: string, terminal: ReadonlySet<string> = new S
 
 /** Tether's own commands; /clear (and Claude Code's /new, /reset) never reach Claude Code, so its conversation never changes under Tether. */
 export function claudeCommandRoute(name: string, args: string): CommandRoute | undefined {
-  return TERMINAL_ONLY.has(name) ? { terminal: true } : tetherRoute(name, args, { mode: ["permissions"], plan: true, fresh: ["reset"] });
+  return TERMINAL_ONLY.has(name) ? { terminal: true } : tetherRoute(name, args, TETHER_NAMES.claude);
 }
 
 export { needsTerminal };

@@ -123,6 +123,8 @@ export class OcDriver implements Driver {
   private confirmedModels?: OcProvider["models"];
   private readOnly = false;
   private asks = new Map<string, AbortController>();
+  /** the names the server last listed (commands, skills, MCP prompts) */
+  private listed = new Set<string>();
   /** the session each open ask is from */
   private askFrom = new Map<string, string>();
   /** this session's subagents (child sessions) */
@@ -165,6 +167,8 @@ export class OcDriver implements Driver {
       d.unsubscribe?.();
       throw e;
     }
+    // Its list known early: a TUI name it lists (a custom command, a skill) stays its (lists).
+    void d.commands().catch(() => {});
     return d;
   }
 
@@ -747,7 +751,14 @@ export class OcDriver implements Driver {
   }
 
   async commands() {
-    return listCommands(this.c, this.projectPath);
+    const list = await listCommands(this.c, this.projectPath);
+    this.listed = new Set(list.map((c) => c.name));
+    return list;
+  }
+
+  /** The server's last list has this name: its own command, never "needs the terminal" (Commands.route). */
+  lists(name: string) {
+    return this.listed.has(name);
   }
 
   /** A command typed while a turn runs waits for it: the server's, or one of the TUI's (which then goes as text). */

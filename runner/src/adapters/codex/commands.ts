@@ -2,7 +2,7 @@
 // Its commands are the TUI's own: the app-server has no list of them, and a "/word" in a turn is
 // only text to the model, so each is a call of its own (driver.ts).
 
-import { tetherRoute, type CommandRoute, type HarnessCommand } from "../../../../shared/commands";
+import { TETHER_NAMES, tetherRoute, type CommandRoute, type HarnessCommand } from "../../../../shared/commands";
 
 /** The TUI commands with an app-server call. Codex can't report these. */
 export const CODEX_BUILTINS: HarnessCommand[] = [
@@ -24,7 +24,7 @@ const TERMINAL_ONLY = new Set([
 ]);
 
 export function codexCommandRoute(name: string, args: string): CommandRoute | undefined {
-  return TERMINAL_ONLY.has(name) ? { terminal: true } : tetherRoute(name, args, { mode: ["permissions"], plan: true });
+  return TERMINAL_ONLY.has(name) ? { terminal: true } : tetherRoute(name, args, TETHER_NAMES.codex);
 }
 
 export interface CodexSkill {

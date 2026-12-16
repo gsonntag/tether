@@ -1,6 +1,8 @@
 // Slash commands and skills (SPEC §9 Commands): what a harness reports for a session, and how the
 // text in the message box reads as one. Pure, for the runner and the page alike.
 
+import type { HarnessId } from "./transcript";
+
 /** One entry of a session's menu. */
 export interface HarnessCommand {
   /** without the slash */
@@ -76,9 +78,26 @@ export function tetherRoute(name: string, args: string, names: TetherNames = {})
   if (name === "rename" && args) return { setting: "title", value: args };
   if (is(["mode"], names.mode)) return { setting: "mode", ...(args ? { value: args } : {}) };
   if (names.plan && name === "plan") return { plan: true, ...(args ? { then: args } : {}) };
-  if (is(["clear", "new"], names.fresh)) return { fresh: true, ...(args ? { title: args } : {}) };
+  // The name is the argument's first line.
+  const title = args.split(/\r?\n/)[0]!.trim();
+  if (is(["clear", "new"], names.fresh)) return { fresh: true, ...(title ? { title } : {}) };
   return undefined;
 }
+
+/**
+ * Each harness's names for Tether's own commands (SPEC §9 Commands, the second table): its
+ * adapter's commandRoute, the menu's aliases (withTetherCommands), and a draft's.
+ */
+export const TETHER_NAMES: Record<HarnessId, TetherNames> = {
+  claude: { mode: ["permissions"], plan: true, fresh: ["reset"] },
+  codex: { mode: ["permissions"], plan: true },
+  // Not /plan: agy's own planning workflow, which it runs.
+  antigravity: { mode: ["permissions"] },
+  opencode: { model: ["models", "mo"], effort: ["variants"], mode: ["agents"], plan: true },
+};
+
+/** Which TetherNames list holds a menu row's other names. */
+const ALIASES_OF: Record<string, keyof TetherNames> = { model: "model", effort: "effort", mode: "mode", clear: "fresh" };
 
 /** Tether's own commands as the menu shows them, where the harness's route makes them Tether's. */
 const TETHER_COMMANDS: HarnessCommand[] = [
@@ -95,12 +114,19 @@ const TETHER_COMMANDS: HarnessCommand[] = [
  * The menu: Tether's own commands first (those `route` makes Tether's), then the harness's list
  * without the rows they replace (Claude Code's own /clear, say, which Tether no longer sends).
  */
-export function withTetherCommands(list: HarnessCommand[], route: (name: string, args: string) => CommandRoute | undefined): HarnessCommand[] {
+export function withTetherCommands(list: HarnessCommand[], route: (name: string, args: string) => CommandRoute | undefined, names: TetherNames = {}): HarnessCommand[] {
   const own = (name: string) => {
     const r = route(name, "x");
     return !!r && !("terminal" in r);
   };
-  const ours = TETHER_COMMANDS.filter((c) => own(c.name));
+  const rows = new Set(TETHER_COMMANDS.map((c) => c.name));
+  // The harness's own names for them (/permissions, /models, /reset), as the menu searches aliases.
+  const aliases = (name: string) => {
+    const key = ALIASES_OF[name];
+    const more = key ? ((names[key] as string[] | undefined) ?? []).filter((n) => !rows.has(n) && own(n)) : [];
+    return more.length ? { aliases: more } : {};
+  };
+  const ours = TETHER_COMMANDS.filter((c) => own(c.name)).map((c) => ({ ...c, ...aliases(c.name) }));
   const taken = new Set(ours.map((c) => c.name));
   return [...ours, ...list.filter((c) => !taken.has(c.name) && !own(c.name)).map((c) => (c.aliases?.some(own) ? { ...c, aliases: c.aliases.filter((n) => !own(n)) } : c))];
 }

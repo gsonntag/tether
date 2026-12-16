@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { findMode, withTetherCommands, menuMatches, menuPick, menuQuery, parseCommand, tetherRoute, type HarnessCommand } from "./commands";
+import { findMode, TETHER_NAMES, withTetherCommands, menuMatches, menuPick, menuQuery, parseCommand, tetherRoute, type HarnessCommand } from "./commands";
 
 const list: HarnessCommand[] = [
   { name: "posthog:compact-thing", description: "" },
@@ -116,5 +116,25 @@ describe("Tether's own commands in the menu", () => {
     const hit = menuMatches(menu, "mode")[0]!;
     expect(hit.name).toBe("mode");
     expect(menuPick(hit, "/mode", "Enter")).toBe("send");
+  });
+});
+
+describe("review round 2", () => {
+  test("/clear and /new are named by the argument's first line", () => {
+    expect(tetherRoute("new", "Part two\nmore notes")).toEqual({ fresh: true, title: "Part two" });
+    expect(tetherRoute("clear", "\nonly later")).toEqual({ fresh: true });
+  });
+  test("OpenCode's /plan is its plan agent; agy's stays agy's", () => {
+    expect(tetherRoute("plan", "", TETHER_NAMES.opencode)).toEqual({ plan: true });
+    expect(tetherRoute("plan", "", TETHER_NAMES.antigravity)).toBeUndefined();
+  });
+  test("the menu's Tether rows get the harness's names as aliases, only those it routes", () => {
+    const names = TETHER_NAMES.claude;
+    const rows = withTetherCommands([], (n, a) => tetherRoute(n, a, names), names);
+    expect(rows.find((c) => c.name === "mode")?.aliases).toEqual(["permissions"]);
+    expect(rows.find((c) => c.name === "clear")?.aliases).toEqual(["reset"]);
+    expect(rows.find((c) => c.name === "model")?.aliases).toBeUndefined();
+    // A name the route doesn't make Tether's isn't an alias.
+    expect(withTetherCommands([], (n, a) => tetherRoute(n, a), names).find((c) => c.name === "mode")?.aliases).toBeUndefined();
   });
 });

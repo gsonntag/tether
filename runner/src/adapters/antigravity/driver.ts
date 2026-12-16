@@ -24,6 +24,7 @@ import { ToolServerSlot } from "../toolServer";
 import { billingOf, BYPASS } from "./models";
 import { hookArgs } from "./hooks";
 import { keptPlan, refreshAntigravityQuota } from "./quota";
+import { parseCommand } from "../../../../shared/commands";
 import { acpArgv, agyHome, noteCommands, noteOpened, reader, seenContext, seenSettings, seenTitles, settingsOf, stampOf, storeStamp } from "./store";
 import { childrenOf, matchCalls } from "./subagents";
 import { rateLimitHit } from "../../rateLimit";
@@ -611,6 +612,17 @@ export class AgyDriver implements Driver {
 
   commands() {
     return this.commandList;
+  }
+
+  /** agy advertised this name (a workflow, a skill): its own, never "needs the terminal" (Commands.route). */
+  lists(name: string) {
+    return this.commandList.some((c) => c.name === name);
+  }
+
+  /** One of the commands agy advertised (its workflows, skills): typed mid-turn it waits for the turn, as a command does. */
+  async isCommand(text: string) {
+    const name = parseCommand(text)?.name;
+    return !!name && this.commandList.some((c) => c.name === name);
   }
 
   turnRunning() {

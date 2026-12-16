@@ -2,7 +2,7 @@
 // (availableCommands: its workflows, /usage and skills), which go to agy as typed. Its other TUI
 // commands aren't advertised, and Tether answers the ones it has itself.
 
-import { tetherRoute, type CommandRoute } from "../../../../shared/commands";
+import { TETHER_NAMES, tetherRoute, type CommandRoute } from "../../../../shared/commands";
 
 /**
  * agy's TUI commands (1.5.30) that its ACP doesn't advertise, aliases too. Typed in the chat they'd
@@ -17,5 +17,5 @@ const TUI_ONLY = new Set([
 
 /** /model, /effort, /rename, /mode (and agy's /permissions), /clear and /new. Not /plan: agy's own planning workflow, which it runs. */
 export function agyCommandRoute(name: string, args: string): CommandRoute | undefined {
-  return tetherRoute(name, args, { mode: ["permissions"] }) ?? (TUI_ONLY.has(name) ? { terminal: true } : undefined);
+  return tetherRoute(name, args, TETHER_NAMES.antigravity) ?? (TUI_ONLY.has(name) ? { terminal: true } : undefined);
 }
