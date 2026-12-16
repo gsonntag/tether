@@ -13,6 +13,7 @@ import { AcpClient, type AcpUpdate } from "../acp/client";
 import { AcpTranscript } from "../acp/transcript";
 import { HARNESS_BINS } from "../detect";
 import { childEnv } from "../../childEnv";
+import { keepCommands } from "./commandStore";
 import { UUID } from "./hooks";
 
 /** Antigravity's own folder (read each time, so tests can point it elsewhere). */
@@ -101,8 +102,6 @@ let lastConfigAt = 0;
 export let lastAvailableModels: { modelId?: string; name?: string }[] | undefined;
 /** Its account's tier ("Google AI Pro"), when it says. */
 export let lastTier: string | undefined;
-/** Its commands and skills, as a session last listed them. */
-export let lastCommands: { name: string; description?: string }[] | undefined;
 
 /** Notes what a `session/new` or `session/load` answered. */
 export function noteOpened(r: any) {
@@ -114,7 +113,8 @@ export function noteOpened(r: any) {
   const tier = r?._meta?.antigravity?.tier?.name;
   if (typeof tier === "string" && tier) lastTier = tier;
 }
-export const noteCommands = (list: { name: string; description?: string }[]) => void (lastCommands = list);
+/** Its commands and skills, as a session listed them (`projectPath`: its folder), kept for folders with none open (commandStore.ts). */
+export const noteCommands = (list: { name: string; description?: string }[], projectPath?: string) => keepCommands(list, projectPath);
 
 // ---------- the reader ----------
 

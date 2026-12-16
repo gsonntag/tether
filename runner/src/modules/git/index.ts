@@ -24,10 +24,10 @@ export function makeGitModule(o: GitModuleOpts = {}): Module {
     start(ctx) {
       const { checkpoints, stop } = startCheckpoints(ctx);
       registerActions(ctx, new Prs({ dir: ctx.dataDir, ...(o.ghBin ? { bin: o.ghBin } : {}) }), checkpoints);
-      ctx.ops.register("gitDiff", async ({ sessionId, scope, checkpoint }) => {
+      ctx.ops.register("gitDiff", async ({ sessionId, scope, checkpoint, step }) => {
         if (typeof sessionId !== "string" || !sessionId) throw new Error("sessionId is required.");
         if (!isDiffScope(scope)) throw new Error("Unknown diff scope.");
-        if (scope === "turn") return checkpoints.diff(sessionId, typeof checkpoint === "string" ? checkpoint : undefined);
+        if (scope === "turn") return checkpoints.diff(sessionId, typeof checkpoint === "string" ? checkpoint : undefined, typeof step === "string" ? step : undefined);
         const s = ctx.session(sessionId) ?? (await ctx.sessions.open(sessionId));
         if (scope === "agent") {
           await checkpoints.settled(sessionId);

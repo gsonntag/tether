@@ -21,9 +21,14 @@ import { movedDir } from "../../core/moved";
 import { AcpClient, type AcpUpdate } from "../acp/client";
 import { acpTool, AcpTranscript } from "../acp/transcript";
 import { ToolServerSlot } from "../toolServer";
+import { agyCommandList } from "./commands";
 import { billingOf, BYPASS } from "./models";
 import { hookArgs } from "./hooks";
+import { agyPaths, agyToolKind, gateArgs, registerAgyGate, type AgyGate } from "./toolGate";
+import type { ToolGate } from "../../core/toolGates";
+import { stepWanted } from "../../../../shared/checkpoints";
 import { keptPlan, refreshAntigravityQuota } from "./quota";
+import { parseCommand } from "../../../../shared/commands";
 import { acpArgv, agyHome, noteCommands, noteOpened, reader, seenContext, seenSettings, seenTitles, settingsOf, stampOf, storeStamp } from "./store";
 import { childrenOf, matchCalls } from "./subagents";
 import { rateLimitHit } from "../../rateLimit";
@@ -119,6 +124,8 @@ export class AgyDriver implements Driver {
   private mcpServers: unknown[] = [];
   private children = new Map<string, RunningChild>();
   private poll?: ReturnType<typeof setInterval>;
+  /** stops this session's tool gates (toolGate.ts) */
+  private ungate?: () => void;
   onExit?: (error?: string) => void;
 
   private constructor(
@@ -135,7 +142,7 @@ export class AgyDriver implements Driver {
       },
       commands: (list) => {
         this.commandList = list;
-        noteCommands(list);
+        noteCommands(list, projectPath);
       },
       title: (title) => {
         seenTitles.set(nativeId, title);
@@ -166,15 +173,25 @@ export class AgyDriver implements Driver {
     this.toolServer = server?.name;
     this.mcpServers = mcpServers;
     const append = this.readOnly ? READ_ONLY_PROMPT : server?.instructions?.();
-    this.client = new AcpClient({
-      // A side chat starts no subagents: it gets no hook.
-      argv: [...acpArgv(), ...(this.readOnly ? [] : hookArgs())],
-      cwd: this.projectPath,
-      name: "Antigravity",
-      onUpdate: (sid, u) => (sid === this.nativeId ? this.update(u) : this.childUpdate(sid, u)),
-      onRequest: (method, params) => this.request(method, params),
-      onExit: (error) => this.exited(error),
-    });
+    // Checkpoints' steps (SPEC §10): Antigravity's hooks ask before each file-changing call (none in a side chat).
+    const gates = this.readOnly ? [] : await gateArgs();
+    if (gates.length) this.ungate = registerAgyGate({ owns: (conv, root) => !this.closed && (conv === this.nativeId || root === this.nativeId || this.children.has(conv)), gate: (g) => this.toolGate(g) });
+    try {
+      this.client = new AcpClient({
+        // A side chat starts no subagents: it gets no hook.
+        argv: [...acpArgv(), ...(this.readOnly ? [] : hookArgs()), ...gates],
+        cwd: this.projectPath,
+        name: "Antigravity",
+        onUpdate: (sid, u) => (sid === this.nativeId ? this.update(u) : this.childUpdate(sid, u)),
+        onRequest: (method, params) => this.request(method, params),
+        onExit: (error) => this.exited(error),
+      });
+    } catch (e) {
+      // The process didn't start (its folder or binary gone, no file handles): its gates go with it.
+      this.ungate?.();
+      this.ungate = undefined;
+      throw e;
+    }
     try {
       await this.client.initialize();
       // Its history comes as updates, already in the transcript: they only number what follows.
@@ -191,6 +208,7 @@ export class AgyDriver implements Driver {
       if (mode && mode !== this.settings.permissionMode) await this.setPermissionMode(mode);
     } catch (e: any) {
       this.closed = true;
+      this.ungate?.();
       await this.client.close();
       throw new Error(this.client.why(`Antigravity didn't start: ${e?.message ?? e}`));
     }
@@ -440,6 +458,29 @@ export class AgyDriver implements Driver {
     void this.sink.request({ kind: "approval", tool: "plan", input: { path: plan.path }, toolId: plan.toolId, title: "Antigravity's plan is ready", plan: text, approveMode: "default", planFollowUp: true }).catch(() => {});
   }
 
+  // ---------- tool gates (SPEC §10 Checkpoints) ----------
+
+  /**
+   * A call a hook reported (toolGate.ts): to the sink of the conversation it's in (this session's, or
+   * a subagent's; one not known yet goes on this session's), under ACP's id for it.
+   */
+  private async toolGate(g: AgyGate) {
+    const kind = agyToolKind(g.tool);
+    // Tether's own tools change no files.
+    if (this.toolServer && (g.tool.startsWith(`mcp_${this.toolServer}_`) || (g.tool === "call_mcp_tool" && [g.args.ServerName, g.args.serverName, g.args.server].includes(this.toolServer)))) return;
+    if (!stepWanted({ name: g.tool, kind })) return;
+    const sink = (g.conversationId !== this.nativeId ? this.children.get(g.conversationId)?.sink : undefined) ?? this.sink;
+    const input: Record<string, unknown> = { ...g.args };
+    if (kind === "shell" && typeof g.args.CommandLine === "string") input.command = g.args.CommandLine;
+    // A command that went on running (Antigravity's async commands): its writes come after its call ends.
+    if (g.phase === "after" && kind === "shell" && (g.args.IsDaemon === true || /^Background command ID:/m.test(g.result ?? ""))) input.run_in_background = true;
+    const paths = kind === "edit" || kind === "write" ? agyPaths(g.args) : undefined;
+    // ACP's id for the call is the tool card's, and the same before and after: it keys the call too.
+    const gate: ToolGate = { ...(g.toolId ? { toolId: g.toolId, callId: g.toolId } : {}), name: g.tool, kind, input, ...(paths ? { paths } : {}) };
+    if (g.phase === "before") await sink.beforeTool?.(gate);
+    else sink.afterTool?.({ ...gate, ok: !g.error });
+  }
+
   // ---------- subagents (SPEC §6a) ----------
 
   private subagentCalled(from: string, toolId: string, raw: Record<string, any>) {
@@ -613,6 +654,17 @@ export class AgyDriver implements Driver {
     return this.commandList;
   }
 
+  /** agy advertised this name (a workflow, a skill): its own, never "needs the terminal" (Commands.route). */
+  lists(name: string) {
+    return agyCommandList(this.commandList.filter((c) => c.name === name))[0];
+  }
+
+  /** One of the commands agy advertised (its workflows, skills): typed mid-turn it waits for the turn, as a command does. */
+  async isCommand(text: string) {
+    const name = parseCommand(text)?.name;
+    return !!name && this.commandList.some((c) => c.name === name);
+  }
+
   turnRunning() {
     return !!this.turn || !!this.unprompted;
   }
@@ -632,6 +684,7 @@ export class AgyDriver implements Driver {
   private exited(error?: string) {
     const was = !this.closed;
     this.closed = true;
+    this.ungate?.();
     clearTimeout(this.unprompted);
     this.abortAsks();
     this.stopChildren();
@@ -644,6 +697,7 @@ export class AgyDriver implements Driver {
   async close() {
     if (this.closed) return;
     this.closed = true;
+    this.ungate?.();
     clearTimeout(this.unprompted);
     this.unprompted = undefined;
     this.abortAsks();

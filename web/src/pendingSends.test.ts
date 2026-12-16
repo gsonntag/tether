@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { LiveState, Msg } from "../../shared/transcript";
-import { pendingSender, reconcile, startRow, type PendingIO, type PendingSend } from "./pendingSends";
+import { pendingSender, reconcile, startRow, wasSentHere, type PendingIO, type PendingSend } from "./pendingSends";
 
 const user = (id: string, text: string, extra: Partial<Msg> = {}): Msg => ({ id, role: "user", ts: 0, parts: [{ type: "text", text }], ...extra });
 const said = (id: string): Msg => ({ id, role: "assistant", ts: 0, parts: [{ type: "text", text: "ok" }] });
@@ -24,6 +24,11 @@ describe("reconcile", () => {
     expect(reconcile(list, [said("a0"), user("x", "same", { origin: { kind: "peer" } })])).toBe(list);
     // A tagged message belongs to its own copy only.
     expect(reconcile(list, [said("a0"), user("u1", "same", { clientId: "other" })])).toBe(list);
+  });
+
+  test("untagged, a message that went with a restore's line for the agent in front is still the copy's", () => {
+    const list = [copy("c1", "go on", { after: "a0" })];
+    expect(reconcile(list, [said("a0"), user("u1", "[Tether: files restored] Files were restored to how they were before turn 1 of this conversation: a.txt.\n\ngo on")])).toEqual([]);
   });
 
   test("a failed copy stays (Retry, Edit) unless its message came after all", () => {
@@ -83,6 +88,15 @@ describe("pendingSender", () => {
     };
     return { send: pendingSender(io), calls, list: () => lists.get("r/s") ?? [], failed, io, arrive: (m: Msg) => (messages = [...messages, m]) };
   };
+
+  test("this page knows its own sends (a /clear it sent is followed only here, LiveState.continuedBy)", () => {
+    const t = setup();
+    const id = t.send("r", "s", "/clear");
+    expect(wasSentHere(id)).toBe(true);
+    expect(wasSentHere("another-page")).toBe(false);
+    expect(wasSentHere("")).toBe(false);
+    expect(wasSentHere(undefined)).toBe(false);
+  });
 
   test("shows at once and gives way to its own message: one bubble", async () => {
     const t = setup();

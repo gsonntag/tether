@@ -21,6 +21,7 @@ export const VIEW_OPS: ReadonlySet<OpName> = new Set<OpName>([
   "unsubscribe",
   "history",
   "fullPart",
+  "exportTranscript",
   "listProjects",
   "listSessions",
   "searchTranscripts",

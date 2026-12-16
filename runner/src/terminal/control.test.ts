@@ -74,8 +74,10 @@ class FakeTmux extends Tmux {
   }
   /** runs after each typed text (a dialog opening just then, the text showing in the box) */
   afterType?: (name: string, text: string) => void;
+  /** how long typing takes (tmux send-keys) */
+  typeMs = 1;
   override async type(name: string, text: string) {
-    await Bun.sleep(1);
+    await Bun.sleep(this.typeMs);
     this.typed.push([name, text]);
     this.afterType?.(name, text);
     this.log.push(`type ${text}`);
@@ -112,17 +114,19 @@ class TermAdapter extends FakeAdapter {
   }
   /** how the fake TUI quits at its empty prompt (unset: the keys only) */
   quitAtPrompt?: QuitStep[];
+  /** how it quits anywhere else (unset: QUIT) */
+  quitSteps?: QuitStep[];
   storedMode?: (nativeId: string, projectPath: string) => Promise<{ mode?: string; entries: number }>;
   override terminalCommand(nativeId: string, _p: string, opts: TerminalOpts) {
     this.launches.push({ nativeId, opts });
-    return { argv: ["tui", opts.fresh ? "--session-id" : "--resume", nativeId], quit: QUIT, quitAtPrompt: this.quitAtPrompt, screen: this.screen };
+    return { argv: ["tui", opts.fresh ? "--session-id" : "--resume", nativeId], quit: this.quitSteps ?? QUIT, quitAtPrompt: this.quitAtPrompt, screen: this.screen };
   }
 }
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((f) => f()));
 
-function setup(o: { adapter?: TermAdapter; adapters?: Adapter[]; tmux?: FakeTmux; prefsFile?: string; hookSocket?: string; pollMs?: number; screenRetryMs?: number; clearAfterMs?: number; costs?: CostLedger; now?: () => number } = {}) {
+function setup(o: { adapter?: TermAdapter; adapters?: Adapter[]; tmux?: FakeTmux; prefsFile?: string; hookSocket?: string; pollMs?: number; screenRetryMs?: number; clearAfterMs?: number; typePollMs?: number; costs?: CostLedger; now?: () => number } = {}) {
   const adapters = o.adapters ?? [o.adapter ?? new TermAdapter()];
   const tmux = o.tmux ?? new FakeTmux();
   const bus = new EventBus<CoreEvents>();
@@ -134,7 +138,7 @@ function setup(o: { adapter?: TermAdapter; adapters?: Adapter[]; tmux?: FakeTmux
   const core = new SessionCore({ adapters, bus, send, epoch: crypto.randomUUID(), prefs, evictMs: 20, log: () => {}, ...(o.costs ? { costs: o.costs } : {}), ...(o.now ? { now: o.now } : {}) });
   const broker = new RequestBroker([], { saved: prefs.requests(), persist: (l) => prefs.setRequests(l) });
   const live = new LiveControl(core, broker, { idleMs: 60_000 });
-  const term = new TerminalControl({ core, live, tmux, send, buffered: () => 0, hookSocket: o.hookSocket ?? null, spawn: (argv, opts) => new FakePty(argv, opts), pollMs: o.pollMs ?? 10, quitTimeoutMs: 200, shell: "sh", screenRetryMs: o.screenRetryMs ?? 1, clearAfterMs: o.clearAfterMs ?? 30, log: () => {} });
+  const term = new TerminalControl({ core, live, tmux, send, buffered: () => 0, hookSocket: o.hookSocket ?? null, spawn: (argv, opts) => new FakePty(argv, opts), pollMs: o.pollMs ?? 10, quitTimeoutMs: 200, shell: "sh", screenRetryMs: o.screenRetryMs ?? 1, clearAfterMs: o.clearAfterMs ?? 30, typePollMs: o.typePollMs ?? 5, typeTimeoutMs: 1500, log: () => {} });
   cleanups.push(() => (term.stop(), core.stop()));
   const modes: string[] = [];
   bus.on("modeChanged", (e) => modes.push(`${e.from}->${e.to}`));
@@ -834,6 +838,65 @@ describe("review round 8: the edges of the simple model", () => {
     adapter.neverStarted = async () => true;
     tmux.sessions.clear();
     await until(() => !core.sessions.has(sessionId));
+  });
+
+  test("reopened after leaving memory while its TUI runs, with only /exit stored: its TUI going still drops it", async () => {
+    const { adapter, core, live, tmux } = setup();
+    const dir = mkdtempSync(join(tmpdir(), "tether-proj-"));
+    const { sessionId } = await live.newSession({ harness: "claude", projectPath: dir, terminal: true });
+    adapter.addStored("new-1", [prompt("m1", "/exit")], { projectPath: dir });
+    adapter.idTaken = async (id) => id === "new-1";
+    adapter.neverStarted = async () => true;
+    const s = core.sessions.get(sessionId)!;
+    s.rebuilt = true;
+    await live.current(s);
+    expect(s.fresh).toBe(false);
+    expect(core.book.get(sessionId)).toBeDefined();
+    tmux.sessions.clear();
+    // Dropped from the lists, not only from memory.
+    await until(() => !core.book.get(sessionId));
+  });
+
+  test("a new TUI where only a local command was typed (/hooks): no list shows its store, yet Back to Tether and the next terminal resume it", async () => {
+    const { adapter, core, live, term } = setup();
+    const dir = mkdtempSync(join(tmpdir(), "tether-proj-"));
+    const { sessionId } = await live.newSession({ harness: "claude", projectPath: dir, terminal: true });
+    expect(adapter.launches[0]!.opts.fresh).toBe(true);
+    // As Claude does: the store holds /hooks and its output, no list shows it (sessionInfo has nothing
+    // to name it by), and the id is taken: --session-id is refused ("already in use").
+    adapter.idTaken = async (id) => id === "new-1";
+    adapter.neverStarted = async () => true;
+    expect(await adapter.sessionInfo("new-1")).toBeUndefined();
+    await term.end(sessionId);
+    expect(state(core, sessionId).mode).toBe("live");
+    expect(state(core, sessionId).error).toBeUndefined();
+    expect(adapter.drivers.length).toBe(1);
+    expect(adapter.resumed).toEqual(["new-1"]);
+    expect(core.sessions.get(sessionId)!.fresh).toBe(false);
+    // The terminal again: --resume, not a second --session-id that exits at once.
+    const before = adapter.launches.length;
+    await term.open({ sessionId, attachId: "a2", cols: 80, rows: 24 });
+    expect(adapter.launches.slice(before).filter((l) => l.opts.fresh !== undefined).map((l) => l.opts.fresh)).toEqual([false]);
+  });
+
+  test("a /hooks-only session back in Tether opens again after leaving memory, and resumes", async () => {
+    const { adapter, core, live, term } = setup();
+    const dir = mkdtempSync(join(tmpdir(), "tether-proj-"));
+    const { sessionId } = await live.newSession({ harness: "claude", projectPath: dir, terminal: true });
+    adapter.idTaken = async (id) => id === "new-1";
+    adapter.neverStarted = async () => true;
+    await term.end(sessionId);
+    expect(state(core, sessionId).mode).toBe("live");
+    // It leaves memory (idle, unwatched): no list shows its store, but it isn't gone.
+    await core.sessions.get(sessionId)!.driver?.close?.();
+    core.sessions.delete(sessionId);
+    // And the next look at the store drops its row: no list shows a store holding only /hooks.
+    core.book.remove([sessionId]);
+    const again = await core.open(sessionId);
+    expect(again.summary.nativeId).toBe("new-1");
+    const resumedBefore = adapter.resumed.length;
+    await live.send(sessionId, "go on");
+    expect(adapter.resumed.slice(resumedBefore)).toEqual(["new-1"]);
   });
 
   test("a new TUI that exits with a message waiting stays, to start when you send", async () => {
@@ -1631,4 +1694,277 @@ test("a launch tmux couldn't start leaves no cost token file behind", async () =
   tmux.create = async () => { throw new Error("no tmux"); };
   await expect(term.open({ sessionId: "claude:s9", attachId: "a1", cols: 80, rows: 24 })).rejects.toThrow("Couldn't open the terminal");
   expect(existsSync(token)).toBe(false);
+});
+
+describe("a TUI-only command typed for you (openTerminal `type`, SPEC §9 Commands)", () => {
+  const withCommands = () => {
+    const adapter = new TermAdapter();
+    adapter.terminalCommands = [
+      { name: "skills", description: "List skills", terminal: "opens", typed: true },
+      { name: "hooks", description: "Hooks", terminal: "opens", typed: true },
+      { name: "mcp", description: "Opens, but you type it", terminal: "opens" },
+      { name: "doctor", description: "A turn: opens, but you type it", terminal: "opens" },
+      { name: "config", description: "Settings", terminal: "needs" },
+    ];
+    return adapter;
+  };
+  const typedText = (tmux: FakeTmux) => tmux.typed.map(([, t]) => t);
+
+  test("typed into the box once the TUI is at an empty, plain prompt; never Enter; once", async () => {
+    const adapter = withCommands();
+    const { term, tmux } = setup({ adapter });
+    adapter.addStored("s1", []);
+    tmux.screens.set("t-claude-s1", "ODD starting up");
+    tmux.afterType = (name, text) => tmux.screens.set(name, `IDLE BOX:${text}`);
+    await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills", typeId: "t1" });
+    await Bun.sleep(40);
+    expect(tmux.typed).toEqual([]);
+    tmux.screens.set("t-claude-s1", "IDLE");
+    await until(() => tmux.typed.length > 0);
+    await Bun.sleep(40);
+    // The person presses Enter there: Tether never does.
+    expect(tmux.log).toEqual(["type /skills"]);
+    expect(tmux.pressed).toEqual([]);
+    // A second device attaching types nothing; nor does the same request again (a page showing the terminal again).
+    tmux.screens.set("t-claude-s1", "IDLE");
+    await term.open({ sessionId: "claude:s1", attachId: "a2", cols: 80, rows: 24 });
+    await term.open({ sessionId: "claude:s1", attachId: "a3", cols: 80, rows: 24, type: "/skills", typeId: "t1" });
+    await Bun.sleep(60);
+    expect(tmux.typed).toEqual([["t-claude-s1", "/skills"]]);
+  });
+
+  test("a trust question first is waited for (the person answers it there), then it's typed", async () => {
+    const adapter = withCommands();
+    const { term, tmux } = setup({ adapter });
+    adapter.addStored("s1", []);
+    tmux.screens.set("t-claude-s1", "ASK Do you trust this folder? 1. Yes 2. No");
+    await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/hooks", typeId: "t1" });
+    await Bun.sleep(40);
+    expect(tmux.typed).toEqual([]);
+    tmux.screens.set("t-claude-s1", "IDLE");
+    await until(() => tmux.typed.length > 0);
+    expect(typedText(tmux)).toEqual(["/hooks"]);
+  });
+
+  test("the person uses the TUI before its first prompt is read (text in its box, a turn, a picker, another prompt mode): nothing typed, then or after", async () => {
+    for (const used of ["IDLE BOX:fix the login bug", "working on it", "PICK a menu", "IDLE SHELL", "IDLE VIM"]) {
+      const adapter = withCommands();
+      const { term, tmux } = setup({ adapter });
+      adapter.addStored("s1", []);
+      tmux.screens.set("t-claude-s1", "ODD starting up");
+      await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills", typeId: "t1" });
+      await Bun.sleep(20);
+      tmux.screens.set("t-claude-s1", used);
+      await Bun.sleep(40);
+      // The turn they sent finishes; the prompt is empty again: still nothing.
+      tmux.screens.set("t-claude-s1", "IDLE");
+      await Bun.sleep(80);
+      expect(tmux.typed).toEqual([]);
+      expect(tmux.pressed).toEqual([]);
+    }
+  });
+
+  test("after typing, whatever the box holds is left alone: nothing cleared, nothing pressed", async () => {
+    for (const box of ["/ski", "/skills and my notes", "x/skills"]) {
+      const adapter = withCommands();
+      const { term, tmux } = setup({ adapter });
+      adapter.addStored("s1", []);
+      tmux.screens.set("t-claude-s1", "IDLE");
+      tmux.afterType = (name) => tmux.screens.set(name, `IDLE BOX:${box}`);
+      await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills", typeId: "t1" });
+      await until(() => tmux.log.length > 0);
+      await Bun.sleep(120);
+      expect(tmux.log).toEqual(["type /skills"]);
+      expect(tmux.pressed).toEqual([]);
+    }
+    // A dialog between typing and the Enter that never comes: nothing more goes in.
+    const adapter = withCommands();
+    const { term, tmux } = setup({ adapter });
+    adapter.addStored("s1", []);
+    tmux.screens.set("t-claude-s1", "IDLE");
+    tmux.afterType = (name) => tmux.screens.set(name, "ASK Allow this? 1. Yes 2. No");
+    await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/hooks", typeId: "t2" });
+    await until(() => tmux.log.length > 0);
+    await Bun.sleep(60);
+    expect(tmux.log).toEqual(["type /hooks"]);
+    expect(tmux.pressed).toEqual([]);
+  });
+
+  test("a box still redrawing (half the text, then all of it) is waited for", async () => {
+    const adapter = withCommands();
+    const { term, tmux } = setup({ adapter });
+    adapter.addStored("s1", []);
+    tmux.screens.set("t-claude-s1", "IDLE");
+    tmux.afterType = (name, text) => {
+      tmux.screens.set(name, `IDLE BOX:${text.slice(0, 3)}`);
+      setTimeout(() => tmux.screens.set(name, `IDLE BOX:${text}`), 12);
+    };
+    await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills", typeId: "t1" });
+    await until(() => tmux.typed.length > 0);
+    await Bun.sleep(80);
+    expect(tmux.log).toEqual(["type /skills"]);
+  });
+
+  test("two requests at once: only one types; a reattach never types", async () => {
+    const adapter = withCommands();
+    const { term, tmux } = setup({ adapter });
+    adapter.addStored("s1", []);
+    tmux.screens.set("t-claude-s1", "ODD starting up");
+    tmux.afterType = (name, text) => tmux.screens.set(name, `IDLE BOX:${text}`);
+    await Promise.all([
+      term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills", typeId: "t1" }),
+      term.open({ sessionId: "claude:s1", attachId: "a2", cols: 80, rows: 24, type: "/hooks", typeId: "t2" }),
+    ]);
+    await Bun.sleep(30);
+    tmux.screens.set("t-claude-s1", "IDLE");
+    await until(() => tmux.typed.length > 0);
+    await Bun.sleep(80);
+    expect(tmux.typed).toHaveLength(1);
+    await expect(term.open({ sessionId: "claude:s1", attachId: "a3", cols: 80, rows: 24, reattach: true, type: "/skills", typeId: "t3" })).rejects.toThrow("first attach only");
+  });
+
+  test("a TUI that was up already (another device's) gets nothing typed, even at an empty prompt", async () => {
+    const adapter = withCommands();
+    const { term, tmux } = setup({ adapter });
+    adapter.addStored("s1", []);
+    tmux.screens.set("t-claude-s1", "IDLE");
+    await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24 });
+    await term.open({ sessionId: "claude:s1", attachId: "a2", cols: 80, rows: 24, type: "/skills", typeId: "t1" });
+    await Bun.sleep(80);
+    expect(tmux.typed).toEqual([]);
+  });
+
+  test("request ids: one is needed; one over 100 characters is refused; seen ones are kept for the TUI's life, forgotten when it goes", async () => {
+    const adapter = withCommands();
+    const { term, tmux } = setup({ adapter });
+    adapter.addStored("s1", []);
+    tmux.screens.set("t-claude-s1", "IDLE");
+    tmux.afterType = (name, text) => tmux.screens.set(name, `IDLE BOX:${text}`);
+    // Refused before anything opens.
+    await expect(term.open({ sessionId: "claude:s1", attachId: "a0", cols: 80, rows: 24, type: "/skills" })).rejects.toThrow("needs its request id");
+    await expect(term.open({ sessionId: "claude:s1", attachId: "a0", cols: 80, rows: 24, type: "/skills", typeId: "x".repeat(101) })).rejects.toThrow("shorter request id");
+    expect(tmux.sessions.size).toBe(0);
+    const long = "y".repeat(100);
+    await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills", typeId: long });
+    await until(() => tmux.typed.length > 0);
+    // The TUI goes (quit there); a new one takes the same request id again (its page asked again).
+    tmux.sessions.delete("t-claude-s1");
+    tmux.screens.set("t-claude-s1", "IDLE");
+    await until(() => !(term as any).tuis.has("claude:s1"));
+    (term as any).costRoutes.clear();
+    await term.open({ sessionId: "claude:s1", attachId: "a2", cols: 80, rows: 24, type: "/skills", typeId: long });
+    await until(() => tmux.typed.length > 1);
+    expect(typedText(tmux)).toEqual(["/skills", "/skills"]);
+  });
+
+  test("Back to Tether with a type in flight: the type lands first, then no /exit goes in over it; the TUI still quits", async () => {
+    const adapter = withCommands();
+    adapter.quitAtPrompt = [{ text: "/exit" }, { waitMs: 1 }, { keys: ["Enter"] }];
+    adapter.quitSteps = [{ keys: ["Escape"] }, { keys: ["C-c"] }];
+    const { term, tmux } = setup({ adapter });
+    adapter.addStored("s1", []);
+    tmux.quitsOn = null;
+    tmux.screens.set("t-claude-s1", "IDLE");
+    // tmux takes a while to type, and the box shows it a little later still.
+    tmux.typeMs = 30;
+    let box = "";
+    tmux.afterType = (name, text) => {
+      box += text;
+      setTimeout(() => tmux.screens.set(name, `IDLE BOX:${box}`), 3);
+    };
+    await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills", typeId: "t1" });
+    // Typing has started (the screen was read at the empty prompt) but hasn't landed.
+    await Bun.sleep(8);
+    await term.end("claude:s1");
+    // It waited for "/skills" to land and show, so the box wasn't empty: no /exit at all.
+    expect(typedText(tmux)).toEqual(["/skills"]);
+    // Never /exit + Enter over "/skills": its keys quit it instead.
+    expect(tmux.pressed.map(([, k]) => k)).not.toContain("Enter");
+    expect(tmux.pressed.map(([, k]) => k)).toContain("Escape");
+    expect(tmux.sessions.has("t-claude-s1")).toBe(false);
+  });
+
+  test("Back to Tether at an empty prompt: /exit, and Enter only once the box holds exactly /exit", async () => {
+    for (const [shows, enter] of [["/exit", true], ["/hooks/exit", false]] as const) {
+      const adapter = withCommands();
+      adapter.quitAtPrompt = [{ text: "/exit" }, { waitMs: 1 }, { keys: ["Enter"] }];
+      adapter.quitSteps = [{ keys: ["Escape"] }, { keys: ["C-c"] }];
+      const { term, tmux } = setup({ adapter });
+      adapter.addStored("s1", []);
+      tmux.quitsOn = null;
+      tmux.screens.set("t-claude-s1", "IDLE");
+      await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24 });
+      tmux.afterType = (name) => tmux.screens.set(name, `IDLE BOX:${shows}`);
+      await term.end("claude:s1");
+      expect(tmux.log[0]).toBe("type /exit");
+      expect(tmux.pressed.map(([, k]) => k)).toEqual(enter ? ["Enter"] : ["Escape", "C-c"]);
+    }
+  });
+
+  test("back to Tether before the prompt came up: nothing typed", async () => {
+    const adapter = withCommands();
+    const { term, tmux } = setup({ adapter });
+    adapter.addStored("s1", []);
+    tmux.screens.set("t-claude-s1", "ODD starting up");
+    // It takes its time to quit: its prompt comes up meanwhile.
+    tmux.quitsOn = null;
+    await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills", typeId: "t1" });
+    const back = term.end("claude:s1");
+    tmux.screens.set("t-claude-s1", "IDLE");
+    await back.catch(() => {});
+    await Bun.sleep(60);
+    expect(typedText(tmux).filter((t) => t === "/skills")).toEqual([]);
+  });
+
+  test("a quick quit and relaunch under the same name: the old request isn't typed into the new TUI", async () => {
+    const adapter = withCommands();
+    const { term, tmux } = setup({ adapter, typePollMs: 150 });
+    adapter.addStored("s1", []);
+    tmux.screens.set("t-claude-s1", "ODD starting up");
+    await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills", typeId: "t1" });
+    // It quits there, and is opened again (no command) before the pending one looks again.
+    await Bun.sleep(5);
+    tmux.sessions.delete("t-claude-s1");
+    await until(() => !(term as any).tuis.has("claude:s1"));
+    (term as any).costRoutes.clear();
+    await term.open({ sessionId: "claude:s1", attachId: "a2", cols: 80, rows: 24 });
+    expect((term as any).tuis.get("claude:s1")).toBe("t-claude-s1");
+    tmux.screens.set("t-claude-s1", "IDLE");
+    await Bun.sleep(400);
+    expect(tmux.typed).toEqual([]);
+  });
+
+  test("a harness with no screen reader: never typed (a steady screen may be a trust question); its terminal still opens", async () => {
+    const adapter = withCommands();
+    (adapter as any).screen = undefined;
+    const { term, tmux } = setup({ adapter });
+    adapter.addStored("s1", []);
+    tmux.screens.set("t-claude-s1", "Do you trust the files in this folder? 1. Yes 2. No");
+    await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills", typeId: "tx" });
+    await Bun.sleep(200);
+    expect(tmux.typed).toEqual([]);
+    expect(tmux.pressed).toEqual([]);
+    expect(tmux.sessions.has("t-claude-s1")).toBe(true);
+  });
+
+  test("never typed: an account or global one (\"needs\"), an \"opens\" one not on the allowlist (/mcp, /doctor), one it doesn't list, one with arguments; nothing opens", async () => {
+    const adapter = withCommands();
+    const { core, term, tmux } = setup({ adapter });
+    adapter.addStored("s1", []);
+    for (const t of ["/config", "/mcp", "/doctor", "/nosuch", "/skills now", "rm -rf /"]) await expect(term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: t, typeId: "t1" })).rejects.toThrow("Tether doesn't type");
+    expect(tmux.sessions.size).toBe(0);
+    expect(state(core, "claude:s1").mode).not.toBe("terminal");
+  });
+
+  test("a TUI that quits before its prompt comes up gets nothing", async () => {
+    const adapter = withCommands();
+    const { term, tmux } = setup({ adapter });
+    adapter.addStored("s1", []);
+    tmux.screens.set("t-claude-s1", "ODD starting up");
+    await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills", typeId: "tx" });
+    tmux.sessions.delete("t-claude-s1");
+    tmux.screens.set("t-claude-s1", "IDLE");
+    await Bun.sleep(60);
+    expect(tmux.typed).toEqual([]);
+  });
 });

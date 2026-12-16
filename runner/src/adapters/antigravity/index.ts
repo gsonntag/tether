@@ -4,6 +4,8 @@
 // Subagents are conversations of their own (subagents.ts); a fork is a copy of the store (fork.ts);
 // a move comes in by Tether's context route (SPEC §15), as ACP has no import.
 
+import { AGY_TERMINAL_COMMANDS, agyCommandList, agyCommandRoute } from "./commands";
+import { keptCommands } from "./commandStore";
 import { basename } from "node:path";
 import { LEVELS } from "../../../../shared/move";
 import type { Msg, ProjectInfo, SessionSummary, ToolPart } from "../../../../shared/transcript";
@@ -15,7 +17,7 @@ import { hookArgs } from "./hooks";
 import { billingOf, BYPASS, modelList } from "./models";
 import { refreshAntigravityQuota } from "./quota";
 import { AGY_EXIT, AGY_QUIT, agyScreen } from "./screen";
-import { hasStore, lastCommands, reader, seenContext, seenSettings, seenTitles, stampOf, storeStamp, type AgySession } from "./store";
+import { hasStore, reader, seenContext, seenSettings, seenTitles, stampOf, storeStamp, type AgySession } from "./store";
 import { childInfo, childrenOf, matchCalls } from "./subagents";
 import { agyUsageDir } from "./usage";
 
@@ -215,10 +217,12 @@ export const antigravityAdapter: Adapter = {
   usageStores: () => [{ dir: agyUsageDir }],
   planUsage: async () => refreshAntigravityQuota(),
 
-  async listCommands(_projectPath, driver) {
-    const list = driver instanceof AgyDriver ? driver.commands() : (lastCommands ?? []);
-    return list.map((c) => ({ name: c.name, description: c.description ?? "" }));
+  // Without a live session: what its sessions last listed (commandStore.ts), never a new conversation.
+  async listCommands(projectPath, driver) {
+    return agyCommandList(driver instanceof AgyDriver ? driver.commands() : keptCommands(projectPath));
   },
+  commandRoute: agyCommandRoute,
+  terminalCommands: AGY_TERMINAL_COMMANDS,
 
   /** Antigravity picks session ids: the conversation is made now, and its driver loads it. */
   newId: (projectPath) => reader.create(projectPath),

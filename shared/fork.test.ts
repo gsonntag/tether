@@ -24,6 +24,16 @@ describe("fork points", () => {
     expect([...forkPoints(msgs, true)]).toEqual(["a1"]);
     expect([...forkPoints([user("u1"), reply("a1"), user("u2")], true)]).toEqual(["a1"]);
   });
+  test("a command Tether answered (and its answer) is no prompt: mid-turn it doesn't end the turn, after one it doesn't hide its end", () => {
+    const cmd: Msg = { id: "c1", role: "user", ts: 3, localCommand: true, tetherCommand: true, parts: [{ type: "text", text: "/diff" }] };
+    const answer: Msg = { id: "n1", role: "notice", level: "info", ts: 3, answers: "c1", parts: [{ type: "text", text: "Opening Diff." }] };
+    // Mid-turn: the reply so far isn't a finished turn's.
+    expect([...forkPoints([user("u1"), reply("a1"), user("u2"), reply("a2"), cmd, answer], true)]).toEqual(["a1"]);
+    // Idle, after the last turn: that turn's reply still ends it, and the whole session forks.
+    expect([...forkPoints([user("u1"), reply("a1"), cmd, answer], false)]).toEqual(["a1"]);
+    expect(wholeForkPoint([user("u1"), reply("a1"), cmd, answer], false)).toEqual({});
+    expect(leftOutNote([user("u1"), reply("a1"), cmd, answer], "a1", false)).toBeUndefined();
+  });
   test("a message cut short to travel counts by its place: the runner checks it whole", () => {
     expect([...forkPoints([user("u1"), { ...calling("a1"), partsOmitted: 3 }], false)]).toEqual(["a1"]);
   });

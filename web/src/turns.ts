@@ -2,6 +2,7 @@
 // with a one-line status ("Completed", "Using Bash"), and your messages marked with the model that
 // answered them. Pure, so it is tested without a page.
 
+import { withoutCommands } from "../../shared/copyReply";
 import type { Msg } from "../../shared/transcript";
 
 export type TurnState = "working" | "done" | "failed" | "stopped";
@@ -23,7 +24,9 @@ const isStop = (m: Msg | undefined) => m?.role === "notice" && m.parts.some((p) 
  * so a run at the very start may be the middle of a turn: it gets no head. `replyModel` maps each of
  * your messages to the model of the reply that followed it.
  */
-export function turnHeads(msgs: Msg[], running: boolean, cut = false): { heads: Map<string, TurnHead>; replyModel: Map<string, string> } {
+export function turnHeads(all: Msg[], running: boolean, cut = false): { heads: Map<string, TurnHead>; replyModel: Map<string, string> } {
+  // A command Tether answered (and its answer) is no turn, nor the start of one (withoutCommands).
+  const msgs = withoutCommands(all);
   const heads = new Map<string, TurnHead>();
   const replyModel = new Map<string, string>();
   // The last message that is yours or a reply: a run ending there is the newest turn.
@@ -70,7 +73,8 @@ export function turnHeads(msgs: Msg[], running: boolean, cut = false): { heads: 
  * What the newest turn's working line says while it runs: "Using Bash" while a tool runs in the
  * last run of replies, else undefined (the caller says "<Agent> is working…").
  */
-export function runningStatus(msgs: Msg[]): string | undefined {
+export function runningStatus(all: Msg[]): string | undefined {
+  const msgs = withoutCommands(all);
   let tool: string | undefined;
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]!;

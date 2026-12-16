@@ -1,8 +1,11 @@
 // The session ops browsers call (shared/protocol.ts Ops), wired to the core. Arguments come off
 // the wire: each handler checks what it reads.
 
+import { randomUUID } from "node:crypto";
+import { exportName, transcriptMarkdown } from "../../../shared/export";
 import { defang } from "../../../shared/fromTether";
 import { MESSAGE_TEXT_MAX } from "../../../shared/limits";
+import { isBillingSource } from "../../../shared/credentials";
 import type { WorktreeCleanup } from "../../../shared/protocol";
 import type { HarnessId } from "../../../shared/transcript";
 import type { LiveControl } from "./live";
@@ -17,6 +20,11 @@ const str = (v: unknown, what: string): string => {
 const optStr = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 const optNum = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const harness = (v: unknown): HarnessId => (v === "codex" || v === "antigravity" || v === "opencode" ? v : v === "claude" || v === undefined ? "claude" : (str(undefined, "A known harness") as never));
+
+/** An exported transcript's slice, in characters: well under a frame (shared/limits.ts) even escaped. */
+const EXPORT_CHUNK = 256 * 1024;
+/** Downloads held at once (each a whole transcript): the oldest goes first. */
+const EXPORTS_MAX = 8;
 
 /** How long an archive with "remove" waits for the cleanup's word before answering `slow`. */
 export const CLEANUP_WAIT_MS = 30_000;
@@ -86,9 +94,48 @@ export function registerSessionOps(ops: OpRegistry, core: SessionCore, live: Liv
   );
   ops.register("subscribe", (a, ctx) => core.subscribe(str(a.sessionId, "sessionId"), optNum(a.limit), ctx.upstream));
   ops.register("history", async (a) => core.history(await core.open(str(a.sessionId, "sessionId")), str(a.before, "before"), optNum(a.limit)));
+  const exports = new Map<string, { sessionId: string; name: string; text: string; timer: ReturnType<typeof setTimeout> }>();
+  ops.register("exportTranscript", async (a) => {
+    const sessionId = str(a.sessionId, "sessionId");
+    const s = await core.open(sessionId);
+    let e = typeof a.exportId === "string" ? exports.get(a.exportId) : undefined;
+    if (a.exportId !== undefined && e?.sessionId !== sessionId) throw new Error("That download has expired. Type /export again.");
+    let exportId = a.exportId as string;
+    if (!e) {
+      await core.load(s);
+      const at = Date.now();
+      const text = transcriptMarkdown(s.transcript?.messages ?? [], { title: s.summary.title, harness: s.summary.harness, projectPath: s.summary.projectPath, at });
+      exportId = randomUUID();
+      // One download per session at a time (a new /export replaces the last), and a few in all:
+      // each holds a whole transcript.
+      for (const [k, x] of exports)
+        if (x.sessionId === sessionId || exports.size >= EXPORTS_MAX) {
+          clearTimeout(x.timer);
+          exports.delete(k);
+        }
+      e = { sessionId, name: exportName(s.summary.title, at), text, timer: setTimeout(() => exports.delete(exportId), 60_000) };
+      e.timer.unref?.();
+      exports.set(exportId, e);
+    }
+    const offset = Math.max(0, Math.floor(optNum(a.offset) ?? 0));
+    const chunk = e.text.slice(offset, offset + EXPORT_CHUNK);
+    const done = offset + chunk.length >= e.text.length;
+    if (done) {
+      clearTimeout(e.timer);
+      exports.delete(exportId);
+    }
+    return { exportId, name: e.name, chunk, done };
+  });
+  ops.register("answerCommand", async (a) => {
+    if (typeof a.run !== "boolean") throw new Error("run must be true or false.");
+    await live.answerCommand(str(a.sessionId, "sessionId"), str(a.msgId, "msgId"), a.run, typeof a.clientId === "string" && a.clientId ? a.clientId.slice(0, 100) : undefined);
+    return null;
+  });
   ops.register("fullPart", async (a) => core.fullPart(await core.open(str(a.sessionId, "sessionId")), str(a.msgId, "msgId"), optNum(a.part) ?? -1, optNum(a.offset)));
   ops.register("listModels", (a) => live.listModels(harness(a.harness), optStr(a.sessionId)));
   ops.register("listCommands", async (a) => ({ commands: await live.commands.list(str(a.sessionId, "sessionId")) }));
+  // A draft's menu (SPEC §9 Commands): the folder's, with no session (RunnerInfo.folderCommands).
+  ops.register("listFolderCommands", async (a) => ({ commands: await live.commands.folder(harness(a.harness), str(a.projectPath, "A folder"), isBillingSource(a.source) ? a.source : undefined) }));
   ops.register("newSession", (a) =>
     live.newSession({ harness: harness(a.harness), projectPath: str(a.projectPath, "A folder"), model: optStr(a.model), effort: optStr(a.effort), permissionMode: optStr(a.permissionMode), terminal: a.terminal === true, createFolder: a.createFolder === true, source: a.source }, true),
   );
@@ -115,17 +162,28 @@ export function registerSessionOps(ops: OpRegistry, core: SessionCore, live: Liv
     live.attachments.markUsed(list);
     return null;
   });
+  const clientIdOf = (a: Record<string, unknown>) => (typeof a.clientId === "string" && a.clientId ? { clientId: a.clientId.slice(0, 100) } : {});
   ops.register("steer", async (a) => {
     const id = str(a.sessionId, "sessionId");
     const list = await files(id, a.attachments);
-    await live.steer(id, typed(a.text), list);
+    await live.steer(id, typed(a.text), list, clientIdOf(a));
     live.attachments.markUsed(list);
     return null;
   });
   ops.register("queue", async (a) => {
     const id = str(a.sessionId, "sessionId");
+    const s = await core.open(id);
+    const t = typed(a.text);
+    // A command Tether answers takes no files, whenever it would go (now, after the turn, or at a
+    // time): refused before it waits, so nothing attached is dropped later.
+    if (!s.summary.parentSessionId) live.commands.refuseAttachments(s, t, Array.isArray(a.attachments) ? a.attachments.length : 0);
+    // Diff, Copy, /status and the like change nothing: answered now, not after the turn (SPEC §9 Commands).
+    if ((a.at === undefined || a.at === null) && s.state.status !== "idle" && !s.summary.parentSessionId && !core.o.prefs.get(id).sideOf && live.commands.instant(s, t)) {
+      await live.commands.run(s, t, clientIdOf(a));
+      return { id: "" };
+    }
     const list = await files(id, a.attachments);
-    const r = await live.queue.add(id, typed(a.text), list, a.at === undefined || a.at === null ? {} : { at: a.at as number });
+    const r = await live.queue.add(id, typed(a.text), list, { ...(a.at === undefined || a.at === null ? {} : { at: a.at as number }), ...clientIdOf(a) });
     live.attachments.markUsed(list);
     return r;
   });

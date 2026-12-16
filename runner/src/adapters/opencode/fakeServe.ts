@@ -132,6 +132,15 @@ export class FakeServe {
       this.sessions.set(id, { id, directory: u.searchParams.get("directory"), title: "fork" });
       return Response.json(this.sessions.get(id));
     }
+    m = p.match(/^\/session\/([^/]+)\/(revert|unrevert)$/);
+    if (m && req.method === "POST") {
+      const s = this.sessions.get(m[1]!);
+      if (!s) return new Response("not found", { status: 404 });
+      if (m[2] === "revert") s.revert = { messageID: body?.messageID };
+      else delete s.revert;
+      return Response.json(s);
+    }
+    if (/^\/session\/[^/]+\/summarize$/.test(p)) return Response.json(true);
     if (/^\/session\/[^/]+\/(prompt_async|abort|command)$/.test(p)) return p.endsWith("prompt_async") ? new Response(null, { status: 204 }) : Response.json(true);
     if (/^\/(permission|question)\/[^/]+\/(reply|reject)$/.test(p)) return Response.json(true);
     return new Response("not found", { status: 404 });
