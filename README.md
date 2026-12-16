@@ -201,7 +201,7 @@ A runner that is too old, or wasn't started with `TETHER_UPSTREAMS_DIR`, can't b
 what to do there (update it, add the variable, restart it), or install a separate runner. A host the
 app set up itself offers **Switch to the runner already on this host** once a joinable runner is
 there: the app's own runner stops and its service is removed; its files in `~/.tether` (settings,
-keys, data) stay.
+keys, data) stay. The whole move, step by step: [Moving a host to one runner](#moving-a-host-to-one-runner).
 
 **Sessions on different computers can message each other** while the app is open: `tether_sessions`
 lists the Mac's and its hosts' sessions as `<id>@<runner>`, and `tether_send`/`tether_ask` reach
@@ -215,6 +215,9 @@ npm test                                     # node --test test/*.test.cjs
 node scripts/package.mjs                     # this machine's platform → desktop/out/Tether-<platform>-<arch>/
 node scripts/package.mjs darwin-arm64        # a Mac build (also from Linux: unsigned)
 xvfb-run -a node smoke/smoke.mjs             # the packaged app with a fake harness (Linux)
+docker build --network host -t tether-desktop-test-host:24.04 test/ssh-host
+xvfb-run -a node test/ssh-e2e.mjs            # SSH hosts against a throwaway Docker host
+xvfb-run -a node test/ssh-e2e.mjs --guest    # that host running a stand-in cloud runner: legacy, join, both apps, Remove
 ```
 
 `package.mjs` builds `web/`, a runtime with a pinned Bun (`scripts/bun-release.json`) and the
@@ -223,6 +226,61 @@ made on Linux needs `xattr -cr Tether.app && codesign --force --deep -s - Tether
 There's no Developer ID signing or notarization yet. `smoke/mac-real.mjs`, `smoke/mac-host.mjs` and
 `smoke/mac-peers.mjs` drive the packaged app on a real Mac (real harnesses, a real SSH host, sessions
 across computers).
+
+## Moving a host to one runner
+
+For a host that runs both the web app's runner (`tether-runner`, from `~/tether-prod`) and a runner
+the Mac app installed there (`tether-desktop-runner`, in `~/.tether`). These are your steps: Tether
+runs none of them for you, and the Mac app never updates or restarts `tether-runner`.
+
+1. **Before.** Let the desktop runner's work finish: no running turns, nothing queued or scheduled
+   there. End the agents' TUIs in its terminals (they are on its own tmux socket and don't move).
+   Back up both runners' folders, e.g. `cp -a ~/.tether ~/.tether.bak-$(date +%s)`, and the same for
+   the cloud runner's config folder.
+2. **Update `tether-prod`** on the host:
+
+   ```sh
+   git -C ~/tether-prod fetch origin && git -C ~/tether-prod checkout --detach origin/main
+   (cd ~/tether-prod/runner && bun install)
+   ```
+
+3. **Let it take more than one app:** add `TETHER_UPSTREAMS_DIR=1` to its `runner.env` (the unit's
+   `EnvironmentFile`, usually `~/.config/tether/runner.env`).
+4. **Restart it:** `systemctl --user restart tether-runner`. In
+   `journalctl --user -u tether-runner -n 30`, look for `upstreams: cloud (…); more from
+   …/upstreams.d`, and note the folders in its `config in …, data in …` line for step 6.
+   `~/.local/state/tether/runners/<its id>.json` now exists. The web app works as before.
+5. **Switch in the Mac app:** the host's page → **Check again** → **Switch to the runner already on
+   this host…**, and confirm. The app connects to that runner first; only then does it stop its own
+   runner and remove its service. The old runner's files in `~/.tether` stay.
+6. **Merge the old runner's state** (session names, pins, archive, unread marks, notices, API costs,
+   short links) into the cloud runner, with the cloud runner stopped for a minute (it rewrites its
+   `runner.json`):
+
+   ```sh
+   systemctl --user stop tether-runner
+   # a dry run: prints every decision and changes nothing
+   bun ~/tether-prod/runner/scripts/merge-runner-state.ts --into <config folder> --into-data <data folder>
+   bun ~/tether-prod/runner/scripts/merge-runner-state.ts --into <config folder> --into-data <data folder> --apply
+   systemctl --user start tether-runner
+   ```
+
+   The defaults are `--from ~/.tether/config --from-data ~/.tether/data --into ~/.config/tether`
+   (data in the same folder). It refuses while either runner runs. `--apply` first copies the
+   cloud runner's folders to `<config folder>.bak-merge-<time>` and reads the copy back; it never
+   changes `~/.tether`. Sessions the cloud runner already has keep its settings. Queued messages
+   come held (resume them in the session); the old runner's open approvals are dropped and listed.
+   API keys and Claude accounts are listed by name, not copied: enter them again in Settings, or add
+   `--credentials` to copy the ones the cloud runner doesn't have.
+7. **Later, if you like:** `merge-runner-state.ts --remove-old` (a dry run), then
+   `--remove-old --apply`, removes the old runner's state from `~/.tether/config` and
+   `~/.tether/data`. It checks that they hold only that runner's files and that the merge ran from
+   them, and makes and verifies a backup (`~/.tether.bak-old-<time>`) first. Stored keys and Claude
+   accounts stay unless you add `--credentials`.
+
+To go back: Remove the host in the Mac app (only its file and socket go), restore the cloud runner's
+folder from the `.bak-merge-…` copy if you merged (with `tether-runner` stopped), and add the host
+again with **Install a separate runner**.
 
 ## Architecture
 

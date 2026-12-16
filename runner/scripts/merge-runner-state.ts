@@ -1,0 +1,888 @@
+#!/usr/bin/env bun
+// Moves a switched host's old desktop runner state into the runner the desktop app joined
+// (docs: one runner per host, §3.7 "Merge state"). The person runs it, once, after "Switch to the
+// runner already on this host" (or after stopping tether-desktop-runner by hand), with both
+// runners stopped:
+//
+//   systemctl --user stop tether-runner
+//   bun ~/tether-prod/runner/scripts/merge-runner-state.ts                 # dry run: prints every decision
+//   bun ~/tether-prod/runner/scripts/merge-runner-state.ts --apply         # backs up ~/.config/tether, then merges
+//   systemctl --user start tether-runner
+//
+// Options (defaults are this layout: the desktop runner in ~/.tether, the cloud runner in ~/.config/tether):
+//   --from <dir>        the old desktop runner's config folder (~/.tether/config)
+//   --from-data <dir>   its data folder (~/.tether/data)
+//   --into <dir>        the joined runner's config folder (~/.config/tether)
+//   --into-data <dir>   its data folder (TETHER_DATA_DIR; the config folder when that isn't set)
+//   --apply             do it (without it: a dry run, nothing written)
+//   --dry-run           the default, said out loud
+//   --credentials       also copy API keys (credentials.json) and Claude accounts (claude-accounts/)
+//                       that the joined runner doesn't have. Without it they're only listed, by name.
+//   --backup-dir <dir>  where the backup goes (default <into>.bak-merge-<time>, beside it)
+//   --remove-old        a separate step, after the merge was applied: removes the old runner's
+//                       state from --from and --from-data (dry run unless --apply). It first checks
+//                       those folders hold only that runner's data, that the merge ran from them, and
+//                       makes and verifies a backup of them. Stored keys and Claude accounts stay
+//                       unless --credentials is given too.
+//
+// What is merged (it prints each decision):
+//   runner.json sessions   ids only in --from: copied (title, worktree, pins, archived, unread,
+//                          source, fallback chain, sideOf, forkedFrom…), without what belonged to the
+//                          old runner's processes (a running turn, its subagents, its TUI); queued
+//                          messages and a waiting rate-limit retry come along held, so nothing goes
+//                          out until you resume. Ids in both: --into's are kept and the differing
+//                          fields listed.
+//   requests               the old runner's open approvals and questions are dropped (their harness
+//                          processes are gone) and listed; closed request ids are copied.
+//   notices.json, shell-cards/   merged per session (union by message id); a command card still
+//                          marked running in the old runner is left out (its process ended with it).
+//   attachments/           files missing in --into are copied.
+//   costs.json             merged per session (reports by id; the same report with other numbers is
+//                          a conflict: --into's is kept, and it is listed).
+//   modules/links          short links: union by code (expired ones dropped, conflicts listed).
+//   modules/peers          children records copied when missing.
+//   name, settings, fallbackPresets, sharedWith, paused, …: --into's are kept; --from's are printed.
+// Never merged: the desktop app's endpoint.json, upstreams, sockets, caches, push subscriptions,
+// checkpoints, and private Codex/OpenCode hosts (codex-keys/, opencode-keys/: their threads live
+// in the harness stores). The source folders are never changed by the merge.
+//
+// Safety: it refuses to run while a runner uses any of these folders (its process, found through
+// /proc, or the tether-runner / tether-desktop-runner user units active). Before writing, it copies
+// --into (and --into-data) to the backup folder and reads every file back against its hash; only a
+// verified backup lets it go on. A record of the merge (merged-desktop-runner.json in --into) is
+// what --remove-old later checks.
+
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+
+// ---------------------------------------------------------------------------------------------------
+// Types (loose: the files are read as JSON and checked as they're used)
+
+type Json = Record<string, any>;
+
+export interface Options {
+  from: string;
+  fromData: string;
+  into: string;
+  intoData: string;
+  apply: boolean;
+  credentials: boolean;
+  removeOld: boolean;
+  backupDir?: string;
+}
+
+/** A runner process as seen from outside: its pid and, when known, the folders it uses. */
+export interface RunnerProcess {
+  pid: number;
+  command: string;
+  configDir?: string;
+  dataDir?: string;
+}
+
+export interface Deps {
+  /** runner processes of this user (index.ts under a runner folder) */
+  processes(): RunnerProcess[];
+  /** whether a systemd user unit is active (false where there's no systemd) */
+  unitActive(unit: string): boolean;
+  now(): number;
+  log(line: string): void;
+}
+
+/** A file the merge writes: its path and content (mode 600), or a folder to copy. */
+type Write = { kind: "file"; path: string; content: string } | { kind: "copy"; from: string; to: string };
+
+export interface Plan {
+  /** what it says, line by line */
+  lines: string[];
+  writes: Write[];
+  /** reasons it can't go on (printed, exit 1) */
+  refusals: string[];
+}
+
+/** The record --remove-old checks: the merge ran, from where, and where its backup is. */
+export const RECORD = "merged-desktop-runner.json";
+export const UNITS = ["tether-runner.service", "tether-desktop-runner.service"];
+
+/** Fields of a session that belonged to the old runner's processes: a running turn, its subagents, its TUI. */
+const PROCESS_FIELDS = ["running", "liveSubagents", "restartWait", "autoContinuedAt", "continues", "tui"] as const;
+/** runner.json fields that stay --into's; --from's are printed. */
+const KEPT_FIELDS = ["name", "settings", "fallbackPresets", "lastFallbackOrder", "extraAccountNames", "accountNames", "lastSubscription", "sharedWith", "paused"] as const;
+
+// What a runner keeps in its folders (index.ts, credentials.ts, the modules): --remove-old deletes
+// only folders that hold nothing else.
+const CONFIG_NAMES = new Set(["runner.json", "endpoint.json", "notices.json", "shell-cards", "attachments", "modules", "hooks.sock", "codex-threads.json", "claude-windows.json", "antigravity-windows.json", "upstreams.d"]);
+const DATA_NAMES = new Set(["costs.json", "credentials.json", "claude-accounts", "codex-keys", "opencode-keys", "antigravity-usage", "fake-harness"]);
+/** Stored keys and accounts: kept by --remove-old unless --credentials. */
+const CREDENTIAL_NAMES = new Set(["credentials.json", "claude-accounts", "codex-keys", "opencode-keys"]);
+/** A runner's atomic writes leave `<name>.<pid>.tmp` or `<name>.tmp` after a crash. */
+const isTemp = (name: string) => /\.(\d+\.)?tmp$/.test(name);
+
+// ---------------------------------------------------------------------------------------------------
+// Reading
+
+function readJson(path: string): Json | undefined {
+  try {
+    const v = JSON.parse(readFileSync(path, "utf8"));
+    return v && typeof v === "object" && !Array.isArray(v) ? v : undefined;
+  } catch (e: any) {
+    if (e?.code === "ENOENT") return undefined;
+    throw new Error(`${path} can't be read as JSON (${e?.message ?? e})`);
+  }
+}
+
+const isDir = (p: string) => {
+  try {
+    const st = lstatSync(p);
+    return st.isDirectory() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
+
+const real = (p: string) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+};
+
+/** Short, one line: a value as printed in the report. */
+const show = (v: unknown, max = 120) => {
+  const s = JSON.stringify(v) ?? "undefined";
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+};
+
+const titleOf = (p: Json) => (typeof p.title === "string" && p.title ? ` "${p.title.slice(0, 60)}"` : typeof p.projectPath === "string" ? ` (${p.projectPath})` : "");
+
+// ---------------------------------------------------------------------------------------------------
+// Is a runner using these folders?
+
+/** Runner processes of this user, from /proc (Linux), else `ps` (macOS: folders unknown, so every one counts). */
+export function findRunnerProcesses(): RunnerProcess[] {
+  const uid = process.getuid?.();
+  const out: RunnerProcess[] = [];
+  if (existsSync("/proc/self/cmdline")) {
+    for (const name of readdirSync("/proc")) {
+      if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
+      try {
+        if (uid !== undefined && lstatSync(`/proc/${name}`).uid !== uid) continue;
+        const args = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0").filter(Boolean);
+        const script = args.find((a) => a.endsWith("src/index.ts"));
+        if (!script) continue;
+        let cwd = "";
+        try {
+          cwd = readlinkSync(`/proc/${name}/cwd`);
+        } catch {}
+        const path = resolve(cwd || "/", script);
+        if (!/\/runner\/src\/index\.ts$/.test(path)) continue;
+        const p: RunnerProcess = { pid: Number(name), command: args.join(" ") };
+        try {
+          const env = Object.fromEntries(
+            readFileSync(`/proc/${name}/environ`, "utf8")
+              .split("\0")
+              .filter(Boolean)
+              .map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]),
+          );
+          p.configDir = env.TETHER_CONFIG_DIR || join(env.HOME || homedir(), ".config", "tether");
+          p.dataDir = env.TETHER_DATA_DIR || p.configDir;
+        } catch {}
+        out.push(p);
+      } catch {}
+    }
+    return out;
+  }
+  try {
+    const ps = Bun.spawnSync(["ps", "-axo", "pid=,command="]).stdout.toString();
+    for (const line of ps.split("\n")) {
+      const m = /^\s*(\d+)\s+(.*runner\/src\/index\.ts.*)$/.exec(line);
+      if (m && Number(m[1]) !== process.pid) out.push({ pid: Number(m[1]), command: m[2]! });
+    }
+  } catch {}
+  return out;
+}
+
+export function unitActive(unit: string): boolean {
+  try {
+    return Bun.spawnSync(["systemctl", "--user", "is-active", "--quiet", unit]).exitCode === 0;
+  } catch {
+    return false;
+  }
+}
+
+export const realDeps: Deps = { processes: findRunnerProcesses, unitActive, now: Date.now, log: (l) => console.log(l) };
+
+/** Why it can't run now: a runner using one of the folders, or one of the two units active. */
+export function runningRefusals(o: Options, deps: Deps): string[] {
+  const dirs = new Set([o.from, o.fromData, o.into, o.intoData].map(real));
+  const out: string[] = [];
+  for (const p of deps.processes()) {
+    const uses = [p.configDir, p.dataDir].filter((d): d is string => !!d).map(real);
+    if (!uses.length || uses.some((d) => dirs.has(d))) out.push(`a runner is running (pid ${p.pid}${uses.length ? `, using ${[...new Set(uses)].join(" and ")}` : ""}): stop it first`);
+  }
+  for (const unit of UNITS) if (deps.unitActive(unit)) out.push(`${unit} is active: stop it first (systemctl --user stop ${unit.replace(/\.service$/, "")})`);
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The merge plan (reads only)
+
+export function planMerge(o: Options, deps: Deps): Plan {
+  const lines: string[] = [];
+  const writes: Write[] = [];
+  const refusals: string[] = [];
+  const say = (l: string) => lines.push(l);
+
+  for (const [what, dir] of [["--from", o.from], ["--into", o.into]] as const) if (!isDir(dir)) refusals.push(`${what} ${dir} isn't a folder`);
+  if (refusals.length) return { lines, writes, refusals };
+  if (real(o.from) === real(o.into)) refusals.push("--from and --into are the same folder");
+  const fromCfg = readJson(join(o.from, "runner.json"));
+  const intoCfg = readJson(join(o.into, "runner.json"));
+  if (!fromCfg) refusals.push(`${o.from} has no runner.json: it isn't a runner's config folder`);
+  if (!intoCfg) refusals.push(`${o.into} has no runner.json: start the joined runner once first`);
+  refusals.push(...runningRefusals(o, deps));
+  if (refusals.length || !fromCfg || !intoCfg) return { lines, writes, refusals };
+
+  const now = deps.now();
+  say(`From the old runner ${fromCfg.runnerId ?? "?"}: ${o.from} (data ${o.fromData})`);
+  say(`Into the runner ${intoCfg.runnerId ?? "?"}: ${o.into} (data ${o.intoData})`);
+
+  // runner.json ------------------------------------------------------------------------------------
+  const merged: Json = structuredClone(intoCfg);
+  const sessions: Json = { ...(intoCfg.sessions ?? {}) };
+  const fromSessions: Json = fromCfg.sessions ?? {};
+  say("");
+  say(`Sessions (${Object.keys(fromSessions).length} in the old runner):`);
+  let copied = 0;
+  for (const [id, prefs] of Object.entries<Json>(fromSessions)) {
+    if (!prefs || typeof prefs !== "object") continue;
+    if (Object.hasOwn(sessions, id)) {
+      const theirs = sessions[id] as Json;
+      const differ = [...new Set([...Object.keys(prefs), ...Object.keys(theirs)])].filter((k) => JSON.stringify(prefs[k]) !== JSON.stringify(theirs[k])).sort();
+      say(`  keep  ${id}${titleOf(theirs)}: in both, the joined runner's kept${differ.length ? `; differs: ${differ.join(", ")}` : ""}`);
+      continue;
+    }
+    const { prefs: p, notes } = carry(prefs, now);
+    sessions[id] = p;
+    copied++;
+    say(`  copy  ${id}${titleOf(p)}${notes.length ? `: ${notes.join("; ")}` : ""}`);
+  }
+  merged.sessions = sessions;
+
+  const open: Json[] = Array.isArray(fromCfg.requests) ? fromCfg.requests : [];
+  if (open.length) {
+    say("");
+    say("Open requests in the old runner (dropped: their harness processes are gone):");
+    for (const r of open) say(`  drop  ${r?.request?.id ?? "?"} (session ${Array.isArray(r?.chain) ? r.chain[0] : "?"}${r?.request?.tool ? `, ${r.request.tool}` : ""})`);
+  }
+  const closed: Json[] = Array.isArray(intoCfg.closedRequests) ? [...intoCfg.closedRequests] : [];
+  const closedIds = new Set(closed.map((c) => c?.id));
+  let closedAdded = 0;
+  for (const c of Array.isArray(fromCfg.closedRequests) ? fromCfg.closedRequests : [])
+    if (c?.id && !closedIds.has(c.id)) {
+      closed.push(c);
+      closedIds.add(c.id);
+      closedAdded++;
+    }
+  if (closedAdded) merged.closedRequests = closed;
+  if (closedAdded) say(`Closed requests: ${closedAdded} copied.`);
+
+  const kept = KEPT_FIELDS.filter((k) => fromCfg[k] !== undefined && JSON.stringify(fromCfg[k]) !== JSON.stringify(intoCfg[k]));
+  if (kept.length) {
+    say("");
+    say("Runner settings: the joined runner's are kept. The old runner had:");
+    for (const k of kept) say(`  ${k}: ${show(fromCfg[k])}`);
+  }
+
+  // Credentials -------------------------------------------------------------------------------------
+  const creds = planCredentials(o, merged, say, writes);
+
+  if (copied || closedAdded || creds.runnerJson) writes.push({ kind: "file", path: join(o.into, "runner.json"), content: JSON.stringify(merged, null, 2) });
+
+  // notices.json and shell-cards/ -------------------------------------------------------------------
+  planNotices(o, say, writes);
+  // attachments/ ------------------------------------------------------------------------------------
+  planMissingFiles(join(o.from, "attachments"), join(o.into, "attachments"), "Attachments", say, writes);
+  // costs.json --------------------------------------------------------------------------------------
+  planCosts(o, say, writes);
+  // modules -----------------------------------------------------------------------------------------
+  planLinks(o, now, say, writes);
+  planChildren(o, say, writes);
+
+  // What isn't merged ------------------------------------------------------------------------------
+  const handled = new Set(["runner.json", "notices.json", "shell-cards", "attachments", "costs.json", "credentials.json", "claude-accounts"]);
+  const skipped: string[] = [];
+  for (const [dir, label] of [[o.from, ""], ...(real(o.fromData) !== real(o.from) && isDir(o.fromData) ? [[o.fromData, "data/"]] : [])] as [string, string][])
+    for (const name of readdirSync(dir).sort()) {
+      if (handled.has(name)) continue;
+      if (name === "modules") {
+        for (const m of readdirSync(join(dir, name)).sort()) if (m !== "links" && m !== "peers") skipped.push(`${label}modules/${m}`);
+        for (const f of isDir(join(dir, name, "peers")) ? readdirSync(join(dir, name, "peers")) : []) if (f !== "children.json") skipped.push(`${label}modules/peers/${f}`);
+        continue;
+      }
+      skipped.push(`${label}${name}`);
+    }
+  if (skipped.length) {
+    say("");
+    say(`Not merged (the old runner's own, caches, or private Codex/OpenCode hosts): ${skipped.join(", ")}`);
+  }
+  if (!writes.length) {
+    say("");
+    say("Nothing to merge.");
+  }
+  return { lines, writes, refusals };
+}
+
+/** A session's prefs as they go to the joined runner: no process of the old runner's, the queue held. */
+export function carry(prefs: Json, now: number): { prefs: Json; notes: string[] } {
+  const p: Json = structuredClone(prefs);
+  const notes: string[] = [];
+  if (p.archived) notes.push("archived");
+  if (p.pinned) notes.push("pinned");
+  if (p.unread) notes.push(`unread (${p.unread})`);
+  if (p.worktree?.path) notes.push(`worktree ${p.worktree.path}`);
+  if (p.source && p.source !== "subscription") notes.push(`source ${p.source}`);
+  if (p.running) notes.push("a turn was running there: not continued");
+  for (const k of PROCESS_FIELDS) delete p[k];
+  if (p.setup === "running") p.setup = "failed";
+  // A waiting rate-limit retry: its message goes first in the queue, held, instead of being retried.
+  if (p.retry && typeof p.retry === "object") {
+    const r = p.retry as Json;
+    if (typeof r.text === "string") {
+      p.queue = [{ id: `merged-retry-${String(r.id ?? now)}`, text: r.text, ...(Array.isArray(r.attachments) && r.attachments.length ? { attachments: r.attachments } : {}), queuedAt: now }, ...(Array.isArray(p.queue) ? p.queue : [])];
+      notes.push("its waiting retry is now a held queued message");
+    }
+    delete p.retry;
+    delete p.retryThrottled;
+  }
+  if (Array.isArray(p.queue) && p.queue.length) {
+    p.queue = p.queue.map((m: Json) => (typeof m?.at === "number" && !m.held ? { ...m, held: "restart" } : m));
+    p.queueHeldBy = "restart";
+    notes.push(`${p.queue.length} queued message${p.queue.length === 1 ? "" : "s"}, held until you resume`);
+  }
+  return { prefs: p, notes };
+}
+
+function planCredentials(o: Options, merged: Json, say: (l: string) => void, writes: Write[]): { runnerJson: boolean } {
+  const fromCreds = readJson(join(o.fromData, "credentials.json"));
+  const intoCreds = readJson(join(o.intoData, "credentials.json"));
+  const accountsDir = join(o.fromData, "claude-accounts");
+  const accounts = isDir(accountsDir) ? readdirSync(accountsDir).filter((a) => isDir(join(accountsDir, a))).sort() : [];
+  const privateHosts = ["codex-keys", "opencode-keys"].flatMap((d) => (isDir(join(o.fromData, d)) ? readdirSync(join(o.fromData, d)).map((x) => `${d}/${x}`) : []));
+  const slots = (c: Json | undefined) => [...["anthropic", "openai", "azure", "bedrock"].filter((k) => c?.[k]), ...Object.entries<Json>(c?.azureKeys ?? {}).map(([id, s]) => `azure key "${s?.name ?? id}"`)];
+  const fromSlots = slots(fromCreds);
+  if (!fromSlots.length && !accounts.length && !privateHosts.length) return { runnerJson: false };
+  say("");
+  const accountName = (id: string) => {
+    const n = (merged.extraAccountNames ?? {})[`account:${id}`] ?? readJson(join(o.from, "runner.json"))?.extraAccountNames?.[`account:${id}`];
+    return n?.displayName ? `${id} (${n.displayName})` : id;
+  };
+  if (!o.credentials) {
+    say("Keys and accounts in the old runner (not copied: re-enter them in Settings, or run again with --credentials):");
+    if (fromSlots.length) say(`  API keys: ${fromSlots.join(", ")}`);
+    if (accounts.length) say(`  Claude accounts: ${accounts.map(accountName).join(", ")}`);
+    if (privateHosts.length) say(`  private Codex/OpenCode hosts (never copied): ${privateHosts.join(", ")}`);
+    return { runnerJson: false };
+  }
+  say("Keys and accounts (--credentials: copied where the joined runner has none):");
+  let runnerJson = false;
+  if (fromCreds) {
+    const out: Json = structuredClone(intoCreds ?? { version: fromCreds.version ?? 3 });
+    const added: string[] = [];
+    const keptTheirs: string[] = [];
+    for (const k of ["anthropic", "openai", "azure", "bedrock"])
+      if (fromCreds[k]) {
+        if (out[k]) keptTheirs.push(k);
+        else {
+          out[k] = fromCreds[k];
+          added.push(k);
+          // A key's settings come with it when there are none.
+          if (k === "azure" && fromCreds.azureSettings && !out.azureSettings) out.azureSettings = fromCreds.azureSettings;
+          if (k === "azure" && fromCreds.azureKeyName && !out.azureKeyName) out.azureKeyName = fromCreds.azureKeyName;
+          if (k === "bedrock" && fromCreds.bedrockSettings && !out.bedrockSettings) out.bedrockSettings = fromCreds.bedrockSettings;
+        }
+      }
+    const names = new Set(Object.values<Json>(out.azureKeys ?? {}).map((s) => String(s?.name ?? "").toLowerCase()));
+    for (const [id, s] of Object.entries<Json>(fromCreds.azureKeys ?? {})) {
+      const name = String(s?.name ?? id);
+      if (out.azureKeys?.[id] || names.has(name.toLowerCase())) keptTheirs.push(`azure key "${name}"`);
+      else {
+        out.azureKeys = { ...(out.azureKeys ?? {}), [id]: s };
+        names.add(name.toLowerCase());
+        added.push(`azure key "${name}"`);
+      }
+    }
+    if (added.length) writes.push({ kind: "file", path: join(o.intoData, "credentials.json"), content: JSON.stringify(out, null, 2) });
+    say(`  API keys copied: ${added.length ? added.join(", ") : "none"}${keptTheirs.length ? `; the joined runner's kept: ${keptTheirs.join(", ")}` : ""}`);
+  }
+  const intoAccounts = join(o.intoData, "claude-accounts");
+  for (const a of accounts) {
+    if (existsSync(join(intoAccounts, a))) {
+      say(`  Claude account ${accountName(a)}: the joined runner has it; kept`);
+      continue;
+    }
+    writes.push({ kind: "copy", from: join(accountsDir, a), to: join(intoAccounts, a) });
+    say(`  Claude account ${accountName(a)}: copied`);
+    const name = readJson(join(o.from, "runner.json"))?.extraAccountNames?.[`account:${a}`];
+    if (name && !merged.extraAccountNames?.[`account:${a}`]) {
+      merged.extraAccountNames = { ...(merged.extraAccountNames ?? {}), [`account:${a}`]: name };
+      runnerJson = true;
+    }
+  }
+  if (privateHosts.length) say(`  private Codex/OpenCode hosts (never copied): ${privateHosts.join(", ")}`);
+  return { runnerJson };
+}
+
+/** A shell card still marked running: its process ended with the old runner; never handed to the new one (it would end that process group). */
+const runningCard = (n: Json) => n?.msg?.shell && (n.msg.shell.state === "running" || n.msg.shell.pgid);
+
+function unionNotices(a: Json[], b: Json[]): { list: Json[]; added: number } {
+  const have = new Set(a.map((n) => n?.msg?.id));
+  const add = b.filter((n) => n?.msg?.id && !have.has(n.msg.id) && !runningCard(n));
+  return { list: [...a, ...add].sort((x, y) => (x.msg?.ts ?? 0) - (y.msg?.ts ?? 0)), added: add.length };
+}
+
+function planNotices(o: Options, say: (l: string) => void, writes: Write[]) {
+  const from = readJson(join(o.from, "notices.json")) ?? {};
+  const into = readJson(join(o.into, "notices.json")) ?? {};
+  const out: Json = { ...into };
+  let sessions = 0;
+  let notices = 0;
+  let running = 0;
+  for (const [id, e] of Object.entries<Json>(from)) {
+    if (!Array.isArray(e?.notices)) continue;
+    running += e.notices.filter(runningCard).length;
+    const had = out[id] as Json | undefined;
+    const { list, added } = unionNotices(Array.isArray(had?.notices) ? had!.notices : [], e.notices);
+    if (!added) continue;
+    out[id] = { at: Math.max(had?.at ?? 0, e.at ?? 0), notices: list };
+    sessions++;
+    notices += added;
+  }
+  if (notices) writes.push({ kind: "file", path: join(o.into, "notices.json"), content: JSON.stringify(out) });
+  // Command cards: one file per session (shell-cards/<hash of its id>.json), the same name in both.
+  let cards = 0;
+  const cardsDir = join(o.from, "shell-cards");
+  for (const f of isDir(cardsDir) ? readdirSync(cardsDir).filter((f) => f.endsWith(".json")).sort() : []) {
+    const c = readJson(join(cardsDir, f));
+    if (!c || typeof c.sessionId !== "string" || !Array.isArray(c.cards)) continue;
+    running += c.cards.filter(runningCard).length;
+    const theirs = readJson(join(o.into, "shell-cards", f));
+    const { list, added } = unionNotices(Array.isArray(theirs?.cards) ? theirs!.cards : [], c.cards);
+    if (!added) continue;
+    cards += added;
+    writes.push({ kind: "file", path: join(o.into, "shell-cards", f), content: JSON.stringify({ sessionId: c.sessionId, at: Math.max(theirs?.at ?? 0, c.at ?? 0), cards: list }) });
+  }
+  if (notices || cards || running) {
+    say("");
+    say(`Notices: ${notices} added in ${sessions} session${sessions === 1 ? "" : "s"}; command cards: ${cards} added${running ? `; ${running} still marked running in the old runner left out` : ""}.`);
+  }
+}
+
+/** Files under `from` that `to` doesn't have (by relative path): copied. Same name, other content: theirs kept, listed. */
+function planMissingFiles(from: string, to: string, label: string, say: (l: string) => void, writes: Write[]) {
+  if (!isDir(from)) return;
+  const added: string[] = [];
+  const differ: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir).sort()) {
+      const p = join(dir, name);
+      const st = lstatSync(p);
+      if (st.isDirectory()) walk(p);
+      else if (st.isFile()) {
+        const rel = relative(from, p);
+        const target = join(to, rel);
+        if (!existsSync(target)) {
+          added.push(rel);
+          writes.push({ kind: "copy", from: p, to: target });
+        } else if (!sameFile(p, target)) differ.push(rel);
+      }
+    }
+  };
+  walk(from);
+  if (added.length || differ.length) {
+    say("");
+    say(`${label}: ${added.length} file${added.length === 1 ? "" : "s"} copied${differ.length ? `; in both with other content, the joined runner's kept: ${differ.join(", ")}` : ""}.`);
+  }
+}
+
+const sha = (p: string) => createHash("sha256").update(readFileSync(p)).digest("hex");
+const sameFile = (a: string, b: string) => {
+  try {
+    return sha(a) === sha(b);
+  } catch {
+    return false;
+  }
+};
+
+function planCosts(o: Options, say: (l: string) => void, writes: Write[]) {
+  const from = readJson(join(o.fromData, "costs.json"));
+  if (!from?.sessions) return;
+  const into = readJson(join(o.intoData, "costs.json")) ?? { version: 1, sessions: {} };
+  if (from.version !== 1 || into.version !== 1) {
+    say("");
+    say(`API costs: not merged (costs.json version ${from.version} into ${into.version}; this tool knows 1).`);
+    return;
+  }
+  const out: Json = { version: 1, sessions: { ...(into.sessions ?? {}) } };
+  let copied = 0;
+  let merged = 0;
+  const conflicts: string[] = [];
+  for (const [id, e] of Object.entries<Json>(from.sessions)) {
+    const theirs = out.sessions[id] as Json | undefined;
+    if (!theirs) {
+      out.sessions[id] = e;
+      copied++;
+      continue;
+    }
+    const reports: Json = { ...(theirs.reports ?? {}) };
+    let added = 0;
+    for (const [rid, r] of Object.entries<Json>(e.reports ?? {})) {
+      if (!Object.hasOwn(reports, rid)) {
+        reports[rid] = r;
+        added++;
+      } else if (JSON.stringify(reports[rid]) !== JSON.stringify(r)) conflicts.push(`${id}/${rid}`);
+    }
+    if (!added) continue;
+    const reasons = [...new Set([...(theirs.reasons ?? []), ...(e.reasons ?? [])])];
+    out.sessions[id] = { complete: !!theirs.complete && !!e.complete, reports, ...(reasons.length ? { reasons } : {}) };
+    merged++;
+  }
+  if (copied || merged) writes.push({ kind: "file", path: join(o.intoData, "costs.json"), content: JSON.stringify(out) });
+  if (copied || merged || conflicts.length) {
+    say("");
+    say(`API costs: ${copied} session${copied === 1 ? "" : "s"} copied, ${merged} merged${conflicts.length ? `; the same report with other numbers, the joined runner's kept: ${conflicts.join(", ")}` : ""}.`);
+  }
+}
+
+function planLinks(o: Options, now: number, say: (l: string) => void, writes: Write[]) {
+  const from = readJson(join(o.from, "modules", "links", "links.json"));
+  if (!from?.links) return;
+  const into = readJson(join(o.into, "modules", "links", "links.json")) ?? { links: {} };
+  const out: Json = { ...into, links: { ...(into.links ?? {}) } };
+  let added = 0;
+  let expired = 0;
+  const conflicts: string[] = [];
+  for (const [code, e] of Object.entries<Json>(from.links)) {
+    if (typeof e?.expiresAt === "number" && e.expiresAt <= now) {
+      expired++;
+      continue;
+    }
+    const theirs = out.links[code];
+    if (!theirs) {
+      out.links[code] = e;
+      added++;
+    } else if (theirs.sessionId !== e.sessionId) conflicts.push(code);
+  }
+  if (added) writes.push({ kind: "file", path: join(o.into, "modules", "links", "links.json"), content: JSON.stringify(out) });
+  if (added || expired || conflicts.length) {
+    say("");
+    say(`Short links: ${added} copied${expired ? `, ${expired} expired left out` : ""}${conflicts.length ? `; codes the joined runner uses for another session, its own kept: ${conflicts.join(", ")}` : ""}.`);
+  }
+}
+
+function planChildren(o: Options, say: (l: string) => void, writes: Write[]) {
+  const from = readJson(join(o.from, "modules", "peers", "children.json"));
+  if (!from) return;
+  const into = readJson(join(o.into, "modules", "peers", "children.json")) ?? {};
+  const out: Json = { ...into };
+  let added = 0;
+  for (const [id, c] of Object.entries(from))
+    if (!Object.hasOwn(out, id)) {
+      out[id] = c;
+      added++;
+    }
+  if (!added) return;
+  writes.push({ kind: "file", path: join(o.into, "modules", "peers", "children.json"), content: JSON.stringify(out) });
+  say("");
+  say(`Agent-started sessions (peers): ${added} record${added === 1 ? "" : "s"} copied.`);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Backup: a copy, a manifest of hashes, and a read-back of every file against it
+
+export interface Manifest {
+  at: number;
+  /** what was copied: the source folder by its name in the backup */
+  sources: Record<string, string>;
+  /** relative path in the backup → sha256 (files), "dir", or "link:<target>" */
+  entries: Record<string, string>;
+  /** sockets, fifos: not copied */
+  skipped: string[];
+}
+
+/** Copies `src` to `dest` (must not exist): files with their mode, folders, links as links; sockets and fifos skipped. */
+function copyTree(src: string, dest: string, rel: string, m: Manifest) {
+  const st = lstatSync(src);
+  if (st.isSymbolicLink()) {
+    const target = readlinkSync(src);
+    symlinkSync(target, dest);
+    m.entries[rel] = `link:${target}`;
+  } else if (st.isDirectory()) {
+    mkdirSync(dest, { mode: 0o700 });
+    for (const name of readdirSync(src).sort()) copyTree(join(src, name), join(dest, name), join(rel, name), m);
+    chmodSync(dest, st.mode & 0o7777);
+    m.entries[rel] = "dir";
+  } else if (st.isFile()) {
+    copyFileSync(src, dest);
+    chmodSync(dest, st.mode & 0o7777);
+    m.entries[rel] = sha(src);
+  } else m.skipped.push(rel);
+}
+
+/** Backs up folders (name in the backup → folder) to `dir`, then verifies it. Throws when it can't. */
+export function makeBackup(dir: string, sources: Record<string, string>, now: number): Manifest {
+  if (existsSync(dir)) throw new Error(`the backup folder ${dir} exists already`);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  const m: Manifest = { at: now, sources, entries: {}, skipped: [] };
+  for (const [name, src] of Object.entries(sources)) copyTree(src, join(dir, name), name, m);
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(m, null, 2), { mode: 0o600 });
+  const bad = verifyBackup(dir);
+  if (bad.length) throw new Error(`the backup in ${dir} didn't verify: ${bad.slice(0, 5).join("; ")}`);
+  return m;
+}
+
+/** Reads the backup back against its manifest: every entry there, every file's hash. Returns what's wrong (empty: verified). */
+export function verifyBackup(dir: string): string[] {
+  let m: Manifest;
+  try {
+    m = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+  } catch (e: any) {
+    return [`no readable manifest.json in ${dir} (${e?.message ?? e})`];
+  }
+  const bad: string[] = [];
+  for (const [rel, want] of Object.entries(m.entries ?? {})) {
+    const p = join(dir, rel);
+    try {
+      const st = lstatSync(p);
+      if (want === "dir") {
+        if (!st.isDirectory()) bad.push(`${rel} isn't a folder`);
+      } else if (want.startsWith("link:")) {
+        if (!st.isSymbolicLink() || readlinkSync(p) !== want.slice(5)) bad.push(`${rel} isn't the same link`);
+      } else if (!st.isFile() || sha(p) !== want) bad.push(`${rel} differs`);
+    } catch (e: any) {
+      bad.push(`${rel} can't be read (${e?.code ?? e?.message ?? e})`);
+    }
+  }
+  if (!Object.keys(m.entries ?? {}).length) bad.push("the manifest lists nothing");
+  return bad;
+}
+
+const stamp = (now: number) => new Date(now).toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-");
+
+// ---------------------------------------------------------------------------------------------------
+// Applying
+
+function writeAtomic(path: string, content: string) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${process.pid}.merge-tmp`;
+  writeFileSync(tmp, content.endsWith("\n") ? content : `${content}\n`, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, path);
+}
+
+/** Copies a file or folder that isn't there yet (never over anything). */
+function copyNew(from: string, to: string) {
+  if (existsSync(to)) return;
+  mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+  const m: Manifest = { at: 0, sources: {}, entries: {}, skipped: [] };
+  copyTree(from, to, "", m);
+}
+
+export function applyMerge(o: Options, plan: Plan, deps: Deps): { backup: string } {
+  const now = deps.now();
+  const backup = o.backupDir ?? `${o.into.replace(/\/+$/, "")}.bak-merge-${stamp(now)}`;
+  const sources: Record<string, string> = { config: o.into };
+  const intoData = real(o.intoData);
+  if (intoData !== real(o.into) && !intoData.startsWith(`${real(o.into)}/`) && isDir(o.intoData)) sources.data = o.intoData;
+  makeBackup(backup, sources, now);
+  deps.log(`Backup of the joined runner's folders: ${backup} (verified)`);
+  for (const w of plan.writes) {
+    if (w.kind === "file") writeAtomic(w.path, w.content);
+    else copyNew(w.from, w.to);
+  }
+  writeAtomic(join(o.into, RECORD), JSON.stringify({ at: now, from: real(o.from), fromData: real(o.fromData), backup, credentials: o.credentials }, null, 2));
+  return { backup };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// --remove-old: the old runner's state goes, after checks and a verified backup
+
+export interface RemovePlan {
+  lines: string[];
+  refusals: string[];
+  /** paths to delete */
+  remove: string[];
+  /** folders to remove when they end up empty */
+  thenEmpty: string[];
+}
+
+export function planRemoveOld(o: Options, deps: Deps): RemovePlan {
+  const lines: string[] = [];
+  const refusals: string[] = [];
+  const remove: string[] = [];
+  const thenEmpty: string[] = [];
+  const home = real(homedir());
+  const folders = [...new Set([o.from, o.fromData].filter(isDir).map((d) => resolve(d)))];
+  if (!isDir(o.from)) refusals.push(`--from ${o.from} isn't a folder`);
+  for (const d of folders) {
+    const r = real(d);
+    if (r !== d) refusals.push(`${d} is reached through a link (${r}): give its real path`);
+    if (r === "/" || r === home || home.startsWith(`${r}/`)) refusals.push(`${d} is your home folder or above it`);
+    for (const keep of [o.into, o.intoData]) {
+      const k = real(keep);
+      if (r === k || k.startsWith(`${r}/`) || r.startsWith(`${k}/`)) refusals.push(`${d} is or holds the joined runner's folder ${keep}`);
+    }
+  }
+  refusals.push(...runningRefusals(o, deps));
+  // The merge ran from these folders.
+  const rec = readJson(join(o.into, RECORD));
+  if (!rec) refusals.push(`no ${RECORD} in ${o.into}: run the merge with --apply first`);
+  else if (rec.from !== real(o.from) || rec.fromData !== real(o.fromData)) refusals.push(`the merge in ${o.into} was from ${rec.from} and ${rec.fromData}, not these folders`);
+  else {
+    const bad = typeof rec.backup === "string" ? verifyBackup(rec.backup) : ["no backup named"];
+    if (bad.length) refusals.push(`the merge's backup ${rec.backup} doesn't verify: ${bad.slice(0, 3).join("; ")}`);
+  }
+  // Only the old desktop runner's data: its runner.json is a desktop runner's, and nothing else is there.
+  const cfg = readJson(join(o.from, "runner.json"));
+  if (!cfg) refusals.push(`${o.from} has no runner.json`);
+  else if (!existsSync(join(o.from, "endpoint.json")) && !/^runner-/.test(String(cfg.runnerId))) refusals.push(`${o.from} doesn't look like the desktop app's runner (no endpoint.json, runner id ${cfg.runnerId})`);
+  const sameData = real(o.fromData) === real(o.from);
+  const known = (dir: string) => (dir === o.from ? (sameData ? new Set([...CONFIG_NAMES, ...DATA_NAMES]) : CONFIG_NAMES) : DATA_NAMES);
+  const kept: string[] = [];
+  for (const dir of [o.from, ...(sameData ? [] : [o.fromData])]) {
+    if (!isDir(dir)) continue;
+    for (const name of readdirSync(dir).sort()) {
+      const p = join(dir, name);
+      if (!known(dir).has(name) && !isTemp(name)) {
+        refusals.push(`${p} isn't the runner's: this folder holds something else, so nothing is removed`);
+        continue;
+      }
+      if (lstatSync(p).isSymbolicLink()) {
+        refusals.push(`${p} is a link: remove it yourself if you mean to`);
+        continue;
+      }
+      if (CREDENTIAL_NAMES.has(name) && !o.credentials) kept.push(p);
+      else remove.push(p);
+    }
+    thenEmpty.push(dir);
+  }
+  lines.push(`Remove the old runner's state from ${[...new Set([o.from, o.fromData])].join(" and ")}:`);
+  for (const p of remove) lines.push(`  remove  ${p}`);
+  for (const p of kept) lines.push(`  keep    ${p} (stored keys or Claude accounts; --credentials removes them too)`);
+  lines.push(`  then the folders themselves, if empty. A verified backup of both is made first.`);
+  return { lines, refusals, remove, thenEmpty };
+}
+
+export function applyRemoveOld(o: Options, plan: RemovePlan, deps: Deps): { backup: string } {
+  const now = deps.now();
+  const backup = o.backupDir ?? `${dirname(resolve(o.from)).replace(/\/+$/, "")}.bak-old-${stamp(now)}`;
+  const sources: Record<string, string> = { config: o.from };
+  if (real(o.fromData) !== real(o.from) && isDir(o.fromData)) sources.data = o.fromData;
+  makeBackup(backup, sources, now);
+  deps.log(`Backup of the old runner's folders: ${backup} (verified)`);
+  for (const p of plan.remove) rmSync(p, { recursive: true, force: true });
+  for (const d of plan.thenEmpty)
+    try {
+      if (!readdirSync(d).length) rmdirSync(d);
+    } catch {}
+  return { backup };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The command
+
+const USAGE = "usage: merge-runner-state.ts [--from DIR] [--from-data DIR] [--into DIR] [--into-data DIR] [--credentials] [--backup-dir DIR] [--dry-run | --apply] [--remove-old]";
+
+export function parseArgs(argv: string[], home = homedir()): Options | { error: string } {
+  const o: Options = { from: join(home, ".tether", "config"), fromData: join(home, ".tether", "data"), into: join(home, ".config", "tether"), intoData: "", apply: false, credentials: false, removeOld: false };
+  let dry = false;
+  const tilde = (v: string) => (v === "~" ? home : v.startsWith("~/") ? join(home, v.slice(2)) : resolve(v));
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    const value = () => {
+      const v = argv[++i];
+      if (v === undefined || v.startsWith("--")) throw new Error(`${a} needs a folder`);
+      return tilde(v);
+    };
+    try {
+      if (a === "--from") o.from = value();
+      else if (a === "--from-data") o.fromData = value();
+      else if (a === "--into") o.into = value();
+      else if (a === "--into-data") o.intoData = value();
+      else if (a === "--backup-dir") o.backupDir = value();
+      else if (a === "--apply") o.apply = true;
+      else if (a === "--dry-run") dry = true;
+      else if (a === "--credentials") o.credentials = true;
+      else if (a === "--remove-old") o.removeOld = true;
+      else return { error: `unknown option ${a}\n${USAGE}` };
+    } catch (e) {
+      return { error: `${(e as Error).message}\n${USAGE}` };
+    }
+  }
+  if (dry && o.apply) return { error: "--dry-run and --apply: pick one" };
+  o.intoData ||= o.into;
+  return o;
+}
+
+export function main(argv: string[], deps: Deps = realDeps, home = homedir()): number {
+  const o = parseArgs(argv, home);
+  if ("error" in o) {
+    deps.log(o.error);
+    return 2;
+  }
+  const mode = o.apply ? "" : " (dry run: nothing is changed)";
+  try {
+    if (o.removeOld) {
+      const plan = planRemoveOld(o, deps);
+      if (plan.refusals.length) {
+        deps.log(`Refused; nothing was removed:\n${plan.refusals.map((r) => `  - ${r}`).join("\n")}`);
+        return 1;
+      }
+      deps.log(`${plan.lines.join("\n")}${mode}`);
+      if (!o.apply) {
+        deps.log("\nDry run: nothing was removed. Run again with --remove-old --apply to do it.");
+        return 0;
+      }
+      const { backup } = applyRemoveOld(o, plan, deps);
+      deps.log(`\nRemoved. The backup ${backup} has everything that was there.`);
+      return 0;
+    }
+    const plan = planMerge(o, deps);
+    if (plan.refusals.length) {
+      deps.log(`Refused; nothing was changed:\n${plan.refusals.map((r) => `  - ${r}`).join("\n")}`);
+      return 1;
+    }
+    deps.log(`Merging the old desktop runner's state${mode}\n\n${plan.lines.join("\n")}`);
+    if (!o.apply) {
+      deps.log("\nDry run: nothing was changed. Run again with --apply to do it (the joined runner's folder is backed up first).");
+      return 0;
+    }
+    const { backup } = applyMerge(o, plan, deps);
+    deps.log(`\nMerged (${plan.writes.length} change${plan.writes.length === 1 ? "" : "s"}). The old runner's folders are unchanged; the joined runner's were backed up to ${backup}. Start the runner again (systemctl --user start tether-runner).`);
+    return 0;
+  } catch (e) {
+    deps.log(`Failed: ${(e as Error).message}`);
+    return 1;
+  }
+}
+
+if (import.meta.main) process.exit(main(process.argv.slice(2)));
