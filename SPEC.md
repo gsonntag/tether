@@ -1119,8 +1119,10 @@ session didn't name. A TUI's own `/clear` is the terminal's (§8: the session fo
 Commands that change the account or global config, and TUI screens, say "/name needs the
 terminal." in one line: Claude's `/config`, `/login`, `/logout`, `/install`, `/plugin`, which
 never reach it from the chat, and whatever Claude Code itself refuses ("isn't available in this
-environment", worded the same), and on Codex those of the TUI's commands the app-server has no
-call for. Without this Codex's would reach the model as text.
+environment", worded the same); on Codex the TUI's commands the app-server has no call for
+(`/init` too: Tether doesn't copy the TUI's AGENTS.md prompt); on Antigravity its TUI commands that
+ACP doesn't advertise (`/diff`, `/resume`, `/rewind`, …); on OpenCode its TUI's own commands that
+aren't the server's (`/undo`, `/compact`, …). Without this they would reach the model as text.
 
 **`/goal` on Claude.** "Goal set: …" shows, and Claude works. Each time it would stop, Claude Code
 evaluates the condition: not met, "Not done yet: <reason>" shows and Claude goes on. Met, "Goal
@@ -1132,7 +1134,8 @@ says so.
 it can't be part of a running turn. That includes the TUI's own commands a harness doesn't list
 (Claude Code's built-ins its SDK leaves out, such as `/diff` or `/resume`, and the init message's
 `terminal_slash_commands`; OpenCode's TUI commands, such as `/undo`): they wait for the turn too,
-instead of reaching the model as text.
+instead of reaching the model as text. On a harness that can't steer (Antigravity) a command typed
+mid-turn waits in the queue too, where plain words are refused.
 
 **Freshness.** Claude Code's list is fixed at start: a command file added since shows after the
 next `reloadSkills()`, which runs at most every 30 seconds and only between turns.

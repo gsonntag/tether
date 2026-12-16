@@ -11,7 +11,7 @@ import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { MODES_PLUGIN, PLUGIN } from "./paths";
 import type { Attachment } from "../../../../shared/attachments";
-import type { HarnessCommand } from "../../../../shared/commands";
+import { needsTerminal, type HarnessCommand } from "../../../../shared/commands";
 import { tetherOrigin } from "../../../../shared/fromTether";
 import type { Billing, Part, RequestQuestion } from "../../../../shared/transcript";
 import { nativeImages } from "../../core/attachments";
@@ -630,6 +630,8 @@ export class OcDriver implements Driver {
     if (this.host && pin.model) this.assertHostModel(pin.model.modelID, pin.variant);
     const command = this.readOnly ? undefined : parseCommand(text);
     const isCmd = command ? await this.serverCommand(text) : false;
+    // One of the TUI's own (the core answers these): never prompt text for the model.
+    if (command && !isCmd && isTuiCommand(text)) throw new Error(needsTerminal(command.name));
     if (hooks?.beforeEnqueue && !hooks.beforeEnqueue()) throw new SendCancelled();
     const messageID = ocId("msg");
     const { send, shown: parts, origin } = this.parts(text, attachments);

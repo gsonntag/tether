@@ -7,8 +7,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunnerToServer } from "../../../shared/protocol";
-import type { HarnessCapabilities } from "../../../shared/transcript";
-import { tetherRoute } from "../../../shared/commands";
+import type { HarnessCapabilities, HarnessId } from "../../../shared/transcript";
+import { tetherRoute, type CommandRoute } from "../../../shared/commands";
+import { agyCommandRoute } from "../adapters/antigravity/commands";
+import { claudeCommandRoute } from "../adapters/claude/commands";
+import { codexCommandRoute } from "../adapters/codex/commands";
+import { opencodeCommandRoute } from "../adapters/opencode/commands";
 import { saveConfig } from "../config";
 import { RequestBroker } from "./broker";
 import { EventBus } from "./bus";
@@ -21,8 +25,8 @@ import { SessionCore } from "./sessions";
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((f) => f()));
 
-function setup(caps: Partial<HarnessCapabilities> = {}, o: { idleMs?: number; prefsFile?: string } = {}) {
-  const adapter = new FakeAdapter();
+function setup(caps: Partial<HarnessCapabilities> = {}, o: { idleMs?: number; prefsFile?: string; harness?: HarnessId } = {}) {
+  const adapter = new FakeAdapter(o.harness);
   adapter.capabilities = { ...FAKE_CAPS, ...caps };
   const bus = new EventBus<CoreEvents>();
   const frames: RunnerToServer[] = [];
@@ -742,6 +746,73 @@ describe("Tether's own commands: /mode, /plan, /clear (SPEC §9 Commands)", () =
     await expect(live.send("claude:s1", "/clear")).rejects.toThrow("not / commands");
     await expect(live.freshSession(await core.open("claude:s1"))).rejects.toThrow("A side chat can't start a new session");
   });
+});
+
+describe("each harness's own routes, through the core (SPEC §9 Commands)", () => {
+  const ROUTES: Record<HarnessId, (name: string, args: string) => CommandRoute | undefined> = { claude: claudeCommandRoute, codex: codexCommandRoute, antigravity: agyCommandRoute, opencode: opencodeCommandRoute };
+  const MODES = [{ id: "default", label: "Ask first" }, { id: "acceptEdits", label: "Accept edits" }, { id: "plan", label: "Plan" }];
+  const texts = (live: LiveControl, id: string) => live["core"].sessions.get(id)!.transcript!.messages.map((m) => (m.parts[0] as any)?.text);
+  /** A fake harness under `harness`'s id with its real route; canSteer as that harness has it. */
+  function harness(h: HarnessId, canSteer = h !== "antigravity") {
+    const c = setup({ commands: true, canSteer }, { harness: h });
+    const folder = mkdtempSync(join(tmpdir(), "tether-cmd-"));
+    c.adapter.addStored("s1", [], { projectPath: folder });
+    c.adapter.commandRoute = ROUTES[h];
+    c.adapter.listModels = async () => ({ models: [{ id: "default", label: "Default" }, { id: "small", label: "Small" }], efforts: [{ id: "low", label: "Low" }], permissionModes: MODES });
+    return { ...c, folder, id: `${h}:s1` };
+  }
+
+  /** `cmd` typed while a turn runs: it waits in the queue (never steered, never sent), then Tether answers it. */
+  async function midTurn(h: HarnessId, cmd: string, answer: string) {
+    const { adapter, live, core, id } = harness(h);
+    const hold = held();
+    adapter.script = (t) => (t === "start" ? [hold.step, idle] : [idle]);
+    void live.send(id, "start");
+    await Bun.sleep(5);
+    await live.steer(id, cmd);
+    const d = adapter.drivers[0]!;
+    expect(d.steered).toEqual([]);
+    expect((await core.open(id)).state.queue?.map((q) => q.text)).toEqual([cmd]);
+    hold.release();
+    await Bun.sleep(400);
+    expect(d.sent).toEqual(["start"]);
+    expect((await core.open(id)).state.queue ?? []).toEqual([]);
+    expect(texts(live, id).slice(-2)).toEqual([cmd, answer]);
+  }
+
+  test("Codex /init typed mid-turn waits for the turn, then needs the terminal; it never reaches the model", () => midTurn("codex", "/init", "/init needs the terminal."));
+  test("OpenCode /undo typed mid-turn waits, then is answered; it never goes as prompt text", () => midTurn("opencode", "/undo", "/undo needs the terminal."));
+  test("Antigravity (which can't steer) /diff typed mid-turn waits in the queue instead of being refused, then is answered", () => midTurn("antigravity", "/diff", "/diff needs the terminal."));
+
+  test("Antigravity: plain words mid-turn are still refused (it can't steer)", async () => {
+    const { adapter, live, id } = harness("antigravity");
+    const hold = held();
+    adapter.script = (t) => (t === "start" ? [hold.step, idle] : [idle]);
+    void live.send(id, "start");
+    await Bun.sleep(5);
+    await expect(live.steer(id, "plain words")).rejects.toThrow("can't take a message while it works");
+    hold.release();
+  });
+
+  for (const h of ["claude", "codex", "antigravity", "opencode"] as HarnessId[])
+    test(`${h}: /clear and /new keep the harness, folder, source, model, effort and mode`, async () => {
+      const { adapter, live, core, prefs, folder, id } = harness(h);
+      prefs.set(id, { source: "anthropic" });
+      await live.setModel(id, "small");
+      await live.setEffort(id, "low");
+      await live.setPermissionMode(id, "acceptEdits");
+      for (const cmd of ["/clear", "/new Second"]) {
+        await live.send(id, cmd);
+        const fresh = (await core.open(id)).state.continuedIn!;
+        expect(fresh.startsWith(`${h}:`)).toBe(true);
+        const n = await core.open(fresh);
+        expect(n.summary.harness).toBe(h);
+        expect(n.summary.projectPath).toBe(folder);
+        expect(live.sourceOf(n)).toBe("anthropic");
+        expect({ model: n.state.model, effort: n.state.effort, permissionMode: n.state.permissionMode }).toEqual({ model: "small", effort: "low", permissionMode: "acceptEdits" });
+      }
+      expect(adapter.drivers.flatMap((d) => d.sent)).toEqual([]);
+    });
 });
 
 describe("a stored session's mode (the harness's own store against the one Tether kept)", () => {

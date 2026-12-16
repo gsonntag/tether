@@ -16,3 +16,7 @@ test("Tether's own on Antigravity: /model, /effort, /rename, /mode and /permissi
 test("/plan is agy's own planning workflow: it goes to agy, as its workflows and skills do", () => {
   for (const n of ["plan", "goal", "compact", "usage", "grill-me"]) expect(route(n, "x")).toBeUndefined();
 });
+
+test("agy's TUI commands ACP doesn't advertise need the terminal (they'd reach the model as text)", () => {
+  for (const n of ["diff", "copy", "resume", "switch", "rewind", "undo", "fork", "branch", "context", "credits", "theme"]) expect(route(n)).toEqual({ terminal: true });
+});

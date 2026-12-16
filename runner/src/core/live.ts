@@ -946,7 +946,11 @@ export class LiveControl {
       if (!out) throw new Error(PAUSED_TEXT);
       return out;
     }
-    if (!s.capabilities.canSteer) throw new Error(`${AGENT_NAMES[s.summary.harness]} can't take a message while it works. Wait for it to finish.`);
+    if (!s.capabilities.canSteer) {
+      // A command waits for the turn, as in the queue (SPEC §9 Commands), steering or not.
+      if (s.state.status !== "idle" && (await this.commands.isCommand(s, text))) return void (await this.queue.add(id, text, attachments));
+      throw new Error(`${AGENT_NAMES[s.summary.harness]} can't take a message while it works. Wait for it to finish.`);
+    }
     // A send still on its way (Claude Code starting): this follows that message, into its turn.
     while (s.sending && s.sentOut !== s.sending) await Bun.sleep(20);
     if (s.state.mode === "terminal") return void (await this.queue.add(id, text, attachments));

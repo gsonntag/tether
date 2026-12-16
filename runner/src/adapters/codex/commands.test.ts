@@ -16,3 +16,9 @@ test("TUI screens the app-server has no call for still need the terminal; its ow
   for (const n of ["diff", "status", "resume", "fork", "usage"]) expect(codexCommandRoute(n, "")).toEqual({ terminal: true });
   for (const n of ["compact", "review", "goal"]) expect(codexCommandRoute(n, "")).toBeUndefined();
 });
+
+test("every TUI command of 0.177.4 that used to reach the model as text needs the terminal, /init too (decision 5)", () => {
+  const toModel = ["presets", "daybreak", "ide", "vim", "approve", "memories", "import", "hooks", "archive", "delete", "worktree", "init", "config", "recap", "voice", "agents", "side", "export", "raw", "tui", "daemon", "rc", "warnings", "cd", "pwd", "pets", "feedback", "subagents"];
+  expect(toModel).toHaveLength(28);
+  for (const n of toModel) expect(codexCommandRoute(n, "")).toEqual({ terminal: true });
+});

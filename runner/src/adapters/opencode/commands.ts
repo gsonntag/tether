@@ -16,7 +16,11 @@ const TUI_ONLY = new Set([
 
 export const isTuiCommand = (text: string) => TUI_ONLY.has(parseCommand(text)?.name ?? "");
 
-/** /model (OpenCode's /models, /mo), /effort (its /variants: a model's variant is Tether's effort), /rename, /mode (its /agents: Tether's modes are agents), /clear and /new. */
+/**
+ * /model (OpenCode's /models, /mo), /effort (its /variants: a model's variant is Tether's effort),
+ * /rename, /mode (its /agents: Tether's modes are agents), /clear and /new. Its other TUI commands
+ * have no server call Tether makes: "needs the terminal", never prompt text.
+ */
 export function opencodeCommandRoute(name: string, args: string): CommandRoute | undefined {
-  return tetherRoute(name, args, { model: ["models", "mo"], effort: ["variants"], mode: ["agents"] });
+  return tetherRoute(name, args, { model: ["models", "mo"], effort: ["variants"], mode: ["agents"] }) ?? (TUI_ONLY.has(name) ? { terminal: true } : undefined);
 }

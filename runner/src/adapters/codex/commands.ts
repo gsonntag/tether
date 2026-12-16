@@ -11,10 +11,18 @@ export const CODEX_BUILTINS: HarnessCommand[] = [
   { name: "review", description: "Review your current changes", args: "[<instructions>]" },
 ];
 
-/** TUI commands with no call in the app-server. Codex can't report these either; typed, they'd go to the model as text. */
-const TERMINAL_ONLY = new Set(["apps", "approvals", "agent", "copy", "diff", "exit", "experimental", "fork", "keymap", "logout", "mcp", "mention", "plugins", "prompts", "ps", "quit", "resume", "skills", "statusline", "status", "stop", "theme", "title", "usage"]);
+/**
+ * TUI commands with no call in the app-server (0.177.4, and names older ones had). Codex can't
+ * report these either; typed, they'd go to the model as text, so Tether answers "needs the terminal".
+ * `/init` too: the TUI sends a built-in AGENTS.md prompt that Tether doesn't copy.
+ */
+const TERMINAL_ONLY = new Set([
+  "agent", "agents", "apps", "approvals", "approve", "archive", "cd", "config", "copy", "daemon", "daybreak", "delete", "diff", "exit", "experimental",
+  "export", "feedback", "fork", "hooks", "ide", "import", "init", "keymap", "logout", "mcp", "memories", "mention", "pets", "plugins", "presets",
+  "prompts", "ps", "pwd", "quit", "raw", "rc", "recap", "resume", "side", "skills", "statusline", "status", "stop", "subagents", "theme", "title",
+  "tui", "usage", "vim", "voice", "warnings", "worktree",
+]);
 
-/** Tether's own commands: /plan is Tether's Plan mode (collaboration mode plan, modes.ts), /permissions the mode, /new and /clear a fresh session. */
 export function codexCommandRoute(name: string, args: string): CommandRoute | undefined {
   return TERMINAL_ONLY.has(name) ? { terminal: true } : tetherRoute(name, args, { mode: ["permissions"], plan: true });
 }
