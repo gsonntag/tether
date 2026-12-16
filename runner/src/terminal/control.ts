@@ -229,8 +229,11 @@ export class TerminalControl {
       // seen before (the same `typeId`: a page showing the terminal again) opens it, types nothing.
       if (a.type !== undefined) {
         const text = this.typable(s, a.type);
-        if (!a.typeId || !this.typeIds.has(a.typeId)) typing = { s, text };
-        if (a.typeId) this.noteTypeId(a.typeId);
+        if (!a.typeId) throw new Error("A command to type needs its request id.");
+        const seen = this.typeIds.get(s.id) ?? new Set<string>();
+        if (!seen.has(a.typeId)) typing = { s, text };
+        seen.add(a.typeId.slice(0, 100));
+        this.typeIds.set(s.id, seen);
       }
       if (s.retry?.phase === "waiting") await this.o.live.cancelRetry(s.id);
       await this.enter(s, { stop: a.stop, cols: a.cols, rows: a.rows });
@@ -243,15 +246,8 @@ export class TerminalControl {
     return { attachId: a.attachId, target };
   }
 
-  /** openTerminal `type` requests taken (their `typeId`s, the newest few hundred): one is typed once at most. */
-  private typeIds = new Set<string>();
-  private noteTypeId(id: string) {
-    this.typeIds.add(id.slice(0, 100));
-    for (const old of this.typeIds) {
-      if (this.typeIds.size <= 500) break;
-      this.typeIds.delete(old);
-    }
-  }
+  /** each session's openTerminal `type` requests taken (their `typeId`s), for its TUI's lifetime: one is typed once at most. */
+  private typeIds = new Map<string, Set<string>>();
   /** each session's pending type (one at a time: a newer one replaces it) */
   private typing = new Map<string, symbol>();
 
@@ -311,11 +307,14 @@ export class TerminalControl {
             plain = !!after && after.state === "idle" && (after.prompt ?? "normal") === "normal";
             if (plain && after!.input?.trim() === text) return this.log(`${s.id}: typed ${text} in its terminal, for the person to run`);
           }
-          // Something else in the box (keys typed meanwhile, a redraw): cleared, not left half-typed.
-          if (plain) {
+          // Only part of it landed (the box holds a start of it, nothing else): cleared, not left
+          // half-typed. Anything else there (the person typed on) is theirs: left alone.
+          const box = after?.input?.trim() ?? "";
+          if (plain && box && box !== text && text.startsWith(box)) {
             await this.o.tmux.keys(name, "C-u");
-            return this.log(`${s.id}: ${text} was typed but the box held ${JSON.stringify((after!.input ?? "").slice(0, 80))}; cleared`);
+            return this.log(`${s.id}: ${text} was typed but only ${JSON.stringify(box)} landed; cleared`);
           }
+          if (plain) return this.log(`${s.id}: ${text} was typed and the box holds more now (the person's own); left as it is`);
           return this.log(`${s.id}: ${text} was typed, then the screen wasn't at its prompt (${after?.state ?? "unread"}); left as it is`);
         }
         await Bun.sleep(this.o.typePollMs ?? 500);
@@ -592,6 +591,7 @@ export class TerminalControl {
   private async gone(id: string, back = false) {
     const name = this.tuis.get(id);
     if (!name) return;
+    this.typeIds.delete(id);
     const route = this.costRoutes.get(name);
     if (route) this.dropRouteLater(name, route);
     this.tuis.delete(id);

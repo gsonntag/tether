@@ -1672,15 +1672,27 @@ describe("a TUI-only command typed for you (openTerminal `type`, SPEC §9 Comman
     expect(tmux.typed).toEqual([["t-claude-s1", "/skills"]]);
   });
 
-  test("the box doesn't hold just that after typing: cleared (C-u); a question came up instead: left alone, nothing pressed", async () => {
+  test("only part of it landed: cleared (C-u); the person typed on: their text left alone; a question came up: nothing pressed", async () => {
     const adapter = withCommands();
     const { term, tmux } = setup({ adapter });
     adapter.addStored("s1", []);
     tmux.screens.set("t-claude-s1", "IDLE");
-    tmux.afterType = (name) => tmux.screens.set(name, "IDLE BOX:x/skills");
+    tmux.afterType = (name) => tmux.screens.set(name, "IDLE BOX:/ski");
     await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills", typeId: "t1" });
     await until(() => tmux.pressed.length > 0);
     expect(tmux.log).toEqual(["type /skills", "key C-u"]);
+    // More than it typed (the person's own words after it, or before it): never cleared.
+    for (const [box, id] of [["/skills and my notes", "t1b"], ["x/skills", "t1c"]] as const) {
+      tmux.log = [];
+      tmux.pressed = [];
+      tmux.screens.set("t-claude-s1", "IDLE");
+      tmux.afterType = (name) => tmux.screens.set(name, `IDLE BOX:${box}`);
+      await term.open({ sessionId: "claude:s1", attachId: `a-${id}`, cols: 80, rows: 24, type: "/skills", typeId: id });
+      await until(() => tmux.log.length > 0);
+      await Bun.sleep(150);
+      expect(tmux.log).toEqual(["type /skills"]);
+      expect(tmux.pressed).toEqual([]);
+    }
     // A dialog between typing and the Enter that never comes: nothing more goes in.
     tmux.log = [];
     tmux.pressed = [];
@@ -1747,7 +1759,7 @@ describe("a TUI-only command typed for you (openTerminal `type`, SPEC §9 Comman
     const { term, tmux } = setup({ adapter });
     adapter.addStored("s1", []);
     tmux.screens.set("t-claude-s1", "Do you trust the files in this folder? 1. Yes 2. No");
-    await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills" });
+    await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills", typeId: "tx" });
     await Bun.sleep(200);
     expect(tmux.typed).toEqual([]);
     expect(tmux.pressed).toEqual([]);
@@ -1768,7 +1780,7 @@ describe("a TUI-only command typed for you (openTerminal `type`, SPEC §9 Comman
     const { term, tmux } = setup({ adapter });
     adapter.addStored("s1", []);
     tmux.screens.set("t-claude-s1", "starting up");
-    await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills" });
+    await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills", typeId: "tx" });
     tmux.sessions.delete("t-claude-s1");
     tmux.screens.set("t-claude-s1", "IDLE");
     await Bun.sleep(60);
