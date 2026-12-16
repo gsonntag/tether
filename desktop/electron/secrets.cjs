@@ -42,8 +42,8 @@ function readJson(path) {
   }
 }
 
-/** A host runner's token name: a runner id (server/src/local.ts localRunnerName), never the app's, the wildcard `runner`, or This Mac's. */
-const HOST_TOKEN_NAME = /^[A-Za-z0-9._-]{1,80}$/;
+/** A host runner's token name: a runner id starting with a letter or digit (server/src/local.ts localRunnerName), never the app's, the wildcard `runner`, or This Mac's. */
+const HOST_TOKEN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const hostTokenName = (name) => typeof name === 'string' && HOST_TOKEN_NAME.test(name) && name !== 'app' && name !== 'runner' && name !== RUNNER_ID;
 
 const usable = (t) => typeof t === 'string' && t.length >= 24 && /^[\x21-\x7e]+$/.test(t);

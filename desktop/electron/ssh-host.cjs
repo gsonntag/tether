@@ -412,7 +412,7 @@ class SshHost {
     if (r.result === 'notnamed') return new HostError(`The runner on ${this.alias} now names another folder for its apps than the one ${PRODUCT_NAME} checked, so nothing was written. Check again.`, 'guest_moved');
     if (r.result === 'upstreams_unsafe') {
       const why = r.why === 'link' ? 'is a link or not a folder' : r.why === 'owner' ? 'belongs to another user' : r.why === 'file' ? `has a folder where ${PRODUCT_NAME}'s file goes` : `can be read by others (${/^[dlrwxsStT.@+-]{10,12}$/u.test(r.mode ?? '') ? r.mode : 'not 700'})`;
-      return new HostError(`${dir} on ${this.alias} ${why}, so ${PRODUCT_NAME} won't put this computer's token there. It must be a folder of yours with mode 700 (chmod 700 ${dir}); the runner makes it so when it creates it. Fix it there, then check again.`, 'guest_unsafe_folder');
+      return new HostError(`${dir} on ${this.alias} ${why}, so ${PRODUCT_NAME} won't put this computer's token there. It must be a folder of yours with mode 700 (chmod 700 ${dir}; the runner closes a folder of yours itself at its next scan). Fix it there, then check again.`, 'guest_unsafe_folder');
     }
     return null;
   }

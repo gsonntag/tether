@@ -49,9 +49,10 @@ const INSTANCE_PATTERN = /^[0-9a-f]{16,64}$/u;
 /**
  * A runner id the app may adopt on a host (guest mode): the runner's own id, which names its token in
  * runner-tokens.json, so the server's rule for local token names (server/src/local.ts
- * localRunnerName): never `app`, `runner`, or This Mac's `runner-local`.
+ * localRunnerName): starting with a letter or digit (no `.`, `..`, leading dot or dash); never `app`,
+ * `runner`, or This Mac's `runner-local`.
  */
-const HOST_RUNNER_ID_PATTERN = /^[A-Za-z0-9._-]{1,80}$/u;
+const HOST_RUNNER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/u;
 const RESERVED_RUNNER_IDS = new Set(['app', 'runner', 'runner-local']);
 /** A systemd unit or launchd label a runner says it runs under (runner/src/discovery.ts serviceName). */
 const SERVICE_PATTERN = /^[A-Za-z0-9@._-]{1,80}$/u;
@@ -141,7 +142,7 @@ const checkMode = (m) => check('service mode', m, MODES.has(m));
 const checkBun = (p) => check('Bun path', p, remotePath(p) && p.endsWith('/bun'));
 const checkInstance = (i) => check('instance id', i, typeof i === 'string' && INSTANCE_PATTERN.test(i));
 /** A runner id a guest adopts (HOST_RUNNER_ID_PATTERN, not reserved). */
-const hostRunnerId = (id) => typeof id === 'string' && HOST_RUNNER_ID_PATTERN.test(id) && !RESERVED_RUNNER_IDS.has(id) && !id.startsWith('.');
+const hostRunnerId = (id) => typeof id === 'string' && HOST_RUNNER_ID_PATTERN.test(id) && !RESERVED_RUNNER_IDS.has(id);
 const checkHostRunnerId = (id) => check('runner id', id, hostRunnerId(id));
 /** A guest's instance: its upstream file's name, desktop-<instance>, must fit the runner's 64 characters. */
 const checkGuestInstance = (i) => check('instance id', i, typeof i === 'string' && INSTANCE_PATTERN.test(i) && i.length <= 56);

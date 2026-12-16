@@ -132,7 +132,7 @@ test("tokens: a guest's token is named after the runner's own id; never app, run
   assert.equal(ensureToken(f, CLOUD_ID), t);
   assert.equal(prepareTokens(f, [CLOUD_ID, 'runner-devbox']).app.length > 20, true);
   assert.equal(JSON.parse(readFileSync(f, 'utf8'))[CLOUD_ID], t, 'kept across launches');
-  for (const bad of ['app', 'runner', 'runner-local', 'a:b', 'x'.repeat(81), '', 'a/b', 'é']) {
+  for (const bad of ['app', 'runner', 'runner-local', 'a:b', 'x'.repeat(81), '', 'a/b', 'é', '.', '..', '.hidden', '-x', '_x']) {
     assert.equal(hostTokenName(bad), false, bad);
     assert.throws(() => ensureToken(f, bad));
   }
@@ -141,7 +141,8 @@ test("tokens: a guest's token is named after the runner's own id; never app, run
   assert.ok(!(CLOUD_ID in JSON.parse(readFileSync(f, 'utf8'))));
   assert.equal(scripts.hostRunnerId(CLOUD_ID), true);
   assert.equal(scripts.hostRunnerId('runner-local'), false);
-  assert.equal(scripts.hostRunnerId('.x'), false);
+  for (const bad of ['.x', '..', '-x', '_x']) assert.equal(scripts.hostRunnerId(bad), false, bad);
+  assert.equal(scripts.hostRunnerId('x'.repeat(80)), true);
 });
 
 test('the tunnel: a guest forwards to its own socket, ~/.tether/run/<instance>.sock; nothing else', () => {
