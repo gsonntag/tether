@@ -70,7 +70,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 
 // ---------------------------------------------------------------------------------------------------
 // Types (loose: the files are read as JSON and checked as they're used)
@@ -112,6 +112,8 @@ export interface Plan {
   /** what it says, line by line */
   lines: string[];
   writes: Write[];
+  /** where the joined runner's folders are backed up before anything is written */
+  backup: string;
   /** reasons it can't go on (printed, exit 1) */
   refusals: string[];
 }
@@ -142,10 +144,19 @@ function readJson(path: string): Json | undefined {
     const v = JSON.parse(readFileSync(path, "utf8"));
     return v && typeof v === "object" && !Array.isArray(v) ? v : undefined;
   } catch (e: any) {
-    if (e?.code === "ENOENT") return undefined;
+    // Not there (ENOTDIR: a file where a folder should be, which the write check names).
+    if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return undefined;
     throw new Error(`${path} can't be read as JSON (${e?.message ?? e})`);
   }
 }
+
+const isLink = (p: string) => {
+  try {
+    return lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
 
 const isDir = (p: string) => {
   try {
@@ -156,13 +167,115 @@ const isDir = (p: string) => {
   }
 };
 
-const real = (p: string) => {
-  try {
-    return realpathSync(p);
-  } catch {
-    return resolve(p);
+/**
+ * A path with every link resolved: the real path of its nearest existing ancestor, plus the rest.
+ * Two spellings of one folder (a link, `..`, a trailing slash) give the same answer, also for a folder
+ * that doesn't exist yet (a backup).
+ */
+export function canonical(p: string): string {
+  let cur = resolve(p);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      return join(realpathSync(cur), ...rest);
+    } catch {}
+    const parent = dirname(cur);
+    if (parent === cur) return resolve(p);
+    rest.unshift(basename(cur));
+    cur = parent;
   }
-};
+}
+const real = canonical;
+
+/** How two real paths relate: the same, one inside the other, or apart. */
+const within = (inner: string, outer: string) => inner === outer || inner.startsWith(outer.endsWith("/") ? outer : `${outer}/`);
+
+/** A folder the tool reads, writes or backs up to: its option, the path given, and what it is. */
+export interface Tree {
+  flag: string;
+  path: string;
+  /** sources are read (and, by --remove-old, removed); targets are written; a backup is created */
+  role: "source" | "target" | "backup";
+}
+
+/**
+ * Refusals for protected folders that overlap: a target or backup that is, holds or sits inside a
+ * source, a backup inside a target (or holding one), and so on, compared by their real paths (links
+ * resolved). A source's config and data may be one folder, and so may a target's: that is a runner's
+ * own layout when its data folder isn't set.
+ */
+export function overlapRefusals(given: Tree[]): string[] {
+  const out: string[] = [];
+  const shown = (t: Tree, r: string) => `${t.flag} ${t.path}${r !== resolve(t.path) ? ` (really ${r})` : ""}`;
+  // One folder given twice in one role (--into and --into-data both the default) is said once.
+  const trees: Tree[] = [];
+  const reals: string[] = [];
+  for (const t of given) {
+    const r = canonical(t.path);
+    const i = trees.findIndex((u, k) => u.role === t.role && t.role !== "backup" && reals[k] === r);
+    if (i >= 0) trees[i] = { ...trees[i]!, flag: `${trees[i]!.flag} and ${t.flag}` };
+    else {
+      trees.push(t);
+      reals.push(r);
+    }
+  }
+  for (let i = 0; i < trees.length; i++)
+    for (let j = i + 1; j < trees.length; j++) {
+      const [a, b] = [trees[i]!, trees[j]!];
+      const [ra, rb] = [reals[i]!, reals[j]!];
+      if (a.role === b.role && a.role !== "backup") continue;
+      if (ra === rb) out.push(`${shown(b, rb)} is the same folder as ${shown(a, ra)}`);
+      else if (within(rb, ra)) out.push(`${shown(b, rb)} is inside ${shown(a, ra)}`);
+      else if (within(ra, rb)) out.push(`${shown(a, ra)} is inside ${shown(b, rb)}`);
+    }
+  return out;
+}
+
+/**
+ * Why a write to `path` (under the target folder `root`) is refused: a link anywhere between the root's
+ * real folder and the path, a parent that isn't a real folder of yours, or something other than a
+ * plain file of yours where the file goes. A link would send the write outside the folder the backup
+ * covers. `fresh`: the path must not exist at all (a copy never goes over anything).
+ */
+export function writeRefusal(root: string, path: string, fresh = false): string | undefined {
+  const uid = process.getuid?.();
+  const rel = relative(root, path);
+  if (rel.startsWith("..") || rel === "" || resolve(root, rel) !== resolve(path)) return `${path} isn't inside ${root}`;
+  const base = canonical(root);
+  try {
+    const st = lstatSync(base);
+    if (!st.isDirectory()) return `${root} isn't a folder`;
+    if (uid !== undefined && st.uid !== uid) return `${root} isn't your folder (owner uid ${st.uid})`;
+  } catch (e: any) {
+    if (e?.code === "ENOENT") return undefined; // the target folder is made fresh, as real folders
+    return `${root} can't be checked (${e?.code ?? e?.message ?? e})`;
+  }
+  const parts = rel.split("/").filter(Boolean);
+  let cur = base;
+  for (let i = 0; i < parts.length; i++) {
+    cur = join(cur, parts[i]!);
+    const last = i === parts.length - 1;
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch (e: any) {
+      if (e?.code === "ENOENT") return undefined; // created fresh from here down
+      return `${cur} can't be checked (${e?.code ?? e?.message ?? e})`;
+    }
+    if (st.isSymbolicLink()) {
+      let to = "";
+      try {
+        to = readlinkSync(cur);
+      } catch {}
+      return `${cur} is a link${to ? ` (to ${to})` : ""}: the merge doesn't write through links, so ${path} is refused`;
+    }
+    if (uid !== undefined && st.uid !== uid) return `${cur} isn't yours (owner uid ${st.uid}), so ${path} is refused`;
+    if (!last && !st.isDirectory()) return `${cur} isn't a folder, so ${path} is refused`;
+    if (last && fresh) return `${cur} exists already`;
+    if (last && !st.isFile()) return `${cur} isn't a plain file`;
+  }
+  return undefined;
+}
 
 /** Short, one line: a value as printed in the report. */
 const show = (v: unknown, max = 120) => {
@@ -244,21 +357,50 @@ export function runningRefusals(o: Options, deps: Deps): string[] {
 // ---------------------------------------------------------------------------------------------------
 // The merge plan (reads only)
 
+/** The merge's backup folder: --backup-dir, else `<into>.bak-merge-<time>` beside --into. */
+export const mergeBackupPath = (o: Options, now: number) => o.backupDir ?? `${o.into.replace(/\/+$/, "")}.bak-merge-${stamp(now)}`;
+
+/** The folders a merge reads, writes and backs up to; none may overlap another of a different kind. */
+const mergeTrees = (o: Options, backup: string): Tree[] => [
+  { flag: "--from", path: o.from, role: "source" },
+  { flag: "--from-data", path: o.fromData, role: "source" },
+  { flag: "--into", path: o.into, role: "target" },
+  { flag: "--into-data", path: o.intoData, role: "target" },
+  { flag: o.backupDir ? "--backup-dir" : "the backup", path: backup, role: "backup" },
+];
+
+/** The target folder a write goes under (the longer of --into and --into-data when one holds the other). */
+const rootOf = (o: Options, path: string) => [o.into, o.intoData].filter((r) => path.startsWith(`${r.replace(/\/+$/, "")}/`)).sort((a, b) => b.length - a.length)[0] ?? o.into;
+
+/** Every write of the plan, and the record, checked for links and folders that aren't yours. */
+export function writeRefusals(o: Options, writes: Write[]): string[] {
+  const out: string[] = [];
+  const check = (path: string, fresh: boolean) => {
+    const r = writeRefusal(rootOf(o, path), path, fresh);
+    if (r) out.push(r);
+  };
+  for (const w of writes) check(w.kind === "file" ? w.path : w.to, w.kind === "copy");
+  check(join(o.into, RECORD), false);
+  return [...new Set(out)];
+}
+
 export function planMerge(o: Options, deps: Deps): Plan {
   const lines: string[] = [];
   const writes: Write[] = [];
   const refusals: string[] = [];
   const say = (l: string) => lines.push(l);
+  const backup = mergeBackupPath(o, deps.now());
 
-  for (const [what, dir] of [["--from", o.from], ["--into", o.into]] as const) if (!isDir(dir)) refusals.push(`${what} ${dir} isn't a folder`);
-  if (refusals.length) return { lines, writes, refusals };
-  if (real(o.from) === real(o.into)) refusals.push("--from and --into are the same folder");
+  for (const [what, dir] of [["--from", o.from], ["--into", o.into]] as const) if (!isDir(real(dir))) refusals.push(`${what} ${dir} isn't a folder`);
+  if (refusals.length) return { lines, writes, backup, refusals };
+  // Nothing written may land in what is read, nor a backup in what it backs up (or the other way).
+  refusals.push(...overlapRefusals(mergeTrees(o, backup)));
   const fromCfg = readJson(join(o.from, "runner.json"));
   const intoCfg = readJson(join(o.into, "runner.json"));
   if (!fromCfg) refusals.push(`${o.from} has no runner.json: it isn't a runner's config folder`);
   if (!intoCfg) refusals.push(`${o.into} has no runner.json: start the joined runner once first`);
   refusals.push(...runningRefusals(o, deps));
-  if (refusals.length || !fromCfg || !intoCfg) return { lines, writes, refusals };
+  if (refusals.length || !fromCfg || !intoCfg) return { lines, writes, backup, refusals };
 
   const now = deps.now();
   say(`From the old runner ${fromCfg.runnerId ?? "?"}: ${o.from} (data ${o.fromData})`);
@@ -347,7 +489,8 @@ export function planMerge(o: Options, deps: Deps): Plan {
     say("");
     say("Nothing to merge.");
   }
-  return { lines, writes, refusals };
+  refusals.push(...writeRefusals(o, writes));
+  return { lines, writes, backup, refusals };
 }
 
 /** A session's prefs as they go to the joined runner: no process of the old runner's, the queue held. */
@@ -649,7 +792,7 @@ function copyTree(src: string, dest: string, rel: string, m: Manifest) {
 
 /** Backs up folders (name in the backup → folder) to `dir`, then verifies it. Throws when it can't. */
 export function makeBackup(dir: string, sources: Record<string, string>, now: number): Manifest {
-  if (existsSync(dir)) throw new Error(`the backup folder ${dir} exists already`);
+  if (existsSync(dir) || isLink(dir)) throw new Error(`the backup folder ${dir} exists already`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
   const m: Manifest = { at: now, sources, entries: {}, skipped: [] };
@@ -709,10 +852,15 @@ function copyNew(from: string, to: string) {
 
 export function applyMerge(o: Options, plan: Plan, deps: Deps): { backup: string } {
   const now = deps.now();
-  const backup = o.backupDir ?? `${o.into.replace(/\/+$/, "")}.bak-merge-${stamp(now)}`;
-  const sources: Record<string, string> = { config: o.into };
+  const backup = plan.backup;
+  // Checked again just before: the plan may be a moment old.
+  const bad = [...overlapRefusals(mergeTrees(o, backup)), ...writeRefusals(o, plan.writes)];
+  if (bad.length) throw new Error(bad.join("; "));
+  // The real folders are backed up (a --into that is itself a link is backed up by its contents).
+  const into = real(o.into);
   const intoData = real(o.intoData);
-  if (intoData !== real(o.into) && !intoData.startsWith(`${real(o.into)}/`) && isDir(o.intoData)) sources.data = o.intoData;
+  const sources: Record<string, string> = { config: into };
+  if (!within(intoData, into) && isDir(intoData)) sources.data = intoData;
   makeBackup(backup, sources, now);
   deps.log(`Backup of the joined runner's folders: ${backup} (verified)`);
   for (const w of plan.writes) {
@@ -729,6 +877,8 @@ export function applyMerge(o: Options, plan: Plan, deps: Deps): { backup: string
 export interface RemovePlan {
   lines: string[];
   refusals: string[];
+  /** where the old runner's folders are backed up before anything is removed */
+  backup: string;
   /** paths to delete */
   remove: string[];
   /** folders to remove when they end up empty */
@@ -741,20 +891,29 @@ export function planRemoveOld(o: Options, deps: Deps): RemovePlan {
   const remove: string[] = [];
   const thenEmpty: string[] = [];
   const home = real(homedir());
+  const backup = o.backupDir ?? `${dirname(resolve(o.from)).replace(/\/+$/, "")}.bak-old-${stamp(deps.now())}`;
   const folders = [...new Set([o.from, o.fromData].filter(isDir).map((d) => resolve(d)))];
   if (!isDir(o.from)) refusals.push(`--from ${o.from} isn't a folder`);
   for (const d of folders) {
     const r = real(d);
     if (r !== d) refusals.push(`${d} is reached through a link (${r}): give its real path`);
     if (r === "/" || r === home || home.startsWith(`${r}/`)) refusals.push(`${d} is your home folder or above it`);
-    for (const keep of [o.into, o.intoData]) {
-      const k = real(keep);
-      if (r === k || k.startsWith(`${r}/`) || r.startsWith(`${k}/`)) refusals.push(`${d} is or holds the joined runner's folder ${keep}`);
-    }
   }
+  // What is removed may not be, hold or sit inside the joined runner's folders, the merge's backup
+  // or this step's own backup (compared by real paths).
+  const rec = readJson(join(o.into, RECORD));
+  refusals.push(
+    ...overlapRefusals([
+      { flag: "--from", path: o.from, role: "source" },
+      { flag: "--from-data", path: o.fromData, role: "source" },
+      { flag: "--into", path: o.into, role: "target" },
+      { flag: "--into-data", path: o.intoData, role: "target" },
+      { flag: o.backupDir ? "--backup-dir" : "the backup", path: backup, role: "backup" },
+      ...(typeof rec?.backup === "string" ? [{ flag: "the merge's backup", path: rec.backup as string, role: "backup" as const }] : []),
+    ]),
+  );
   refusals.push(...runningRefusals(o, deps));
   // The merge ran from these folders.
-  const rec = readJson(join(o.into, RECORD));
   if (!rec) refusals.push(`no ${RECORD} in ${o.into}: run the merge with --apply first`);
   else if (rec.from !== real(o.from) || rec.fromData !== real(o.fromData)) refusals.push(`the merge in ${o.into} was from ${rec.from} and ${rec.fromData}, not these folders`);
   else {
@@ -788,13 +947,13 @@ export function planRemoveOld(o: Options, deps: Deps): RemovePlan {
   lines.push(`Remove the old runner's state from ${[...new Set([o.from, o.fromData])].join(" and ")}:`);
   for (const p of remove) lines.push(`  remove  ${p}`);
   for (const p of kept) lines.push(`  keep    ${p} (stored keys or Claude accounts; --credentials removes them too)`);
-  lines.push(`  then the folders themselves, if empty. A verified backup of both is made first.`);
-  return { lines, refusals, remove, thenEmpty };
+  lines.push(`  then the folders themselves, if empty. A verified backup of both is made first, in ${backup}.`);
+  return { lines, refusals, backup, remove, thenEmpty };
 }
 
 export function applyRemoveOld(o: Options, plan: RemovePlan, deps: Deps): { backup: string } {
   const now = deps.now();
-  const backup = o.backupDir ?? `${dirname(resolve(o.from)).replace(/\/+$/, "")}.bak-old-${stamp(now)}`;
+  const backup = plan.backup;
   const sources: Record<string, string> = { config: o.from };
   if (real(o.fromData) !== real(o.from) && isDir(o.fromData)) sources.data = o.fromData;
   makeBackup(backup, sources, now);

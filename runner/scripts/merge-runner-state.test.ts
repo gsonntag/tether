@@ -4,10 +4,10 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { carry, main, parseArgs, planMerge, RECORD, verifyBackup, type Deps, type Options, type RunnerProcess } from "./merge-runner-state";
+import { applyMerge, canonical, carry, main, overlapRefusals, parseArgs, planMerge, RECORD, verifyBackup, writeRefusal, type Deps, type Options, type RunnerProcess } from "./merge-runner-state";
 
 const NOW = Date.UTC(2026, 11, 16, 12, 0, 0);
 const DAY = 24 * 60 * 60_000;
@@ -331,7 +331,7 @@ describe("refusals", () => {
   test("folders that aren't runners', or the same folder twice", () => {
     const f = fixture();
     expect(main(args(f, "--into", f.from), deps(), home)).toBe(1);
-    expect(said()).toContain("--from and --into are the same folder");
+    expect(said()).toContain(`--into and --into-data ${f.from} is the same folder as --from ${f.from}`);
     out = [];
     const empty = join(root, "empty");
     mkdirSync(empty);
@@ -357,6 +357,220 @@ describe("refusals", () => {
     rmSync(join(backup, "config", "runner.json"));
     expect(verifyBackup(backup)).toEqual(expect.arrayContaining(["config/notices.json differs", expect.stringMatching(/^config\/runner\.json can't be read/)]));
     expect(verifyBackup(join(root, "no-backup"))[0]).toMatch(/no readable manifest\.json/);
+  });
+});
+
+describe("protected folders that overlap (real paths, links resolved)", () => {
+  /** Nothing anywhere under the fixture changed, and no backup was made. */
+  const untouched = (f: ReturnType<typeof fixture>, run: () => void) => {
+    const before = tree(root);
+    run();
+    expect(tree(root)).toEqual(before);
+    expect(backups()).toEqual([]);
+  };
+
+  test("--into or --into-data inside a source folder, or holding one: refused, dry run or --apply", () => {
+    const f = fixture();
+    const nested = join(f.from, "inner");
+    put(join(nested, "runner.json"), { runnerId: "x", sessions: {} });
+    untouched(f, () => {
+      for (const more of [[], ["--apply"]]) {
+        out = [];
+        expect(main(args(f, "--into", nested, ...more), deps(), home)).toBe(1);
+        expect(said()).toContain(`--into and --into-data ${nested} is inside --from ${f.from}`);
+      }
+      out = [];
+      expect(main(args(f, "--into-data", join(f.fromData, "d"), "--apply"), deps(), home)).toBe(1);
+      expect(said()).toContain(`--into-data ${join(f.fromData, "d")} is inside --from-data ${f.fromData}`);
+      out = [];
+      expect(main(args(f, "--into-data", f.fromData, "--apply"), deps(), home)).toBe(1);
+      expect(said()).toContain(`--into-data ${f.fromData} is the same folder as --from-data ${f.fromData}`);
+      out = [];
+      // The other way round: a target holding the source.
+      expect(main(args(f, "--into-data", join(home, ".tether"), "--apply"), deps(), home)).toBe(1);
+      expect(said()).toContain(`--from ${f.from} is inside --into-data ${join(home, ".tether")}`);
+    });
+  });
+
+  test("--backup-dir inside a source or a target, or holding one: refused before anything is written", () => {
+    const f = fixture();
+    untouched(f, () => {
+      for (const [dir, says] of [
+        [join(f.from, "bak"), `--backup-dir ${join(f.from, "bak")} is inside --from ${f.from}`],
+        [join(f.fromData, "bak"), `--backup-dir ${join(f.fromData, "bak")} is inside --from-data ${f.fromData}`],
+        [join(f.into, "bak"), `--backup-dir ${join(f.into, "bak")} is inside --into and --into-data ${f.into}`],
+        [join(f.into, "attachments", "x"), `is inside --into and --into-data ${f.into}`],
+        // A backup holding the target would copy into itself.
+        [join(home, ".config"), `--into and --into-data ${f.into} is inside --backup-dir ${join(home, ".config")}`],
+      ] as const) {
+        out = [];
+        expect(main(args(f, "--apply", "--backup-dir", dir), deps(), home)).toBe(1);
+        expect(said()).toContain(says);
+      }
+    });
+  });
+
+  test("aliased through a link: the same folder under another name is refused too", () => {
+    const f = fixture();
+    const alias = join(root, "alias-of-old");
+    symlinkSync(f.from, alias);
+    const dataAlias = join(root, "alias-of-old-data");
+    symlinkSync(f.fromData, dataAlias);
+    const intoAlias = join(root, "alias-of-new");
+    symlinkSync(f.into, intoAlias);
+    untouched(f, () => {
+      expect(main(args(f, "--into", alias, "--apply"), deps(), home)).toBe(1);
+      expect(said()).toContain(`--into and --into-data ${alias} (really ${f.from}) is the same folder as --from ${f.from}`);
+      out = [];
+      expect(main(args(f, "--into-data", join(dataAlias, "sub"), "--apply"), deps(), home)).toBe(1);
+      expect(said()).toContain(`--into-data ${join(dataAlias, "sub")} (really ${join(f.fromData, "sub")}) is inside --from-data ${f.fromData}`);
+      out = [];
+      // A backup folder that doesn't exist yet, under a link into the source or the target.
+      expect(main(args(f, "--apply", "--backup-dir", join(alias, "bak")), deps(), home)).toBe(1);
+      expect(said()).toContain(`--backup-dir ${join(alias, "bak")} (really ${join(f.from, "bak")}) is inside --from ${f.from}`);
+      out = [];
+      expect(main(args(f, "--apply", "--backup-dir", join(intoAlias, "later", "bak")), deps(), home)).toBe(1);
+      expect(said()).toContain(`(really ${join(f.into, "later", "bak")}) is inside --into and --into-data ${f.into}`);
+    });
+  });
+
+  test("--remove-old: its backup, the merge's backup and the joined runner's folders stay out of what is removed", () => {
+    const f = fixture();
+    expect(main(args(f, "--apply"), deps(), home)).toBe(0);
+    const before = [tree(f.from), tree(f.fromData)];
+    out = [];
+    // Its own backup inside what it removes (it would copy into itself, then be removed).
+    expect(main(args(f, "--remove-old", "--apply", "--backup-dir", join(f.fromData, "bak")), deps(), home)).toBe(1);
+    expect(said()).toContain(`--backup-dir ${join(f.fromData, "bak")} is inside --from-data ${f.fromData}`);
+    out = [];
+    // …or under a link to it, or inside the joined runner's folder.
+    const alias = join(root, "alias-of-old");
+    symlinkSync(f.from, alias);
+    expect(main(args(f, "--remove-old", "--apply", "--backup-dir", join(alias, "bak")), deps(), home)).toBe(1);
+    expect(said()).toContain(`(really ${join(f.from, "bak")}) is inside --from ${f.from}`);
+    out = [];
+    expect(main(args(f, "--remove-old", "--apply", "--backup-dir", join(f.into, "bak")), deps(), home)).toBe(1);
+    expect(said()).toContain(`--backup-dir ${join(f.into, "bak")} is inside --into and --into-data ${f.into}`);
+    out = [];
+    // The joined runner's data folder reached through a link to the old one.
+    const intoAlias = join(root, "alias-data");
+    symlinkSync(f.fromData, intoAlias);
+    expect(main([...args(f, "--remove-old", "--apply"), "--into-data", intoAlias], deps(), home)).toBe(1);
+    expect(said()).toContain(`--into-data ${intoAlias} (really ${f.fromData}) is the same folder as --from-data ${f.fromData}`);
+    out = [];
+    // The merge's backup moved inside the old data folder (and the record pointing there): it would be removed.
+    const rec = read(join(f.into, RECORD));
+    const moved = join(f.fromData, "fake-harness", "bak");
+    cpSync(rec.backup, moved, { recursive: true, verbatimSymlinks: true });
+    put(join(f.into, RECORD), { ...rec, backup: moved });
+    expect(verifyBackup(moved)).toEqual([]);
+    expect(main(args(f, "--remove-old", "--apply"), deps(), home)).toBe(1);
+    expect(said()).toContain(`the merge's backup ${moved} is inside --from-data ${f.fromData}`);
+    rmSync(join(f.fromData, "fake-harness"), { recursive: true });
+    expect([tree(f.from), tree(f.fromData)]).toEqual(before);
+    expect(existsSync(join(home, ".tether.bak-old-20261216-120000"))).toBe(false);
+  });
+
+  test("overlapRefusals and canonical, directly", () => {
+    const a = join(root, "a");
+    mkdirSync(join(a, "b"), { recursive: true });
+    symlinkSync(join(a, "b"), join(root, "link"));
+    expect(canonical(join(root, "link", "not", "yet"))).toBe(join(canonical(a), "b", "not", "yet"));
+    expect(canonical(`${a}/b/../b/`)).toBe(join(canonical(a), "b"));
+    // Sources (or targets) may share a folder; a source and a target, or two backups, may not.
+    expect(overlapRefusals([{ flag: "--from", path: a, role: "source" }, { flag: "--from-data", path: a, role: "source" }])).toEqual([]);
+    expect(overlapRefusals([{ flag: "--into", path: a, role: "target" }, { flag: "--into-data", path: join(a, "b"), role: "target" }])).toEqual([]);
+    expect(overlapRefusals([{ flag: "--from", path: join(root, "x"), role: "source" }, { flag: "--into", path: join(root, "xy"), role: "target" }])).toEqual([]);
+    expect(overlapRefusals([{ flag: "x", path: join(root, "link"), role: "backup" }, { flag: "y", path: join(a, "b", "c"), role: "backup" }])).toHaveLength(1);
+  });
+});
+
+describe("writes through links or into folders that aren't real", () => {
+  test("a folder under --into that is a link elsewhere: refused, the folder it points to untouched", () => {
+    const f = fixture();
+    const outside = join(root, "outside-modules");
+    cpSync(join(f.into, "modules"), outside, { recursive: true });
+    rmSync(join(f.into, "modules"), { recursive: true });
+    symlinkSync(outside, join(f.into, "modules"));
+    const before = [tree(outside), tree(f.into)];
+    for (const more of [[], ["--apply"]]) {
+      out = [];
+      expect(main(args(f, ...more), deps(), home)).toBe(1);
+      expect(said()).toContain(`${join(f.into, "modules")} is a link (to ${outside}): the merge doesn't write through links, so ${join(f.into, "modules", "links", "links.json")} is refused`);
+    }
+    expect([tree(outside), tree(f.into)]).toEqual(before);
+    expect(backups()).toEqual([]);
+  });
+
+  test("a link where a file goes, a dangling link where a copy goes, a file where a folder goes: each refused and named", () => {
+    const f = fixture();
+    const outside = join(root, "outside.json");
+    put(outside, { mine: true });
+    rmSync(join(f.into, "notices.json"));
+    symlinkSync(outside, join(f.into, "notices.json"));
+    mkdirSync(join(f.into, "attachments", "onlyOld"), { recursive: true });
+    symlinkSync(join(root, "nowhere.png"), join(f.into, "attachments", "onlyOld", "a.png"));
+    put(join(f.into, "shell-cards"), "a file, not a folder");
+    expect(main(args(f, "--apply"), deps(), home)).toBe(1);
+    const s = said();
+    expect(s).toContain(`${join(f.into, "notices.json")} is a link (to ${outside})`);
+    expect(s).toContain(`${join(f.into, "attachments", "onlyOld", "a.png")} is a link (to ${join(root, "nowhere.png")})`);
+    expect(s).toMatch(new RegExp(`${join(f.into, "shell-cards").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} isn't a folder, so .*shell-cards/.*\\.json is refused`));
+    expect(existsSync(join(root, "nowhere.png"))).toBe(false);
+    expect(read(outside)).toEqual({ mine: true });
+    expect(backups()).toEqual([]);
+  });
+
+  test("--credentials: a Claude accounts folder in --into-data that is a link elsewhere is refused", () => {
+    const f = fixture();
+    const outside = join(root, "outside-accounts");
+    mkdirSync(outside);
+    symlinkSync(outside, join(f.into, "claude-accounts"));
+    expect(main(args(f, "--apply", "--credentials"), deps(), home)).toBe(1);
+    expect(said()).toContain(`${join(f.into, "claude-accounts")} is a link (to ${outside})`);
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  test("checked again when applying: a link made after the plan stops it before the backup", () => {
+    const f = fixture();
+    const o = opts(f, { apply: true });
+    const plan = planMerge(o, deps());
+    expect(plan.refusals).toEqual([]);
+    const outside = join(root, "outside-modules");
+    cpSync(join(f.into, "modules"), outside, { recursive: true });
+    rmSync(join(f.into, "modules"), { recursive: true });
+    symlinkSync(outside, join(f.into, "modules"));
+    const before = tree(outside);
+    expect(() => applyMerge(o, plan, deps())).toThrow(/modules is a link/);
+    expect(tree(outside)).toEqual(before);
+    expect(backups()).toEqual([]);
+  });
+
+  test("--into itself reached through a link is fine: its real folder is backed up by content and merged", () => {
+    const f = fixture();
+    const realInto = join(root, "real-into");
+    cpSync(f.into, realInto, { recursive: true });
+    rmSync(f.into, { recursive: true });
+    symlinkSync(realInto, f.into);
+    expect(main(args(f, "--apply"), deps(), home)).toBe(0);
+    const backup = join(home, ".config", backups()[0]!);
+    expect(verifyBackup(backup)).toEqual([]);
+    expect(lstatSync(join(backup, "config")).isDirectory()).toBe(true);
+    expect(read(join(backup, "config", "runner.json")).runnerId).toBe("instance-20260403-0633");
+    expect(Object.keys(read(join(realInto, "runner.json")).sessions)).toContain("onlyOld");
+    expect(lstatSync(f.into).isSymbolicLink()).toBe(true);
+  });
+
+  test("writeRefusal, directly", () => {
+    const r = join(root, "r");
+    mkdirSync(join(r, "a"), { recursive: true });
+    put(join(r, "a", "f.json"), "{}");
+    expect(writeRefusal(r, join(r, "a", "f.json"))).toBeUndefined();
+    expect(writeRefusal(r, join(r, "new", "deeper", "f.json"))).toBeUndefined();
+    expect(writeRefusal(r, join(r, "a", "f.json"), true)).toContain("exists already");
+    expect(writeRefusal(r, join(r, "a"))).toContain("isn't a plain file");
+    expect(writeRefusal(r, join(root, "elsewhere.json"))).toContain(`isn't inside ${r}`);
+    expect(writeRefusal(join(root, "not-yet"), join(root, "not-yet", "x.json"))).toBeUndefined();
   });
 });
 
@@ -443,7 +657,7 @@ describe("--remove-old", () => {
   test("refused for the joined runner's own folder, or while a runner runs", () => {
     const f = merged();
     expect(main(["--from", f.into, "--from-data", f.into, "--into", f.into, "--remove-old"], deps(), home)).toBe(1);
-    expect(said()).toContain("is or holds the joined runner's folder");
+    expect(said()).toContain(`--into and --into-data ${f.into} is the same folder as --from and --from-data ${f.into}`);
     out = [];
     units = new Set(["tether-desktop-runner.service"]);
     expect(main(args(f, "--remove-old", "--apply"), deps(), home)).toBe(1);
