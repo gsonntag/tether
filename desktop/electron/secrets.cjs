@@ -3,7 +3,10 @@
 // runner-tokens.json (server/src/local.ts TokenFile), mode 600, name → token:
 //   "app":          the app's main process (the privileged app client); new every launch
 //   "runner-local": This Mac's runner; kept across launches (the runner may be running already)
-//   "runner-<host>": an SSH host's runner (hosts.cjs); kept while the host is in the app's list
+//   "runner-<host>": an SSH host's runner the app installed (hosts.cjs); kept while the host is in the app's list
+//   "<runner id>":   a runner already on an SSH host that this app joined (guest mode, hosts.cjs): the
+//                    token is named after that runner's own id, which the server allows in local mode
+//                    for any runner id but `app` and `runner` (server/src/local.ts localRunnerName)
 // The server re-reads it when it changes and refuses it when others may read it.
 
 const { randomBytes } = require('node:crypto');
@@ -39,6 +42,10 @@ function readJson(path) {
   }
 }
 
+/** A host runner's token name: a runner id (server/src/local.ts localRunnerName), never the app's, the wildcard `runner`, or This Mac's. */
+const HOST_TOKEN_NAME = /^[A-Za-z0-9._-]{1,80}$/;
+const hostTokenName = (name) => typeof name === 'string' && HOST_TOKEN_NAME.test(name) && name !== 'app' && name !== 'runner' && name !== RUNNER_ID;
+
 const usable = (t) => typeof t === 'string' && t.length >= 24 && /^[\x21-\x7e]+$/.test(t);
 
 /**
@@ -50,7 +57,7 @@ function prepareTokens(file, keep = []) {
   const old = readJson(file) ?? {};
   const runner = usable(old[RUNNER_ID]) ? old[RUNNER_ID] : randomSecret();
   const tokens = { app: randomSecret(), [RUNNER_ID]: runner };
-  for (const name of keep) if (name !== RUNNER_ID && name !== 'app' && /^runner-[A-Za-z0-9._-]{1,64}$/.test(name) && usable(old[name])) tokens[name] = old[name];
+  for (const name of keep) if (hostTokenName(name) && usable(old[name])) tokens[name] = old[name];
   writePrivateJson(file, tokens);
   return { app: tokens.app, runner };
 }
@@ -60,7 +67,7 @@ function prepareTokens(file, keep = []) {
  * other entries stay as they are, so the app's and This Mac's tokens don't change.
  */
 function ensureToken(file, name) {
-  if (!/^runner-[A-Za-z0-9._-]{1,64}$/.test(name) || name === RUNNER_ID) throw new Error(`not a host runner's token name: ${name}`);
+  if (!hostTokenName(name)) throw new Error(`not a host runner's token name: ${name}`);
   const tokens = readJson(file) ?? {};
   if (usable(tokens[name])) return tokens[name];
   tokens[name] = randomSecret();
@@ -70,7 +77,7 @@ function ensureToken(file, name) {
 
 /** Takes a host runner's token out of the file: its runner can't connect again. */
 function dropToken(file, name) {
-  if (name === RUNNER_ID || name === 'app') return;
+  if (!hostTokenName(name)) return;
   const tokens = readJson(file);
   if (!tokens || !(name in tokens)) return;
   delete tokens[name];
@@ -82,4 +89,4 @@ function writeUrlFile(file, port, token) {
   writePrivateJson(file, { url: `http://127.0.0.1:${port}`, token });
 }
 
-module.exports = { randomSecret, privateDir, writePrivateFile, writePrivateJson, readJson, prepareTokens, ensureToken, dropToken, writeUrlFile };
+module.exports = { hostTokenName, randomSecret, privateDir, writePrivateFile, writePrivateJson, readJson, prepareTokens, ensureToken, dropToken, writeUrlFile };

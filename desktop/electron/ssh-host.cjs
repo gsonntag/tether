@@ -41,6 +41,35 @@ function sshFailure(alias, stderr) {
 const otherInstance = (alias) =>
   new HostError(`${alias} was set up by Tether on another computer, which still uses it. Nothing there is changed from here until you take over: then this computer installs its runner there and the other one can no longer connect.`, 'other_instance');
 
+/**
+ * One probe line about a runner already on the host: "<alive> <its discovery file's JSON>"
+ * (runner/src/discovery.ts). Every field is checked: what isn't usable is left out, and a file
+ * without a usable runner id or upstreams folder is no runner at all (null).
+ */
+function parseDiscovery(line) {
+  const at = line.indexOf(' ');
+  if (at < 0) return null;
+  let d;
+  try {
+    d = JSON.parse(line.slice(at + 1));
+  } catch {
+    return null;
+  }
+  if (!d || typeof d !== 'object' || !scripts.hostRunnerId(d.runnerId) || !remotePath(d.upstreamsDir) || d.multiHome !== 1) return null;
+  const name = typeof d.name === 'string' ? d.name.replace(/[^\x20-\x7e]/gu, '').trim().slice(0, 60) : '';
+  return {
+    runnerId: d.runnerId,
+    name: name || d.runnerId,
+    alive: line.slice(0, at) === 'yes',
+    protocol: Number.isInteger(d.protocol) ? d.protocol : null,
+    version: typeof d.version === 'string' && /^[0-9A-Za-z.+-]{1,40}$/u.test(d.version) ? d.version : null,
+    upstreamsDir: d.upstreamsDir,
+    configDir: remotePath(d.configDir) ? d.configDir : null,
+    service: typeof d.service === 'string' && scripts.SERVICE_PATTERN.test(d.service) ? d.service : null,
+    desktop: d.desktop === true,
+  };
+}
+
 /** Bun's version as [major, minor, patch], or null. */
 const bunVersion = (v) => {
   const m = /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})$/u.exec(String(v).trim());
@@ -140,6 +169,7 @@ class SshHost {
         return at > 0 ? { version: l.slice(0, at), path: l.slice(at + 1) } : null;
       })
       .filter((b) => b && bunVersion(b.version) && remotePath(b.path) && b.path.endsWith('/bun'));
+    values.runnersFound = lines(stdout, 'runnerFile', 16).map(parseDiscovery).filter(Boolean);
     return values;
   }
 
@@ -373,6 +403,64 @@ class SshHost {
     return { running: r.running === 'yes', started: r.started === 'yes' };
   }
 
+  // ---- guest mode: the runner already on the host (host-scripts.cjs) -------------------------
+
+  /** A guest script's refusal about the runner's folder or discovery file, as a HostError; null when it didn't refuse. */
+  guestError(r, found = {}) {
+    const dir = found.upstreamsDir ?? 'its upstreams folder';
+    if (r.result === 'nodiscovery') return new HostError(`The runner on ${this.alias} doesn't say it takes more than one app any more (its file in ~/.local/state/tether/runners is gone): it stopped, or was restarted without TETHER_UPSTREAMS_DIR. Nothing was written. Check again.`, 'guest_no_discovery');
+    if (r.result === 'notnamed') return new HostError(`The runner on ${this.alias} now names another folder for its apps than the one ${PRODUCT_NAME} checked, so nothing was written. Check again.`, 'guest_moved');
+    if (r.result === 'upstreams_unsafe') {
+      const why = r.why === 'link' ? 'is a link or not a folder' : r.why === 'owner' ? 'belongs to another user' : r.why === 'file' ? `has a folder where ${PRODUCT_NAME}'s file goes` : `can be read by others (${/^[dlrwxsStT.@+-]{10,12}$/u.test(r.mode ?? '') ? r.mode : 'not 700'})`;
+      return new HostError(`${dir} on ${this.alias} ${why}, so ${PRODUCT_NAME} won't put this computer's token there. It must be a folder of yours with mode 700 (chmod 700 ${dir}); the runner makes it so when it creates it. Fix it there, then check again.`, 'guest_unsafe_folder');
+    }
+    return null;
+  }
+
+  /** ~/.tether and ~/.tether/run only (a guest's socket goes there), with the same folder checks. */
+  async prepareGuestFolder() {
+    const r = await this.checkedScript(`${scripts.GUEST_PREPARE}\necho "result=ok"\n`);
+    if (r.result !== 'ok') throw new HostError(`${PRODUCT_NAME} could not make ~/.tether/run on ${this.alias}. Check that your home folder there is writable, then check again.`, 'tether_folder');
+  }
+
+  /**
+   * Joins the runner already on the host: this app's endpoint file (its token, on stdin only) in
+   * the runner's upstreams folder, after checking that folder (host-scripts.cjs joinScript).
+   */
+  async joinRunner(found, endpoint, instance) {
+    const r = await this.checkedScript(scripts.joinScript({ instance, endpoint }), [scripts.checkHostRunnerId(found.runnerId), scripts.checkUpstreamsDir(found.upstreamsDir)]);
+    const e = this.guestError(r, found);
+    if (e) throw e;
+    if (r.result !== 'ok') throw new HostError(`${PRODUCT_NAME} could not write its file in ${found.upstreamsDir} on ${this.alias}. Check that the folder is writable, then check again.`, 'guest_join');
+  }
+
+  /** CHECK ONLY, before each connect: { running, joined, serviceActive }. Starts nothing. `clearSocket`: remove this app's stale socket. */
+  async guestCheck(guest, instance, { clearSocket = false } = {}) {
+    const r = await this.checkedScript(scripts.guestCheckScript(instance, { clear: clearSocket }), [scripts.checkHostRunnerId(guest.runnerId), scripts.checkUpstreamsDir(guest.upstreamsDir), guest.service ? scripts.checkService(guest.service) : '-']);
+    return { running: r.running === 'yes', joined: r.joined === 'yes', discovery: r.discovery === 'yes', serviceActive: r.serviceActive === 'yes' };
+  }
+
+  /** Remove for a guest: only this app's file in the runner's folder and its own socket go. */
+  async leaveRunner(upstreamsDir, instance) {
+    const r = await this.script(scripts.leaveScript(instance), [scripts.checkUpstreamsDir(upstreamsDir)]);
+    const e = this.guestError(r, { upstreamsDir });
+    if (e) throw e;
+    if (r.result !== 'ok') {
+      const left = lines(r._stdout, 'left', 4);
+      throw new HostError(`${PRODUCT_NAME} could not remove its file from ${this.alias}${left.length ? ` (${left.join(', ')} is still there)` : ''}. The host stays in the list: check again, or remove it there yourself, then remove the host again.`, 'remove');
+    }
+  }
+
+  /** Switching to the runner already there: stops this app's own runner and removes its service; its files stay. */
+  async retireOwnRunner(instance) {
+    const r = await this.checkedScript(scripts.retireOwnScript(instance), [], 90_000);
+    if (r.result !== 'ok') {
+      const left = lines(r._stdout, 'left', 4);
+      throw new HostError(`${PRODUCT_NAME} could not stop its own runner on ${this.alias}${left.length ? ` (${left.join(', ')} is still there)` : ''}. Nothing was switched: check again.`, 'retire');
+    }
+    return { none: r.none === 'yes' };
+  }
+
   async runnerLog() {
     const { stdout } = await this.run('sh -s', scripts.LOG_SCRIPT);
     return lines(stdout, 'log', 30);
@@ -404,4 +492,4 @@ class SshHost {
   }
 }
 
-module.exports = { SshHost, sshArgs, sshFailure, bunVersion, atLeast, CHECK_TIMEOUT_MS };
+module.exports = { SshHost, parseDiscovery, sshArgs, sshFailure, bunVersion, atLeast, CHECK_TIMEOUT_MS };

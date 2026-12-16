@@ -17,6 +17,20 @@ export interface HostAction {
   /** an assisted fix's command, as it will run */
   command?: string;
   secondary?: HostAction;
+  /** the choice the app recommends (the existing step's "Use the runner already on …") */
+  recommended?: boolean;
+  /** the existing step: the runner found there, as "name (id)" */
+  runnerName?: string;
+}
+
+/** The Tether runner already on a host, as its last check found it (desktop/electron/host-setup.cjs existingRunner). */
+export interface ExistingRunner {
+  /** capable: it can be joined; mismatch: another protocol; stopped: not running; legacy: too old or extra apps not turned on */
+  state: "capable" | "mismatch" | "stopped" | "legacy";
+  runnerId: string | null;
+  name: string | null;
+  service: string | null;
+  upstreamsDir: string | null;
 }
 
 export interface HostStep {
@@ -43,6 +57,12 @@ export interface HostView {
   alias: string;
   name: string;
   runnerId: string | null;
+  /** guest: uses the runner already on the host (nothing installed); own: Tether installed its own; null: not asked yet */
+  use: "guest" | "own" | null;
+  /** a guest's runner: its name, the service that runs it, its upstreams folder */
+  guest: { name: string; service: string | null; upstreamsDir: string | null } | null;
+  /** the runner already on the host, from its last check */
+  existing: ExistingRunner | null;
   /** connects whenever Tether opens; else only on Connect */
   always: boolean;
   setupDone: boolean;
@@ -75,6 +95,10 @@ export interface HostsBridge {
   enableLinger(id: string): Promise<{ enabled: boolean }>;
   /** A host another computer's Tether set up: this computer installs its runner there instead. */
   takeOver(id: string): Promise<void>;
+  /** The existing step's answer: "guest" uses the runner already on the host, "own" installs a separate one. */
+  chooseRunner(id: string, choice: "guest" | "own"): Promise<void>;
+  /** A host Tether set up itself: switch it to the runner already there (Tether's own runner there stops). */
+  switchToExisting(id: string): Promise<void>;
   connect(id: string): Promise<void>;
   disconnect(id: string): Promise<void>;
   setAlways(id: string, on: boolean): Promise<void>;
@@ -135,6 +159,11 @@ export function startHosts(bridge: HostsBridge | undefined = hostsBridge()) {
 
 /** The host whose runner this is, if any. */
 export const hostOfRunner = (hosts: HostView[], runnerId: string) => hosts.find((h) => h.runnerId === runnerId);
+
+/** "Also used by …": the other apps a guest's runner serves (hello's `upstreams`), as the host page names them. */
+export function alsoUsedBy(upstreams: { kind: "cloud" | "desktop"; label: string; connected: boolean }[] | undefined): string[] {
+  return (upstreams ?? []).map((u) => `${u.kind === "cloud" ? `${u.label} (web app)` : u.label}${u.connected ? "" : " (not connected)"}`);
+}
 
 /** What a host's state says, in a few words. */
 export const HOST_STATE_LABEL: Record<HostState, string> = {

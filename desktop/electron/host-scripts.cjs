@@ -18,6 +18,18 @@
 //
 // The runner runs as a systemd user service (tether-desktop-runner.service) where the host has a
 // user manager, a launchd agent (dev.tether.desktop.host-runner) on macOS, else a detached process.
+//
+// Guest mode (docs/notes/desktop-plan.md, "Guest mode"): when the host already runs a Tether runner that takes
+// more than one app (TETHER_UPSTREAMS_DIR; it says so in ~/.local/state/tether/runners/<id>.json),
+// the app installs nothing. It only writes its own endpoint file in that runner's folder and has its
+// own socket, both named after this app's instance id:
+//
+//   <upstreamsDir>/desktop-<instance>.json   {"socket", "token", "kind": "desktop", "label", "instance"}, mode 600
+//   ~/.tether/run/<instance>.sock            where this app's `ssh -R` puts the local server's socket
+//
+// Nothing here ever starts, stops, restarts, updates or removes that runner, its service or any other
+// file of its: the guest scripts (joinScript, leaveScript, guestCheckScript) have no systemctl,
+// launchctl or kill in them (a test checks the text), and the probe only reads.
 
 const { createHash } = require('node:crypto');
 const { readdirSync, readFileSync, statSync } = require('node:fs');
@@ -34,6 +46,19 @@ const VERSION_PATTERN = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/u;
 const SHA_PATTERN = /^[0-9a-f]{64}$/u;
 /** This app's instance id (hosts.cjs, kept in the app's data folder): which computer set a host up. */
 const INSTANCE_PATTERN = /^[0-9a-f]{16,64}$/u;
+/**
+ * A runner id the app may adopt on a host (guest mode): the runner's own id, which names its token in
+ * runner-tokens.json, so the server's rule for local token names (server/src/local.ts
+ * localRunnerName): never `app`, `runner`, or This Mac's `runner-local`.
+ */
+const HOST_RUNNER_ID_PATTERN = /^[A-Za-z0-9._-]{1,80}$/u;
+const RESERVED_RUNNER_IDS = new Set(['app', 'runner', 'runner-local']);
+/** A systemd unit or launchd label a runner says it runs under (runner/src/discovery.ts serviceName). */
+const SERVICE_PATTERN = /^[A-Za-z0-9@._-]{1,80}$/u;
+/** Where a runner that takes more than one app says so (runner/src/discovery.ts), under the host's home. */
+const DISCOVERY_DIR = '.local/state/tether/runners';
+/** The cloud runner's usual service (deploy/tether-runner.service): only ever read here, never changed. */
+const CLOUD_UNIT = 'tether-runner.service';
 const MODES = new Set(['systemd', 'launchd', 'detached']);
 
 // Directories ssh's non-interactive PATH often misses.
@@ -71,6 +96,23 @@ if [ -r "$d/state" ]; then
   done < "$d/state"
 fi
 for r in "$d"/runtime/*/.complete; do [ -f "$r" ] && echo "runtimeReady=$(basename "$(dirname "$r")")"; done
+# Runners already here that take more than one app (runner/src/discovery.ts): one line per file of
+# this account, "alive" when its pid runs a runner. Read only (kill -0 sends no signal).
+for f in "$HOME"/${DISCOVERY_DIR}/*.json; do
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  [ "$(ls -ldn "$f" 2>/dev/null | awk '{print $3}')" = "$(id -u)" ] || continue
+  pid=$(sed -n 's/^ *"pid": *\\([0-9][0-9]*\\).*/\\1/p' "$f" 2>/dev/null | head -n 1)
+  alive=no
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then case "$(ps -o args= -p "$pid" 2>/dev/null)" in *index.ts*) alive=yes;; esac; fi
+  echo "runnerFile=$alive $(head -c 2000 "$f" 2>/dev/null | tr -d '\\n\\r')"
+done
+# A runner from before that (no discovery file, or TETHER_UPSTREAMS_DIR not set): the cloud runner's
+# usual config folder and service (deploy/tether-runner.service).
+c="$HOME/.config/tether"
+if [ -f "$c/runner.json" ] && [ ! -L "$c/runner.json" ]; then echo "legacyConfig=yes"; echo "legacyId=$(sed -n 's/.*"runnerId": *"\\([^"]*\\)".*/\\1/p' "$c/runner.json" 2>/dev/null | head -n 1)"; fi
+[ -f "$c/runner.env" ] && echo "legacyEnv=yes"
+if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet ${CLOUD_UNIT} 2>/dev/null; then echo "legacyUnit=active"
+elif [ -f "$HOME/.config/systemd/user/${CLOUD_UNIT}" ]; then echo "legacyUnit=installed"; fi
 if [ "$os" = Linux ]; then
   if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then echo "systemdUser=yes"; fi
   if command -v loginctl >/dev/null 2>&1; then
@@ -98,6 +140,13 @@ const checkSha = (s) => check('SHA-256', s, typeof s === 'string' && SHA_PATTERN
 const checkMode = (m) => check('service mode', m, MODES.has(m));
 const checkBun = (p) => check('Bun path', p, remotePath(p) && p.endsWith('/bun'));
 const checkInstance = (i) => check('instance id', i, typeof i === 'string' && INSTANCE_PATTERN.test(i));
+/** A runner id a guest adopts (HOST_RUNNER_ID_PATTERN, not reserved). */
+const hostRunnerId = (id) => typeof id === 'string' && HOST_RUNNER_ID_PATTERN.test(id) && !RESERVED_RUNNER_IDS.has(id) && !id.startsWith('.');
+const checkHostRunnerId = (id) => check('runner id', id, hostRunnerId(id));
+/** A guest's instance: its upstream file's name, desktop-<instance>, must fit the runner's 64 characters. */
+const checkGuestInstance = (i) => check('instance id', i, typeof i === 'string' && INSTANCE_PATTERN.test(i) && i.length <= 56);
+const checkUpstreamsDir = (d) => check('upstreams folder', d, remotePath(d) && d !== '/');
+const checkService = (s) => check('service', s, typeof s === 'string' && SERVICE_PATTERN.test(s));
 
 /**
  * The ownership check, READ-ONLY and first in every script that changes anything there: it creates,
@@ -157,7 +206,8 @@ const TETHER_DIRS = ['bun', 'runtime', 'config', 'data', 'tmux', 'run', 'logs'];
  *   result=foreign  unsafeDir=<path>   (another user's)
  * Missing ones are made, and all are closed to other users (700). Defines $T. Fails closed.
  */
-const PREPARE = `
+function prepareDirs(dirs) {
+  return `
 umask 077
 T="$HOME/.tether"
 tether_dir() {
@@ -169,8 +219,12 @@ tether_dir() {
   chmod 700 "$p"
 }
 tether_dir .tether
-for d in ${TETHER_DIRS.join(' ')}; do tether_dir ".tether/$d"; done
+for d in ${dirs.join(' ')}; do tether_dir ".tether/$d"; done
 `;
+}
+const PREPARE = prepareDirs(TETHER_DIRS);
+/** A guest's folders: only ~/.tether and ~/.tether/run (its socket), with the same checks. */
+const GUEST_PREPARE = prepareDirs(['run']);
 
 /** `sh -s -- <version>`: receives Bun on stdin into ~/.tether/bun/<version>/bun.partial. */
 // The version's folder must be a real folder; the upload is written with noclobber (set -C) after
@@ -483,6 +537,132 @@ echo "result=ok"
 `;
 }
 
+// ---- guest mode: the runner already on the host ---------------------------------------------
+
+/** A guest's endpoint file's name in the runner's upstreams folder. */
+const guestFileName = (instance) => `desktop-${checkGuestInstance(instance)}.json`;
+/** A guest's socket on the host: its own, per app instance, so several computers never share one. */
+const guestSocket = (home, instance) => `${checkHome(home)}/.tether/run/${checkGuestInstance(instance)}.sock`;
+
+/** Is $pid a runner (the discovery file's pid, alive and running an index.ts)? Sets $alive. Sends no signal. */
+const ALIVE = `alive=no
+if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then case "$(ps -o args= -p "$pid" 2>/dev/null)" in *index.ts*) alive=yes;; esac; fi`;
+
+/**
+ * With $id and $U set: the runner's discovery file must still be there and name $U as its
+ * upstreams folder, and $U must be a real folder (not a link) of this account, mode 700, else the
+ * script stops (result=nodiscovery, notnamed, upstreams_unsafe with why=link|owner|mode). Read only.
+ */
+const UPSTREAMS_CHECK = `set -f
+d="$HOME/${DISCOVERY_DIR}/$id.json"
+if [ -L "$d" ] || [ ! -f "$d" ]; then echo "result=nodiscovery"; exit 0; fi
+named=$(sed -n 's/^ *"upstreamsDir": *"\\([^"]*\\)".*/\\1/p' "$d" 2>/dev/null | head -n 1)
+if [ "$named" != "$U" ]; then echo "result=notnamed"; exit 0; fi
+if [ -L "$U" ] || [ ! -d "$U" ]; then echo "result=upstreams_unsafe"; echo "why=link"; exit 0; fi
+set -- $(ls -ldn "$U" 2>/dev/null)
+if [ "$3" != "$(id -u)" ]; then echo "result=upstreams_unsafe"; echo "why=owner"; exit 0; fi
+case "$1" in drwx------|drwx------.|drwx------@) ;; *) echo "result=upstreams_unsafe"; echo "why=mode"; echo "mode=$1"; exit 0;; esac
+set +f`;
+
+/**
+ * `sh -s -- <runner id> <upstreams folder>`: joins the runner already on the host. After the checks
+ * (UPSTREAMS_CHECK for the runner's folder, read only, then GUEST_PREPARE for ~/.tether/run), writes this app's
+ * endpoint file there through mktemp (O_EXCL, never through a link; its name doesn't end in .json,
+ * so the runner skips it), chmod 600 and a rename. The token travels in this script on stdin only.
+ * Writes nothing else in the runner's folders.
+ */
+function joinScript({ instance, endpoint }) {
+  const name = guestFileName(instance);
+  const json = JSON.stringify(endpoint);
+  if (/[\0-\x1f\x7f']/u.test(json)) throw new Error('invalid endpoint');
+  return `id=$1; U=$2
+${UPSTREAMS_CHECK}
+${GUEST_PREPARE}
+f="$U/${name}"
+if [ -d "$f" ] && [ ! -L "$f" ]; then echo "result=upstreams_unsafe"; echo "why=file"; exit 0; fi
+tmp=$(mktemp "$U/${name.replace(/\.json$/u, '')}.tmp.XXXXXX") || { echo "result=failed"; exit 0; }
+printf '%s\n' '${json}' > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; echo "result=failed"; exit 0; }
+echo "result=ok"
+`;
+}
+
+/**
+ * `sh -s -- <runner id> <upstreams folder> <service or ->`: the guest's check before each connect,
+ * CHECK ONLY: whether the runner runs (its discovery file's pid), whether this app's file is still
+ * in its folder, and whether its service is active. Starts nothing. `clear`: removes this app's own
+ * stale socket (only before its tunnel starts, when none of its tunnels is up).
+ */
+function guestCheckScript(instance, { clear = false } = {}) {
+  const name = guestFileName(instance);
+  return `id=$1; U=$2; svc=$3
+set -f
+d="$HOME/${DISCOVERY_DIR}/$id.json"
+pid=
+if [ -f "$d" ] && [ ! -L "$d" ]; then echo "discovery=yes"; pid=$(sed -n 's/^ *"pid": *\\([0-9][0-9]*\\).*/\\1/p' "$d" 2>/dev/null | head -n 1); fi
+${ALIVE}
+echo "running=$alive"
+if [ -f "$U/${name}" ] && [ ! -L "$U/${name}" ]; then echo "joined=yes"; fi
+if [ "$svc" != - ] && command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet "$svc" 2>/dev/null; then echo "serviceActive=yes"; fi
+${clear ? `R="$HOME/.tether/run"
+if [ -d "$R" ] && [ ! -L "$R" ] && [ -S "$R/${checkGuestInstance(instance)}.sock" ]; then rm -f "$R/${instance}.sock"; fi` : ''}
+echo "result=ok"
+`;
+}
+
+/**
+ * `sh -s -- <upstreams folder>`: Remove for a guest. Deletes this app's endpoint file (and a temp
+ * file of its own a failed join may have left) from the runner's folder and its own socket; then
+ * ~/.tether/run and ~/.tether, only if empty and no install of the app's own is there (a state
+ * file). Never anything else: the runner, its service and its other files stay as they are, and it
+ * stops dialing at its next folder scan. A folder that is a link or someone else's is left alone
+ * (result=upstreams_unsafe). Prints result=ok, or result=failed with what's left.
+ */
+function leaveScript(instance) {
+  const name = guestFileName(instance);
+  const sock = `${checkGuestInstance(instance)}.sock`;
+  return `U=$1
+left=no
+if [ -L "$U" ]; then echo "result=upstreams_unsafe"; echo "why=link"; exit 0; fi
+if [ -d "$U" ]; then
+  if [ "$(ls -ldn "$U" | awk '{print $3}')" != "$(id -u)" ]; then echo "result=upstreams_unsafe"; echo "why=owner"; exit 0; fi
+  rm -f "$U/${name}" "$U/${name.replace(/\.json$/u, '')}".tmp.* 2>/dev/null
+  if [ -e "$U/${name}" ] || [ -L "$U/${name}" ]; then echo "left=$U/${name}"; left=yes; fi
+fi
+T="$HOME/.tether"; R="$T/run"
+if [ -d "$R" ] && [ ! -L "$R" ]; then
+  rm -f "$R/${sock}" 2>/dev/null
+  if [ -e "$R/${sock}" ] || [ -L "$R/${sock}" ]; then echo "left=~/.tether/run/${sock}"; left=yes; fi
+  [ -e "$T/state" ] || rmdir "$R" 2>/dev/null
+fi
+[ -d "$T" ] && [ ! -L "$T" ] && [ ! -e "$T/state" ] && rmdir "$T" 2>/dev/null
+[ "$left" = yes ] && { echo "result=failed"; exit 0; }
+echo "result=ok"
+`;
+}
+
+/**
+ * Switching a host this app set up (own mode) to the runner already there: stops THIS APP's runner
+ * and removes its service definition (the same as Remove does), but keeps every file in ~/.tether
+ * (its settings, keys and data stay for you, or a merge). Only when this computer's Tether set it up
+ * (result=other otherwise, before any change); result=ok with none=yes when nothing is installed.
+ */
+function retireOwnScript(instance) {
+  return `${ownerCheck(instance)}
+[ -f "$T/state" ] || { echo "none=yes"; echo "result=ok"; exit 0; }
+${stopScript()}
+u="$HOME/.config/systemd/user/${UNIT}"
+w="$HOME/.config/systemd/user/default.target.wants/${UNIT}"
+a="$HOME/Library/LaunchAgents/${LABEL}.plist"
+if command -v systemctl >/dev/null 2>&1; then systemctl --user disable ${UNIT} >/dev/null 2>&1; fi
+rm -f "$u" "$w" "$a" "$T/runner.pid" 2>/dev/null
+if command -v systemctl >/dev/null 2>&1; then systemctl --user daemon-reload >/dev/null 2>&1; fi
+for f in "$u" "$w" "$a"; do
+  if [ -e "$f" ] || [ -L "$f" ]; then echo "left=$(echo "$f" | sed "s|^$HOME|~|")"; echo "result=failed"; exit 0; fi
+done
+echo "result=ok"
+`;
+}
+
 /** `sh -s`: the runner's log's end. */
 const LOG_SCRIPT = `tail -n 30 "$HOME/.tether/logs/runner.log" 2>/dev/null | sed 's/^/log=/'`;
 
@@ -576,6 +756,8 @@ function runtimeArchive(root) {
 }
 
 module.exports = {
+  joinScript, leaveScript, guestCheckScript, retireOwnScript, guestFileName, guestSocket, GUEST_PREPARE, UPSTREAMS_CHECK, prepareDirs,
+  hostRunnerId, checkHostRunnerId, checkGuestInstance, checkUpstreamsDir, checkService, HOST_RUNNER_ID_PATTERN, SERVICE_PATTERN, DISCOVERY_DIR, CLOUD_UNIT,
   UNIT, LABEL, TMUX_SOCKET, TETHER_DIRS, APP_ENTRIES, INSTANCE_PATTERN, checkInstance, PROBE_SCRIPT, PREPARE, ownerCheck, endpointScript, ensureScript, removeScript, LOG_SCRIPT, LINGER_SCRIPT,
   bunUploadCommand, bunFinalizeScript, runtimeUploadCommand, runtimeFinalizeScript, installServiceScript, runnerEnvFor, runnerPathFor,
   runtimeFiles, runtimeArchive, tarHeader, leftOut, checkHome, checkId, checkRunnerId, checkVersion, checkSha, checkMode, checkBun,
