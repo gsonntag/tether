@@ -304,7 +304,42 @@ export async function updateRefs(root: string, set: Record<string, string>, del:
 
 /** Files that differ between two trees (nested repositories aside). */
 export async function changedFiles(root: string, a: string, b: string): Promise<number> {
-  return (await treeDiff(root, a, b)).filter((c) => !c.gitlink).length;
+  return (await changedPaths(root, a, b)).length;
+}
+
+/** The paths of the files that differ between two trees (nested repositories aside). */
+export async function changedPaths(root: string, a: string, b: string): Promise<string[]> {
+  return (await treeDiff(root, a, b)).filter((c) => !c.gitlink).map((c) => c.path);
+}
+
+/**
+ * `base` (a tree) with some paths as they are in other trees: each `from` tree's entry for its
+ * paths (a file, a symlink), or none where it has none. Changes nothing but the object store.
+ */
+export async function overlayTree(root: string, tmpDir: string, base: string, from: { tree: string; paths: string[] }[]): Promise<string> {
+  const wanted = from.filter((f) => f.paths.length);
+  if (!wanted.length) return base;
+  return withIndex(tmpDir, async (env) => {
+    const o = { env, timeoutMs: SNAP_TIMEOUT_MS };
+    await git(root, [...SAFE, "read-tree", base], o);
+    const lines: string[] = [];
+    for (const f of wanted) {
+      const want = new Set(f.paths);
+      const had = new Set<string>();
+      for (const l of (await whole(root, ["ls-tree", "-r", "-z", "--full-tree", f.tree], { timeoutMs: SNAP_TIMEOUT_MS })).out.split("\0")) {
+        const tab = l.indexOf("\t");
+        const path = l.slice(tab + 1);
+        if (tab < 0 || !want.has(path)) continue;
+        const [mode, type, sha] = l.slice(0, tab).split(" ");
+        if (type !== "blob") continue;
+        lines.push(`${mode} ${sha}\t${path}`);
+        had.add(path);
+      }
+      for (const p of f.paths) if (!had.has(p)) lines.push(`0 ${ZERO}\t${p}`);
+    }
+    if (lines.length) await git(root, [...SAFE, "update-index", "-z", "--index-info"], { ...o, input: lines.join("\0") + "\0" });
+    return (await git(root, [...SAFE, "write-tree"], { env })).out.trim();
+  });
 }
 
 interface Change {
@@ -482,9 +517,12 @@ export interface Restored {
 
 /**
  * Puts the working tree back to `target` (the real index and HEAD stay as they are). Before any file
- * changes, `undo` gets the snapshot that undoes it; it may throw to call the restore off.
+ * changes, `undo` gets the snapshot that undoes it; it may throw to call the restore off. `only`:
+ * just these paths are put back (a step's restore); every other file stays as it is.
  */
-export async function restoreTo(root: string, target: Snap, tmpDir: string, undo: (u: Snap) => Promise<void>, hooks: { afterSnap?: () => Promise<void> | void } = {}): Promise<Restored> {
+export async function restoreTo(root: string, target: Snap, tmpDir: string, undo: (u: Snap) => Promise<void>, hooks: { afterSnap?: () => Promise<void> | void; only?: Set<string> } = {}): Promise<Restored> {
+  const only = hooks.only;
+  const mine = (c: { path: string }) => !only || only.has(c.path);
   const skipped = new Map<string, Skipped["why"]>();
   const skip = (path: string, why: Skipped["why"]) => void (skipped.has(path) || skipped.set(path, why));
   await sweepTemp(root);
@@ -494,7 +532,7 @@ export async function restoreTo(root: string, target: Snap, tmpDir: string, undo
     const first = (await git(root, [...SAFE, "write-tree"], { env })).out.trim();
     await hooks.afterSnap?.();
     // Every path the restore would touch, into the undo exactly as it is on disk now.
-    const touched = await treeDiff(root, first, target.tree);
+    const touched = (await treeDiff(root, first, target.tree)).filter(mine);
     const fileMode = (await git(root, ["config", "--bool", "core.fileMode"], { ok: [0, 1] })).out.trim() !== "false";
     const modes = new Map<string, string>();
     if (!fileMode) {
@@ -550,7 +588,7 @@ export async function restoreTo(root: string, target: Snap, tmpDir: string, undo
   });
   await undo(u);
 
-  const changes = (await treeDiff(root, u.tree, target.tree)).filter((c) => !skipped.has(c.path));
+  const changes = (await treeDiff(root, u.tree, target.tree)).filter((c) => !skipped.has(c.path) && mine(c));
   for (const c of changes) if (c.gitlink) skip(c.path, "nested");
   const targetLeft = new Set(target.left);
   const partial = target.noUntracked || (target.leftCount ?? 0) > (target.left?.length ?? 0);

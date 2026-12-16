@@ -1864,8 +1864,17 @@ commands, and unknown and MCP tools (Tether's own and Claude's question, plan an
 aside); never reads, searches, fetches, todos or subagent starts (a subagent's own calls get points,
 on its main session's turn, marked with its session). The harness's pre-tool hook reaches the
 checkpoints through the core's tool gates (a sink's `beforeTool`, awaited; `afterTool`, not): the call
-waits for its point at most 3 s, then runs, and a point done later is marked **late** (it may hold the
-call's first writes, so it offers no step restore: the runner refuses it, the turn's restore still works). A gate never denies or changes a call, and any failure lets it run. Points
+waits for its point at most 3 s (counted from when the call asked: OpenCode's plugin sends the
+time), then runs, and a point done later is marked **late** (it may hold the call's first writes, so
+it offers no step restore: the runner refuses it, the turn's restore still works); a point that
+couldn't even start within the 3 s (queued behind others) isn't taken at all, and its late step
+reuses the point before. A turn's points may take 30 s in all (`STEP_BUDGET_MS`; a big repo whose
+whole snapshots are slow): past that its later calls have no point of their own and the turn says so
+(`stepsBudget`), and its own before and after stay. Calls that run at the same time **overlap** (Claude
+and OpenCode: a call's before came while another's had come and its after hadn't, or its card hadn't
+ended: parallel calls, subagents' calls at once; any call after a command Claude Code left running in
+the background, and that command): their steps are marked `overlap` and offer no step restore, as
+Codex's below. A gate never denies or changes a call, and any failure lets it run. Points
 chain under the turn's one ref, no new refs: each point is a commit whose parent is the point before
 (the turn's before for the first), and the turn's after is a child of the last; an unchanged tree
 adds no commit (the step reuses the point before). A call that names its files (Edit, Write,
@@ -1893,16 +1902,21 @@ names a subagent's session (none in a read-only side chat). OpenCode through Tet
 `tool.execute.before` (awaited by OpenCode) POSTs the call to a Unix socket in the runner's data
 folder with a token (`TETHER_OC_GATE`, `TETHER_OC_GATE_TOKEN`, given to the servers Tether starts and
 blanked in the agent's shells; the same across runner restarts) and waits up to 5 s; the session's
-driver maps OpenCode's callID to the transcript's part, waiting briefly for a part reported late; a
-server started by an older runner has no gates until it restarts. Codex: no pre-tool hook yet
+driver maps OpenCode's callID to the transcript's part, waiting briefly for a part reported late
+(only for a call that may change files: a read is answered at once). The plugin sends only the
+arguments' paths and command (a value over 4 KB goes empty, a patch keeps its file headers), only from
+Bun (its fetch reaches the socket), to a loopback host. A private host (Azure, Bedrock) passes the
+runner's socket and token on to its server and never listens itself. A server started by an older
+runner has no gates until it restarts. Codex: no pre-tool hook yet
 (decision 9), so a point after each patch, command and tool call (from `item/completed`, never for
 a turn replayed on joining, nor for a declined call). Its steps say so (`point: "afterPrevious"`,
 the others' `"before"`): step N's point is the one after call N−1 (or the turn's before), "Restore
 files to after the previous step". That point is clean only when calls N−1 and N ran alone: if
 either overlapped another call (calls in parallel, a background command, any call beside it), a
 subagent's turn ran between them (a subagent's own calls always count as overlapping), or N had
-started before the point was done (`late`), the step is marked `overlap` and offers no step restore
-(the runner refuses it; the turn's restore still works). Antigravity: turns only for now.
+started before the point was done (`late`), or its start wasn't seen, the step is marked `overlap`
+and offers no step restore (the runner refuses it; the turn's restore still works); a declined call
+gets no point and doesn't end the window it's in. Antigravity: turns only for now.
 
 `checkpointSteps { sessionId, checkpointId }` lists a turn's steps (`CheckpointStep`: the tool card's
 id, the subagent's session, name, kind, a label — the command or the paths — when, the files it
@@ -1913,8 +1927,14 @@ whether a restore could run now (or null). `gitDiff { scope: "turn", checkpoint,
 step: its point to its after, else to the next point, the turn's after, or the working tree while
 it runs. `restoreCheckpoint { sessionId, checkpointId, step }` restores to before a step with
 everything a turn's restore does (refused while anything runs, the undo first, the same locks and
-holds); its own checkpoint names the step (`toStep`, `toLabel`, `toPoint`), and a restore to a targeted point
-keeps what the snapshot its tree came from left out (and what the targeted points on it couldn't take). Each restore (and undo) is recorded for the
+holds), but only for the files the agent's calls changed from that step on: each step's point to its
+end (its after, or the next point), and each later turn and restore, before to after; from a step
+that overlapped or was late, or past a turn's last point (`stepsCut`, `stepsBudget`), to the turn's
+end. Each such file goes back as it was just before the first of them changed it (or is removed when
+it wasn't there; a file a later point couldn't take, too big, counts as changed); every other file,
+the person's edits before the step or since among them, stays as it is now. Its undo, as a turn's,
+puts back every file it touched. Its own checkpoint names the step (`toStep`, `toLabel`, `toPoint`),
+and what the points its files come from left out is left alone, never removed. Each restore (and undo) is recorded for the
 session's next message to tell the agent which files went back to before which step (decision 8;
 the files only, the conversation isn't rewound). Runners whose hello says `checkpointSteps: true`
 have all this; a browser that doesn't ask for steps sees turns as before.

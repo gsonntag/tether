@@ -35,6 +35,8 @@ export interface CheckpointInfo {
   steps?: number;
   /** a turn: it had more file-changing calls than STEPS_PER_TURN, and the later ones have no point of their own */
   stepsCut?: true;
+  /** a turn: taking its points took longer than STEP_BUDGET_MS in all (a big repo), so its later calls have no point of their own */
+  stepsBudget?: true;
   /** a turn with steps: files changed after its last call ended and before the turn did, by something other than the agent */
   gapAfter?: number;
   /** a restore: the step whose before it put back ("<n>.<k>"), when it was a step's */
@@ -66,7 +68,7 @@ export interface CheckpointStep {
   at: number;
   /** files that differ between this point and the next (the turn's end, or the working tree while it runs) */
   files?: number;
-  /** the point finished after the call may have started (past STEP_WAIT_MS, or Codex's next call began first): it may hold the call's first writes, so no step restore (the runner refuses it; the turn's restore still works) */
+  /** the point finished after the call may have started (past STEP_WAIT_MS, or Codex's next call began first): it may hold the call's first writes, so no step restore (the runner refuses it; the turn's restore still works). A point that couldn't start within the wait isn't taken at all: the step reuses the point before */
   late?: true;
   /** only the paths the tool named were taken afresh; the rest is as at the point before */
   targeted?: true;
@@ -81,9 +83,10 @@ export interface CheckpointStep {
    */
   point: "before" | "afterPrevious";
   /**
-   * An `afterPrevious` point that isn't clean: this call or the one before it overlapped another call
-   * (parallel calls, a background command, a subagent), or this call had started before the point
-   * was taken. No step restore (the runner refuses it); the turn's restore still works.
+   * The point isn't clean: the call ran beside another (parallel calls, subagents' calls at the same
+   * time, a command left running in the background, any call after one), or (Codex's `afterPrevious`)
+   * the call before it did, a subagent's turn ran between them, or this call had started before the
+   * point was taken. No step restore (the runner refuses it); the turn's restore still works.
    */
   overlap?: true;
 }
@@ -169,6 +172,8 @@ export const STEPS_PER_TURN = 100;
 export const STEPS_PER_SESSION = 2000;
 /** How long a file-changing call waits for its point, at most; a point done later is marked late */
 export const STEP_WAIT_MS = 3000;
+/** How long a turn's points may take in all; past it, its later calls have no point of their own (`stepsBudget`; the turn's own pair stays) */
+export const STEP_BUDGET_MS = 30_000;
 /** A restore note keeps this many paths */
 export const RESTORE_NOTE_PATHS = 50;
 

@@ -4,13 +4,13 @@
 // for the agent, thinning, the kept index matching a fresh one, and a timing check on a big repo.
 
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Msg, ToolKind } from "../../../../shared/transcript";
 import type { SessionLook } from "..";
 import type { GateCall } from "../../core/toolGates";
-import { Checkpoints, leftAfter, namedPaths, stepWanted } from ".";
+import { Checkpoints, leftAfter, namedPaths, realAncestor, stepWanted } from ".";
 import { snapshot, snapshotPaths, type KeptIndex } from "./snap";
 import { EventBus } from "../../core/bus";
 import type { CoreEvents } from "../../core/events";
@@ -49,7 +49,7 @@ const show = (d: string, commit: string, p: string) => {
   return r.exitCode === 0 ? r.stdout.toString() : undefined;
 };
 
-function setup(folder: string, o: { now?: () => number; stepsPerSession?: number; stepsPerTurn?: number } = {}) {
+function setup(folder: string, o: { now?: () => number; stepsPerSession?: number; stepsPerTurn?: number; stepBudgetMs?: number } = {}) {
   const look: SessionLook = { summary: { id: "claude:s1", projectPath: folder, title: "S1", mode: "live", status: "idle" } as never, status: "idle", requests: [], state: { queue: [] } as never, busy: false, background: false };
   const child: SessionLook = { ...look, summary: { ...look.summary, id: "claude:s1/sub", parentSessionId: "claude:s1" } as never };
   const logs: string[] = [];
@@ -327,10 +327,15 @@ test("a restore to a targeted point keeps the untracked files its seed left out"
   const p1 = c.store.get(S)!.items[0]!.points![0]!;
   expect(p1).toMatchObject({ targeted: true, left: ["big.bin"], leftCount: 1 });
   const r = await c.restore(S, "1", "1.1");
-  // Not in the point, but it wasn't taken there: left alone, not removed.
+  // Not the agent's change, and not in the point: left alone, not removed.
   expect(read(d, "big.bin")).toBe("small now\n");
-  expect(r.skipped).toContainEqual({ path: "big.bin", why: "notTaken" });
+  expect(r.written + r.removed).toBe(1);
+  expect(c.restoreNote(S)!.paths).toEqual(["a.txt"]);
   expect(read(d, "a.txt")).toBe("one\n");
+  // A turn's restore would put every file back: one it left out stays all the same.
+  const t = await c.restore(S, "1");
+  expect(read(d, "big.bin")).toBe("small now\n");
+  expect(t.skipped).toContainEqual({ path: "big.bin", why: "notTaken" });
 });
 
 test("a targeted point lists the named files it couldn't take: a restore to it, or to a point on it, never removes them", async () => {
@@ -354,10 +359,9 @@ test("a targeted point lists the named files it couldn't take: a restore to it, 
   expect(show(d, p[1]!.before, "big.bin")).toBeUndefined();
 
   for (const step of ["1.3", "1.2"]) {
-    const r = await c.restore(S, "1", step);
+    await c.restore(S, "1", step);
     // Not in the point, but it wasn't taken there: left alone, not removed.
     expect(existsSync(join(d, "big.bin"))).toBe(true);
-    expect(r.skipped).toContainEqual({ path: "big.bin", why: "notTaken" });
     expect(read(d, "a.txt")).toBe("one\n");
   }
   // Before the Write that made it: it goes (the undo keeps it, whatever its size).
@@ -522,6 +526,17 @@ test("the git module: gates give steps, and the ops answer with them", async () 
   const r = await data("restoreCheckpoint", { sessionId: "claude:o", checkpointId: "1", step: "1.1" });
   expect(r.checkpoint).toMatchObject({ kind: "restore", toStep: "1.1", toLabel: "f.txt" });
   expect(existsSync(join(d, "f.txt"))).toBe(false);
+  // A call whose after never comes (OpenCode's failed or denied ones): its card ending, on the bus, ends it.
+  look.status = "running";
+  bus.emit("turnStarted", { sessionId: "claude:o" });
+  const w = { ...g, toolId: "toolu_2", input: { file_path: join(d, "w.txt") } };
+  await gates.runBefore(w);
+  bus.emit("toolCall", { sessionId: "claude:o", msgId: "m", tool: { type: "tool", id: "toolu_2", name: "Write", kind: "write", status: "error", input: {} } as never });
+  await gates.runBefore({ ...g, toolId: "toolu_3" });
+  look.status = "idle";
+  bus.emit("turnEnded", { sessionId: "claude:o" });
+  const cps = (await data("checkpoints", { sessionId: "claude:o" })).checkpoints;
+  expect((await data("checkpointSteps", { sessionId: "claude:o", checkpointId: cps[0].id })).steps.map((s: any) => !!s.overlap)).toEqual([false, false]);
   // An older browser's call (no step): the whole turn, as before.
   expect((await data("gitDiff", { sessionId: "claude:o", scope: "turn", checkpoint: "1" })).base).toBe("turn 1: before → after");
   expect((await ops.handle("restoreCheckpoint" as never, { sessionId: "claude:o", checkpointId: "1", step: 3 } as never)).ok).toBe(false);
@@ -567,3 +582,146 @@ test.skipIf(SLOW)(
   },
   300_000,
 );
+
+test("a step's restore puts back only what the agent's calls changed from it on; the person's other edits stay; undo brings all back", async () => {
+  const d = repo();
+  writeFileSync(join(d, "c.txt"), "see\n");
+  sh(d, "add", "c.txt");
+  sh(d, "commit", "-qm", "c");
+  const { c, S, start, end, call, run } = setup(d);
+  await start();
+  // 1: a command (a full point, and one after). 2: the agent's edit (a targeted point).
+  await run(call("Bash", "shell", { command: "echo x > x.txt" }), () => writeFileSync(join(d, "x.txt"), "x\n"));
+  // Between them, the person edits a file the agent never touches.
+  writeFileSync(join(d, "b.txt"), "the person's\n");
+  await run(call("Edit", "edit", { file_path: join(d, "a.txt") }), () => writeFileSync(join(d, "a.txt"), "agent\n"));
+  await end();
+  // After the turn, more of the person's edits; then a second turn whose agent edits c.txt.
+  writeFileSync(join(d, "b.txt"), "the person's, later\n");
+  await start("again");
+  await run(call("Edit", "edit", { file_path: join(d, "c.txt") }), () => writeFileSync(join(d, "c.txt"), "agent's c\n"));
+  await end();
+
+  // Before the edit: a.txt, and c.txt (a later turn's agent changed it); b.txt and x.txt stay as now.
+  const r = await c.restore(S, "1", "1.2");
+  expect([read(d, "a.txt"), read(d, "b.txt"), read(d, "c.txt"), read(d, "x.txt")]).toEqual(["one\n", "the person's, later\n", "see\n", "x\n"]);
+  expect(c.restoreNote(S)!.paths.sort()).toEqual(["a.txt", "c.txt"]);
+  // Undo: everything it touched, back.
+  await c.restore(S, r.checkpoint.id);
+  expect([read(d, "a.txt"), read(d, "c.txt")]).toEqual(["agent\n", "agent's c\n"]);
+  // Before the command: x.txt goes too; the person's b.txt still stays.
+  await c.restore(S, "1", "1.1");
+  expect(existsSync(join(d, "x.txt"))).toBe(false);
+  expect([read(d, "a.txt"), read(d, "b.txt"), read(d, "c.txt")]).toEqual(["one\n", "the person's, later\n", "see\n"]);
+});
+
+test("a step's restore counts whole from a later step that overlapped, and past the turn's last point", async () => {
+  const d = repo();
+  const { c, S, start, end, call, run } = setup(d, { stepsPerTurn: 2 });
+  await start();
+  await run(call("Edit", "edit", { file_path: join(d, "a.txt") }), () => writeFileSync(join(d, "a.txt"), "agent\n"));
+  await run(call("Edit", "edit", { file_path: join(d, "a.txt") }), () => writeFileSync(join(d, "a.txt"), "agent 2\n"));
+  // 3: past the turn's cap, no point: its file still counts as the agent's.
+  await run(call("Write", "write", { file_path: join(d, "late.txt") }), () => writeFileSync(join(d, "late.txt"), "late\n"));
+  await end();
+  expect(c.store.get(S)!.items[0]).toMatchObject({ stepsCut: true });
+  await c.restore(S, "1", "1.2");
+  expect(read(d, "a.txt")).toBe("agent\n");
+  expect(existsSync(join(d, "late.txt"))).toBe(false);
+});
+
+test("a project folder through a symlink: a new file in a new folder is in the repo, and its step restores", async () => {
+  const d = repo();
+  const link = join(temp(), "link");
+  symlinkSync(d, link);
+  expect(realAncestor(join(link, "new", "deeper"))).toBe(join(realpathSync(d), "new", "deeper"));
+  const { c, S, look, start, end, call, run } = setup(link);
+  look.summary.projectPath = link;
+  await start();
+  const w = call("Write", "write", { file_path: join(link, "new", "f.txt") }, { cwd: link });
+  await run(w, () => {
+    mkdirSync(join(d, "new"));
+    writeFileSync(join(d, "new", "f.txt"), "f\n");
+  });
+  await run(call("Edit", "edit", { file_path: "a.txt" }, { cwd: link }), () => writeFileSync(join(d, "a.txt"), "agent\n"));
+  await end();
+  const { steps } = await c.steps(S, "1");
+  expect(steps.map((s) => [s.label, !!s.outside, !!s.targeted, s.files])).toEqual([["new/f.txt", false, true, 1], ["a.txt", false, true, 1]]);
+  // Before the edit: the new file (the agent's, before it) stays.
+  await c.restore(S, "1", "1.2");
+  expect(read(d, "new/f.txt")).toBe("f\n");
+  expect(read(d, "a.txt")).toBe("one\n");
+  // Before the write: it goes.
+  await c.restore(S, "1", "1.1");
+  expect(existsSync(join(d, "new", "f.txt"))).toBe(false);
+});
+
+test("calls at the same time overlap (Claude's and OpenCode's gates too): no step restore for them; a background command overlaps every later call", async () => {
+  const d = repo();
+  const { c, S, start, end, call, run } = setup(d);
+  await start();
+  // 1: alone.
+  await run(call("Edit", "edit", { file_path: join(d, "a.txt") }), () => writeFileSync(join(d, "a.txt"), "1\n"));
+  // 2 and 3: a subagent's command and the main agent's edit, both running at once.
+  const sub = call("Bash", "shell", { command: "make" }, { childSessionId: "claude:s1/sub" });
+  const main = call("Edit", "edit", { file_path: join(d, "b.txt") });
+  await c.beforeTool(sub);
+  writeFileSync(join(d, "made.txt"), "half\n");
+  await c.beforeTool(main);
+  writeFileSync(join(d, "b.txt"), "main\n");
+  c.afterTool({ ...main, ok: true });
+  writeFileSync(join(d, "made.txt"), "made\n");
+  c.afterTool({ ...sub, ok: true });
+  // 4: alone again. 5: a call whose after never comes (denied): its card ending is enough.
+  await run(call("Edit", "edit", { file_path: join(d, "a.txt") }), () => writeFileSync(join(d, "a.txt"), "4\n"));
+  const denied = call("Write", "write", { file_path: join(d, "no.txt") });
+  await c.beforeTool(denied);
+  c.toolEnded(S, denied.toolId!);
+  await run(call("Edit", "edit", { file_path: join(d, "a.txt") }), () => writeFileSync(join(d, "a.txt"), "6\n"));
+  // 7: a command left in the background; 8: after it, still overlapping it.
+  await run(call("Bash", "shell", { command: "watch", run_in_background: true }));
+  await run(call("Edit", "edit", { file_path: join(d, "a.txt") }), () => writeFileSync(join(d, "a.txt"), "8\n"));
+  await end();
+  const { steps } = await c.steps(S, "1");
+  expect(steps.map((s) => [s.k, !!s.overlap])).toEqual([[1, false], [2, true], [3, true], [4, false], [5, false], [6, false], [7, true], [8, true]]);
+  for (const k of [2, 3, 7, 8]) expect(await c.restore(S, "1", `1.${k}`).catch((e: Error) => e.message)).toMatch(/alongside other calls/);
+  // Before the first: everything from there to the turn's end (the overlapping calls' too) goes back.
+  await c.restore(S, "1", "1.1");
+  expect([read(d, "a.txt"), read(d, "b.txt"), existsSync(join(d, "made.txt"))]).toEqual(["one\n", "bee\n", false]);
+});
+
+test("a point that would start after the call's wait isn't taken: the step reuses the point before, late; the time the call asked counts", async () => {
+  const d = repo();
+  let t = 0;
+  const { c, S, start, end, call, run } = setup(d, { now: () => t });
+  await start();
+  await run(call("Edit", "edit", { file_path: join(d, "a.txt") }, { at: 0 }), () => writeFileSync(join(d, "a.txt"), "1\n"));
+  writeFileSync(join(d, "b.txt"), "changed\n");
+  const rec = c.store.get(S)!.items[0]!;
+  // Queued so long its wait was over before its point could start: the edit's after (its file, as
+  // the next point comes) is the newest point, and no snapshot of b.txt's change is made.
+  t = 5000;
+  await run(call("Bash", "shell", { command: "x" }, { at: 0 }));
+  expect(rec.points![1]).toMatchObject({ late: true, before: rec.points![0]!.after });
+  expect(show(d, rec.points![1]!.before, "b.txt")).toBe("bee\n");
+  // OpenCode's plugin says when the call asked: a gate that came later still counts from then.
+  t = 20_000;
+  await run(call("Edit", "edit", { file_path: join(d, "b.txt") }, { at: 20_000, startedAt: 16_000 }));
+  expect(rec.points![2]).toMatchObject({ late: true, at: 16_000 });
+  await end();
+});
+
+test("past the turn's budget for points, its later calls have none, and the turn says so", async () => {
+  const d = repo();
+  const { c, S, start, end, call, run } = setup(d, { stepBudgetMs: 1 });
+  await start();
+  await run(call("Bash", "shell", { command: "a" }), () => writeFileSync(join(d, "a.txt"), "1\n"));
+  await run(call("Bash", "shell", { command: "b" }), () => writeFileSync(join(d, "b.txt"), "2\n"));
+  await run(call("Edit", "edit", { file_path: join(d, "a.txt") }), () => writeFileSync(join(d, "a.txt"), "3\n"));
+  await end();
+  const [rec] = (await c.list(S)).checkpoints;
+  expect(rec).toMatchObject({ steps: 1, stepsBudget: true, files: 2 });
+  // The one step's restore still puts back what the later calls changed.
+  await c.restore(S, "1", "1.1");
+  expect([read(d, "a.txt"), read(d, "b.txt")]).toEqual(["one\n", "bee\n"]);
+});
