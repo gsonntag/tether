@@ -23,7 +23,7 @@ import { Composer, putDraft, type ComposerHandle } from "./Composer";
 import { QueueList } from "./QueueList";
 import { shellOpened } from "../terminal";
 import { backQuestion, SHELL_TAB, TerminalPanel, type PanelState, type TuiState } from "./TerminalPanel";
-import type { ShellInfo } from "../../../shared/protocol";
+import { useShells } from "./useShells";
 import { RequestDock } from "./RequestDock";
 import { dropRows, SessionCtx } from "./sessionContext";
 import { canFork, forkRunning, forkSession, useForking } from "../fork";
@@ -52,6 +52,9 @@ export const focusComposerOf = (runnerId: string, sessionId: string) => (focusNe
 let terminalNext: string | undefined;
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 export const openTerminalOf = (runnerId: string, sessionId: string) => (terminalNext = viewKey(runnerId, sessionId));
+/** The next view of this session opens with this shell in its side panel (a draft's shell, carried over). */
+let shellNext: { k: string; tab: string } | undefined;
+export const openShellOf = (runnerId: string, sessionId: string, tab: string) => (shellNext = { k: viewKey(runnerId, sessionId), tab });
 
 export function SessionView({ runnerId, sessionId }: { runnerId: string; sessionId: string }) {
   const k = viewKey(runnerId, sessionId);
@@ -103,7 +106,12 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   /** No room beside the transcript: the panel goes over the chat, as on a phone. */
   const noRoom = useTermCover(row);
   /** The side panel's project shells (SPEC §8): the shell in front. */
-  const [panel, setPanel] = useState<PanelState | null>(null);
+  const [panel, setPanel] = useState<PanelState | null>(() => {
+    if (shellNext?.k !== k) return null;
+    const tab = shellNext.tab;
+    shellNext = undefined;
+    return { tab };
+  });
   /** The agent's own terminal UI, in the main column in place of the chat (SPEC §8). */
   const [tui, setTui] = useState<TuiState | null>(() => {
     if (terminalNext !== k) return null;
@@ -175,36 +183,20 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     tuiRan.current = tuiRunsNow;
   }, [tuiRunsNow]);
 
-  // The project's shells, for the side panel's tabs (while it or Diff is open): they come and go on
-  // other devices too, so they're looked at again every few seconds.
-  const [shells, setShells] = useState<ShellInfo[]>([]);
-  const [shellsLoaded, setShellsLoaded] = useState(false);
-  const [shellError, setShellError] = useState<string>();
+  // The project's shells, for the side panel's tabs (while it or Diff is open).
   const shellsHere = !!summary && !summary.parentSessionId && !summary.sideOf;
-  const projectPath = summary?.projectPath;
-  const panelTabNow = useRef(panel?.tab);
-  panelTabNow.current = panel?.tab;
-  const sideOpen = !!panel || changes;
-  useEffect(() => {
-    if (!linkOpen || !sideOpen || !shellsHere || !projectPath) return;
-    let gone = false;
-    const load = () =>
-      rpc(runnerId, "listShells", { projectPath }).then(
-        (r) => {
-          if (gone) return;
-          setShells(r.shells);
-          setShellsLoaded(true);
-        },
-        // "Shell" waits on this: say why it can't open one.
-        (e) => !gone && panelTabNow.current === SHELL_TAB && setShellError((e as Error).message),
-      );
-    void load();
-    const t = setInterval(() => void load(), 5000);
-    return () => {
-      gone = true;
-      clearInterval(t);
-    };
-  }, [runnerId, projectPath, linkOpen, sideOpen, shellsHere]);
+  const sh = useShells({
+    runnerId,
+    projectPath: shellsHere ? summary?.projectPath : undefined,
+    enabled: linkOpen && (!!panel || changes),
+    panel,
+    setPanel,
+    beforeOpen: () => {
+      setAsk(null);
+      setChanges(false);
+      setSide(null);
+    },
+  });
 
   useEffect(() => {
     if (harness && !models && linkOpen) void loadModels(runnerId, harness, sessionId);
@@ -326,11 +318,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     setTui((t) => ({ shown: true, wantTui: true, stop, nonce: (t?.nonce ?? 0) + 1 }));
   };
   /** A project shell beside the chat (SPEC §8): the session stays live in Tether, nothing is handed over. */
-  const openShell = () => {
-    setAsk(null);
-    setChanges(false);
-    setPanel({ tab: SHELL_TAB });
-  };
+  const openShell = sh.openShell;
   const panelShown = !!panel && !panel.hidden;
   // ❯_ opens a project shell beside the chat (SPEC §8); nothing is handed over. Open, it closes the
   // panel (or, on a phone where the panel is tucked behind the chat, shows it again).
@@ -396,64 +384,11 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
       <span>Diff</span>
     </button>
   );
-  /** A shell to the front of the side panel (from Diff too). */
-  const toShell = (id: string) => {
-    setAsk(null);
-    setChanges(false);
-    setSide(null);
-    setShellError(undefined);
-    setPanel({ tab: id });
-  };
-  /** + New shell (`auto`: the one ❯_ waits for, which only comes forward if you're still waiting for it). */
-  const newShell = (auto = false) => {
-    setShellError(undefined);
-    void rpc(runnerId, "newShell", { projectPath: summary.projectPath }).then(
-      (sh) => {
-        setShells((list) => [...list.filter((x) => x.id !== sh.id), sh]);
-        if (auto) setPanel((p) => shellOpened(p, sh.id, true));
-        else toShell(sh.id);
-      },
-      (e) => setShellError((e as Error).message),
-    );
-  };
-  /** A shell is gone (×, or `exit` in it). Another comes to the front; the last one closes the panel. */
-  const shellGone = (id: string) => {
-    setShells((list) => {
-      const rest = list.filter((x) => x.id !== id);
-      setPanel((p) => (!p || p.tab !== id ? p : rest[0] ? { ...p, tab: rest[0].id } : null));
-      return rest;
-    });
-  };
-  const closeShell = (id: string) => {
-    setShellError(undefined);
-    void rpc(runnerId, "closeShell", { shellId: id }).then(
-      () => shellGone(id),
-      (e) => setShellError((e as Error).message),
-    );
-  };
   /**
    * The side panel's tab strip: a tab per project shell (×), + New shell, then Diff (as this runner
-   * has it). With no shell yet, "Shell" opens one. The agent's own terminal isn't here: the ⋯ menu
-   * opens it in the main column.
+   * has it). The agent's own terminal isn't here: the ⋯ menu opens it in the main column.
    */
-  const shellTabs: PanelTabItem[] = !hasPanel
-    ? []
-    : [
-        ...(shells.length
-          ? shells.map((sh): PanelTabItem => ({
-              key: sh.id,
-              label: `Shell ${sh.n}`,
-              selected: !!panel && !panel.hidden && panel.tab === sh.id,
-              onPick: () => toShell(sh.id),
-              title: sh.command,
-              className: "t-term-tab",
-              extra: sh.command && !/^(ba|z|fi|da|k)?sh$/.test(sh.command) ? <span className="t-term-cmd">{sh.command}</span> : undefined,
-              onClose: () => closeShell(sh.id),
-              closeLabel: `Close shell ${sh.n}`,
-            }))
-          : [{ key: "shell", label: "Shell", icon: CommandLineIcon, selected: !!panel && panel.tab === SHELL_TAB, onPick: openShell, className: "t-term-tab" }]),
-        { key: "new", label: "New shell", icon: PlusIcon, iconOnly: true, action: true, pinned: true, selected: false, onPick: () => newShell(), title: "New shell in this project", className: "t-term-new" },
-      ];
+  const shellTabs: PanelTabItem[] = hasPanel ? sh.tabs : [];
   const panelTabs: PanelTabs = {
     items: [
       ...shellTabs,
@@ -711,17 +646,17 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
         <TerminalPanel
           variant="shells"
           runnerId={runnerId}
-          session={summary}
-          state={state}
+          projectPath={summary.projectPath}
+          needsYou={state.requests.length > 0 || state.status === "waiting" || !!state.terminal?.attention}
           panel={panel}
           setPanel={setPanel}
           cover={cover}
           tabs={panelTabs}
-          shells={shells}
-          shellsLoaded={shellsLoaded}
-          newShell={newShell}
-          shellGone={shellGone}
-          error={shellError}
+          shells={sh.shells}
+          shellsLoaded={sh.loaded}
+          newShell={sh.newShell}
+          shellGone={sh.shellGone}
+          error={sh.error}
           onClose={() => {
             setAsk(null);
             setPanel(null);

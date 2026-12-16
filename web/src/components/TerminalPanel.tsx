@@ -55,8 +55,6 @@ export const backQuestion = (harness: string, background?: boolean) => `Close ${
 
 type Common = {
   runnerId: string;
-  session: SessionSummary;
-  state: LiveState;
   /** no room beside the transcript: a phone's keyboard rules (TermView) */
   cover: boolean;
   /** shells: close the panel; the agent's terminal: back to the chat (it keeps running) */
@@ -71,6 +69,10 @@ type Common = {
  */
 export type ShellsProps = Common & {
   variant: "shells";
+  /** the folder the shells are in */
+  projectPath: string;
+  /** the session behind the panel waits on you (a phone's Chat shows a dot) */
+  needsYou?: boolean;
   panel: PanelState;
   setPanel: Dispatch<SetStateAction<PanelState | null>>;
   shells: ShellInfo[];
@@ -84,6 +86,8 @@ export type ShellsProps = Common & {
 /** The agent's own terminal UI, in the main column (the ⋯ menu's "Open Claude Code in terminal"). */
 export type AgentProps = Common & {
   variant: "agent";
+  session: SessionSummary;
+  state: LiveState;
   tui: TuiState;
   setTui: Dispatch<SetStateAction<TuiState | null>>;
   /** the harness's TUI joins the session beside Tether (capabilities.terminal "shared") rather than taking it over */
@@ -93,7 +97,10 @@ export type AgentProps = Common & {
 };
 
 export function TerminalPanel(props: ShellsProps | AgentProps) {
-  const { runnerId, session, state, cover, onClose } = props;
+  const { runnerId, cover, onClose } = props;
+  // The agent's terminal has a session; the shells only a folder (a new session's draft has no session yet).
+  const session = props.variant === "agent" ? props.session : undefined;
+  const state = props.variant === "agent" ? props.state : undefined;
   const agentView = props.variant === "agent";
   const tab = agentView ? "tui" : props.panel.tab;
   const tabNow = useRef(tab);
@@ -108,13 +115,13 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
   const root = useRef<HTMLDivElement>(null);
   // On a phone the panel covers the screen: its key bar and line stay above the keyboard.
   useFitViewport(root);
-  const tuiRuns = state.mode === "terminal" || !!state.terminal;
-  const handoff = state.mode === "terminal";
-  const harness = HARNESS_LABELS[session.harness];
-  const agent = AGENT_NAMES[session.harness];
+  const tuiRuns = state?.mode === "terminal" || !!state?.terminal;
+  const handoff = state?.mode === "terminal";
+  const harness = session ? HARNESS_LABELS[session.harness] : "";
+  const agent = session ? AGENT_NAMES[session.harness] : "";
   const showKeys = touch();
-  const metered = agentView && isApiBilling(state.billing);
-  const cost = costChip(state.cost);
+  const metered = !!state && isApiBilling(state.billing);
+  const cost = costChip(state?.cost);
 
   // Asked while the TUI drove: moot once it doesn't (another device went back, it exited).
   useEffect(() => {
@@ -164,7 +171,7 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
   const back = () => {
     setAskBack(false);
     // Back in Tether: the chat comes back in the main column once the TUI has gone (SessionView).
-    void call(rpc(runnerId, "endTerminal", { sessionId: session.id }));
+    if (session) void call(rpc(runnerId, "endTerminal", { sessionId: session.id }));
   };
   const onTuiStatus = (s: TermStatus) => {
     if (s === "ended" && props.variant === "agent") props.setTui((t) => t && { ...t, wantTui: false, stop: false });
@@ -177,7 +184,7 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
     view.current?.line(text);
   };
 
-  const returning = !!state.terminal?.returning;
+  const returning = !!state?.terminal?.returning;
   // The line goes where the tab is: the TUI (when it runs and isn't asking) or the shell.
   const lineOff = agentView
     ? !tuiRuns
@@ -188,9 +195,9 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
     : !shell
       ? "That shell has closed"
       : undefined;
-  const agentState = handoff ? "driving" : state.terminal?.kind === "shared" ? "joined" : undefined;
+  const agentState = handoff ? "driving" : state?.terminal?.kind === "shared" ? "joined" : undefined;
   // The dock is behind the panel on a phone: Chat shows that something waits there.
-  const needsYou = state.requests.length > 0 || state.status === "waiting" || !!state.terminal?.attention;
+  const needsYou = props.variant === "shells" ? !!props.needsYou : !!state && (state.requests.length > 0 || state.status === "waiting" || !!state.terminal?.attention);
   const title = agentView ? harness : shell ? `Shell ${shell.n}` : "Shell";
 
   /** Copy: the text of the terminal in front (scrollback too), in a sheet where it can be selected. */
@@ -238,7 +245,7 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
         className: `t-term-tab t-term-agent${agentState ? ` ${agentState}` : ""}`,
         extra: (
           <>
-            {state.terminal?.attention && <span className="t-dot waiting" aria-label="Needs you" />}
+            {state?.terminal?.attention && <span className="t-dot waiting" aria-label="Needs you" />}
           </>
         ),
       },
@@ -268,7 +275,7 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
               onClick={() => setAskBack(true)}
             />
           )}
-          {agentView && !handoff && state.terminal?.kind === "shared" && (
+          {agentView && !handoff && state?.terminal?.kind === "shared" && (
             // A shared TUI (SPEC §8): quitting it leaves Tether driving, as it was all along.
             <Button label={returning ? "Quitting…" : `Quit ${harness}`} size="sm" variant="secondary" isDisabled={returning} onClick={() => back()} />
           )}
@@ -290,11 +297,11 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
           </>
         }
       />
-      {metered && <div className="t-term-api-badge"><strong>{state.billing!.label}</strong><span title={cost.detail}>{cost.text}</span></div>}
-      {agentView && (!state.billing || state.billing.kind === "unknown") && <div className="t-inline-status">Billing unknown</div>}
+      {metered && <div className="t-term-api-badge"><strong>{state!.billing!.label}</strong><span title={cost.detail}>{cost.text}</span></div>}
+      {agentView && (!state?.billing || state?.billing.kind === "unknown") && <div className="t-inline-status">Billing unknown</div>}
       {askBack && (
         <div className="t-term-ask" role="group" aria-label="Back to Tether">
-          <span>{backQuestion(harness, state.terminal?.background)}</span>
+          <span>{backQuestion(harness, state?.terminal?.background)}</span>
           <Button label="Close and go back" size="sm" variant="primary" onClick={() => back()} />
           <Button label="Stay" size="sm" variant="ghost" onClick={() => setAskBack(false)} />
         </div>
@@ -309,7 +316,7 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
                 cover={cover}
                 ref={view}
                 runnerId={runnerId}
-                target={{ sessionId: session.id }}
+                target={{ sessionId: props.session.id }}
                 stop={props.tui.stop}
                 onStatus={onTuiStatus}
                 onError={(m) => {
