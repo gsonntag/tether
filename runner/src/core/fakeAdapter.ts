@@ -141,6 +141,7 @@ export class FakeAdapter implements Adapter {
   id: HarnessId;
   capabilities = FAKE_CAPS;
   listCommands?: Adapter["listCommands"];
+  terminalCommands?: Adapter["terminalCommands"];
   commandRoute?: Adapter["commandRoute"];
   loggedIn = true;
   billing: AdapterBilling = {

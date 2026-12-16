@@ -86,7 +86,7 @@ export class TermConn {
   /** the first attach succeeded: later ones are reattaches */
   private attachedOnce = false;
   /** the first attach waits for the runner (it was offline when the view opened) */
-  private first?: { stop: boolean };
+  private first?: { stop: boolean; type?: string };
   /** keys typed while the attach is away (a reattach): sent when it's back, if that's soon */
   private held: { at: number; text: string; leave?: boolean }[] = [];
   /** a line's Enter on its way: it goes to this terminal even if the view has moved on */
@@ -116,25 +116,26 @@ export class TermConn {
    * Attaches. The first attach of a session may hand it to its TUI; `stop` stops a running turn
    * first (the person said so). Rejects with the runner's error (TERMINAL_BUSY, …).
    */
-  async open(cols: number, rows: number, stop = false): Promise<void> {
+  async open(cols: number, rows: number, stop = false, type?: string): Promise<void> {
     this.cols = cols;
     this.rows = rows;
     // The runner (or the link) is away: attach when it's back rather than fail now.
     if (!this.d.linkOpen() || !this.d.runnerOnline(this.runnerId)) {
-      this.first = { stop };
+      this.first = { stop, ...(type ? { type } : {}) };
       this.set("reconnecting", "Waiting for the runner…");
       return;
     }
-    await this.attach(stop, false);
+    await this.attach(stop, false, type);
   }
 
-  private attach(stop: boolean, reattach: boolean): Promise<void> {
+  /** `type`: a TUI-only command the runner types once the TUI is up; the first attach's only, never a reattach's. */
+  private attach(stop: boolean, reattach: boolean, type?: string): Promise<void> {
     this.attaching ??= (async () => {
       this.set(this.attachedOnce ? "reconnecting" : "connecting");
       try {
         const cols = this.cols;
         const rows = this.rows;
-        const r = await this.d.rpc(this.runnerId, "openTerminal", { ...this.target, cols, rows, ...(stop ? { stop } : {}), ...(reattach ? { reattach } : {}) });
+        const r = await this.d.rpc(this.runnerId, "openTerminal", { ...this.target, cols, rows, ...(stop ? { stop } : {}), ...(reattach ? { reattach } : {}), ...(type && !reattach ? { type } : {}) });
         if (this.closed) {
           void this.d.rpc(this.runnerId, "closeTerminal", { attachId: r.attachId }).catch(() => {});
           return;
@@ -196,9 +197,9 @@ export class TermConn {
     if (this.closed || this.status === "ended" || this.attachId || this.attaching) return;
     if (!this.d.linkOpen() || !this.d.runnerOnline(this.runnerId)) return;
     if (this.first) {
-      const { stop } = this.first;
+      const { stop, type } = this.first;
       this.first = undefined;
-      this.attach(stop, false).catch((e: Error) => {
+      this.attach(stop, false, type).catch((e: Error) => {
         this.set("ended", e.message);
         this.cb.failed?.(e.message);
       });

@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunnerToServer } from "../../../shared/protocol";
 import type { HarnessCapabilities, HarnessId } from "../../../shared/transcript";
@@ -1407,4 +1407,65 @@ describe("a stored session's mode (the harness's own store against the one Tethe
     expect(s.state.permissionMode).toBe("plan");
     expect(prefs.get("claude:s1").permissionMode).toBe("plan");
   });
+});
+
+describe("listFolderCommands: a draft's menu, with no session (SPEC §9 Commands)", () => {
+  function folderSetup(h: HarnessId = "claude", caps: Partial<HarnessCapabilities> = { commands: true }) {
+    const c = setup(caps, { harness: h });
+    const asked: { projectPath: string; driver: unknown; credential: unknown }[] = [];
+    c.adapter.listCommands = async (projectPath, driver, credential) => (asked.push({ projectPath, driver, credential }), [{ name: "compact", description: "Compact" }, { name: "my-cmd", description: "Mine", custom: true }, { name: "doctor", description: "Check" }]);
+    c.adapter.commandRoute = { claude: claudeCommandRoute, codex: codexCommandRoute, antigravity: agyCommandRoute, opencode: opencodeCommandRoute }[h];
+    c.adapter.terminalCommands = [
+      { name: "doctor", description: "Health-check", terminal: "opens" },
+      { name: "hooks", description: "Hooks", terminal: "opens" },
+      { name: "plugin", description: "Plugins", terminal: "needs" },
+    ];
+    const ops = new OpRegistry();
+    registerSessionOps(ops, c.core, c.live);
+    return { ...c, asked, ops };
+  }
+
+  test("the folder's list, Tether's own first, the terminal's own marked; nothing is started or made", async () => {
+    const { ops, asked, adapter, core } = folderSetup();
+    const folder = mkdtempSync(join(tmpdir(), "tether-draft-"));
+    const { commands } = await ops.call("listFolderCommands", { harness: "claude", projectPath: folder });
+    expect(asked).toEqual([{ projectPath: folder, driver: undefined, credential: undefined }]);
+    expect(commands[0]).toMatchObject({ name: "model", tether: true });
+    expect(commands.find((c: any) => c.name === "plan")).toMatchObject({ tether: true });
+    expect(commands.find((c: any) => c.name === "compact")).toEqual({ name: "compact", description: "Compact" });
+    expect(commands.find((c: any) => c.name === "my-cmd")?.custom).toBe(true);
+    // Listed by the harness and the terminal's: marked; the rest of the terminal's added.
+    expect(commands.find((c: any) => c.name === "doctor")).toEqual({ name: "doctor", description: "Check", terminal: "opens" });
+    expect(commands.filter((c: any) => c.terminal).map((c: any) => [c.name, c.terminal])).toEqual([["doctor", "opens"], ["hooks", "opens"], ["plugin", "needs"]]);
+    expect(adapter.drivers).toEqual([]);
+    expect(core.sessions.size).toBe(0);
+  });
+
+  test("No folder (~) is the home folder; a folder that isn't there has no list; nor does a harness without commands", async () => {
+    const { ops, asked } = folderSetup();
+    await ops.call("listFolderCommands", { harness: "claude", projectPath: "~" });
+    expect(asked.at(-1)?.projectPath).toBe(homedir());
+    expect((await ops.call("listFolderCommands", { harness: "claude", projectPath: "/nonexistent/tether-draft" })).commands).toEqual([]);
+    expect(asked.length).toBe(1);
+    const off = folderSetup("claude", {});
+    expect((await off.ops.call("listFolderCommands", { harness: "claude", projectPath: "~" })).commands).toEqual([]);
+    await expect(off.ops.call("listFolderCommands", { harness: "nosuch" as HarnessId, projectPath: "~" })).rejects.toThrow();
+  });
+
+  test("a source that isn't a Claude account changes nothing; an unusable account falls back to the default list", async () => {
+    const { ops, asked } = folderSetup();
+    await ops.call("listFolderCommands", { harness: "claude", projectPath: "~", source: "anthropic" });
+    await ops.call("listFolderCommands", { harness: "claude", projectPath: "~", source: "account:00000000-0000-0000-0000-000000000000" });
+    await ops.call("listFolderCommands", { harness: "claude", projectPath: "~", source: "bogus" as any });
+    expect(asked.map((a) => a.credential)).toEqual([undefined, undefined, undefined]);
+  });
+
+  for (const h of ["codex", "antigravity", "opencode"] as HarnessId[])
+    test(`${h}: its own routes decide Tether's rows (agy keeps /plan its own)`, async () => {
+      const { ops } = folderSetup(h);
+      const { commands } = await ops.call("listFolderCommands", { harness: h, projectPath: "~" });
+      const tether = commands.filter((c: any) => c.tether).map((c: any) => c.name);
+      expect(tether).toContain("model");
+      expect(tether.includes("plan")).toBe(h !== "antigravity");
+    });
 });

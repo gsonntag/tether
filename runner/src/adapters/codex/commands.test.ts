@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { codexCommandRoute } from "./commands";
+import { CODEX_TERMINAL_COMMANDS, codexCommandRoute } from "./commands";
 
 test("Tether's own on Codex: /plan is Plan mode (its collaboration mode), /permissions the mode, /new and /clear a fresh session", () => {
   expect(codexCommandRoute("plan", "")).toEqual({ plan: true });
@@ -35,4 +35,16 @@ test("every TUI command of 0.177.4 that used to reach the model as text is Tethe
   expect(toModel).toHaveLength(28);
   for (const n of toModel) expect(codexCommandRoute(n, "")).toBeDefined();
   expect(codexCommandRoute("init", "")).toEqual({ terminal: true });
+});
+
+test("its TUI-only commands for the menu: each once, never Tether's own; /init opens, account and thread-taking ones only say so", () => {
+  const names = CODEX_TERMINAL_COMMANDS.map((c) => c.name);
+  expect(new Set(names).size).toBe(names.length);
+  for (const c of CODEX_TERMINAL_COMMANDS) {
+    const r = codexCommandRoute(c.name, "");
+    expect(r === undefined || "terminal" in r).toBe(true);
+  }
+  expect(CODEX_TERMINAL_COMMANDS.find((c) => c.name === "init")?.terminal).toBe("opens");
+  for (const n of ["config", "plugins", "archive", "delete", "worktree", "cd", "rc"]) expect(CODEX_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("needs");
+  for (const n of ["vim", "theme", "pets", "exit", "logout"]) expect(names).not.toContain(n);
 });

@@ -1076,7 +1076,49 @@ text: "/tmp/x" or a word that matches nothing goes to the harness as typed.
 The list comes from the harness (`listCommands`, `capabilities.commands`; an older runner has no
 menu). Nothing is hardcoded but what the harness can't report, marked as such in its adapter
 (`commands.ts`). A live session asks its process each time the menu opens; a session with no
-process is answered for its folder (Claude: a throwaway process with no prompt, kept a minute).
+process is answered for its folder (Claude: a throwaway process with no prompt, kept a minute per
+folder and account).
+
+**Sections.** The menu is grouped under small headers, in this order: **Tether** (its own commands,
+below, with the harness's names for them as aliases: `/permissions`, `/models`, `/reset`, …), the
+**harness's own** (headed by its name: "Claude Code"), **Skills**, and **Custom commands** (the
+user's, a project's, a plugin's, an MCP server's prompt: Claude Code's rows it doesn't mark as its
+own, OpenCode's config commands and MCP prompts). Headers show when there's more than one section.
+Typing filters every section; the box starts on the best match wherever it is, so a whole name
+typed is what Enter picks. Keys and taps are as above.
+
+**The terminal's own (decision 1).** Each adapter lists its harness's TUI-only commands
+(`terminalCommands`, commands.md classes C and D), shown greyed in the harness's section:
+- "opens the terminal" (class C: Claude's `/doctor`, `/hooks`, `/memory`, `/skills`, …; Codex's
+  `/init`, `/mcp`, `/ps`, …; agy's `/context`, `/mcp`, …; OpenCode's `/mcps`, `/skills`). Picking
+  one (any key, or a tap) opens the harness's own terminal as the ⋯ menu's "Open … in terminal"
+  does, asking first when a turn runs, and the runner types the command at its prompt once the
+  TUI is up (`openTerminal`'s `type`: read from its screen as idle at an empty prompt, or with no
+  screen reader its screen unchanged a moment; given up after 30 s, typed once, never on a
+  reattach). Claude and agy hand the session over; Codex and OpenCode join beside Tether. The runner
+  types only a bare `/name` its adapter lists as "opens".
+- "needs the terminal" (class D: login-like, config, plugins, install, upgrade, billing; and the
+  ones that would take the session from under Tether: Claude's `/cd`, Codex's `/archive`, `/delete`,
+  `/worktree`, `/cd`, OpenCode's `/move`, `/workspaces`). Never typed for you: picking one only says
+  "/name needs the terminal: open <harness>'s terminal from ⋯ and type it there." under the box.
+- Pointless in Tether (themes, vim, color, buddy, exit, voice, keybindings, …) and the unsafe
+  remote-control stay out of the menu. Where there's no terminal (a side chat, a subagent, a runner
+  without `folderCommands`), every one of them only "needs the terminal".
+
+**In a draft** (a new session before its first message) the menu is the folder's, with no session:
+`listFolderCommands {harness, projectPath, source?}` (`RunnerInfo.folderCommands`; an older
+runner: no menu in a draft). It's the adapter's list for the folder with nothing started that
+stays: Claude's throwaway process (on the picked Claude account's config folder, for its plugins);
+Codex's `skills/list`; OpenCode's server list; Antigravity's from what its sessions last listed
+there (else anywhere), kept across restarts in `antigravity-commands.json`, since asking agy for a
+folder would make a saved conversation. A folder that isn't there has none. Tether's commands for a
+session that isn't there yet (`/fork`, `/status`, `/diff`, `/clear`, …) are left out. `/model`,
+`/effort`, `/mode` (and the harness's names for them) and `/plan` set the draft's chips instead
+of starting a session, and say so under the box ("Mode: Plan"; an unknown name says so and the box
+keeps it); `/plan <text>` starts the session in Plan mode with the text. Anything else (`/rename`,
+the harness's commands, skills) goes with the first message as typed. Picking an "opens the
+terminal" one starts the session in the harness's terminal (as ⋯ "Start in … terminal") with the
+command typed there.
 
 What a typed command does (Claude Code 2.1.316, Codex 0.164; checked on real runs):
 

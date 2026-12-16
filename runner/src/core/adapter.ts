@@ -371,8 +371,19 @@ export interface Adapter {
   start(projectPath: string, nativeId: string, opts: StartOpts, sink: Sink): Promise<Driver>;
   resume(nativeId: string, projectPath: string, opts: StartOpts, sink: Sink): Promise<Driver>;
   listModels(driver?: Driver, credential?: CredentialSnapshot): Promise<ModelList>;
-  /** capabilities.commands: what the session has now, from its process when live, else for the folder */
-  listCommands?(projectPath: string, driver?: Driver): Promise<HarnessCommand[]>;
+  /**
+   * capabilities.commands: what the session has now, from its process when live, else for the
+   * folder (a stored session, or a draft's listFolderCommands with no session at all; that must
+   * create nothing, no conversation either). `credential`: the source picked for it, a Claude
+   * account's (its own config folder), when it's one.
+   */
+  listCommands?(projectPath: string, driver?: Driver, credential?: CredentialSnapshot): Promise<HarnessCommand[]>;
+  /**
+   * capabilities.commands: the harness's TUI-only commands the menu shows (SPEC §9 Commands, classes
+   * C and D), each `terminal`: "opens" (picked, it's typed in the harness's terminal) or "needs".
+   * Hardcoded: no harness reports which of its commands only its TUI can do.
+   */
+  terminalCommands?: HarnessCommand[];
   /** capabilities.commands: a typed command the core answers itself; undefined: it goes to the harness */
   commandRoute?(name: string, args: string): CommandRoute | undefined;
   /**

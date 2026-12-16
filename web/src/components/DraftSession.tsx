@@ -19,6 +19,7 @@ import type { WorkspaceInfo } from "../../../shared/worktree";
 import { AGENT_NAMES, HARNESS_LABELS, type HarnessId, type ProjectInfo } from "../../../shared/transcript";
 import { useAccountLabel } from "../accountLabel";
 import { rpc } from "../connection";
+import { draftCommand, draftHasMenu, draftMenu } from "../draftCommands";
 import { CHECK_DELAY_MS, folderBlocked } from "../folderCheck";
 import { agentChoices, draftSettings, HARNESS_KEY, isNoFolder, NO_FOLDER, pickHarness, remembered, rememberStart, runnerFolder, startableHarnesses, startSession, tildePath, type Picks, type StartChoice, type StartDeps, type Staged } from "../newSession";
 import { navigate, openDraft, openSession, replaceSession } from "../route";
@@ -172,8 +173,12 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
     else openDraft(id, p, true);
   };
 
-  /** Creates the session and sends `text` (`terminal`: starts in its TUI instead, the text left in its box). */
-  const start = async (text: string, staged: Staged[], terminal = false) => {
+  /**
+   * Creates the session and sends `text` (`terminal`: starts in its TUI instead, the text left in
+   * its box; `type`: a TUI-only command typed there once it's up). `over`: chips set just now (a
+   * typed /plan), before the next render has them.
+   */
+  const start = async (text: string, staged: Staged[], terminal = false, o: { type?: string; over?: Partial<Picks> } = {}) => {
     if (creating.current) return;
     if (!up) throw new Error(linkOpen ? "This runner is offline. Pick another one above." : "Reconnecting… Try again in a moment.");
     if (Array.isArray(runner?.harnesses) && !runner.harnesses.some((h) => h.id === harness)) throw new Error(`${HARNESS_LABELS[harness]} isn't installed on ${runner.name || runnerId}. Install it there, or pick another agent or runner.`);
@@ -191,7 +196,7 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
         projectPath: path,
         ...(s.model ? { model: s.model } : {}),
         ...(s.effort ? { effort: s.effort } : {}),
-        permissionMode: s.mode,
+        permissionMode: o.over?.mode ?? s.mode,
         ...(source && sources ? { source } : {}),
         ...(createFolder ? { createFolder: true } : {}),
         // The branch shown is the branch made: the placeholder when nothing is typed.
@@ -200,7 +205,7 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
       };
       // The shell in front comes along (not into a new worktree: another folder).
       const keep = panel && !panel.hidden && !inWorktree && !noFolder && panel.tab !== SHELL_TAB ? panel.tab : undefined;
-      await startSession(draftDeps(embedded, keep), choice, text, staged);
+      await startSession(draftDeps(embedded, keep, o.type), choice, text, staged);
     } catch (e) {
       // The setup (or the branch) changed meanwhile: show what's there now.
       if (inWorktree && existing) void rpc(runnerId, "workspaceInfo", { projectPath: existing }).then((info) => setWs({ for: pathKey, info })).catch(() => {});
@@ -218,6 +223,8 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
     );
   };
 
+  // The runner lists a folder's commands (and types a picked TUI-only one): the draft has a menu.
+  const commandsUp = draftHasMenu({ up, folderCommands: runner?.folderCommands, noFolder, folderState: check.c?.state });
   const agent = AGENT_NAMES[harness];
   const runnerLabel = runner ? runner.name || runner.id : runnerId;
   const folderLabel = noFolder ? "No folder" : folderName(path) + (inWorktree ? " · new worktree" : "");
@@ -326,7 +333,26 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
       placeholder={`Message ${agent} to start`}
       uploadTo={{ runnerId }}
       controls={controls}
+      // The "/" menu (SPEC §9 Commands): the folder's, with no session (listFolderCommands; an
+      // older runner: none). Tether's /model /effort /mode /plan set the chips here instead.
+      loadCommands={commandsUp ? () => rpc(runnerId, "listFolderCommands", { harness, projectPath: path, ...(source && sources ? { source } : {}) }).then((r) => draftMenu(r.commands)) : undefined}
+      commandsFor={`${runnerId}\u0000${harness}\u0000${path}\u0000${source ?? ""}`}
+      harnessLabel={HARNESS_LABELS[harness]}
+      // A TUI-only command: the session starts in the harness's terminal, which gets it typed.
+      onTerminalCommand={commandsUp && !noTerminal && !busy && !disabled ? (c) => void start("", [], true, { type: `/${c.name}` }).catch((e) => setError((e as Error).message)) : undefined}
+      answer={(t) => {
+        const r = draftCommand(harness, t, s);
+        // `/plan <text>` starts the session with its text (onSend).
+        if (!r || r.then) return undefined;
+        if (r.pick) setPick(r.pick);
+        return { say: r.say, keep: r.warn };
+      }}
       onSend={async (_kind, text, _attachments, staged) => {
+        const r = draftCommand(harness, text, s);
+        if (r?.then) {
+          if (r.pick) setPick(r.pick);
+          return start(r.then, staged, false, { over: r.pick });
+        }
         await start(text, staged);
       }}
       onStop={async () => {}}
@@ -471,12 +497,12 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
 }
 
 /** How the draft starts a session for real (newSession.ts StartDeps). */
-function draftDeps(embedded = false, shellTab?: string): StartDeps {
+function draftDeps(embedded = false, shellTab?: string, type?: string): StartDeps {
   return {
     create: (runnerId, op, args) => rpc(runnerId, op, args as never),
     send: (runnerId, sessionId, text, attachments) => void sendPending(runnerId, sessionId, text, attachments),
     open: (runnerId, sessionId, { terminal }) => {
-      if (terminal) openTerminalOf(runnerId, sessionId);
+      if (terminal) openTerminalOf(runnerId, sessionId, type);
       else focusComposerOf(runnerId, sessionId);
       if (shellTab) openShellOf(runnerId, sessionId, shellTab);
       // From Home: on top of it, so Back comes back to Home. A draft page: in its place.

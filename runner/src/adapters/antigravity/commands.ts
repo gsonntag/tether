@@ -23,6 +23,31 @@ export function agyCommandRoute(name: string, args: string): CommandRoute | unde
   return tetherRoute(name, args, TETHER_NAMES.antigravity) ?? (TUI_ONLY.has(name) ? { terminal: true } : undefined);
 }
 
+const opens = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "opens" });
+const needs = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "needs" });
+
+/**
+ * agy's TUI-only commands for the menu (SPEC §9 Commands, commands.md §3 classes C and D, 1.5.30,
+ * its own words): "opens" ones hand the session to its terminal and are typed there; "needs" ones
+ * are settings and feedback, never typed for you. Left out as pointless in Tether: changelog, exit,
+ * help, keybindings, record, statusline, theme, thinking, title, voice; and remote-control.
+ */
+export const AGY_TERMINAL_COMMANDS: HarnessCommand[] = [
+  opens("add-dir", "Add a directory to the workspace"),
+  opens("agents", "List available custom agents"),
+  opens("artifact", "View and review artifacts"),
+  opens("context", "Visualize current context usage"),
+  opens("hooks", "Manage hook configurations for tool events"),
+  opens("mcp", "Manage MCP servers"),
+  opens("open", "Open a file or view opened/edited files"),
+  opens("projects", "Create and edit projects"),
+  opens("skills", "List available skills"),
+  opens("tasks", "View background tasks"),
+  needs("config", "Open settings panel"),
+  needs("feedback", "Submit qualitative feedback to improve the agent"),
+  needs("plugin", "Manage, discover, install, uninstall, enable, and disable plugins"),
+];
+
 /** What agy's ACP advertises that is its own (its workflows and /usage), not a skill (1.5.30). */
 const AGY_OWN = new Set(["goal", "compact", "schedule", "browser", "plan", "grill-me", "teamwork", "learn", "boost", "usage"]);
 

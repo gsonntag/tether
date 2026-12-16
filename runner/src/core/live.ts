@@ -235,6 +235,15 @@ export class LiveControl {
       driver: (s) => this.ensureDriver(s, false, true),
       source: (s) => s.state.billing?.label ?? sourceLabel(s.summary.harness, this.sourceOf(s)),
       version: async (s) => this.harnessVersion?.(s.summary.harness),
+      // Only a Claude account changes the list (its own plugins); a key's or an unusable account's is the default's.
+      credential: (harness, source) => {
+        if (!isAccountSource(source)) return undefined;
+        try {
+          return this.credentialFor(harness, source);
+        } catch {
+          return undefined;
+        }
+      },
     });
     this.attachments = new AttachmentStore(opts.attachmentsDir ?? "/nonexistent-tether-attachments");
     AttachmentStore.current = this.attachments;

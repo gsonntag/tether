@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isTuiCommand } from "./commands";
+import { isTuiCommand, OPENCODE_TERMINAL_COMMANDS } from "./commands";
 import { opencodeAdapter } from "./index";
 
 const route = (n: string, a = "") => opencodeAdapter.commandRoute!(n, a);
@@ -37,4 +37,13 @@ test("Tether's equivalents, by OpenCode's names too: /sessions /continue, /fork,
 test("its TUI's commands are commands (they wait for a running turn); paths and prose aren't", () => {
   for (const t of ["/undo", "/compact", "/sessions", "/themes"]) expect(isTuiCommand(t)).toBe(true);
   for (const t of ["/review", "/tmp/x", "undo"]) expect(isTuiCommand(t)).toBe(false);
+});
+
+test("its TUI-only commands for the menu: never Tether's own; providers, updates and moves only say so", () => {
+  for (const c of OPENCODE_TERMINAL_COMMANDS) {
+    const r = route(c.name);
+    expect(r === undefined || "terminal" in r).toBe(true);
+  }
+  for (const n of ["connect", "update", "move", "org"]) expect(OPENCODE_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("needs");
+  expect(OPENCODE_TERMINAL_COMMANDS.find((c) => c.name === "mcps")?.terminal).toBe("opens");
 });

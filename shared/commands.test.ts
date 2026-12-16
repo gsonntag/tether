@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { findMode, instantRoute, TETHER_NAMES, theirs, withTetherCommands, menuMatches, menuPick, menuQuery, parseCommand, tetherRoute, type HarnessCommand } from "./commands";
+import { commandMenu, findMode, groupLabel, groupOf, instantRoute, menuGroups, TETHER_NAMES, theirs, withTetherCommands, menuMatches, menuPick, menuQuery, parseCommand, tetherRoute, type HarnessCommand } from "./commands";
 
 const list: HarnessCommand[] = [
   { name: "posthog:compact-thing", description: "" },
@@ -198,4 +198,64 @@ describe("Tether's equivalents (SPEC §9 Commands)", () => {
     const menu = withTetherCommands([{ name: "ultrareview", description: "Cloud review" }], (n, a) => tetherRoute(n, a, { confirm: { ultrareview: "It costs." } }));
     expect(menu.find((c) => c.name === "ultrareview")).toEqual({ name: "ultrareview", description: "Cloud review" });
   });
+});
+
+describe("the menu in sections, and the terminal's own (C3)", () => {
+  const harness: HarnessCommand[] = [
+    { name: "compact", description: "" },
+    { name: "context", description: "" },
+    { name: "doctor", description: "listed by the harness" },
+    { name: "code-review", description: "", skill: true },
+    { name: "commit-it", description: "", custom: true },
+  ];
+  const terminal: HarnessCommand[] = [
+    { name: "doctor", description: "Health-check", terminal: "opens" },
+    { name: "hooks", description: "Hooks", terminal: "opens" },
+    { name: "config", description: "Settings", terminal: "needs" },
+  ];
+  const names = TETHER_NAMES.claude;
+  const menu = commandMenu(harness, (n, a) => tetherRoute(n, a, names), terminal, names);
+
+  test("Tether's own first and marked; the harness's list; its terminal-only ones marked or added", () => {
+    expect(menu[0]).toMatchObject({ name: "model", tether: true });
+    expect(menu.find((c) => c.name === "doctor")).toEqual({ name: "doctor", description: "listed by the harness", terminal: "opens" });
+    expect(menu.find((c) => c.name === "hooks")?.terminal).toBe("opens");
+    expect(menu.find((c) => c.name === "config")?.terminal).toBe("needs");
+    expect(menu.filter((c) => c.name === "doctor")).toHaveLength(1);
+    // With no route (an older adapter), no Tether rows.
+    expect(commandMenu(harness, undefined, terminal).some((c) => c.tether)).toBe(false);
+  });
+
+  test("sections in order: Tether, the harness's, skills, custom; each by the best match", () => {
+    expect(["tether", "harness", "skill", "custom"].map((g) => groupLabel(g as any, "Claude Code"))).toEqual(["Tether", "Claude Code", "Skills", "Custom commands"]);
+    const { items, starts } = menuGroups(menu, "co");
+    expect(starts.map((s) => s.group)).toEqual(["tether", "harness", "skill", "custom"]);
+    expect(items.slice(starts[1]!.at, starts[2]!.at).map((c) => c.name)).toEqual(["compact", "context", "config"]);
+    expect(items.map(groupOf)).toEqual([...items.map(groupOf)].sort((a, b) => ["tether", "harness", "skill", "custom"].indexOf(a) - ["tether", "harness", "skill", "custom"].indexOf(b)));
+  });
+
+  test("the box starts on the best match, even in a later section: a whole name typed is what Enter picks", () => {
+    const g = menuGroups(menu, "compact");
+    expect(g.items[g.active]?.name).toBe("compact");
+    const h = menuGroups(menu, "hooks");
+    expect(h.items[h.active]?.name).toBe("hooks");
+    const e = menuGroups([], "x");
+    expect(e).toEqual({ items: [], starts: [], active: 0 });
+  });
+
+  test("picking a terminal's own: it opens there (C), or only says it needs the terminal (D), whatever the key", () => {
+    for (const k of ["Enter", "Tab", "tap"] as const) {
+      expect(menuPick({ name: "hooks", description: "", terminal: "opens" }, "/ho", k)).toBe("terminal");
+      expect(menuPick({ name: "config", description: "", terminal: "needs" }, "/config", k)).toBe("needs");
+    }
+  });
+});
+
+test("an empty search starts on the first entry; a search on the first that matches as well as any", () => {
+  const list: HarnessCommand[] = [{ name: "btw", description: "", tether: true }, { name: "model", description: "", tether: true }, { name: "compact", description: "" }, { name: "commit", description: "", custom: true }];
+  expect(menuGroups(list, "").active).toBe(0);
+  const g = menuGroups(list, "com");
+  expect(g.items[g.active]?.name).toBe("compact");
+  const e = menuGroups(list, "commit");
+  expect(e.items[e.active]?.name).toBe("commit");
 });

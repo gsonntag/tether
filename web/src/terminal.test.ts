@@ -325,3 +325,21 @@ test("a shell that finishes opening never takes you off the agent's entry", () =
   // The panel was closed meanwhile.
   expect(shellOpened(null, "sh-1", true)).toBeNull();
 });
+
+test("a TUI-only command picked from the menu goes with the first attach only (the runner types it), never a reattach's", async () => {
+  const f = fake();
+  const c = new TermConn("r1", { sessionId: "claude:s" }, view().cb, f.deps);
+  await c.open(80, 24, false, "/skills");
+  expect(f.calls[0]).toEqual({ op: "openTerminal", args: { sessionId: "claude:s", cols: 80, rows: 24, type: "/skills" } });
+  f.setLink(false);
+  f.setLink(true);
+  await tick();
+  expect(f.calls.at(-1)).toEqual({ op: "openTerminal", args: { sessionId: "claude:s", cols: 80, rows: 24, reattach: true } });
+  // Opened while the runner is away: it keeps the command for when it's back.
+  f.setRunner(false);
+  const d = new TermConn("r1", { sessionId: "claude:t" }, view().cb, f.deps);
+  await d.open(80, 24, true, "/hooks");
+  f.setRunner(true);
+  await tick();
+  expect(f.calls.at(-1)).toEqual({ op: "openTerminal", args: { sessionId: "claude:t", cols: 80, rows: 24, stop: true, type: "/hooks" } });
+});

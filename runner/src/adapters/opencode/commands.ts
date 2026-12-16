@@ -2,7 +2,7 @@
 // custom commands, MCP prompts and skills), which run through POST /session/:id/command. Its TUI's
 // own commands aren't on the server, and Tether answers the ones it has itself.
 
-import { parseCommand, TETHER_NAMES, tetherRoute, type CommandRoute } from "../../../../shared/commands";
+import { parseCommand, TETHER_NAMES, tetherRoute, type CommandRoute, type HarnessCommand } from "../../../../shared/commands";
 
 /**
  * OpenCode's TUI commands and their aliases (1.19.6), which its server doesn't list. Typed while a
@@ -32,3 +32,24 @@ export function opencodeCommandRoute(name: string, args: string): CommandRoute |
 
 /** /compact, as OpenCode's TUI names it too: its server's summarize (OcDriver.send). */
 export const isCompact = (name: string | undefined) => name === "compact" || name === "summarize";
+
+const opens = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "opens" });
+const needs = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "needs" });
+
+/**
+ * OpenCode's TUI-only commands for the menu (SPEC §9 Commands, commands.md §4 classes C and D,
+ * 1.19.6, its own words): "opens" ones open its terminal beside Tether (shared) and are typed
+ * there; "needs" ones are providers, organizations, updates, and moving the session to another
+ * folder or workspace, never typed for you. Left out as pointless in Tether: debug, editor, exit,
+ * help, themes, thinking, timeline, timestamps.
+ */
+export const OPENCODE_TERMINAL_COMMANDS: HarnessCommand[] = [
+  opens("mcps", "Toggle MCP servers"),
+  opens("skills", "Skills"),
+  needs("connect", "Connect provider"),
+  needs("move", "Move to another project dir"),
+  needs("org", "Switch organization"),
+  needs("update", "Update OpenCode"),
+  needs("warp", "Move to another workspace"),
+  needs("workspaces", "Switch workspace"),
+];

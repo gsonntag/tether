@@ -137,7 +137,7 @@ export class AgyDriver implements Driver {
       },
       commands: (list) => {
         this.commandList = list;
-        noteCommands(list);
+        noteCommands(list, projectPath);
       },
       title: (title) => {
         seenTitles.set(nativeId, title);

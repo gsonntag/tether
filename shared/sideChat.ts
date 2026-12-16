@@ -7,7 +7,7 @@ import { parseCommand, type HarnessCommand } from "./commands";
 import { FROM_TETHER } from "./fromTether";
 
 /** Tether's own entry in a session's `/` menu: Tether answers it, it never reaches the harness. */
-export const BTW_COMMAND: HarnessCommand = { name: "btw", args: "<question>", description: "Ask on the side: a read-only fork answers while this session works" };
+export const BTW_COMMAND: HarnessCommand = { name: "btw", args: "<question>", description: "Ask on the side: a read-only fork answers while this session works", tether: true };
 
 /** `/btw …` typed in a session's box (any case): its question ("" for none), else undefined. */
 export function parseBtw(text: string): string | undefined {

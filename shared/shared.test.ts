@@ -56,6 +56,10 @@ describe("wire", () => {
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, stopAll: true, paused: "stopped" } })) as any).runner).toMatchObject({ stopAll: true, paused: "stopped" });
     const odd = (parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, stopAll: "yes", paused: "maybe" } })) as any).runner;
     expect([odd.stopAll, odd.paused]).toEqual([undefined, undefined]);
+    // A draft's "/" menu (listFolderCommands): passes as true only; an older runner has none.
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, folderCommands: true } })) as any).runner.folderCommands).toBe(true);
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, folderCommands: "yes" } })) as any).runner.folderCommands).toBeUndefined();
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner })) as any).runner.folderCommands).toBeUndefined();
     // An older runner's Home agent folder passes when it's an absolute path (browsers hide its chats), and is dropped otherwise.
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, homeFolder: "/home/me/.config/tether/home" } })) as any).runner.homeFolder).toBe("/home/me/.config/tether/home");
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, homeFolder: "rel" } })) as any).runner.homeFolder).toBeUndefined();

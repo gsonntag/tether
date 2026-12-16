@@ -13,9 +13,24 @@ export interface HarnessCommand {
   /** a skill rather than a command */
   skill?: boolean;
   aliases?: string[];
+  /** one of Tether's own commands (tetherRoute), the same on every harness */
+  tether?: boolean;
   /** someone's own command rather than the harness's: the user's, a project's, a plugin's or an MCP server's prompt */
   custom?: boolean;
+  /**
+   * Only the harness's own terminal UI does it (commands.md classes C and D). "opens": picking it
+   * opens that terminal and types it there (openTerminal's `type`). "needs": an account or global
+   * setting, never typed for you; the menu only says so.
+   */
+  terminal?: "opens" | "needs";
 }
+
+/** The menu's sections, in order: Tether's own, the harness's, skills, then custom commands. */
+export type CommandGroup = "tether" | "harness" | "skill" | "custom";
+export const COMMAND_GROUPS: CommandGroup[] = ["tether", "harness", "skill", "custom"];
+export const groupOf = (c: HarnessCommand): CommandGroup => (c.tether ? "tether" : c.skill ? "skill" : c.custom ? "custom" : "harness");
+/** A section's header; the harness's is its name ("Claude Code"). */
+export const groupLabel = (g: CommandGroup, harness = "Commands") => (g === "tether" ? "Tether" : g === "skill" ? "Skills" : g === "custom" ? "Custom commands" : harness);
 
 /** "/name args" as a command: a path ("/tmp/x") or a word with other punctuation isn't one. */
 export function parseCommand(text: string): { name: string; args: string } | undefined {
@@ -29,22 +44,54 @@ export function menuQuery(text: string): string | undefined {
 }
 
 /** The entries for a search: names starting with it, then names holding it; a plugin's after the session's own. */
-export function menuMatches(list: HarnessCommand[], query: string): HarnessCommand[] {
-  const q = query.toLowerCase();
-  const rank = (c: HarnessCommand) => {
-    const name = c.name.toLowerCase();
-    const others = (c.aliases ?? []).map((n) => n.toLowerCase());
-    const hit = name === q ? -1 : !q || name.startsWith(q) ? 0 : others.some((n) => n.startsWith(q)) ? 1 : [name, ...others].some((n) => n.includes(q)) ? 2 : undefined;
-    return hit === undefined ? -1 : hit * 2 + 2 + (c.name.includes(":") ? 1 : 0);
-  };
-  return list.map((c) => ({ c, r: rank(c) })).filter((x) => x.r >= 0).sort((a, b) => a.r - b.r).map((x) => x.c);
+/** How well an entry matches a search: lower is better, -1 no match. */
+function menuRank(c: HarnessCommand, q: string): number {
+  const name = c.name.toLowerCase();
+  const others = (c.aliases ?? []).map((n) => n.toLowerCase());
+  const hit = name === q ? -1 : !q || name.startsWith(q) ? 0 : others.some((n) => n.startsWith(q)) ? 1 : [name, ...others].some((n) => n.includes(q)) ? 2 : undefined;
+  return hit === undefined ? -1 : hit * 2 + 2 + (c.name.includes(":") ? 1 : 0);
 }
 
-/** What picking an entry does: `fill` the box, or `send` it. Enter on a command that takes nothing, or typed in full, sends. */
-export function menuPick(c: HarnessCommand, text: string, key: "Enter" | "Tab" | "tap"): "fill" | "send" {
+export function menuMatches(list: HarnessCommand[], query: string): HarnessCommand[] {
+  const q = query.toLowerCase();
+  return list.map((c) => ({ c, r: menuRank(c, q) })).filter((x) => x.r >= 0).sort((a, b) => a.r - b.r).map((x) => x.c);
+}
+
+/**
+ * The menu for a search, in sections (COMMAND_GROUPS), each in menuMatches's order. `active`: the
+ * entry the box starts on, the best match of all (a whole name typed is picked by Enter even when
+ * an earlier section only holds it inside a name). `starts`: where each section begins.
+ */
+export function menuGroups(list: HarnessCommand[], query: string): { items: HarnessCommand[]; starts: { group: CommandGroup; at: number }[]; active: number } {
+  const ranked = menuMatches(list, query);
+  const items: HarnessCommand[] = [];
+  const starts: { group: CommandGroup; at: number }[] = [];
+  for (const g of COMMAND_GROUPS) {
+    const in_ = ranked.filter((c) => groupOf(c) === g);
+    if (!in_.length) continue;
+    starts.push({ group: g, at: items.length });
+    items.push(...in_);
+  }
+  // The first entry, in the menu's order, that matches as well as any.
+  const q = query.toLowerCase();
+  const best = ranked[0] ? menuRank(ranked[0], q) : 0;
+  return { items, starts, active: Math.max(0, items.findIndex((c) => menuRank(c, q) === best)) };
+}
+
+/**
+ * What picking an entry does: `fill` the box, or `send` it. Enter on a command that takes nothing,
+ * or typed in full, sends. A terminal's own command `terminal`: it opens there (class C), or the
+ * menu says it needs the terminal (class D, `needs`).
+ */
+export function menuPick(c: HarnessCommand, text: string, key: "Enter" | "Tab" | "tap"): "fill" | "send" | "terminal" | "needs" {
+  if (c.terminal === "needs") return "needs";
+  if (c.terminal === "opens") return "terminal";
   if (key === "Tab" || key === "tap") return "fill";
   return !c.args || text.trim() === `/${c.name}` ? "send" : "fill";
 }
+
+/** What the menu says of a terminal's own command that it can't type for you (class D). */
+export const needsTerminalHint = (name: string, harness: string) => `/${name} needs the terminal: open ${harness}'s terminal from ⋯ and type it there.`;
 
 export const needsTerminal = (name: string) => `/${name} needs the terminal.`;
 
@@ -249,9 +296,25 @@ export function withTetherCommands(list: HarnessCommand[], route: (name: string,
     const more = [...base, ...((key ? (names[key] as string[] | undefined) : undefined) ?? [])].filter((n) => !rows.has(n) && own(n));
     return more.length ? { aliases: more } : {};
   };
-  const ours = TETHER_COMMANDS.filter((c) => rows.has(c.name)).map((c) => ({ ...c, ...aliases(c.name) }));
+  const ours = TETHER_COMMANDS.filter((c) => rows.has(c.name)).map((c) => ({ ...c, tether: true, ...aliases(c.name) }));
   const taken = new Set(ours.map((c) => c.name));
   return [...ours, ...list.filter((c) => !taken.has(c.name) && !own(c.name)).map((c) => (c.aliases?.some(own) ? { ...c, aliases: c.aliases.filter((n) => !own(n)) } : c))];
+}
+
+/**
+ * The whole menu (SPEC §9 Commands): Tether's own first (withTetherCommands), the harness's list,
+ * and the harness's terminal-only commands (`terminal`, classes C and D) its list leaves out. One of
+ * those the list has too is marked as the terminal's.
+ */
+export function commandMenu(list: HarnessCommand[], route: ((name: string, args: string) => CommandRoute | undefined) | undefined, terminal: HarnessCommand[] = [], names: TetherNames = {}): HarnessCommand[] {
+  const byName = new Map(terminal.map((c) => [c.name, c]));
+  const marked = list.map((c) => {
+    const t = byName.get(c.name);
+    return t ? { ...c, terminal: t.terminal } : c;
+  });
+  const have = new Set(list.map((c) => c.name));
+  const all = [...marked, ...terminal.filter((c) => !have.has(c.name))];
+  return route ? withTetherCommands(all, route, names) : all;
 }
 
 /** A mode as typed (`/mode accept edits`, `/mode acceptEdits`): its id or its name, case, spaces and dashes aside. */

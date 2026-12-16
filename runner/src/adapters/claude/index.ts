@@ -21,7 +21,7 @@ import { claudeMove, movedReadRule } from "./move";
 import { claudeFork } from "./fork";
 import { pinStore, readStore } from "./jsonl";
 import { claudeModels } from "./models";
-import { claudeCommandRoute, claudeCommands } from "./commands";
+import { CLAUDE_TERMINAL_COMMANDS, claudeCommandRoute, claudeCommands } from "./commands";
 import { projectsDir, sessionFile, splitNative, storedSubagents } from "./paths";
 import { hookSettings, terminalCostTokenFile } from "../../terminal/hooks";
 import { claudeTools } from "./setup";
@@ -289,7 +289,8 @@ export const claudeAdapter: Adapter = {
     return claudeModels(driver instanceof ClaudeDriver && !driver.onProvider() ? () => driver.models() : undefined);
   },
 
-  listCommands: (projectPath, driver) => (driver instanceof ClaudeDriver ? driver.commands() : claudeCommands(projectPath)),
+  listCommands: (projectPath, driver, credential) => (driver instanceof ClaudeDriver ? driver.commands() : claudeCommands(projectPath, credential)),
+  terminalCommands: CLAUDE_TERMINAL_COMMANDS,
   commandRoute: claudeCommandRoute,
 
   neverStarted: claudeNeverStarted,

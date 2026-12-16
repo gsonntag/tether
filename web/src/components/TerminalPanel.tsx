@@ -39,6 +39,8 @@ export interface TuiState {
   wantTui: boolean;
   /** stop a running turn on that first attach */
   stop?: boolean;
+  /** a TUI-only command picked from the "/" menu: typed there once it's up (that first attach only) */
+  type?: string;
   /** bumped to mount a fresh TUI view */
   nonce: number;
 }
@@ -174,7 +176,7 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
     if (session) void call(rpc(runnerId, "endTerminal", { sessionId: session.id }));
   };
   const onTuiStatus = (s: TermStatus) => {
-    if (s === "ended" && props.variant === "agent") props.setTui((t) => t && { ...t, wantTui: false, stop: false });
+    if (s === "ended" && props.variant === "agent") props.setTui((t) => t && { ...t, wantTui: false, stop: false, type: undefined });
   };
   const sendLine = () => {
     const text = line.trim() ? line : "";
@@ -318,6 +320,7 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
                 runnerId={runnerId}
                 target={{ sessionId: props.session.id }}
                 stop={props.tui.stop}
+                type={props.tui.type}
                 onStatus={onTuiStatus}
                 onError={(m) => {
                   setError(m);

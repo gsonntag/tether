@@ -17,7 +17,7 @@ import { ArrowUpIcon, ChevronDownIcon, StopIcon } from "@heroicons/react/24/soli
 import { ClockIcon, CommandLineIcon, PaperClipIcon, PlusIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { formatSize, isImageType, type Attachment } from "../../../shared/attachments";
 import { ATTACH_MAX } from "../../../shared/limits";
-import { menuMatches, menuPick, menuQuery, type HarnessCommand } from "../../../shared/commands";
+import { menuGroups, menuPick, menuQuery, needsTerminalHint, type HarnessCommand } from "../../../shared/commands";
 import { CommandMenu } from "./CommandMenu";
 import { composerMode, isShellText, shellWhen, keyAction, primaryAction, shellCommand, toggleShell, type ComposerAction } from "../composerKeys";
 import { prepare, upload } from "../upload";
@@ -96,8 +96,22 @@ export const Composer = forwardRef<
     shell?: { folder: string; heldBy?: string };
     /** the session's commands and skills (none: no menu) */
     loadCommands?: () => Promise<HarnessCommand[]>;
+    /** what the list is for beyond the box (a draft's runner, harness, folder and source): another reloads it */
+    commandsFor?: string;
+    /** the harness's name, the menu's header over its own commands ("Claude Code") */
+    harnessLabel?: string;
+    /**
+     * A terminal-only command picked from the menu (class C, `terminal: "opens"`): open the harness's
+     * terminal and type it there. None: no terminal here, and the menu says those need it.
+     */
+    onTerminalCommand?: (c: HarnessCommand) => void;
     /** why this can't go as it is (said under the box, which keeps it), else undefined */
     refuse?: (text: string, files: number) => string | undefined;
+    /**
+     * A command the page answers itself (a draft's /plan, /model): what to say under the box, and
+     * whether the box keeps the text (it didn't take); nothing is sent. Undefined: it goes on.
+     */
+    answer?: (text: string) => { say: string; keep?: boolean } | undefined;
     onSend: (kind: Exclude<SendKind, "later">, text: string, attachments: Attachment[], staged: Staged[]) => Promise<void>;
     /** Send later: queues the message for `at` (ms). None: no Send later. */
     onSchedule?: (at: number, text: string, attachments: Attachment[]) => Promise<void>;
@@ -113,7 +127,7 @@ export const Composer = forwardRef<
     /** the session's settings, as chips in the bar beside Send (SessionHeader.tsx SessionControls) */
     controls?: React.ReactNode;
   }
->(function Composer({ controls, draftKey, running, waiting, disabled, placeholder, mainFree = false, agent = "Claude", canSteer = false, steerOnly = false, inTerminal = false, uploadTo, shell, loadCommands, refuse, onSend, onSchedule, sendNow, onStop, onFailed }, ref) {
+>(function Composer({ controls, draftKey, running, waiting, disabled, placeholder, mainFree = false, agent = "Claude", canSteer = false, steerOnly = false, inTerminal = false, uploadTo, shell, loadCommands, commandsFor = "", harnessLabel, onTerminalCommand, refuse, answer, onSend, onSchedule, sendNow, onStop, onFailed }, ref) {
   const [text, setText] = useState(() => drafts.get(draftKey) ?? "");
   const [files, setFilesState] = useState<Pending[]>(() => draftFiles.get(draftKey) ?? []);
   const [busy, setBusy] = useState(false);
@@ -237,24 +251,38 @@ export const Composer = forwardRef<
   const [active, setActive] = useState(0);
   const loadRef = useRef(loadCommands);
   loadRef.current = loadCommands;
+  const listKey = `${draftKey}\u0000${commandsFor}`;
   useEffect(() => {
     if (!asking) return setMenuClosed(false);
-    const key = draftKey;
+    const key = listKey;
     let gone = false;
     loadRef.current?.().then(
       (list) => void (!gone && setCommands({ key, list })),
       () => {},
     );
     return () => void (gone = true);
-  }, [asking, draftKey]);
-  useEffect(() => setActive(0), [query]);
-  const matches = asking && !menuClosed && commands?.key === draftKey ? menuMatches(commands.list, query!) : [];
+  }, [asking, listKey]);
+  // In sections (Tether's own, the harness's, skills, custom), starting on the best match.
+  const groups = asking && !menuClosed && commands?.key === listKey ? menuGroups(commands.list, query!) : undefined;
+  const matches = groups?.items ?? [];
+  useEffect(() => setActive(groups?.active ?? 0), [query, commands]);
   const menuOpen = matches.length > 0;
   const current = matches[Math.min(active, matches.length - 1)];
 
   /** A pick: the command goes in the box, or (Enter on one that takes nothing) out. */
   const pick = (c: HarnessCommand, key: "Enter" | "Tab" | "tap") => {
-    if (menuPick(c, text, key) === "send") {
+    const how = menuPick(c, text, key);
+    // The harness's terminal does it: opened and typed there (C), or only said (D, or no terminal here).
+    if (how === "terminal" || how === "needs") {
+      setMenuClosed(true);
+      change("");
+      if (how === "terminal" && onTerminalCommand) {
+        setHint(undefined);
+        return onTerminalCommand(c);
+      }
+      return setHint(needsTerminalHint(c.name, harnessLabel ?? agent));
+    }
+    if (how === "send") {
       setMenuClosed(true);
       return act(primaryAction(mode));
     }
@@ -303,6 +331,11 @@ export const Composer = forwardRef<
     if (kind === "later" && (at === undefined || !onSchedule)) return setLater(true);
     const refused = refuse?.(t, ready.length);
     if (refused) return setHint(refused);
+    const answered = kind !== "steer" ? answer?.(t) : undefined;
+    if (answered) {
+      if (!answered.keep) change("");
+      return setHint(answered.say);
+    }
     if (steerOnly && kind !== "steer") kind = "steer";
     setBusy(true);
     setHint(undefined);
@@ -462,7 +495,7 @@ export const Composer = forwardRef<
       }}
     >
       <div className="t-composer-inner" ref={inner}>
-        {menuOpen && <CommandMenu items={matches} active={Math.min(active, matches.length - 1)} onPick={(c) => pick(c, "tap")} />}
+        {menuOpen && <CommandMenu items={matches} starts={groups?.starts} harness={harnessLabel} canOpen={!!onTerminalCommand} active={Math.min(active, matches.length - 1)} onPick={(c) => pick(c, "tap")} />}
         {shellOn && (
           <div className="t-shell-hint" role="status">
             <span className="t-shell-badge">Shell</span>

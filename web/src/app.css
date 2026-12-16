@@ -3613,6 +3613,28 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A section's header: Tether, the harness's name, Skills, Custom commands */
+.t-command-head {
+  padding: 8px 8px 2px;
+  color: var(--t-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.t-command-head:first-child {
+  padding-top: 4px;
+}
+/* Only the harness's terminal does it: greyed, with what picking it does */
+.t-command-term .t-command-name {
+  color: var(--t-muted);
+}
+.t-command-term .t-command-desc {
+  opacity: 0.75;
+}
+.t-command-note {
+  font-style: italic;
+}
 @media (pointer: coarse), (max-width: 600px) {
   .t-command {
     flex-wrap: wrap;

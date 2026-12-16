@@ -28,6 +28,7 @@ import { existsSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { parseSessionId, sessionId as makeId } from "../../../shared/ids";
 import { decodeChunk } from "../../../shared/wire";
+import { parseCommand } from "../../../shared/commands";
 import { TERMINAL_BUSY, TERMINAL_CLOSED, TERMINAL_TEXT_MAX, type RunnerToServer, type ShellInfo } from "../../../shared/protocol";
 import { agentOf, type LiveState, type Msg } from "../../../shared/transcript";
 import type { QuitStep, ScreenRead, TerminalLaunch, TerminalOpts } from "../core/adapter";
@@ -62,6 +63,10 @@ export interface TerminalOptions {
   screenRetryMs?: number;
   /** how long the TUI's screen must show its prompt (no dialog) before Needs you clears */
   clearAfterMs?: number;
+  /** openTerminal's `type`: how long to wait for the TUI's prompt, how often to look, and how long a screen with no reader must stay unchanged */
+  typeTimeoutMs?: number;
+  typePollMs?: number;
+  typeSettleMs?: number;
   log?: (line: string) => void;
 }
 
@@ -198,8 +203,9 @@ export class TerminalControl {
 
   // ---------------- ops ----------------
 
-  async open(a: { sessionId?: string; shellId?: string; attachId: string; cols: number; rows: number; stop?: boolean; reattach?: boolean }): Promise<{ attachId: string; target: string }> {
+  async open(a: { sessionId?: string; shellId?: string; attachId: string; cols: number; rows: number; stop?: boolean; reattach?: boolean; type?: string }): Promise<{ attachId: string; target: string }> {
     let target: string;
+    let typing: { s: Session; text: string } | undefined;
     if (a.shellId) {
       const sh = (await this.o.tmux.list()).find((t) => t.kind === "shell" && t.name === a.shellId);
       if (!sh) throw new Error(TERMINAL_CLOSED);
@@ -215,6 +221,8 @@ export class TerminalControl {
       // Its TUI would take no read-only gate (SPEC §16a).
       if (s.summary.sideOf) throw new Error("A side chat is read-only: it has no terminal. Open the session's.");
       if (a.reattach && (!this.tuis.has(s.id) || this.returning.has(s.id))) throw new Error(TERMINAL_CLOSED);
+      // Checked before anything is handed over: a command it may not type opens nothing.
+      if (a.type !== undefined) typing = { s, text: this.typable(s, a.type) };
       if (s.retry?.phase === "waiting") await this.o.live.cancelRetry(s.id);
       await this.enter(s, { stop: a.stop, cols: a.cols, rows: a.rows });
       target = this.nameOf(s.id);
@@ -222,7 +230,51 @@ export class TerminalControl {
     // A tmux server older than this runner gets today's settings before anyone types.
     await this.o.tmux.ensureServer().catch((e) => this.log(`tmux: ${e?.message ?? e}`));
     this.attaches.open(a.attachId, target, this.o.tmux.argv("attach-session", "-t", `=${target}`), a.cols, a.rows, { ...cleanEnv(), TERM: "xterm-256color" });
+    if (typing) void this.typeWhenUp(typing.s, typing.text).catch((e) => this.log(`${typing!.s.id}: couldn't type ${typing!.text}: ${e?.message ?? e}`));
     return { attachId: a.attachId, target };
+  }
+
+  /**
+   * openTerminal's `type` (SPEC §9 Commands): only a bare `/name` the harness's terminalCommands
+   * open (class C). Never an account or global one (class D), never anything with arguments.
+   */
+  private typable(s: Session, text: string): string {
+    const c = parseCommand(text);
+    const own = c && !c.args ? this.o.core.adapter(s.summary.harness).terminalCommands?.find((t) => t.name === c.name && t.terminal === "opens") : undefined;
+    if (!own) throw new Error(`Tether doesn't type ${text.trim().split(/\s/)[0] || "that"} in the terminal.`);
+    return `/${own.name}`;
+  }
+
+  /**
+   * Types a command at the TUI's prompt once it's up: its screen read as idle at an empty, plain
+   * prompt (a harness with no reader: the screen unchanged for a moment), then Enter. A TUI that
+   * doesn't get there in time, or quits, gets nothing.
+   */
+  private async typeWhenUp(s: Session, text: string) {
+    const name = this.nameOf(s.id);
+    const until = Date.now() + (this.o.typeTimeoutMs ?? 30_000);
+    const settle = this.o.typeSettleMs ?? 1500;
+    let last: { screen: string; since: number } | undefined;
+    while (Date.now() < until) {
+      if (!(await this.o.tmux.has(name))) return;
+      const seen = await this.readScreen(s, name, 1);
+      let ready = false;
+      if (seen) ready = seen.state === "idle" && (seen.prompt ?? "normal") === "normal" && !seen.input;
+      else {
+        const screen = await this.o.tmux.capture(name).catch(() => "");
+        if (!screen.trim() || screen !== last?.screen) last = { screen, since: Date.now() };
+        else ready = Date.now() - last.since >= settle;
+      }
+      if (ready) {
+        await this.o.tmux.type(name, text);
+        await Bun.sleep(300);
+        await this.o.tmux.keys(name, "Enter");
+        this.log(`${s.id}: typed ${text} in its terminal`);
+        return;
+      }
+      await Bun.sleep(this.o.typePollMs ?? 500);
+    }
+    this.log(`${s.id}: ${text} wasn't typed: the terminal's prompt didn't come up`);
   }
 
   /**

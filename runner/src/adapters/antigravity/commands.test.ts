@@ -1,4 +1,9 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AGY_TERMINAL_COMMANDS, agyCommandList } from "./commands";
+import { commandsIn, keepCommands, keptCommands } from "./commandStore";
 import { antigravityAdapter } from "./index";
 
 const route = (n: string, a = "") => antigravityAdapter.commandRoute!(n, a);
@@ -31,4 +36,48 @@ test("Tether's equivalents, by agy's names too: /fork /branch, /resume /switch, 
   expect(route("btw", "why")).toEqual({ act: "side", arg: "why" });
   expect(route("status")).toEqual({ status: true });
   expect(route("logout")).toEqual({ act: "login" });
+});
+
+test("its advertised list: its workflows and /usage are its own, the rest skills", () => {
+  const list = agyCommandList([{ name: "goal", description: "Run until done" }, { name: "plan" }, { name: "usage" }, { name: "cloudflare", description: "A skill" }]);
+  expect(list).toEqual([
+    { name: "goal", description: "Run until done" },
+    { name: "plan", description: "" },
+    { name: "usage", description: "" },
+    { name: "cloudflare", description: "A skill", skill: true },
+  ]);
+});
+
+test("its TUI-only commands for the menu: never Tether's own; settings only say so", () => {
+  for (const c of AGY_TERMINAL_COMMANDS) {
+    const r = route(c.name);
+    expect(r === undefined || "terminal" in r).toBe(true);
+  }
+  expect(AGY_TERMINAL_COMMANDS.find((c) => c.name === "config")?.terminal).toBe("needs");
+  expect(AGY_TERMINAL_COMMANDS.find((c) => c.name === "context")?.terminal).toBe("opens");
+});
+
+test("a folder with no session: what a session there last listed, else the latest from any; kept across restarts; never a new conversation", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "tether-agy-cmds-")), "antigravity-commands.json");
+  commandsIn(file);
+  try {
+    expect(keptCommands("/a")).toEqual([]);
+    keepCommands([{ name: "goal" }, { name: "a-skill", description: "A's" }], "/a");
+    keepCommands([{ name: "goal" }, { name: "b-skill" }], "/b");
+    // A reader's list (no folder) is only the latest.
+    keepCommands([{ name: "goal" }, { name: "r" }]);
+    expect(keptCommands("/a").map((c) => c.name)).toEqual(["goal", "a-skill"]);
+    expect(keptCommands("/c").map((c) => c.name)).toEqual(["goal", "r"]);
+    // A restart: read back from the file.
+    commandsIn(file);
+    expect(keptCommands("/b").map((c) => c.name)).toEqual(["goal", "b-skill"]);
+    expect(JSON.parse(readFileSync(file, "utf8")).folders["/a"].list).toEqual([{ name: "goal" }, { name: "a-skill", description: "A's" }]);
+    // Through the adapter, with no driver: from here, marked.
+    expect(await antigravityAdapter.listCommands!("/a")).toEqual([{ name: "goal", description: "" }, { name: "a-skill", description: "A's", skill: true }]);
+    // At most 50 folders.
+    for (let i = 0; i < 60; i++) keepCommands([{ name: `c${i}` }], `/f${i}`);
+    expect(Object.keys(JSON.parse(readFileSync(file, "utf8")).folders).length).toBe(50);
+  } finally {
+    commandsIn(undefined);
+  }
 });

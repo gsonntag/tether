@@ -5,6 +5,7 @@ import { query, type SlashCommand } from "@anthropic-ai/claude-agent-sdk";
 import { open } from "node:fs/promises";
 import { needsTerminal, parseCommand, TETHER_NAMES, tetherRoute, type CommandRoute, type HarnessCommand } from "../../../../shared/commands";
 import { CLAUDE_BIN } from "./bin";
+import type { CredentialSnapshot } from "../../credentials";
 import { claudeAuthSettings, claudeEnv } from "./credentials";
 
 /**
@@ -51,13 +52,68 @@ export function claudeCommandRoute(name: string, args: string): CommandRoute | u
 
 export { needsTerminal };
 
+const opens = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "opens" });
+const needs = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "needs" });
+
+/**
+ * Claude Code's TUI-only commands for the menu (SPEC §9 Commands, commands.md §1 classes C and D,
+ * 2.1.346, its own words): "opens" ones open its terminal and are typed there; "needs" ones are
+ * account, install or global settings, never typed for you (and /cd, which would move the session
+ * out of its folder under Tether). Claude Code can't report these as such. Left out as pointless in
+ * Tether: background, buddy, color, exit, focus, help, ide, keybindings, mobile, powerup, radio,
+ * restart, stickers, terminal-setup, theme, tui, voice; and remote-control, which hands the session
+ * to claude.ai.
+ */
+export const CLAUDE_TERMINAL_COMMANDS: HarnessCommand[] = [
+  opens("add-dir", "Add a working directory"),
+  opens("autofix-pr", "Monitor and autofix any issues with the current PR"),
+  opens("chrome", "Open Claude in Chrome settings"),
+  opens("claude-in-chrome", "Let Claude browse and interact with pages in your Chrome"),
+  opens("doctor", "Health-check your setup and fix issues"),
+  opens("hooks", "View hook configurations for tool events"),
+  opens("memory", "Edit CLAUDE.md files and memory settings"),
+  opens("release-notes", "View release notes"),
+  opens("send-to-project", "Send this session's work to a Claude Project"),
+  opens("ship", "Open a pull request if there is none, review your change, then watch it"),
+  opens("skills", "List available skills"),
+  opens("statusline", "Set up the status line"),
+  opens("steward", "Watch your open pull request in this session and fix what comes up"),
+  opens("subtask", "Send a subagent off with your full context; its result comes back here"),
+  opens("tasks", "View and manage this session's background work"),
+  opens("teleport", "Resume a cloud session here"),
+  opens("workflows", "Browse running and completed workflows"),
+  needs("access", "View the verification programs your account is in"),
+  needs("bug", "Report a bug or share your session"),
+  needs("cd", "Move this session to a new working directory"),
+  needs("config", "Open settings"),
+  needs("design-login", "Authorize design-system access with your claude.ai account"),
+  needs("feedback", "Send feedback to Anthropic or report a bug"),
+  needs("install", "Install Claude Code's native build"),
+  needs("install-github-app", "Set up Claude GitHub Actions for a repository"),
+  needs("install-slack-app", "Install the Claude Slack app"),
+  needs("passes", "Share a free week of Claude Code with friends"),
+  needs("plugin", "Manage Claude Code plugins"),
+  needs("privacy-settings", "View and update your privacy settings"),
+  needs("rate-limit-options", "Manage usage limits and upgrade options"),
+  needs("remote-env", "Choose the default environment for cloud agents"),
+  needs("sandbox", "Configure the sandbox"),
+  needs("upgrade", "Upgrade your plan"),
+  needs("web-setup", "Set up cloud sessions with your GitHub account"),
+];
+
+/**
+ * Listed by Claude Code but no use in Tether's menu: what its init calls terminal-only (a list asked
+ * with no turn doesn't say so), the internal ones, and debugging.
+ */
+const HIDDEN = new Set(["color", "focus", "reload-plugins", "heapdump", "workflow-launch-exec"]);
+
 /** Claude Code's list as the menu shows it. `terminal`: what the init message says only suits a terminal. */
 export function commandList(list: SlashCommand[], skills: ReadonlySet<string>, terminal: ReadonlySet<string> = new Set()): HarnessCommand[] {
   const out = new Map<string, HarnessCommand>();
   // A Claude Code that doesn't mark its own (builtin) can't tell custom commands apart either.
   const marks = list.some((c) => c.builtin);
   for (const c of list) {
-    if (!c.name || c.name.startsWith("__") || TERMINAL_ONLY.has(c.name) || terminal.has(c.name)) continue;
+    if (!c.name || c.name.startsWith("__") || TERMINAL_ONLY.has(c.name) || terminal.has(c.name) || HIDDEN.has(c.name) || c.description.startsWith("(removed)")) continue;
     // Rows can share a name: the marked row is the one /name runs.
     if (out.has(c.name) && !c.builtin) continue;
     const args = c.argumentHint || ARG_HINTS[c.name];
@@ -76,23 +132,29 @@ export function commandList(list: SlashCommand[], skills: ReadonlySet<string>, t
 const CACHE_MS = 60_000;
 const cache = new Map<string, { at: number; list: Promise<HarnessCommand[]> }>();
 
-/** The list for a folder with no live process. */
-export function claudeCommands(projectPath: string): Promise<HarnessCommand[]> {
-  const had = cache.get(projectPath);
+/**
+ * The list for a folder with no live process (a stored session, a draft's listFolderCommands),
+ * kept a minute per folder and account. `credential`: a Claude account's own config folder, where
+ * its plugins are (its skills, commands and settings are the shared ones).
+ */
+export function claudeCommands(projectPath: string, credential?: CredentialSnapshot): Promise<HarnessCommand[]> {
+  const account = credential?.claudeAccount ? credential : undefined;
+  const key = `${account?.claudeAccount?.configDir ?? ""}\u0000${projectPath}`;
+  const had = cache.get(key);
   if (had && Date.now() - had.at < CACHE_MS) return had.list;
-  const list = fetchCommands(projectPath);
-  cache.set(projectPath, { at: Date.now(), list });
-  list.catch(() => cache.delete(projectPath));
+  const list = fetchCommands(projectPath, account);
+  cache.set(key, { at: Date.now(), list });
+  list.catch(() => cache.delete(key));
   return list;
 }
 
-async function fetchCommands(cwd: string): Promise<HarnessCommand[]> {
+async function fetchCommands(cwd: string, credential?: CredentialSnapshot): Promise<HarnessCommand[]> {
   async function* idle(): AsyncGenerator<never> {
     await new Promise(() => {});
   }
   const q = query({
     prompt: idle(),
-    options: { cwd, persistSession: false, tools: [], settingSources: ["user", "project", "local"], settings: claudeAuthSettings(), systemPrompt: { type: "preset", preset: "claude_code" }, env: claudeEnv(), pathToClaudeCodeExecutable: CLAUDE_BIN } as any,
+    options: { cwd, persistSession: false, tools: [], settingSources: ["user", "project", "local"], settings: claudeAuthSettings(), systemPrompt: { type: "preset", preset: "claude_code" }, env: claudeEnv(credential), pathToClaudeCodeExecutable: CLAUDE_BIN } as any,
   });
   try {
     const timeout = Bun.sleep(20_000).then(() => Promise.reject(new Error("Claude Code didn't list its commands.")));
