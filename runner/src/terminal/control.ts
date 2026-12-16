@@ -484,9 +484,12 @@ export class TerminalControl {
     if (!s.fresh) return s.freshTaken ? this.neverStarted(s) : false;
     if (!(await this.stored(s))) return true;
     s.fresh = false;
-    // Stored now: no longer a new session's prefs (sessions.ts make, discover).
-    this.o.core.o.prefs.set(s.id, { blank: undefined });
-    return this.neverStarted(s);
+    const never = await this.neverStarted(s);
+    // A conversation is stored now: no longer a new session's prefs (sessions.ts make, discover).
+    // Only local commands (/hooks): it stays blank, as no list shows its store, so it can be opened
+    // again after leaving memory (and resumes then: current, idTaken). The first real send clears it.
+    if (!never) this.o.core.o.prefs.set(s.id, { blank: undefined });
+    return never;
   }
 
   /** A session's TUI is gone from tmux (quit, exited, killed); `back`: Back to Tether quit it. */

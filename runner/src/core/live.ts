@@ -850,8 +850,8 @@ export class LiveControl {
     if (await this.core.hasStore(s)) {
       s.fresh = false;
       // Taken, maybe by only local commands (/exit in a TUI nobody used): its TUI going still checks that.
+      // Still blank (no list shows such a store) until a real send clears it, so it opens again.
       s.freshTaken = true;
-      this.core.o.prefs.set(s.id, { blank: undefined });
       return s;
     }
     if (!this.core.adapter(s.summary.harness).renew) return s;
