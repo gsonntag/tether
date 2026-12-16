@@ -13,7 +13,7 @@ import { chainContext, keepBilling, keptBilling, keptPlan, keptPlanEntries, kept
 import { BEDROCK_LABEL, isAccountSource, HARNESS_KEYS } from "../../../../shared/credentials";
 import { claudeAsk } from "./ask";
 import { AZURE_LABEL, claudeAccountLabel, claudeAuthSettings, claudeLoggedIn, claudePrimaryIdentity, claudeTerminalScripts, prepareClaudeTerminal } from "./credentials";
-import { claudeNeverStarted, claudeProjects, claudeSessionInfo, claudeSessions, claudeStoredMode, claudeSubagents } from "./discovery";
+import { claudeIdTaken, claudeNeverStarted, claudeProjects, claudeSessionInfo, claudeSessions, claudeStoredMode, claudeSubagents } from "./discovery";
 import { ClaudeDriver } from "./driver";
 import { CLAUDE_UNSET } from "../../../../shared/transcript";
 import { readHistory, storedSettings } from "./history";
@@ -294,6 +294,7 @@ export const claudeAdapter: Adapter = {
   commandRoute: claudeCommandRoute,
 
   neverStarted: claudeNeverStarted,
+  idTaken: claudeIdTaken,
   storedMode: claudeStoredMode,
   newId: () => randomUUID(),
   ownModel: (model) => model.startsWith("claude"),

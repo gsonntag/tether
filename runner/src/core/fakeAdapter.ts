@@ -255,6 +255,7 @@ export class FakeAdapter implements Adapter {
   }
   renew?: Adapter["renew"];
   noStore?: Adapter["noStore"];
+  idTaken?: Adapter["idTaken"];
   interruptDetached?: Adapter["interruptDetached"];
   move?: Adapter["move"];
   terminalCommand(_nativeId: string, _projectPath: string, _opts: TerminalOpts): TerminalLaunch {

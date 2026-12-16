@@ -840,6 +840,65 @@ describe("review round 8: the edges of the simple model", () => {
     await until(() => !core.sessions.has(sessionId));
   });
 
+  test("reopened after leaving memory while its TUI runs, with only /exit stored: its TUI going still drops it", async () => {
+    const { adapter, core, live, tmux } = setup();
+    const dir = mkdtempSync(join(tmpdir(), "tether-proj-"));
+    const { sessionId } = await live.newSession({ harness: "claude", projectPath: dir, terminal: true });
+    adapter.addStored("new-1", [prompt("m1", "/exit")], { projectPath: dir });
+    adapter.idTaken = async (id) => id === "new-1";
+    adapter.neverStarted = async () => true;
+    const s = core.sessions.get(sessionId)!;
+    s.rebuilt = true;
+    await live.current(s);
+    expect(s.fresh).toBe(false);
+    expect(core.book.get(sessionId)).toBeDefined();
+    tmux.sessions.clear();
+    // Dropped from the lists, not only from memory.
+    await until(() => !core.book.get(sessionId));
+  });
+
+  test("a new TUI where only a local command was typed (/hooks): no list shows its store, yet Back to Tether and the next terminal resume it", async () => {
+    const { adapter, core, live, term } = setup();
+    const dir = mkdtempSync(join(tmpdir(), "tether-proj-"));
+    const { sessionId } = await live.newSession({ harness: "claude", projectPath: dir, terminal: true });
+    expect(adapter.launches[0]!.opts.fresh).toBe(true);
+    // As Claude does: the store holds /hooks and its output, no list shows it (sessionInfo has nothing
+    // to name it by), and the id is taken: --session-id is refused ("already in use").
+    adapter.idTaken = async (id) => id === "new-1";
+    adapter.neverStarted = async () => true;
+    expect(await adapter.sessionInfo("new-1")).toBeUndefined();
+    await term.end(sessionId);
+    expect(state(core, sessionId).mode).toBe("live");
+    expect(state(core, sessionId).error).toBeUndefined();
+    expect(adapter.drivers.length).toBe(1);
+    expect(adapter.resumed).toEqual(["new-1"]);
+    expect(core.sessions.get(sessionId)!.fresh).toBe(false);
+    // The terminal again: --resume, not a second --session-id that exits at once.
+    const before = adapter.launches.length;
+    await term.open({ sessionId, attachId: "a2", cols: 80, rows: 24 });
+    expect(adapter.launches.slice(before).filter((l) => l.opts.fresh !== undefined).map((l) => l.opts.fresh)).toEqual([false]);
+  });
+
+  test("a /hooks-only session back in Tether opens again after leaving memory, and resumes", async () => {
+    const { adapter, core, live, term } = setup();
+    const dir = mkdtempSync(join(tmpdir(), "tether-proj-"));
+    const { sessionId } = await live.newSession({ harness: "claude", projectPath: dir, terminal: true });
+    adapter.idTaken = async (id) => id === "new-1";
+    adapter.neverStarted = async () => true;
+    await term.end(sessionId);
+    expect(state(core, sessionId).mode).toBe("live");
+    // It leaves memory (idle, unwatched): no list shows its store, but it isn't gone.
+    await core.sessions.get(sessionId)!.driver?.close?.();
+    core.sessions.delete(sessionId);
+    // And the next look at the store drops its row: no list shows a store holding only /hooks.
+    core.book.remove([sessionId]);
+    const again = await core.open(sessionId);
+    expect(again.summary.nativeId).toBe("new-1");
+    const resumedBefore = adapter.resumed.length;
+    await live.send(sessionId, "go on");
+    expect(adapter.resumed.slice(resumedBefore)).toEqual(["new-1"]);
+  });
+
   test("a new TUI that exits with a message waiting stays, to start when you send", async () => {
     const { core, live, tmux } = setup();
     const dir = mkdtempSync(join(tmpdir(), "tether-proj-"));

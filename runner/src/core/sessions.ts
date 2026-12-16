@@ -430,9 +430,18 @@ export class SessionCore {
 
   /** Whether a new session's store exists: its id is taken, so it can only resume. */
   async hasStore(s: Session) {
+    if (!(await this.idTaken(s))) return false;
+    return !(await this.adapter(s.summary.harness).noStore?.(s.summary.nativeId).catch(() => true));
+  }
+
+  /**
+   * Whether the harness has stored anything under the session's id, even what no list shows (Claude:
+   * only local commands typed in its TUI): it can't start that id again, only resume it.
+   */
+  async idTaken(s: Session): Promise<boolean> {
     const a = this.adapter(s.summary.harness);
-    if (!(await a.sessionInfo(s.summary.nativeId, s.summary.projectPath).catch(() => undefined))) return false;
-    return !(await a.noStore?.(s.summary.nativeId).catch(() => true));
+    if (a.idTaken) return a.idTaken(s.summary.nativeId, s.summary.projectPath).catch(() => false);
+    return !!(await a.sessionInfo(s.summary.nativeId, s.summary.projectPath).catch(() => undefined));
   }
 
   /** Validates a folder for a new session. */

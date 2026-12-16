@@ -592,8 +592,9 @@ export class TerminalControl {
     this.o.core.o.prefs.flush();
   }
 
-  private async stored(s: Session) {
-    return !!(await this.o.core.adapter(s.summary.harness).sessionInfo(s.summary.nativeId, s.summary.projectPath).catch(() => undefined));
+  /** Its id is taken in the harness's store, listed or not (only local commands: /hooks). */
+  private stored(s: Session) {
+    return this.o.core.idTaken(s);
   }
 
   /** Its store holds no conversation, only local commands (a TUI nobody used, then /exit or /clear). */
@@ -607,12 +608,16 @@ export class TerminalControl {
    * refuses its id for a new session and anything sent resumes. True: nothing was ever typed.
    */
   private async settleFresh(s: Session) {
-    if (!s.fresh) return false;
+    // Fresh cleared on reopening (live.ts current) because a store appeared: whether it holds a conversation is still open.
+    if (!s.fresh) return s.freshTaken ? this.neverStarted(s) : false;
     if (!(await this.stored(s))) return true;
     s.fresh = false;
-    // Stored now: no longer a new session's prefs (sessions.ts make, discover).
-    this.o.core.o.prefs.set(s.id, { blank: undefined });
-    return this.neverStarted(s);
+    const never = await this.neverStarted(s);
+    // A conversation is stored now: no longer a new session's prefs (sessions.ts make, discover).
+    // Only local commands (/hooks): it stays blank, as no list shows its store, so it can be opened
+    // again after leaving memory (and resumes then: current, idTaken). The first real send clears it.
+    if (!never) this.o.core.o.prefs.set(s.id, { blank: undefined });
+    return never;
   }
 
   /** A session's TUI is gone from tmux (quit, exited, killed); `back`: Back to Tether quit it. */
