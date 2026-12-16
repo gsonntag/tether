@@ -1183,6 +1183,8 @@ describe("Tether's equivalents of the harnesses' commands (SPEC §9 Commands)", 
     await Bun.sleep(5);
     await expect(live.steer(id, "/diff", file)).rejects.toThrow("takes no attachments");
     await expect(ops.call("queue", { sessionId: id, text: "/copy", attachments: [{ path: "/tmp/x.png" }] as any })).rejects.toThrow("takes no attachments");
+    // Scheduled for later (or queued while idle): refused too, before it waits.
+    await expect(ops.call("queue", { sessionId: id, text: "/status", at: Date.now() + 60_000, attachments: [{ path: "/tmp/x.png" }] as any })).rejects.toThrow("takes no attachments");
     const s = await core.open(id);
     expect(s.transcript!.messages.filter((m) => m.tetherCommand)).toEqual([]);
     expect(s.state.queue ?? []).toEqual([]);

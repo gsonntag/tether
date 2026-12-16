@@ -169,15 +169,15 @@ export function registerSessionOps(ops: OpRegistry, core: SessionCore, live: Liv
   });
   ops.register("queue", async (a) => {
     const id = str(a.sessionId, "sessionId");
+    const s = await core.open(id);
+    const t = typed(a.text);
+    // A command Tether answers takes no files, whenever it would go (now, after the turn, or at a
+    // time): refused before it waits, so nothing attached is dropped later.
+    if (!s.summary.parentSessionId) live.commands.refuseAttachments(s, t, Array.isArray(a.attachments) ? a.attachments.length : 0);
     // Diff, Copy, /status and the like change nothing: answered now, not after the turn (SPEC §9 Commands).
-    if (a.at === undefined || a.at === null) {
-      const s = await core.open(id);
-      const t = typed(a.text);
-      if (!s.summary.parentSessionId) live.commands.refuseAttachments(s, t, Array.isArray(a.attachments) ? a.attachments.length : 0);
-      if (s.state.status !== "idle" && !s.summary.parentSessionId && !core.o.prefs.get(id).sideOf && live.commands.instant(s, t)) {
-        await live.commands.run(s, t, clientIdOf(a));
-        return { id: "" };
-      }
+    if ((a.at === undefined || a.at === null) && s.state.status !== "idle" && !s.summary.parentSessionId && !core.o.prefs.get(id).sideOf && live.commands.instant(s, t)) {
+      await live.commands.run(s, t, clientIdOf(a));
+      return { id: "" };
     }
     const list = await files(id, a.attachments);
     const r = await live.queue.add(id, typed(a.text), list, { ...(a.at === undefined || a.at === null ? {} : { at: a.at as number }), ...clientIdOf(a) });
