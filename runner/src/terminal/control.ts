@@ -480,7 +480,8 @@ export class TerminalControl {
    * refuses its id for a new session and anything sent resumes. True: nothing was ever typed.
    */
   private async settleFresh(s: Session) {
-    if (!s.fresh) return false;
+    // Fresh cleared on reopening (live.ts current) because a store appeared: whether it holds a conversation is still open.
+    if (!s.fresh) return s.freshTaken ? this.neverStarted(s) : false;
     if (!(await this.stored(s))) return true;
     s.fresh = false;
     // Stored now: no longer a new session's prefs (sessions.ts make, discover).

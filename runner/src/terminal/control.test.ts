@@ -836,6 +836,23 @@ describe("review round 8: the edges of the simple model", () => {
     await until(() => !core.sessions.has(sessionId));
   });
 
+  test("reopened after leaving memory while its TUI runs, with only /exit stored: its TUI going still drops it", async () => {
+    const { adapter, core, live, tmux } = setup();
+    const dir = mkdtempSync(join(tmpdir(), "tether-proj-"));
+    const { sessionId } = await live.newSession({ harness: "claude", projectPath: dir, terminal: true });
+    adapter.addStored("new-1", [prompt("m1", "/exit")], { projectPath: dir });
+    adapter.idTaken = async (id) => id === "new-1";
+    adapter.neverStarted = async () => true;
+    const s = core.sessions.get(sessionId)!;
+    s.rebuilt = true;
+    await live.current(s);
+    expect(s.fresh).toBe(false);
+    expect(core.book.get(sessionId)).toBeDefined();
+    tmux.sessions.clear();
+    // Dropped from the lists, not only from memory.
+    await until(() => !core.book.get(sessionId));
+  });
+
   test("a new TUI where only a local command was typed (/hooks): no list shows its store, yet Back to Tether and the next terminal resume it", async () => {
     const { adapter, core, live, term } = setup();
     const dir = mkdtempSync(join(tmpdir(), "tether-proj-"));

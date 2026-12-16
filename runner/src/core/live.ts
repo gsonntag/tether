@@ -849,6 +849,8 @@ export class LiveControl {
     // A store appeared meanwhile: the id is taken, so it resumes.
     if (await this.core.hasStore(s)) {
       s.fresh = false;
+      // Taken, maybe by only local commands (/exit in a TUI nobody used): its TUI going still checks that.
+      s.freshTaken = true;
       this.core.o.prefs.set(s.id, { blank: undefined });
       return s;
     }

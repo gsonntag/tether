@@ -83,6 +83,8 @@ export class Session {
   rootId?: string;
   /** a new session that hasn't had a message yet: nothing of it is in any store */
   fresh = false;
+  /** fresh was cleared because its id turned out taken (a store with only local commands): whether it ever started is still to be read when its TUI goes */
+  freshTaken = false;
   /** a fresh session opened again after it left memory, or whose start failed: its id may need settling first (live.ts current) */
   rebuilt = false;
   /** a rebuilt session that got a new id: what's sent here goes there (Adapter.renew) */
