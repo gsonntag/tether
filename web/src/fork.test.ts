@@ -58,20 +58,18 @@ test("history brought in from elsewhere gets no Fork from here", () => {
   expect(forkPoints(msgs, false).size).toBe(0);
 });
 
-test("hidden on desktop, Fork from here takes no clicks but stays focusable", async () => {
+test("Copy and Fork from here are always shown: no rule hides them on desktop", async () => {
   const css = await Bun.file(new URL("./app.css", import.meta.url)).text();
-  const rule = css.slice(css.indexOf("@media (hover: hover) and (pointer: fine) {\n  /* Hidden, it takes no clicks"));
-  expect(rule).toContain("pointer-events: none");
-  expect(rule).not.toMatch(/\.t-fork-here\s*{[^}]*(display: none|visibility: hidden)/);
-  expect(rule).toContain(".t-fork-here:focus-visible");
+  expect(css).not.toMatch(/\.t-fork-here\s*{[^}]*(opacity: 0|display: none|visibility: hidden)/);
+  expect(css).not.toMatch(/\.t-copy-reply\s*{[^}]*(opacity: 0|display: none|visibility: hidden)/);
 });
 
 test("Copy shows under a reply that ends a turn, beside Fork from here, and nowhere else", () => {
   const msg = reply("a1", "Hello.");
   const at = (endsTurn: boolean, forkable: boolean) =>
     renderToStaticMarkup(createElement(SessionCtx.Provider, { value: { runnerId: "r", sessionId: "claude:s", fork: { running: false, from: () => {} } } }, createElement(Message, { msg, forkable, endsTurn })));
-  expect(at(true, true)).toContain(">Copy</button>");
+  expect(at(true, true)).toContain('aria-label="Copy"');
   expect(at(true, true)).toContain("Fork from here");
-  expect(at(true, false)).toContain(">Copy</button>");
+  expect(at(true, false)).toContain('aria-label="Copy"');
   expect(at(false, false)).not.toContain("Copy");
 });

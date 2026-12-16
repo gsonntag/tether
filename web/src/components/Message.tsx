@@ -12,7 +12,7 @@ import { Markdown } from "./Markdown";
 import { hardBreaks } from "../breaks";
 import { checked } from "../parts";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { CheckCircleIcon, ExclamationTriangleIcon, InformationCircleIcon, PaperClipIcon, StopCircleIcon, XCircleIcon } from "@heroicons/react/24/outline";
+import { CheckCircleIcon, CheckIcon, DocumentDuplicateIcon, ExclamationTriangleIcon, InformationCircleIcon, PaperClipIcon, StopCircleIcon, XCircleIcon } from "@heroicons/react/24/outline";
 import { Spinner } from "@astryxdesign/core/Spinner";
 import { HARNESS_LABELS } from "../../../shared/transcript";
 import type { TurnState } from "../turns";
@@ -128,8 +128,8 @@ function ForkHere({ onFork }: { onFork: () => void }) {
   const { sessionId } = useSessionCtx();
   const busy = useForking(sessionId);
   return (
-    <button type="button" className="t-link t-fork-here" title="A new session with the conversation up to here" disabled={busy} onClick={onFork}>
-      {busy ? "Forking…" : "Fork from here"}
+    <button type="button" className="t-reply-icon t-fork-here" aria-label={busy ? "Forking…" : "Fork from here"} title={busy ? "Forking…" : "Fork from here: a new session with the conversation up to here"} disabled={busy} onClick={onFork}>
+      <ForkIcon />
     </button>
   );
 }
@@ -161,9 +161,28 @@ function CopyReply({ msgId, parts, full }: { msgId: string; parts: Part[]; full:
     }
   };
   return (
-    <button type="button" className="t-link t-copy-reply" title="Copy this reply" disabled={state === "busy"} onClick={() => void copy()}>
-      {state === "copied" ? "Copied" : state === "failed" ? "Couldn't copy" : "Copy"}
+    <button
+      type="button"
+      className={`t-reply-icon t-copy-reply${state === "copied" ? " done" : state === "failed" ? " failed" : ""}`}
+      aria-label={state === "copied" ? "Copied" : state === "failed" ? "Couldn't copy" : "Copy"}
+      title={state === "copied" ? "Copied" : state === "failed" ? "Couldn't copy" : "Copy this reply"}
+      disabled={state === "busy"}
+      onClick={() => void copy()}
+    >
+      {state === "copied" ? <CheckIcon aria-hidden /> : state === "failed" ? <ExclamationTriangleIcon aria-hidden /> : <DocumentDuplicateIcon aria-hidden />}
     </button>
+  );
+}
+
+/** A branch forking off (Heroicons has none), in its outline style. */
+function ForkIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="6" cy="5" r="2" />
+      <circle cx="18" cy="5" r="2" />
+      <circle cx="12" cy="19" r="2" />
+      <path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7M12 12v5" />
+    </svg>
   );
 }
 

@@ -1357,7 +1357,7 @@ event (with the message's text) and the queued message's id from `SessionActions
   (Completed, Failed, Stopped); a running turn has none, and one line under the transcript says what
   it does ("Using Bash", else "Claude is working…"), the turn's only spinner. The reply that ends a
   finished turn has **Copy** (its answer: the text after its last tool call, parts cut for size
-  fetched whole) beside Fork from here. The header has no subagent chip (subagents are under the
+  fetched whole) beside Fork from here; both are icons (copy, a branch fork) shown under that reply at all times. The header has no subagent chip (subagents are under the
   session in the sidebar) and no Context chip: how full the context is shows as a ring next to Model
   from 70% full (tooltip "84k of 200k context"). Model, Effort, Mode and the plan chip are in the
   composer's bar, always on one line: short of room they drop their names, the plan chip drops its
