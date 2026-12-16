@@ -15,12 +15,46 @@ browser ──wss──► server (Foliation app: UI + relay) ◄──wss──
 Mac app ──► local server (127.0.0.1) ◄── Local runner, and SSH hosts' runners through ssh -R
 ```
 
+## Run the Mac app
+
+The Mac app is its own server: no Foliation account, deploy or sign-in. Build it on the Mac that
+will run it.
+
+**You need** on the Mac: git, [Node](https://nodejs.org) 22.13 or later with npm, and
+[Bun](https://bun.sh) to build (the app bundles its own pinned Bun to run). For the agents: `tmux`
+for terminals (`brew install tmux`), and at least one of `claude`, `codex`, `agy` and `opencode`
+installed and logged in. The app's runner takes your login shell's `PATH`, so it finds what your
+shell finds.
+
+```sh
+git clone https://github.com/gsonntag/tether.git && cd tether
+(cd web && bun install)
+cd desktop && npm ci
+node scripts/package.mjs                            # → out/Tether-darwin-arm64/Tether.app (Intel: -x64)
+mv out/Tether-darwin-arm64/Tether.app /Applications/
+open /Applications/Tether.app
+```
+
+Built on the Mac, the app is signed ad hoc and opens without a Gatekeeper warning. Built on Linux
+(`node scripts/package.mjs darwin-arm64`) and copied over, it needs
+`xattr -cr Tether.app && codesign --force --deep -s - Tether.app` on the Mac first.
+
+**First run.** The window opens on **Local**, this Mac's runner, with the agent sessions already
+on this Mac. To work on another machine, use **Add host** over the sidebar's runner list with its
+ssh alias or `user@host` ([SSH hosts](#desktop-app)).
+
+**Updating.** `git pull`, then the install and build steps again. Quit Tether: if sessions are
+working it asks, and **Keep running in background** leaves them going. Replace the app
+(`rm -rf /Applications/Tether.app`, then the `mv`) and open it again: it catches up, and restarts
+the Local runner only if the runner itself changed (a turn in progress continues).
+
+- [Run the Mac app](#run-the-mac-app)
 - [Features](#features)
 - [Desktop app](#desktop-app)
 - [Architecture](#architecture)
-- [Setup](#setup)
+- [Setup (web app)](#setup-web-app)
 - [Configuration](#configuration)
-- [Development](#development)
+- [Development (web app)](#development-web-app)
 - [Production and deploys](#production-and-deploys)
 - [Testing](#testing)
 
@@ -367,7 +401,10 @@ dial out, so your machines need no inbound port. SPEC §3 has the details.
 | `scripts/` | End-to-end checks, a fake runner, probes |
 | `docs/` | `acceptance/` manual checks per phase and feature, `notes/`, [`ISSUES.md`](docs/ISSUES.md) backlog |
 
-## Setup
+## Setup (web app)
+
+For the web app's runner and for development. The Mac app needs none of this: see
+[Run the Mac app](#run-the-mac-app).
 
 You need [Bun](https://bun.sh), `tmux` (for terminals), and any of `claude`, `codex` and `agy`
 (Antigravity's CLI) installed and logged in on the runner's machine. Install dependencies per package:
@@ -420,7 +457,7 @@ Server:
 | `TETHER_LOCAL` | `1`: local mode, the desktop app's server (no Foliation, never dev mode). Needs `PORT` (fixed), `TETHER_LOCAL_KEY` (the per-launch browser key, sent as the `tether_local_key` cookie) and `TETHER_LOCAL_TOKENS` (`runner-tokens.json`, mode 600: `{"app": "…", "runner-<name>": "…"}`, read again when it changes; a runner token may be named after any runner id (letters, digits, `.`, `_`, `-`, starting with a letter or digit), e.g. an existing runner's `instance-…` id, except `app` and `runner`, and claims only that id or `<id>:<anything>`). Answers only `127.0.0.1:<port>`/`localhost:<port>` with exactly that Origin, and serves `TETHER_WEB_DIR` (default `web/dist`). `TETHER_LOCAL_SOCKET`: also a Unix socket for runners only (SSH tunnels) |
 | `TETHER_RUNNER_OWNERS` | several tenants on one app: JSON `{"runner-<name>": ["email or user id", …]}`. Each person sees and drives only the runners of tokens listing them, and listed people may sign in with any app role. Unset: every app owner sees every runner. See [docs/multi-tenant-test-plan.md](docs/multi-tenant-test-plan.md) |
 
-## Development
+## Development (web app)
 
 Run three processes, each in its own terminal. The ports and config directory keep the dev stack
 apart from a production runner on the same machine.
