@@ -30,6 +30,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { childEnv } from "../../childEnv";
 import { DATA_DIR } from "../../credentials";
+import { gateEnv } from "./toolGate";
 import { HARNESS_BINS } from "../detect";
 import { OcClient, type OcEndpoint } from "./client";
 import { recentDirectories } from "./db";
@@ -280,7 +281,8 @@ async function start(config: string, kind: DaemonKind): Promise<OcClient> {
     // Not under systemd (macOS: launchd kills the runner job's process group): a session of its own.
     detached: survivorStart() === "detached",
     cwd: homedir(),
-    env: childEnv({ OPENCODE_SERVER_PASSWORD: password, OPENCODE_DISABLE_AUTOUPDATE: "1", ...configEnv(kind), OPENCODE_CLIENT: "tether" }),
+    // The tool gates' socket and token (toolGate.ts) for Tether's plugin; a side chat's server changes no files.
+    env: childEnv({ OPENCODE_SERVER_PASSWORD: password, OPENCODE_DISABLE_AUTOUPDATE: "1", ...configEnv(kind), OPENCODE_CLIENT: "tether", ...(kind === "main" ? gateEnv() : {}) }),
     stdin: "ignore",
     stdout: Bun.file(f.log),
     stderr: Bun.file(f.log),

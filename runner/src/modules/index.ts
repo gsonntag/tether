@@ -6,6 +6,7 @@ import type { AppNotice } from "../../../shared/protocol";
 import type { EventBus } from "../core/bus";
 import type { CoreEvents } from "../core/events";
 import type { OpRegistry } from "../core/ops";
+import type { ToolGates } from "../core/toolGates";
 import type { Adapter, StartOpts } from "../core/adapter";
 import type { BillingSource, SourceChoices } from "../../../shared/credentials";
 import type { ForkedFrom } from "../../../shared/fork";
@@ -179,6 +180,8 @@ export interface ModuleContext {
   links?: ShortLinks;
   /** the wire to the person's other runners (core/peerPort.ts): their sessions, for the peers module */
   peerLink?: PeerPort;
+  /** harnesses' tool calls, before (awaited, capped) and after (core/toolGates.ts): the checkpoints' steps */
+  gates?: ToolGates;
 }
 
 export interface Module {

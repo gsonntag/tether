@@ -4,6 +4,7 @@
 import type { LiveState } from "../../../../shared/transcript";
 import type { Decision, RequestAsk, Sink, SubagentStart } from "../../core/adapter";
 import { Transcript } from "../../core/transcript";
+import type { ToolGate } from "../../core/toolGates";
 
 export class TestSink implements Sink {
   plan?: Sink["plan"];
@@ -15,6 +16,19 @@ export class TestSink implements Sink {
   endedCount = 0;
   relays: string[] = [];
   rateLimits: { retryAt?: number }[] = [];
+  /** tool gates (core/toolGates.ts) as the driver reported them */
+  befores: ToolGate[] = [];
+  afters: (ToolGate & { ok: boolean; afterOnly?: boolean })[] = [];
+  /** what beforeTool waits on (tests hold calls with it) */
+  gateWait?: Promise<void>;
+
+  async beforeTool(t: ToolGate) {
+    this.befores.push(t);
+    await this.gateWait;
+  }
+  afterTool(t: ToolGate & { ok: boolean; afterOnly?: boolean }) {
+    this.afters.push(t);
+  }
 
   event(e: Parameters<Sink["event"]>[0]) {
     this.t.apply(e);

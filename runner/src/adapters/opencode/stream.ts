@@ -119,6 +119,13 @@ export class OcStream {
     return undefined;
   }
 
+  /** The newest tool part with this call id, in any message (a tool gate names only the call). */
+  toolByCall(callID: string): OcPart | undefined {
+    const list = [...this.entries.values()];
+    for (let i = list.length - 1; i >= 0; i--) for (const p of list[i]!.parts.values()) if (p.type === "tool" && p.callID === callID) return p;
+    return undefined;
+  }
+
   /** The last assistant message's info (context, model). */
   lastAssistant(): OcMessage | undefined {
     let last: OcMessage | undefined;

@@ -39,6 +39,7 @@ import { registerShellOps, ShellRuns, type SetupRun } from "./shellRuns";
 import { resumeAll, stopAll } from "./stopAll";
 import type { Session } from "./session";
 import { chosenOf, SessionCore } from "./sessions";
+import { ToolGates } from "./toolGates";
 import type { SpawnPty } from "../terminal/attach";
 import { TerminalControl } from "../terminal/control";
 import { registerTerminalOps } from "../terminal/ops";
@@ -115,6 +116,7 @@ export function createRunner(o: RunnerOptions) {
     git: true,
     gitActions: true,
     agentDiff: true,
+    checkpointSteps: true,
     files: true,
     pinning: true,
     // The peers module's op (off with it).
@@ -152,7 +154,9 @@ export function createRunner(o: RunnerOptions) {
   const prefs = new Prefs(o.prefsFile);
   readRunnerSettingsFrom(() => prefs.settings());
   const costs = new CostLedger(o.costsFile);
+  const gates = new ToolGates(o.log);
   const core = new SessionCore({
+    gates,
     costs,
     adapters: o.adapters ?? [],
     bus,
@@ -310,8 +314,10 @@ export function createRunner(o: RunnerOptions) {
     shellRuns,
     harnesses: () => harnesses,
     terminal,
+    gates,
     /** what modules may know about sessions (modules/index.ts ModuleContext) */
     look: {
+      gates,
       session: (id: string) => {
         const s = core.sessions.get(id);
         return s ? lookAt(s) : undefined;

@@ -2044,6 +2044,91 @@ Kept 14 days and at most 200 per session (pruned as checkpoints are taken and at
 (times, prompts, commit ids, what was left out) is a JSON file per session in the module's folder; the
 snapshots are ordinary git objects, kept by the refs.
 
+**Steps.** Inside a turn, a point before each call that may change files: edits, writes, patches,
+commands, and unknown and MCP tools (Tether's own and Claude's question, plan and output tools
+aside); never reads, searches, fetches, todos or subagent starts (a subagent's own calls get points,
+on its main session's turn, marked with its session). The harness's pre-tool hook reaches the
+checkpoints through the core's tool gates (a sink's `beforeTool`, awaited; `afterTool`, not): the call
+waits for its point at most 3 s (counted from when the call asked: OpenCode's plugin sends the
+time), then runs, and a point done later is marked **late** (it may hold the call's first writes, so
+it offers no step restore: the runner refuses it, the turn's restore still works); a point that
+couldn't even start within the 3 s (queued behind others) isn't taken at all, and its late step
+reuses the point before. A turn's points may take 30 s in all (`STEP_BUDGET_MS`; a big repo whose
+whole snapshots are slow): past that its later calls have no point of their own and the turn says so
+(`stepsBudget`), and its own before and after stay. Calls that run at the same time **overlap** (Claude
+and OpenCode: a call's before came while another's had come and its after hadn't, or its card hadn't
+ended: parallel calls, subagents' calls at once; any call after a command Claude Code left running in
+the background, and that command): their steps are marked `overlap` and offer no step restore, as
+Codex's below. A gate never denies or changes a call, and any failure lets it run. Points
+chain under the turn's one ref, no new refs: each point is a commit whose parent is the point before
+(the turn's before for the first), and the turn's after is a child of the last; an unchanged tree
+adds no commit (the step reuses the point before). A call that names its files (Edit, Write,
+MultiEdit, NotebookEdit, OpenCode's edit and write, apply_patch's headers, Codex's patch paths) takes
+a **targeted** point: the point before, with just those files taken afresh, as `add -A` would take
+them (an ignored new file, an untracked one over 32 MB, a folder or a path under a symlink are left
+as they were; an untracked file over 32 MB or unreadable that it couldn't take is added to the
+point's left-out list, carried to the points after it, so a restore to them leaves it alone rather
+than removing it), so it hashes only those files; a path outside the repo is marked and nothing
+of it taken. Its after is the same files again, taken as the next point is (or the turn ends), so
+its diff is its own files. A command or an unknown tool takes the whole working tree, before and
+after; files that differ between one call's after and the next point were changed by something
+else and are counted on the next step (`gapBefore`; after the last call, the turn's `gapAfter`).
+Whole snapshots inside a turn go through the session's own temporary index, kept for the turn, so
+a file the agent changed is hashed once, not again at every point; before each snapshot it goes
+back to the real index's set of paths (untracked ones it added are taken out to be judged afresh,
+tracked ones gone from disk go back in), and a change to the real index (a commit, `git add`) seeds
+it afresh, so it takes exactly what a fresh copy would. On a 50,000-file repo with a 64 MB dirty file
+(Linux, warm cache): about 0.2 s for a targeted point and for a whole one (a fresh copy of the real
+index: about 0.4 s, hashing the big file again).
+
+Per harness: Claude through the SDK's in-process PreToolUse (awaited by Claude Code) and
+PostToolUse / PostToolUseFailure, whose `tool_use_id` is the tool card's id and whose `agent_id`
+names a subagent's session (none in a read-only side chat). OpenCode through Tether's plugin:
+`tool.execute.before` (awaited by OpenCode) POSTs the call to a Unix socket in the runner's data
+folder with a token (`TETHER_OC_GATE`, `TETHER_OC_GATE_TOKEN`, given to the servers Tether starts and
+blanked in the agent's shells; the same across runner restarts) and waits up to 5 s; the session's
+driver maps OpenCode's callID to the transcript's part, waiting briefly for a part reported late
+(only for a call that may change files: a read is answered at once). The plugin sends only the
+arguments' paths and command (a value over 4 KB goes empty, a patch keeps its file headers), only from
+Bun (its fetch reaches the socket), to a loopback host. A private host (Azure, Bedrock) passes the
+runner's socket and token on to its server and never listens itself. A server started by an older
+runner has no gates until it restarts. Codex: no pre-tool hook yet
+(decision 9), so a point after each patch, command and tool call (from `item/completed`, never for
+a turn replayed on joining, nor for a declined call). Its steps say so (`point: "afterPrevious"`,
+the others' `"before"`): step N's point is the one after call N−1 (or the turn's before), "Restore
+files to after the previous step". That point is clean only when calls N−1 and N ran alone: if
+either overlapped another call (calls in parallel, a background command, any call beside it), a
+subagent's turn ran between them (a subagent's own calls always count as overlapping), or N had
+started before the point was done (`late`), or its start wasn't seen, the step is marked `overlap`
+and offers no step restore (the runner refuses it; the turn's restore still works); a declined call
+gets no point and doesn't end the window it's in. Antigravity: turns only for now.
+
+`checkpointSteps { sessionId, checkpointId }` lists a turn's steps (`CheckpointStep`: the tool card's
+id, the subagent's session, name, kind, a label — the command or the paths — when, the files it
+changed, its point — before this call, or after the previous one — and late / targeted / outside
+/ gapBefore / overlap), and `checkpoints` gives each turn
+its count (`steps`). `toolCheckpoint { sessionId, toolId }` is the step of a tool card's call and
+whether a restore could run now (or null). `gitDiff { scope: "turn", checkpoint, step }` diffs one
+step: its point to its after, else to the next point, the turn's after, or the working tree while
+it runs. `restoreCheckpoint { sessionId, checkpointId, step }` restores to before a step with
+everything a turn's restore does (refused while anything runs, the undo first, the same locks and
+holds), but only for the files the agent's calls changed from that step on: each step's point to its
+end (its after, or the next point), and each later turn and restore, before to after; from a step
+that overlapped or was late, or past a turn's last point (`stepsCut`, `stepsBudget`), to the turn's
+end. Each such file goes back as it was just before the first of them changed it (or is removed when
+it wasn't there; a file a later point couldn't take, too big, counts as changed); every other file,
+the person's edits before the step or since among them, stays as it is now. Its undo, as a turn's,
+puts back every file it touched. Its own checkpoint names the step (`toStep`, `toLabel`, `toPoint`),
+and what the points its files come from left out is left alone, never removed. Each restore (and undo) is recorded for the
+session's next message to tell the agent which files went back to before which step (decision 8;
+the files only, the conversation isn't rewound). Runners whose hello says `checkpointSteps: true`
+have all this; a browser that doesn't ask for steps sees turns as before.
+
+Steps live and die with their turn (14 days, 200 turns). At most 100 per turn (later calls have no
+point of their own, and the turn says so, `stepsCut`) and 2,000 per session: past that the oldest
+finished turns are thinned to their before and after (the after made a child of the before again,
+the ref moved to it, the dropped points left to git's gc).
+
 ### Git actions
 
 Under the Changes pane's header (runners whose hello says `gitActions: true`): the branch, its
