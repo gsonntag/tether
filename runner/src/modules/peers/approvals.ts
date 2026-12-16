@@ -33,6 +33,10 @@ export class StartApprovals {
   private waiting = new Map<string, Waiting>();
   /** when each computer asked, within RATE_MS */
   private asked = new Map<string, number[]>();
+  /** slots reserve() holds per computer, not yet asked */
+  private held = new Map<string, number>();
+  /** `<runner>\n<ticket>` taken back after the answer */
+  private late = new Set<string>();
   private seq = 0;
 
   constructor(
@@ -50,28 +54,55 @@ export class StartApprovals {
     return (this.o.now ?? Date.now)();
   }
 
-  /** Why computer `runner` can't ask now, or undefined. Counts nothing. */
-  refusal(runner: string): string | undefined {
+  /**
+   * Computer `runner` would ask: why it can't now, or a slot held for it at once (counted as waiting
+   * and as asked, before anything waits, so requests side by side can't all pass). ask() fills the
+   * slot; release() gives it back when nothing was put before the person.
+   */
+  reserve(runner: string): { why: string } | { release: () => void } {
     const now = this.now();
     const recent = (this.asked.get(runner) ?? []).filter((t) => now - t < RATE_MS);
     this.asked.set(runner, recent);
-    const mine = [...this.waiting.values()].filter((w) => w.req.fromRunner.id === runner).length;
-    if (mine >= PENDING_PER_SOURCE) return `${mine} of your computer's requests to start a session here already wait for the person (at most ${PENDING_PER_SOURCE}). Wait for their answer.`;
-    if (this.waiting.size >= PENDING_MAX) return `${this.waiting.size} requests to start sessions here already wait for the person. Try again later.`;
-    if (recent.length >= ASKS_PER_SOURCE) return `Your computer asked to start ${recent.length} sessions here in the last ${RATE_MS / 60_000} minutes (at most ${ASKS_PER_SOURCE}). Try again later, or ask the person.`;
-    return undefined;
+    const mine = [...this.waiting.values()].filter((w) => w.req.fromRunner.id === runner).length + (this.held.get(runner) ?? 0);
+    const all = this.waiting.size + [...this.held.values()].reduce((a, b) => a + b, 0);
+    if (mine >= PENDING_PER_SOURCE) return { why: `${mine} of your computer's requests to start a session here already wait for the person (at most ${PENDING_PER_SOURCE}). Wait for their answer.` };
+    if (all >= PENDING_MAX) return { why: `${all} requests to start sessions here already wait for the person. Try again later.` };
+    if (recent.length >= ASKS_PER_SOURCE) return { why: `Your computer asked to start ${recent.length} sessions here in the last ${RATE_MS / 60_000} minutes (at most ${ASKS_PER_SOURCE}). Try again later, or ask the person.` };
+    this.held.set(runner, (this.held.get(runner) ?? 0) + 1);
+    this.asked.set(runner, [...recent, now]);
+    let done = false;
+    return {
+      release: () => {
+        if (done) return;
+        done = true;
+        const n = (this.held.get(runner) ?? 1) - 1;
+        if (n > 0) this.held.set(runner, n);
+        else this.held.delete(runner);
+        // Nothing reached the person: the ask isn't counted either.
+        const times = this.asked.get(runner) ?? [];
+        const i = times.lastIndexOf(now);
+        if (i >= 0) times.splice(i, 1);
+      },
+    };
+  }
+
+  /** Whether computer `runner` took back request `ticket` after it had been answered (cancelStart came late). */
+  withdrawn(runner: string, ticket: string): boolean {
+    return !!ticket && this.late.has(`${runner}\n${ticket}`);
   }
 
   /**
-   * Puts a request before the person; resolves with their answer, "expired" after APPROVAL_MS, or
-   * "cancelled" when the asker takes it back. Check refusal() first: this counts it.
+   * Puts a request before the person, in the slot reserve() held (it's filled now, not given back);
+   * resolves with their answer, "expired" after APPROVAL_MS, or "cancelled" when the asker takes it back.
    */
   ask(req: Omit<PeerStartRequest, "id" | "at" | "expiresAt">, upstream: string, ticket: string): { id: string; decided: Promise<Decision> } {
     const at = this.now();
     const ms = this.o.ms ?? APPROVAL_MS;
     const id = `ps-${++this.seq}-${Math.random().toString(36).slice(2, 10)}`;
     const full: PeerStartRequest = { ...req, id, at, expiresAt: at + ms };
-    this.asked.set(req.fromRunner.id, [...(this.asked.get(req.fromRunner.id) ?? []), at]);
+    const held = (this.held.get(req.fromRunner.id) ?? 1) - 1;
+    if (held > 0) this.held.set(req.fromRunner.id, held);
+    else this.held.delete(req.fromRunner.id);
     const decided = new Promise<Decision>((resolve) => {
       const timer = setTimeout(() => this.settle(id, "expired"), ms);
       (timer as { unref?: () => void }).unref?.();
@@ -90,9 +121,18 @@ export class StartApprovals {
     this.settle(id, approve ? "approved" : "declined");
   }
 
-  /** The asker (computer `runner`) took its request back. */
+  /** The asker (computer `runner`) took its request back; one already answered is remembered, so it isn't started after all. */
   cancel(runner: string, ticket: string) {
-    for (const [id, w] of this.waiting) if (w.req.fromRunner.id === runner && w.ticket === ticket) this.settle(id, "cancelled");
+    if (!ticket) return;
+    let found = false;
+    for (const [id, w] of this.waiting)
+      if (w.req.fromRunner.id === runner && w.ticket === ticket) {
+        found = true;
+        this.settle(id, "cancelled");
+      }
+    if (found) return;
+    this.late.add(`${runner}\n${ticket}`);
+    if (this.late.size > 200) this.late.delete(this.late.values().next().value!);
   }
 
   /** Withdraws what computers no longer reachable through the server they asked through asked for (`reachable(runner, upstream)`). */

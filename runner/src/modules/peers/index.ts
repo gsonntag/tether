@@ -691,18 +691,21 @@ export class Peers {
     const prompt = cleanPrompt(str(a.prompt) ?? "");
     if (prompt.length > PROMPT_MAX) return refuse(`That first message is too long to put before the person (at most ${PROMPT_MAX} characters): shorten it, and send the rest with tether_send once it runs.`);
     const ask = !fromMac;
-    if (ask) {
-      const why = this.approvals.refusal(runner.id);
-      if (why) return refuse(why);
-    }
+    const ticket = str(a.ticket) ?? "";
+    // Held before anything waits, so requests side by side can't all get past the limits.
+    const slot = ask ? this.approvals.reserve(runner.id) : { release: () => {} };
+    if ("why" in slot) return refuse(slot.why);
     const title = `${str(f.title) || "Untitled"} (on ${runner.name})`;
     let plan;
     try {
+      // The asker's level is what its runner says: nothing here can check it. A start from anywhere
+      // but the Mac is bounded by what the person approves (the mode shown) and this runner's default.
       plan = await this.children.plan(
         { harness: str(a.harness), prompt, source: str(a.source), model: str(a.model), effort: str(a.effort), title: str(a.title), project: str(a.project), worktree: worktreeArg(a.worktree) },
         { level, ceilingFor: (h, folder) => this.children.defaultLevel(h, folder), approved: ask },
       );
     } catch (e) {
+      slot.release();
       return refuse(`Nothing was started: ${(e as Error).message}`);
     }
     if (ask) {
@@ -716,17 +719,19 @@ export class Peers {
         ...(plan.effort ? { effort: plan.effort } : {}),
         mode: plan.mode,
         modeWords: LEVEL_WORDS[plan.modeLevel],
+        askerSays: LEVEL_WORDS[level],
         source: plan.source,
         ...(isSubscriptionSource(plan.source) ? {} : { apiKey: true }),
         ...(plan.title ? { title: plan.title } : {}),
         prompt: plan.prompt,
       };
-      const { decided } = this.approvals.ask(req, upstream, str(a.ticket) ?? "");
+      const { decided } = this.approvals.ask(req, upstream, ticket);
       const d = await decided;
       if (d === "declined") return refuse("The person declined: nothing was started. Don't ask again for this; tell the person in your reply if it matters.");
       if (d === "expired") return refuse(`The person didn't answer within ${Math.round(APPROVAL_MS / 60_000)} minutes, so nothing was started.`);
       if (d === "cancelled") return refuse("The request was withdrawn: nothing was started.");
-      // Approved, but the asker went meanwhile: nobody would hear from it.
+      // Approved, but the asker took it back meanwhile, or went: nobody would hear from it.
+      if (this.approvals.withdrawn(runner.id, ticket)) return refuse("The request was withdrawn: nothing was started.");
       if (this.ctx.peerLink && !this.ctx.peerLink.find(runner.id)) return refuse("Your computer disconnected before the person answered: nothing was started.");
     }
     const hint = `an agent on ${runner.name}, another of the person's computers, started you${ask ? " (the person approved it)" : ""}, not the person. Your final reply each turn goes back to it automatically; it may follow up. The starter's permissions: ${LEVEL_WORDS[level]}.`;

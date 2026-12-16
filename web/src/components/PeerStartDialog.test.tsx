@@ -34,6 +34,7 @@ test("what the person approves: who asks, where, on what, with what permissions 
   expect(html).toContain("<code>/Users/me/site</code>");
   expect(html).toContain("Claude Code · opus · high effort");
   expect(html).toContain("acceptEdits mode: edits without asking, asks for commands");
+  expect(renderToStaticMarkup(<PeerStartRequestView start={{ runner: { id: "runner-local", name: "Local" }, req: req({ askerSays: "full access, never asks" }) }} />)).toContain("No looser than this computer&#x27;s default, nor the asking session (it says: full access, never asks).");
   expect(html).toContain("<dd>subscription</dd>");
   expect(html).toContain("<dd>Site fix</dd>");
   expect(html).toContain("Run the tests and fix what fails.");

@@ -64,6 +64,8 @@ export interface PeerStartRequest {
   /** its permission mode here (never looser than the asker's, nor this runner's default) */
   mode: string;
   modeWords: string;
+  /** the asking session's permissions as its computer says (nothing here can check them) */
+  askerSays?: string;
   source: string;
   /** an API key, not a subscription: billed per use */
   apiKey?: boolean;
@@ -124,6 +126,7 @@ export function parsePeerStarts(v: unknown): PeerStartRequest[] {
       ...opt("effort", 40),
       mode,
       modeWords,
+      ...opt("askerSays", 200),
       source,
       ...(r.apiKey === true ? { apiKey: true } : {}),
       ...opt("title", 200),

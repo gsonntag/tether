@@ -55,6 +55,8 @@ export function PeerStartRequestView({ start, expanded = false, onExpand }: { st
         <dt>Permissions</dt>
         <dd>
           {req.mode} mode: {req.modeWords}
+          {/* Capped by the asker's level as its computer reports it (unverifiable) and this runner's own default. */}
+          <div className="t-form-note">No looser than this computer's default{req.askerSays ? `, nor the asking session (it says: ${req.askerSays})` : ""}.</div>
         </dd>
         <dt>Billing</dt>
         <dd className={req.apiKey ? "t-peer-start-warn" : undefined}>{req.apiKey ? `${req.source}: an API key, billed per use` : req.source}</dd>

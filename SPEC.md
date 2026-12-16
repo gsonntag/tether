@@ -1476,7 +1476,12 @@ event (with the message's text) and the queued message's id from `SessionActions
   a first message over 20,000 characters is refused (the person sees all of what they approve).
   The mode is the loosest at or under both the asker's level (as its runner says; an unknown one is
   read only) and the level of this runner's default mode for that harness in that folder (its own
-  settings; unknown counts as asking first). The folder rules for a confined starter (its own folder
+  settings; unknown counts as asking first). The asker's level can't be checked from here (a rogue
+  host's runner can say anything), so from anywhere but the Mac what bounds it is this runner's
+  default and the person's yes to the mode the dialog shows (with what the asker says of itself).
+  The limits are held before anything waits (so requests side by side can't all pass), and given
+  back when nothing reached the person; a request taken back just after the person's yes isn't
+  started. The folder rules for a confined starter (its own folder
   only, a new worktree only from sandboxed or looser) hold for the Mac's starts on its hosts; the
   person's approval lifts them, not the mode's ceiling. Billing as for any `tether_start`. Hops and
   depth carry over (the 5th hop, or a third level, is refused there too). The new session is

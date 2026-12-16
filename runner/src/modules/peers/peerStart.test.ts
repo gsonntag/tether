@@ -145,6 +145,8 @@ describe("a host's agent starting a session on the Mac (ask me first)", () => {
     // Never looser than the Mac's own default for Claude (acceptEdits), though the host's session bypasses.
     expect(req!.mode).toBe("acceptEdits");
     expect(req!.expiresAt - req!.at).toBe(10 * 60_000);
+    // What the asker says of its own permissions: shown, never trusted.
+    expect(req!.askerSays).toBe("full access, never asks");
     // Only the app it came through shows it, and a notification goes there (shown when the window isn't in front).
     expect(mac.peers.approvals.list("other")).toEqual([]);
     expect(mac.notes).toHaveLength(1);
@@ -347,6 +349,34 @@ describe("forged requests (a rogue runner sends what it likes)", () => {
       await p;
     }
     expect(await ask()).toMatchObject({ refused: true, text: expect.stringContaining("in the last 10 minutes") });
+  });
+
+  test("requests side by side can't all get past the limits (a slot is held before anything waits)", async () => {
+    const mac = runner("runner-local", []);
+    const dev = runner("runner-dev", []);
+    net([mac, dev]);
+    const all = Array.from({ length: PENDING_PER_SOURCE + 3 }, () => raw(dev, mac, "start", { from: { id: "claude:d1@runner-dev", title: "x", level: LEVELS.full }, harness: "claude", prompt: "p", project: "/p/app" }));
+    await until(() => mac.peers.approvals.size === PENDING_PER_SOURCE);
+    await Bun.sleep(20);
+    expect(mac.peers.approvals.size).toBe(PENDING_PER_SOURCE);
+    mac.peers.approvals.stop();
+    const got = (await Promise.all(all)) as any[];
+    expect(got.filter((r) => r.text?.includes("already wait for the person"))).toHaveLength(3);
+    // A request that never reached the person (a bad project) gives its slot and its count back.
+    const bad = () => raw(dev, mac, "start", { from: { id: "claude:d1@runner-dev", title: "x", level: LEVELS.full }, harness: "claude", prompt: "p", project: "/nope" });
+    for (let i = 0; i < ASKS_PER_SOURCE + 2; i++) expect(((await bad()) as any).text).toContain("isn't one of Tether's projects");
+  });
+
+  test("taken back just after the person's yes: still not started", async () => {
+    const mac = runner("runner-local", []);
+    const dev = runner("runner-dev", []);
+    net([mac, dev]);
+    const going = raw(dev, mac, "start", { ticket: "t7", from: { id: "claude:d1@runner-dev", title: "x", level: LEVELS.full }, harness: "claude", prompt: "p", project: "/p/app" });
+    await until(() => mac.peers.approvals.size === 1);
+    mac.peers.approvals.answer(mac.peers.approvals.list("primary")[0]!.id, true, "primary");
+    mac.peers.approvals.cancel("runner-dev", "t7");
+    expect(await going).toMatchObject({ refused: true, text: "The request was withdrawn: nothing was started." });
+    expect(mac.created).toHaveLength(0);
   });
 
   test("reports are taken only for a session this runner started there, from that runner", async () => {
