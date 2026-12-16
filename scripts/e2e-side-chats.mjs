@@ -13,6 +13,11 @@
 //           CODEX_HOME whose config has the stdio server `probe`, logging each start to
 //           $PROBE_MCP/started.log and writing $PROBE_MCP/marker-<name> when called): the session
 //           starts it, the side chat doesn't and can't write the marker
+//           That CODEX_HOME is a folder of its own: copy auth.json and config.toml into it, and never
+//           link ~/.codex/packages, or ~/.codex itself, into it. The runner starts a daemon there, which
+//           installs its release and repoints packages/app-server-daemon/current by that home's
+//           path: through a link it rewrote ~/.codex's own pin to a /tmp path that later vanished.
+//           The runner now refuses to start a daemon in such a home (adapters/codex/daemon.ts).
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
