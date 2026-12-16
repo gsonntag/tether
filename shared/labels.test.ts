@@ -101,6 +101,9 @@ test("the billing menu's plan lines: what's known, with its reset and, past an h
   expect(planLines(undefined, now)).toEqual([]);
   expect(planLines({}, now)).toEqual([]);
   expect(reportedAt({ week: { percent: 1 } }, 5)).toEqual({ week: { percent: 1, at: 5 } });
+  expect(reportedAt({ month: { percent: 61 } }, 5)).toEqual({ month: { percent: 61, at: 5 } });
+  expect(planChip({ month: { percent: 61, resetsAt: now + 86_400_000 } }, now)?.text).toBe("Month 61%");
+  expect(planLines({ month: { percent: 61, resetsAt: now + 86_400_000 } }, now)[0]).toMatch(/^Month 61% · resets .+$/);
 });
 
 test("multi-pool plan chip formats separate limit pools and reports their details", () => {

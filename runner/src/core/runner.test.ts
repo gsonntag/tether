@@ -163,3 +163,61 @@ test("detectBuild refreshes build and re-sends hello when changed", async () => 
   await until(() => hellos.some((h) => h.build?.behind === 2));
   expect(hellos.at(-1).build.behind).toBe(2);
 }, 15_000);
+
+test("planUsages includes adapters with planUsage even without billing (Antigravity) and monthly windows (Codex)", async () => {
+  const { mkdtempSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { CredentialStore } = await import("../credentials");
+  const { HARNESS_BINS } = await import("../adapters/detect");
+  const savedBins = { ...HARNESS_BINS };
+  // Point binaries to nonexistent names so loginInfo returns {} immediately without spawning real CLIs.
+  HARNESS_BINS.antigravity = "tether-nonexistent-agy";
+  HARNESS_BINS.codex = "tether-nonexistent-codex";
+  HARNESS_BINS.opencode = "tether-nonexistent-opencode";
+  stops.push(() => Object.assign(HARNESS_BINS, savedBins));
+
+  const dir = mkdtempSync(join(tmpdir(), "tether-plan-usages-"));
+  const baseAdapter = {
+    capabilities: { canSteer: false, terminal: false, subagents: false, commands: false, move: false, fork: false },
+    available: async () => true,
+    listProjects: async () => [],
+    listSessions: async () => [],
+    readHistory: async () => [],
+    watchHistory: () => () => {},
+    start: () => { throw new Error("unused"); },
+    resume: () => { throw new Error("unused"); },
+  };
+  const agyPlan = {
+    fiveHour: { percent: 5 },
+    week: { percent: 2 },
+    pools: [{ id: "gemini", name: "Gemini Models", fiveHour: { percent: 5 }, week: { percent: 2 } }],
+    complete: true,
+  };
+  const codexPlan = { month: { percent: 61, resetsAt: 1_799_735_579_000 }, complete: true };
+  const r = createRunner({
+    url: "http://127.0.0.1:1",
+    token: "t",
+    runnerId: "u5",
+    name: "Usage Box",
+    version: "0",
+    adapters: [
+      { ...baseAdapter, id: "antigravity", planUsage: async () => agyPlan },
+      { ...baseAdapter, id: "codex", billing: { sources: () => [] }, planUsage: async () => codexPlan },
+      { ...baseAdapter, id: "opencode", billing: { sources: () => [] } },
+    ] as any,
+    credentials: new CredentialStore(join(dir, "credentials.json")),
+    detectHarnesses: async () => [],
+    log: () => {},
+    prefsFile: join(dir, "runner.json"),
+  });
+  stops.push(() => r.stop());
+
+  const res = await r.ops.handle("planUsages", { refresh: true });
+  expect(res.ok).toBe(true);
+  if (!res.ok) return;
+  const plans = (res.data as { plans: any[] }).plans;
+  expect(plans.map((p) => p.harness)).toEqual(["antigravity", "codex"]);
+  expect(plans[0].plan.pools).toEqual(agyPlan.pools);
+  expect(plans[1].plan.month).toEqual(codexPlan.month);
+});

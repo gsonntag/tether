@@ -76,11 +76,12 @@ function poolShortName(p: PlanPool): string {
   return p.name.split(" ")[0] || p.id;
 }
 
-function windowChip(w?: { fiveHour?: PlanWindow; week?: PlanWindow }, now = Date.now()) {
+function windowChip(w?: { fiveHour?: PlanWindow; week?: PlanWindow; month?: PlanWindow }, now = Date.now()) {
   const known = (win?: PlanWindow) => (win && (win.resetsAt === undefined || win.resetsAt > now) ? win : undefined);
   const rows = [
     { short: "5h", long: "5-hour", w: known(w?.fiveHour), week: false },
     { short: "Week", long: "Weekly", w: known(w?.week), week: true },
+    { short: "Month", long: "Monthly", w: known(w?.month), week: true },
   ].filter((r): r is { short: string; long: string; w: PlanWindow; week: boolean } => !!r.w);
   if (!rows.length) return undefined;
   const weekOut = rows.find((r) => r.week && (r.w.percent >= 100 || r.w.exhausted));
@@ -128,12 +129,13 @@ export function planLines(plan: PlanUsage | undefined, now = Date.now()): string
   if (plan?.pools && plan.pools.length > 0) {
     const lines: string[] = [];
     for (const pool of plan.pools) {
+      lines.push(...line(`${pool.name}: Month`, pool.month, true));
       lines.push(...line(`${pool.name}: Week`, pool.week, true));
       lines.push(...line(`${pool.name}: 5 hours`, pool.fiveHour, false));
     }
     return lines;
   }
-  return [...line("Week", plan?.week, true), ...line("5 hours", plan?.fiveHour, false)];
+  return [...line("Month", plan?.month, true), ...line("Week", plan?.week, true), ...line("5 hours", plan?.fiveHour, false)];
 }
 
 /** A report's windows, marked with when it came. */
@@ -141,6 +143,7 @@ export function reportedAt(plan: PlanUsage, at = Date.now()): PlanUsage {
   return {
     ...(plan.fiveHour ? { fiveHour: { ...plan.fiveHour, at } } : {}),
     ...(plan.week ? { week: { ...plan.week, at } } : {}),
+    ...(plan.month ? { month: { ...plan.month, at } } : {}),
     ...(plan.complete ? { complete: true } : {}),
     ...(plan.pools
       ? {
@@ -148,6 +151,7 @@ export function reportedAt(plan: PlanUsage, at = Date.now()): PlanUsage {
             ...p,
             ...(p.fiveHour ? { fiveHour: { ...p.fiveHour, at } } : {}),
             ...(p.week ? { week: { ...p.week, at } } : {}),
+            ...(p.month ? { month: { ...p.month, at } } : {}),
           })),
         }
       : {}),

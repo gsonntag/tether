@@ -50,9 +50,10 @@ export function HomeUsage() {
       <div className="t-usage-cards" role="list">
         {cards.map((c) => {
           const rows: { name: string; w: PlanWindow; week: boolean }[] = [];
-          const add = (prefix: string, p: { fiveHour?: PlanWindow; week?: PlanWindow }) => {
+          const add = (prefix: string, p: { fiveHour?: PlanWindow; week?: PlanWindow; month?: PlanWindow }) => {
             if (p.fiveHour && !(p.fiveHour.resetsAt && p.fiveHour.resetsAt <= now)) rows.push({ name: `${prefix}5 hours`, w: p.fiveHour, week: false });
             if (p.week && !(p.week.resetsAt && p.week.resetsAt <= now)) rows.push({ name: `${prefix}Week`, w: p.week, week: true });
+            if (p.month && !(p.month.resetsAt && p.month.resetsAt <= now)) rows.push({ name: `${prefix}Month`, w: p.month, week: true });
           };
           if (c.plan.pools?.length) c.plan.pools.forEach((p) => add(`${p.name} · `, p));
           else add("", c.plan);

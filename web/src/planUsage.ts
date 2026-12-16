@@ -24,7 +24,7 @@ export interface PlanCard {
   runnerIds: string[];
 }
 
-const windows = (p: PlanUsage): PlanWindow[] => [p.fiveHour, p.week, ...(p.pools ?? []).flatMap((x) => [x.fiveHour, x.week])].filter((w): w is PlanWindow => !!w);
+const windows = (p: PlanUsage): PlanWindow[] => [p.fiveHour, p.week, p.month, ...(p.pools ?? []).flatMap((x) => [x.fiveHour, x.week, x.month])].filter((w): w is PlanWindow => !!w);
 /** When its newest window was reported (0: not known). */
 export const reportedAt = (p: PlanUsage) => Math.max(0, ...windows(p).map((w) => w.at ?? 0));
 const hasWindows = (p: PlanUsage) => windows(p).length > 0;
@@ -35,7 +35,7 @@ const hasWindows = (p: PlanUsage) => windows(p).length > 0;
  */
 const fingerprint = (p: PlanUsage) => {
   const w = (x?: PlanWindow) => (x ? `${Math.round(x.percent)}@${x.resetsAt ? Math.round(x.resetsAt / 60_000) : "-"}` : "");
-  return [w(p.fiveHour), w(p.week), ...(p.pools ?? []).map((x) => `${x.id}:${w(x.fiveHour)}/${w(x.week)}`)].join("|");
+  return [w(p.fiveHour), w(p.week), ...(p.month ? [w(p.month)] : []), ...(p.pools ?? []).map((x) => `${x.id}:${w(x.fiveHour)}/${w(x.week)}${x.month ? `/${w(x.month)}` : ""}`)].join("|");
 };
 
 /** Tiers sold under another name than the harness reports. */
@@ -46,7 +46,7 @@ export function tierLabel(tier: string): string {
   const named = TIER_NAMES[tier.toLowerCase().replace(/^(claude|chatgpt)[ _-]?/, "").replace(/[ -]/g, "_")];
   if (named) return named;
   const words = tier.replace(/^(claude|chatgpt)[ _-]?/i, "").split(/[ _-]+/).filter(Boolean);
-  return words.map((w) => (/^\d+x$/i.test(w) ? w.toLowerCase() : w[0]!.toUpperCase() + w.slice(1).toLowerCase())).join(" ") || tier;
+  return words.map((w) => (/^\d+x$/i.test(w) ? w.toLowerCase() : w === "AI" ? "AI" : w[0]!.toUpperCase() + w.slice(1).toLowerCase())).join(" ") || tier;
 }
 
 /** One card per account: by its identity (account id, else email and organization), else by its windows. */

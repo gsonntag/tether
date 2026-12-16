@@ -36,5 +36,30 @@ test("no identity: one card per set of windows; no windows: no card; Claude firs
 });
 
 test("tier names: max_20x is sold as Ultra; Max and the rest as the harness says them", () => {
-  expect(["max_20x", "claude_max_20x", "max", "max_5x", "plus", "pro"].map(tierLabel)).toEqual(["Ultra", "Ultra", "Max", "Max 5x", "Plus", "Pro"]);
+  expect(["max_20x", "claude_max_20x", "max", "max_5x", "plus", "pro", "free", "Google AI Pro"].map(tierLabel)).toEqual(["Ultra", "Ultra", "Max", "Max 5x", "Plus", "Pro", "Free", "Google AI Pro"]);
+});
+
+test("monthly windows and multi-pool plans produce cards", () => {
+  const cards = mergePlans([
+    { runnerId: "mac", harness: "codex", source: "subscription", identity: { email: "c@x.dev", organization: "" }, tier: "free", plan: { month: { percent: 61, resetsAt: 1_799_735_579_000 } } },
+    {
+      runnerId: "mac",
+      harness: "antigravity",
+      source: "subscription",
+      tier: "Google AI Pro",
+      plan: {
+        fiveHour: { percent: 5, resetsAt: 1_797_477_033_000 },
+        pools: [
+          { id: "gemini", name: "Gemini Models", fiveHour: { percent: 5, resetsAt: 1_797_477_033_000 }, week: { percent: 2, resetsAt: 1_797_877_594_000 } },
+          { id: "other", name: "Claude and GPT models", fiveHour: { percent: 0 }, week: { percent: 0 } },
+        ],
+      },
+    },
+  ]);
+  expect(cards.map((c) => [c.harness, c.email, c.tier])).toEqual([
+    ["codex", "c@x.dev", "Free"],
+    ["antigravity", undefined, "Google AI Pro"],
+  ]);
+  expect(cards[0]?.plan.month?.percent).toBe(61);
+  expect(cards[1]?.plan.pools?.length).toBe(2);
 });

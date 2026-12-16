@@ -342,8 +342,9 @@ export function reportedPlan(limits: any): PlanUsage | undefined {
     const window = { percent: w.usedPercent, ...(typeof w.resetsAt === "number" ? { resetsAt: w.resetsAt * 1000 } : {}) };
     if (w.windowDurationMins === 300) plan.fiveHour = window;
     if (w.windowDurationMins === 10080) plan.week = window;
+    if (w.windowDurationMins === 43200) plan.month = window;
   }
-  return plan.fiveHour || plan.week ? plan : undefined;
+  return plan.fiveHour || plan.week || plan.month ? plan : undefined;
 }
 
 /**

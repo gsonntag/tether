@@ -346,12 +346,14 @@ export interface PlanPool {
   name: string;
   fiveHour?: PlanWindow;
   week?: PlanWindow;
+  month?: PlanWindow;
 }
 
 /** The account's plan limits as the harness last reported them, the same for all its sessions (SPEC §5). */
 export interface PlanUsage {
   fiveHour?: PlanWindow;
   week?: PlanWindow;
+  month?: PlanWindow;
   /**
    * A report only: it names every window the account has, so one it leaves out is gone (a plan
    * switched to one without it). Absent: it may name just some, the rest stand.

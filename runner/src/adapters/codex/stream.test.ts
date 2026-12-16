@@ -195,6 +195,7 @@ test("plan limits from a real snapshot, by window length; a sparse one names wha
   const real = { limitId: "codex", primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: 1793500423 }, secondary: { usedPercent: 1, windowDurationMins: 10080, resetsAt: 1793884170 } };
   expect(reportedPlan(real)).toEqual({ fiveHour: { percent: 0, resetsAt: 1793500423_000 }, week: { percent: 1, resetsAt: 1793884170_000 } });
   expect(reportedPlan({ primary: real.secondary, secondary: null })).toEqual({ week: { percent: 1, resetsAt: 1793884170_000 } });
+  expect(reportedPlan({ primary: { usedPercent: 61, windowDurationMins: 43200, resetsAt: 1799735579 }, secondary: null })).toEqual({ month: { percent: 61, resetsAt: 1799735579_000 } });
   expect(reportedPlan({ primary: { usedPercent: 3, windowDurationMins: 60 } })).toBeUndefined();
   expect(reportedPlan(null)).toBeUndefined();
 });
