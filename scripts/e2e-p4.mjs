@@ -795,7 +795,7 @@ const steps = {
     const head = await headText(p);
     if (!/Accept edits/.test(head) || !/Set in the terminal/.test(head)) fail(`header: ${head}`);
     const refused = await rpcVia(p, "setPermissionMode", { sessionId: id, mode: "plan" });
-    if (!/terminal is driving/.test(refused.error ?? "")) fail(`not refused: ${JSON.stringify(refused)}`);
+    if (!/is open in the terminal/.test(refused.error ?? "")) fail(`not refused: ${JSON.stringify(refused)}`);
     await shot(p, "claude-shifttab");
     ok("Shift+Tab in Claude's TUI shows as Accept edits in Tether (from its hook), the model as Set in the terminal, and Tether's own change is refused while it drives");
     tmux("kill-session", "-t", `=${name}`);

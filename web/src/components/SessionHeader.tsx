@@ -251,7 +251,7 @@ export function SessionControls({
   const providerModels = sources?.options.find((o) => o.source === menuSource)?.deployments?.map((d) => ({ id: d.name, label: d.model ? `${d.name} · ${d.model}` : d.name, description: undefined }));
   const current = findModel(models?.models ?? [], state.model);
   // A handoff TUI drives (SPEC §8): it takes no settings from Tether.
-  const locked = state.mode === "terminal" && capabilities?.terminal === "handoff" ? `${HARNESS_LABELS[session.harness]}'s terminal is driving. Change it there.` : undefined;
+  const locked = state.mode === "terminal" && capabilities?.terminal === "handoff" ? `${HARNESS_LABELS[session.harness]} is open in the terminal. Change it there.` : undefined;
   // Changed during a turn on a harness where that counts from the next turn: the turn's own values.
   const turn = state.turnSettings;
   const nextTurn = (now: string, was: string | undefined, shown?: string) => (was !== undefined && was !== shown && (turn?.who === undefined || turn.who === "turn") ? `${now} from the next turn` : now);

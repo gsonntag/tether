@@ -485,7 +485,7 @@ export class LiveControl {
     // The TUI drives: the message waits in the queue, held until Back to Tether (SPEC §8, §9).
     // (A message of the queue going out as a handoff took over goes back to the front, as it was.)
     if (s.state.mode === "terminal") {
-      if (o.queued) throw new Error("The terminal is driving.");
+      if (o.queued) throw new Error("It's open in the terminal.");
       return void (await this.queue.add(id, text, attachments));
     }
     // Claude Code from before the restart may be running: nothing starts beside it. Held, whatever
@@ -1474,7 +1474,7 @@ export class LiveControl {
     // change here would only pretend.
     if ((s.state.mode === "terminal" || this.terminal?.blocked(s)) && s.capabilities.terminal === "handoff") {
       const hint = this.core.adapter(s.summary.harness).terminalSettingsHint;
-      throw new Error(`${HARNESS_LABELS[s.summary.harness]}'s terminal is driving. Change it there${hint ? ` (${hint})` : ""}.`);
+      throw new Error(`${HARNESS_LABELS[s.summary.harness]} is open in the terminal. Change it there${hint ? ` (${hint})` : ""}.`);
     }
     // One change at a time per session: each waits for the harness to take it (or not) before the next.
     const run = (s.settingChain ?? Promise.resolve()).catch(() => {}).then(() => this.applySetting(s, patch, apply));

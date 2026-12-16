@@ -6,7 +6,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Spinner } from "@astryxdesign/core/Spinner";
 import { Icon } from "@astryxdesign/core/Icon";
-import { CommandLineIcon, DocumentTextIcon, EyeIcon, FolderIcon } from "@heroicons/react/24/outline";
+import { CommandLineIcon, DocumentTextIcon, EyeIcon, FolderIcon, PlusIcon } from "@heroicons/react/24/outline";
 import { useNow } from "./useNow";
 import { watchingDetail, watchingLine } from "../watching";
 import { AGENT_NAMES, HARNESS_LABELS } from "../../../shared/transcript";
@@ -21,7 +21,9 @@ import { PendingSends, StartStatus, usePending } from "./PendingSends";
 import { handoffPrompt } from "../terminal";
 import { Composer, putDraft, type ComposerHandle } from "./Composer";
 import { QueueList } from "./QueueList";
-import { backQuestion, SHELL_TAB, TerminalPanel, type PanelState } from "./TerminalPanel";
+import { shellOpened } from "../terminal";
+import { backQuestion, SHELL_TAB, TerminalPanel, type PanelState, type TuiState } from "./TerminalPanel";
+import type { ShellInfo } from "../../../shared/protocol";
 import { RequestDock } from "./RequestDock";
 import { dropRows, SessionCtx } from "./sessionContext";
 import { canFork, forkRunning, forkSession, useForking } from "../fork";
@@ -30,7 +32,7 @@ import { SideChatChips, SideChatPanel, useSideChats, type SideState } from "./Si
 import { SessionControls, SessionHeader } from "./SessionHeader";
 import { PageFrame } from "./PageFrame";
 import { HarnessGlyph } from "./SessionRow";
-import type { PanelTabs, SideTab } from "./PanelStrip";
+import type { PanelTabItem, PanelTabs } from "./PanelStrip";
 import { Transcript } from "./Transcript";
 import { useFamily } from "./useChildren";
 import { useFitViewport } from "./useFitViewport";
@@ -100,10 +102,13 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   }, []);
   /** No room beside the transcript: the panel goes over the chat, as on a phone. */
   const noRoom = useTermCover(row);
-  const [panel, setPanel] = useState<PanelState | null>(() => {
+  /** The side panel's project shells (SPEC §8): the shell in front. */
+  const [panel, setPanel] = useState<PanelState | null>(null);
+  /** The agent's own terminal UI, in the main column in place of the chat (SPEC §8). */
+  const [tui, setTui] = useState<TuiState | null>(() => {
     if (terminalNext !== k) return null;
     terminalNext = undefined;
-    return { tab: "tui", wantTui: true, nonce: 1 };
+    return { shown: true, wantTui: true, nonce: 1 };
   });
   /** The Changes pane (SPEC §10 Changes): in the terminal panel's place, one or the other. */
   const [changes, setChanges] = useState(false);
@@ -116,8 +121,9 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   /** bumped by each open, close and reopen: a fork arriving for an older one is closed */
   const sideOpening = useRef(0);
   const setSide = (next: SideState | null) => setSideFor(next ? { k, side: next } : null);
-  // The agent's own interface (Claude Code, Codex) takes the whole screen; shells sit beside the chat.
-  const cover = noRoom || panel?.tab === "tui";
+  // Shells sit beside the chat, or over it when there's no room; the agent's own interface (Claude
+  // Code, Codex) is in the main column, in the chat's place.
+  const cover = noRoom;
   /** the question before handing a busy session to the terminal (SPEC §8) */
   const [ask, setAsk] = useState<{ text: string; confirm: string } | null>(null);
   /** Back to Tether from the banner (panel closed): asked first, as from the panel */
@@ -145,14 +151,14 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     }
     if (!continuedIn || continuedIn === seenContinued.current) return;
     seenContinued.current = continuedIn;
-    if (panel) openTerminalOf(runnerId, continuedIn);
+    if (tui?.shown) openTerminalOf(runnerId, continuedIn);
     openSession(runnerId, continuedIn);
   }, [loaded, continuedIn]);
 
   // The TUI went away (Back to Tether, or it exited), whichever tab was in front: opening it again
   // is a new handoff, asked first when busy, never a reattach to what was (SPEC §8).
   // A panel over the chat covers the session: it doesn't count as looking at it (presence.ts).
-  const covering = ((!!panel && !panel.hidden) || changes) && cover;
+  const covering = (((!!panel && !panel.hidden) || changes) && cover) || !!tui?.shown;
   useEffect(() => {
     setSessionCovered(covering);
     return () => setSessionCovered(false);
@@ -161,17 +167,44 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   useEffect(() => {
     if (!cover) setPanel((p) => (p?.hidden ? { ...p, hidden: false } : p));
   }, [cover]);
-  // The handoff question belongs to the agent's tab: going to a shell dismisses it.
-  const panelTab = panel?.tab;
-  useEffect(() => {
-    if (panelTab && panelTab !== "tui") setAsk(null);
-  }, [panelTab]);
   const tuiRunsNow = !!view?.state && (view.state.mode === "terminal" || !!view.state.terminal);
   const tuiRan = useRef(tuiRunsNow);
   useEffect(() => {
-    if (tuiRan.current && !tuiRunsNow) setPanel((p) => (p?.wantTui ? { ...p, wantTui: false, stop: false } : p));
+    // Gone (Back to Tether, or it exited): the chat again.
+    if (tuiRan.current && !tuiRunsNow) setTui(null);
     tuiRan.current = tuiRunsNow;
   }, [tuiRunsNow]);
+
+  // The project's shells, for the side panel's tabs (while it or Diff is open): they come and go on
+  // other devices too, so they're looked at again every few seconds.
+  const [shells, setShells] = useState<ShellInfo[]>([]);
+  const [shellsLoaded, setShellsLoaded] = useState(false);
+  const [shellError, setShellError] = useState<string>();
+  const shellsHere = !!summary && !summary.parentSessionId && !summary.sideOf;
+  const projectPath = summary?.projectPath;
+  const panelTabNow = useRef(panel?.tab);
+  panelTabNow.current = panel?.tab;
+  const sideOpen = !!panel || changes;
+  useEffect(() => {
+    if (!linkOpen || !sideOpen || !shellsHere || !projectPath) return;
+    let gone = false;
+    const load = () =>
+      rpc(runnerId, "listShells", { projectPath }).then(
+        (r) => {
+          if (gone) return;
+          setShells(r.shells);
+          setShellsLoaded(true);
+        },
+        // "Shell" waits on this: say why it can't open one.
+        (e) => !gone && panelTabNow.current === SHELL_TAB && setShellError((e as Error).message),
+      );
+    void load();
+    const t = setInterval(() => void load(), 5000);
+    return () => {
+      gone = true;
+      clearInterval(t);
+    };
+  }, [runnerId, projectPath, linkOpen, sideOpen, shellsHere]);
 
   useEffect(() => {
     if (harness && !models && linkOpen) void loadModels(runnerId, harness, sessionId);
@@ -287,18 +320,16 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     setAsk(null);
     const handsOff = !shared && !inTerminal && !state.terminal;
     const q = handsOff && !stop ? handoffPrompt(state.status !== "idle" || waiting, state.queue.length, !!state.queueHeld && state.queueHeldBy !== "terminal") : null;
-    if (q) {
-      setPanel((p) => (p ? { ...p, tab: "tui", hidden: false } : p));
-      return setAsk(q);
-    }
-    setChanges(false);
-    setPanel((p) => ({ tab: "tui", wantTui: true, stop, nonce: (p?.nonce ?? 0) + 1 }));
+    if (q) return setAsk(q);
+    // Already running (or on its way): just show it.
+    if (!stop && (inTerminal || !!state.terminal || tui?.wantTui)) return setTui((t) => (t ? { ...t, shown: true } : { shown: true, wantTui: true, nonce: 1 }));
+    setTui((t) => ({ shown: true, wantTui: true, stop, nonce: (t?.nonce ?? 0) + 1 }));
   };
   /** A project shell beside the chat (SPEC §8): the session stays live in Tether, nothing is handed over. */
   const openShell = () => {
     setAsk(null);
     setChanges(false);
-    setPanel((p) => ({ tab: SHELL_TAB, wantTui: !!p?.wantTui, nonce: (p?.nonce ?? 0) + 1 }));
+    setPanel({ tab: SHELL_TAB });
   };
   const panelShown = !!panel && !panel.hidden;
   // ❯_ opens a project shell beside the chat (SPEC §8); nothing is handed over. Open, it closes the
@@ -365,16 +396,69 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
       <span>Diff</span>
     </button>
   );
-  /** The side panel's tab strip: Terminal, Changes, Files, as this runner has them. */
+  /** A shell to the front of the side panel (from Diff too). */
+  const toShell = (id: string) => {
+    setAsk(null);
+    setChanges(false);
+    setSide(null);
+    setShellError(undefined);
+    setPanel({ tab: id });
+  };
+  /** + New shell (`auto`: the one ❯_ waits for, which only comes forward if you're still waiting for it). */
+  const newShell = (auto = false) => {
+    setShellError(undefined);
+    void rpc(runnerId, "newShell", { projectPath: summary.projectPath }).then(
+      (sh) => {
+        setShells((list) => [...list.filter((x) => x.id !== sh.id), sh]);
+        if (auto) setPanel((p) => shellOpened(p, sh.id, true));
+        else toShell(sh.id);
+      },
+      (e) => setShellError((e as Error).message),
+    );
+  };
+  /** A shell is gone (×, or `exit` in it). Another comes to the front; the last one closes the panel. */
+  const shellGone = (id: string) => {
+    setShells((list) => {
+      const rest = list.filter((x) => x.id !== id);
+      setPanel((p) => (!p || p.tab !== id ? p : rest[0] ? { ...p, tab: rest[0].id } : null));
+      return rest;
+    });
+  };
+  const closeShell = (id: string) => {
+    setShellError(undefined);
+    void rpc(runnerId, "closeShell", { shellId: id }).then(
+      () => shellGone(id),
+      (e) => setShellError((e as Error).message),
+    );
+  };
+  /**
+   * The side panel's tab strip: a tab per project shell (×), + New shell, then Diff (as this runner
+   * has it). With no shell yet, "Shell" opens one. The agent's own terminal isn't here: the ⋯ menu
+   * opens it in the main column.
+   */
+  const shellTabs: PanelTabItem[] = !hasPanel
+    ? []
+    : [
+        ...(shells.length
+          ? shells.map((sh): PanelTabItem => ({
+              key: sh.id,
+              label: `Shell ${sh.n}`,
+              selected: !!panel && !panel.hidden && panel.tab === sh.id,
+              onPick: () => toShell(sh.id),
+              title: sh.command,
+              className: "t-term-tab",
+              extra: sh.command && !/^(ba|z|fi|da|k)?sh$/.test(sh.command) ? <span className="t-term-cmd">{sh.command}</span> : undefined,
+              onClose: () => closeShell(sh.id),
+              closeLabel: `Close shell ${sh.n}`,
+            }))
+          : [{ key: "shell", label: "Shell", icon: CommandLineIcon, selected: !!panel && panel.tab === SHELL_TAB, onPick: openShell, className: "t-term-tab" }]),
+        { key: "new", label: "New shell", icon: PlusIcon, iconOnly: true, action: true, pinned: true, selected: false, onPick: () => newShell(), title: "New shell in this project", className: "t-term-new" },
+      ];
   const panelTabs: PanelTabs = {
-    tabs: [...(hasPanel ? (["terminal"] as SideTab[]) : []), ...(runnerGit ? (["changes"] as SideTab[]) : []), ...(runnerGit && runnerFiles ? (["files"] as SideTab[]) : [])],
-    onPick: (t) => {
-      if (t === "terminal") {
-        setChanges(false);
-        if (panel) setPanel({ ...panel, hidden: false });
-        else openShell();
-      } else showChanges(t);
-    },
+    items: [
+      ...shellTabs,
+      ...(runnerGit ? [{ key: "changes", id: "t-panel-tab-changes", label: "Diff", icon: DocumentTextIcon, pinned: true, selected: changes && !panel, onPick: () => showChanges("changes") } satisfies PanelTabItem] : []),
+    ],
   };
   const isChild = !!summary.parentSessionId;
   const offline = !linkOpen ? "Reconnecting…" : runnerOnline === false ? (hostWait ?? "The runner is offline.") : undefined;
@@ -420,14 +504,12 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
           ? "Going back to Tether…"
           : state.status === "waiting"
             ? `Needs you in the terminal${state.terminal?.attention ? `: ${state.terminal.attention}` : "."}`
-            : "Driving in the terminal"}
+            : `${HARNESS_LABELS[summary.harness]} is open in the terminal`}
       </span>
-      {!panel && !state.terminal?.returning && <Button label={`Open ${HARNESS_LABELS[summary.harness]}`} size="sm" variant="secondary" onClick={() => openTerminal()} />}
-      {/* A phone with the panel tucked behind the chat: the banner is the way back too. */}
-      {(!panel || panel.hidden) && !state.terminal?.returning && (
-        <Button label="Back to Tether" size="sm" variant="secondary" onClick={() => setAskBack(true)} />
-      )}
-      {(!panel || panel.hidden) && askBack && !state.terminal?.returning && (
+      {/* The chat is in front (the TUI's own view has these): back to it, or end it. */}
+      {!state.terminal?.returning && <Button label={`Show ${HARNESS_LABELS[summary.harness]}`} size="sm" variant="secondary" onClick={() => openTerminal()} />}
+      {!state.terminal?.returning && <Button label="Back to Tether" size="sm" variant="secondary" onClick={() => setAskBack(true)} />}
+      {askBack && !state.terminal?.returning && (
         <div className="t-term-ask" role="group" aria-label="Back to Tether">
           <span>{backQuestion(HARNESS_LABELS[summary.harness], state.terminal?.background)}</span>
           <Button
@@ -447,16 +529,30 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
 
   return (
     <SessionCtx.Provider value={ctx}>
-      <div className={`t-session-split${panel || changes ? " with-terminal" : side ? " with-side" : ""}${cover || (side && noRoom) ? " t-term-cover" : ""}`} ref={rootRef}>
+      <div className={`t-session-split${panel || changes ? " with-terminal" : side ? " with-side" : ""}${tui?.shown ? " with-agent-term" : ""}${cover || (side && noRoom) ? " t-term-cover" : ""}`} ref={rootRef}>
       <div className="t-session">
-        <SessionHeader runnerId={runnerId} session={summary} state={state} models={models} viewOnly={viewOnly} children={children} startedBy={startedBy} extra={<><PrChip lookup={prs.pr} />{terminalChip}{changesChip}{!isChild && <SessionMenu runnerId={runnerId} session={summary} state={state} canMove={!!view.capabilities?.move && !summary.sideOf} canFork={canFork(summary, view.capabilities, state)} onSideChat={sides ? () => void openSide("") : undefined} />}</>} sideChats={<SideChatChips chats={sideChats} onOpen={reopenSide} />} capabilities={view.capabilities} />
-        {ask && !panelShown && (
+        <SessionHeader runnerId={runnerId} session={summary} state={state} models={models} viewOnly={viewOnly} children={children} startedBy={startedBy} extra={<><PrChip lookup={prs.pr} />{terminalChip}{changesChip}{!isChild && <SessionMenu runnerId={runnerId} session={summary} state={state} canMove={!!view.capabilities?.move && !summary.sideOf} canFork={canFork(summary, view.capabilities, state)} onSideChat={sides ? () => void openSide("") : undefined} onTerminal={hasPanel && !tui?.shown ? () => openTerminal() : undefined} />}</>} sideChats={<SideChatChips chats={sideChats} onOpen={reopenSide} />} capabilities={view.capabilities} />
+        {ask && (
           <div className="t-term-ask" role="group" aria-label="Open the terminal">
             <span>{ask.text}</span>
             <Button label={ask.confirm} size="sm" variant="primary" onClick={() => openTerminal(true)} />
             <Button label="Keep working" size="sm" variant="secondary" onClick={() => setAsk(null)} />
           </div>
         )}
+        {tui?.shown ? (
+          <TerminalPanel
+            variant="agent"
+            runnerId={runnerId}
+            session={summary}
+            state={state}
+            cover={noRoom}
+            tui={tui}
+            setTui={setTui}
+            shared={shared}
+            onOpenTui={() => openTerminal()}
+            onClose={() => setTui((t) => t && { ...t, shown: false })}
+          />
+        ) : <>
         <Transcript key={k} window={view.window} onOlder={() => loadOlder(runnerId, sessionId)} footer={
             <>
               <PendingSends runnerId={runnerId} sessionId={sessionId} list={pending} />
@@ -473,7 +569,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
         {panel?.hidden && (
           // A phone, the shell tucked behind the chat: one tap back to it.
           <button type="button" className="t-term-return" onClick={() => setPanel({ ...panel, hidden: false })}>
-            <span aria-hidden>❯_</span> {panel.tab === "tui" ? `Back to ${HARNESS_LABELS[summary.harness]}` : "Back to the shell"}
+            <span aria-hidden>❯_</span> Back to the shell
           </button>
         )}
         {viewOnly ? (
@@ -569,6 +665,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
           />
         )}
         </>}
+        </>}
       </div>
       {side && !panel && !changes && (
         <SideChatPanel
@@ -612,28 +709,23 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
       )}
       {panel && (
         <TerminalPanel
+          variant="shells"
           runnerId={runnerId}
           session={summary}
           state={state}
           panel={panel}
           setPanel={setPanel}
           cover={cover}
-          shared={shared}
           tabs={panelTabs}
-          onOpenTui={() => openTerminal()}
+          shells={shells}
+          shellsLoaded={shellsLoaded}
+          newShell={newShell}
+          shellGone={shellGone}
+          error={shellError}
           onClose={() => {
             setAsk(null);
             setPanel(null);
           }}
-          ask={
-            ask && (
-              <div className="t-term-ask" role="group" aria-label="Open the terminal">
-                <span>{ask.text}</span>
-                <Button label={ask.confirm} size="sm" variant="primary" onClick={() => openTerminal(true)} />
-                <Button label="Keep working" size="sm" variant="secondary" onClick={() => setAsk(null)} />
-              </div>
-            )
-          }
         />
       )}
       </div>

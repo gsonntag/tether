@@ -809,11 +809,12 @@ driver ─► broker.decide(request) ─► [policy steps] ─► person (any de
 
 ### What the button does
 
-The ❯_ **Terminal** button opens a project shell beside the chat (below). The panel's entry named
-after the agent, **Claude Code**, **Codex** or **Antigravity**, opens the harness's real TUI, mirrored in the browser
-(xterm.js), resumed on the same session. While a handoff TUI drives, the structured view stays
-visible as a **read-only live transcript** (tailed from the store) with a banner: "Driving in the
-terminal".
+The ❯_ **Terminal** button opens a project shell beside the chat (below). The session's ⋯ menu,
+**Open Claude Code in terminal** (Codex, Antigravity), opens the harness's real TUI, mirrored in the
+browser (xterm.js), resumed on the same session, in the session's main column in the chat's place.
+Its strip's × shows the chat again while the TUI keeps running; there the structured view is a
+**read-only live transcript** (tailed from the store) with a banner, "Claude Code is open in the
+terminal", whose **Show Claude Code** brings the TUI back and **Back to Tether** ends it.
 
 ### Shared (Codex and OpenCode)
 
@@ -835,8 +836,8 @@ Two processes can't drive the same session at once, so control moves:
 4. The mode becomes `terminal`, the adapter's `watchHistory` feeds the read-only transcript, and the
    browser attaches (below).
 
-**While the TUI drives, Tether doesn't follow its turns.** The session shows one state, "Driving in
-the terminal": no Working or idle, no turn pushes, no "back when it's done". Tracking the TUI's
+**While the TUI drives, Tether doesn't follow its turns.** The session shows one state, "Claude Code
+is open in the terminal": no Working or idle, no turn pushes, no "back when it's done". Tracking the TUI's
 turns from hooks, its store and its screen proved unreliable (an Esc before any output, Claude's own
 input queue, a subagent's hooks, /compact), so Tether doesn't try. What it keeps:
 - **Needs you**, best-effort and add-only: set by the TUI's hooks (`PermissionRequest` the moment a
@@ -878,18 +879,16 @@ closes), so a dev server left running is still there next time.
 
 The ❯_ **Terminal** button opens the panel on a **project shell** (the project's first shell, or a new
 one). No menu, no question, nothing handed over: the session stays fully live in Tether, the queue
-isn't held, the composer keeps messaging the agent, and no "Driving in the terminal" banner shows.
+isn't held, the composer keeps messaging the agent, and no "open in the terminal" banner shows.
 
-- **The panel's list** (on the left on desktop, a row under the header on a phone): the project's
-  shells ("Shell 1", with what runs in it and ×), **+ New shell**, and, apart from them, an entry
-  named after the agent's own terminal UI: **Claude Code** or **Codex**. Only clicking that entry
-  drives the agent from its terminal: for Claude the handoff above (asked first when a turn runs or
-  messages wait, the question shown in the panel), for Codex its TUI joins the live thread. The
-  entry then reads **Claude Code · driving** (or **Codex · joined**), and only then does the
-  transcript show the "Driving in the terminal" banner (its button: **Open Claude Code**).
-  Going back to a shell never hands back: **Back to Tether** stays the only way back.
-- No explanatory line: a shell needs no words, and which surface drives the agent shows on its
-  entry ("Claude Code · driving", "Codex · joined"), whichever tab is in front, plus the banner.
+- **The panel's tabs** (its strip, PanelStrip.tsx): a tab per project shell ("Shell 1", with what
+  runs in it, and × to close it), **+** for a new shell, then **Diff**. The shells scroll among
+  themselves; + and Diff stay in view. They show while Diff is open too, so a shell is one click
+  from the diff. With no shell yet the tab reads "Shell" and opens one. There is no list beside the
+  terminal and no tab for the agent: only the ⋯ menu's **Open Claude Code in terminal** hands the
+  agent to its own terminal (Claude: the handoff above, asked first in the main column when a turn
+  runs or messages wait; Codex: its TUI joins the live thread). Going to a shell never hands back:
+  **Back to Tether** stays the only way back.
 - On a phone the panel covers the requests dock: **Chat** shows an amber dot while a request or the
   agent waits on you (a paused queue, which Home lists as Needs you, doesn't light it), and the phone doesn't count as looking at the session, so notifications reach
   it. A swipe scrolls a terminal, line for line with the finger, with a short glide; a tap
@@ -907,7 +906,7 @@ isn't held, the composer keeps messaging the agent, and no "Driving in the termi
   count), or in a window under 500 px high, it behaves as on a phone. Touch screens have no handles.
   On a phone it is full screen, with a **Chat**
   button that tucks it behind the transcript (still attached, the shell untouched) and a pill
-  ("Back to the shell", "Back to Claude Code") that brings it back in one tap. While open, ❯_
+  ("Back to the shell") that brings it back in one tap. While open, ❯_
   closes the panel.
 - **Copying.** On desktop, a drag selects in a terminal even while tmux takes the mouse, and letting
   go copies the selection at once and leaves it on screen (nothing shows, nothing reaches the
@@ -922,9 +921,8 @@ isn't held, the composer keeps messaging the agent, and no "Driving in the termi
   terminal and closes when another tab comes to the front (or on Esc); "older lines left out" shows
   once tmux's history (20,000 rows) is full. Without clipboard access a copy falls back to the
   browser's copy command, and a selection stays until it is surely copied.
-- Closing the last shell closes the panel (unless Claude Code is driving: then it comes to the
-  front). On a phone the shells scroll in their row and the agent's entry stays wholly in view at its
-  end; there its state is a dot (amber driving, green joined).
+- Closing the last shell closes the panel. On a phone the shells scroll in their row, with + and
+  Diff in view after them.
 
 The tmux server is separate from the runner, so **terminal sessions survive a runner restart**.
 On startup the runner lists `tmux -L tether ls` and readopts the ones it knows.
@@ -951,7 +949,7 @@ On startup the runner lists `tmux -L tether ls` and readopts the ones it knows.
   "Needs you", its push and Home working, the runner launches the TUI with `--settings` adding hooks
   that report to the runner's local socket (`PermissionRequest`, `Elicitation` and `Notification` for
   Needs you, `SessionStart` to follow /clear and /resume; those and `UserPromptSubmit`, `PreToolUse`,
-  `PostToolUse`, `Stop`, `StopFailure` and `SessionEnd` carry the mode as last seen). A runner restart readopts the TUI as "Driving in the terminal";
+  `PostToolUse`, `Stop`, `StopFailure` and `SessionEnd` carry the mode as last seen). A runner restart readopts the TUI as "open in the terminal";
   a question visible on its screen is Needs you, nothing else is inferred.
 
 Later, a Claude `PreToolUse` hook can route terminal approvals through the same broker
