@@ -6,8 +6,11 @@
 //   cookie the app sets before loading the page. It is the owner.
 // - The app's main process: the "app" token in the token file, as `Authorization: Bearer`. Also the
 //   owner, over the same browser protocol (it renews through /api/ws-ticket like the page).
-// - Runners: a `runner-<name>` token in the token file. Its name limits the ids it may claim, as on
-//   Foliation (runnerIds.ts): `runner-<name>` or `runner-<name>:<anything>`.
+// - Runners: any other token in the token file, named after a runner id (`runner-<name>` for a runner
+//   the app installed, or an existing runner's own id, e.g. `instance-20260403-0633`, when the app
+//   joins a runner already on a host: docs/notes/one-runner.md). Its name limits the ids it may
+//   claim, as on Foliation (runnerIds.ts): the name itself or `<name>:<anything>`. The names `app`
+//   and `runner` are never runner tokens here: `runner` would get Foliation's owner-token wildcard.
 //
 // The token file (TETHER_LOCAL_TOKENS, `runner-tokens.json`) maps a name to its token:
 //   {"app": "<token>", "runner-mac": "<token>", "runner-devbox": "<token>"}
@@ -23,13 +26,17 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { userInfo } from "node:os";
 import { join, normalize, sep } from "node:path";
 import type { Viewer } from "./identity";
+import { OWNER_RUNNER_TOKEN } from "./runnerIds";
 
 /** The cookie the desktop app sets for its window. */
 export const LOCAL_KEY_COOKIE = "tether_local_key";
 /** The token file's name for the app's main process. */
 export const APP_TOKEN_NAME = "app";
-/** A runner token's name in local mode: runner-<name>, no ":" (runnerIds.ts). */
-const RUNNER_NAME = /^runner-[A-Za-z0-9._-]{1,64}$/;
+/** A runner token's name in local mode: a runner id, no ":" (runnerIds.ts); never `app` or `runner`. */
+const RUNNER_NAME = /^[A-Za-z0-9._-]{1,80}$/;
+const RESERVED_NAMES = new Set([APP_TOKEN_NAME, OWNER_RUNNER_TOKEN]);
+/** Whether a token file entry's name may be a runner token in local mode. */
+export const localRunnerName = (name: string) => RUNNER_NAME.test(name) && !RESERVED_NAMES.has(name);
 /** Shorter keys and tokens than this are refused: they could be guessed. */
 export const MIN_SECRET_LENGTH = 24;
 
@@ -86,7 +93,7 @@ export class TokenFile {
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       for (const [name, token] of Object.entries(parsed as Record<string, unknown>)) {
         if (typeof token !== "string" || token.length < MIN_SECRET_LENGTH) continue;
-        if (name !== APP_TOKEN_NAME && !RUNNER_NAME.test(name)) continue;
+        if (name !== APP_TOKEN_NAME && !localRunnerName(name)) continue;
         next.set(name, token);
       }
     }
@@ -180,7 +187,7 @@ export function localIdentify(auth: LocalAuth): (req: Request) => Promise<Viewer
       if (!name) return null;
       const tokenKey = TokenFile.keyOf(name, m![1]!);
       if (name === APP_TOKEN_NAME) return { ...owner, id: "local:app", name: "Tether app", tokenKey };
-      return { id: `svc:local:${name}`, email: "", name, role: "editor", service: true, picture: "", tokenKey };
+      return { id: `svc:local:${name}`, email: "", name, role: "editor", service: true, picture: "", tokenKey, localRunner: true };
     }
     const key = cookieValue(req.headers.get("cookie"), LOCAL_KEY_COOKIE);
     return key && sameSecret(key, auth.browserKey) ? owner : null;

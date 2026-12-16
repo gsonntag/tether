@@ -68,6 +68,25 @@ describe("sharing runners", () => {
     expect(w.relay.runnerList((w.relay as any).browsers.get(w.stranger))).toEqual([]);
   });
 
+  test("only its owners learn which other servers the runner also serves (hello.upstreams)", () => {
+    const w = world();
+    const upstreams = [{ kind: "desktop" as const, label: "Tether on mac", connected: true }];
+    w.relay.onRunnerMessage(w.r1, { t: "hello", runner: { ...info("box", [{ email: "ed@x.com", access: "drive" }, { email: "vi@x.com", access: "view" }]), upstreams } });
+    const owner = runners(w.owner).find((r) => r.id === "box")!;
+    expect(owner.upstreams).toEqual(upstreams);
+    expect(owner.access).toBeUndefined();
+    const editor = runners(w.editor).find((r) => r.id === "box")!;
+    expect(editor).toMatchObject({ id: "box", access: "drive" });
+    expect(editor.upstreams).toBeUndefined();
+    expect(editor.shared).toBeUndefined();
+    const viewer = w.relay.runnerList((w.relay as any).browsers.get(w.viewer)).find((r) => r.id === "box")!;
+    expect(viewer).toMatchObject({ id: "box", access: "view" });
+    expect(viewer.upstreams).toBeUndefined();
+    expect(runners(w.stranger) ?? []).toEqual([]);
+    // The relay's own copy still has it (owners get it on every later list).
+    expect(w.relay.runnerList().find((r) => r.id === "box")!.upstreams).toEqual(upstreams);
+  });
+
   test("viewers read but can't send; editors drive but can't manage; strangers see it offline", () => {
     const w = world();
     for (const s of [w.r1, w.owner, w.editor, w.viewer, w.viewer2, w.stranger]) s.take();
