@@ -2609,7 +2609,11 @@ export class LiveControl {
     settings: StartOpts;
     sourceModel?: string;
     resume: boolean;
-    /** `unless`: asked once the process is up, just before the send; true drops it (the hop commits sending nothing) */
+    /**
+     * `unless`: asked once the process is up, before the send (true: the hop commits sending nothing),
+     * and again where the harness takes it (true then: nothing went, the start is undone, and it
+     * throws PersonFirstError for the caller to start again with nothing to send)
+     */
     send?: { text: string; attachments: Attachment[]; tether?: boolean; releaseQueue?: boolean; unless?: () => boolean };
     onCommitBeforeReplay: (driver: Driver, opts: StartOpts) => void;
     onCommitAfterReplay?: (driver: Driver) => Promise<void> | void;
@@ -2649,7 +2653,7 @@ export class LiveControl {
     let aborted: "cancelled" | "permission" | undefined;
     let committed = false;
     let enqueued = false;
-    let gateReason: "cancelled" | "permission" | "stale" | undefined;
+    let gateReason: "cancelled" | "permission" | "stale" | "person" | undefined;
 
     const checkGate = (): "cancelled" | "permission" | undefined => {
       if (aborted === "cancelled" || origin.retrySuppressed || this.stopping || this.pausedAll() || origin.state.fallbackChain !== chain || origin.provisionalHop?.hopId !== hopId) {
@@ -2686,7 +2690,9 @@ export class LiveControl {
       // An abort's close finishes before the token and the reservation are released (O2').
       await closing;
       await onAbort?.();
-      const finalReason = reason ?? gateReason ?? checkGate();
+      // Dropped for the person's message, unless a Stop, a chain edit or a permission change came too.
+      const finalReason = reason ?? (gateReason === "person" ? checkGate() ?? gateReason : gateReason ?? checkGate());
+      if (finalReason === "person") throw new PersonFirstError();
       if (finalReason === "cancelled" || (err instanceof SendCancelled && finalReason !== "permission" && finalReason !== "stale")) {
         throw new SendCancelled();
       }
@@ -2800,6 +2806,10 @@ export class LiveControl {
               gateReason = problem;
               return false;
             }
+            if (send.unless?.()) {
+              gateReason = "person";
+              return false;
+            }
             return true;
           },
           onEnqueued: () => {
@@ -2897,7 +2907,7 @@ export class LiveControl {
     sourceModel?: string;
     progress: FallbackProgress;
     sent: NonNullable<Session["lastSend"]>;
-    /** asked before the new thread is made and again just before the send: true drops the carry (PersonFirstError) */
+    /** asked before the new thread is made, before the send and where the harness takes it: true drops the carry (PersonFirstError) */
     unless?: () => boolean;
     onCommitted: () => void;
   }): Promise<void> {
@@ -2905,7 +2915,7 @@ export class LiveControl {
     if (!this.carrier) throw new Error("This runner can't change a session's source.");
     let aborted: "cancelled" | "permission" | undefined;
     let successor: Session | undefined;
-    let gateReason: "cancelled" | "permission" | undefined;
+    let gateReason: "cancelled" | "permission" | "person" | undefined;
     let committed = false;
 
     const checkGate = (): "cancelled" | "permission" | undefined => {
@@ -2975,6 +2985,10 @@ export class LiveControl {
               gateReason = p;
               return false;
             }
+            if (unless?.()) {
+              gateReason = "person";
+              return false;
+            }
             return true;
           },
         });
@@ -2993,9 +3007,9 @@ export class LiveControl {
         await this.close(n);
         await this.core.adapter(n.summary.harness).move?.discard?.(n.summary.nativeId).catch(() => {});
         this.core.dropFresh(n);
-        const finalReason = gateReason ?? checkGate();
+        const finalReason = gateReason === "person" ? checkGate() ?? "person" : gateReason ?? checkGate();
+        if (finalReason === "person" || (e instanceof PersonFirstError && !finalReason)) throw new PersonFirstError();
         if (finalReason === "cancelled" || (e instanceof SendCancelled && finalReason !== "permission")) throw new SendCancelled();
-        if (e instanceof PersonFirstError && !finalReason) throw e;
         if (finalReason === "permission") throw new FallbackStepProblemError("The fallback step exceeds this session's current permissions.");
         throw new FallbackStepProblemError(redact((e as Error)?.message ?? String(e)));
       } finally {
@@ -3081,7 +3095,8 @@ export class LiveControl {
     const wasRebuilt = old.rebuilt;
     this.core.pin(old);
     try {
-      await this.provisionalStart({
+      // `withPrompt` false: the person's message came in as the prompt was going, and goes instead.
+      const go = (withPrompt: boolean) => this.provisionalStart({
         origin: s,
         target: old,
         hopId,
@@ -3091,7 +3106,7 @@ export class LiveControl {
         settings,
         sourceModel,
         resume: true,
-        send: prompt ? { text: prompt, attachments: sent!.attachments, tether: true, unless: () => (dropped = !!unless?.()) } : undefined,
+        send: prompt && withPrompt ? { text: prompt, attachments: sent!.attachments, tether: true, unless: () => (dropped = !!unless?.()) } : undefined,
         onCommitBeforeReplay: () => {
           // Prepare historical session settings and flags only at commit (R6a).
           prefs.set(old.id, { ...settings, model, ...(hasSourceModels(step.source) && model ? { deployment: model } : {}) });
@@ -3110,6 +3125,11 @@ export class LiveControl {
           onCommitted();
           if ((!prompt || dropped) && !returning) this.core.o.bus.emit("fallbackStatus", { sessionId: old.id, status: "waiting" });
         },
+      });
+      await go(true).catch((e) => {
+        if (!(e instanceof PersonFirstError)) throw e;
+        dropped = true;
+        return go(false);
       });
       return true;
     } finally {
@@ -3708,7 +3728,8 @@ export class LiveControl {
         const model = hasSourceModels(step.source) ? sourceModel ?? settings.model : settings.model;
         const deployment = hasSourceModels(step.source) ? model : undefined;
         try {
-          await this.provisionalStart({
+          // Started again with nothing to send when the person's message came in as the continue was going.
+          const go = () => this.provisionalStart({
             origin: s,
             target: s,
             hopId: reservation,
@@ -3764,6 +3785,10 @@ export class LiveControl {
               releaseHopLock = undefined;
               if (!resend) waiting();
             },
+          });
+          await go().catch((e) => {
+            if (e instanceof PersonFirstError && !resend) return go();
+            throw e;
           });
           return true;
         } catch (e) {

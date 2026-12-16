@@ -1699,8 +1699,9 @@ This goes the same way as a replay, whether in place, as a Codex carry or as a r
 thread (with its archive line after the continue). A move sends its own "Continue the task where it
 stopped". If that continue also runs out, the chain goes on down in the same way until it reaches
 the end. The person's own message wins. If one waits in an unheld queue when the hop starts, or arrives
-before the continue would go (checked again once the new process or thread is ready), no continue
-is sent, and that message goes next. A held queue stays held. With nothing Tether sent in
+before the harness takes the continue, no continue is sent, and that message goes next. The last
+check is made where the harness takes the message. If it fails there, the new process or thread is
+undone and the step starts again with nothing to send. A held queue stays held. With nothing Tether sent in
 that turn, the chat asks for a new message. A terminal or ongoing background work blocks switching.
 
 On Claude (`capabilities.sourceSwitch`) the next message's process start takes the new source.

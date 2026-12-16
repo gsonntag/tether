@@ -180,6 +180,21 @@ describe("the fallback chain", () => {
     expect(notices(s)[0]).toBe("Hit its limit. Switched to step 1 · Anthropic API key. The turn already acted. Your waiting message goes next.");
   });
 
+  test("tools already ran and the person sends as the continue is going: the continue doesn't go, theirs does", async () => {
+    const t = setup();
+    t.adapter.onDriver = (d) => {
+      if (d.opts.credential?.source === "anthropic") d.beforeSend = async (text) => { if (text === FALLBACK_CONTINUE_TEXT) await t.live.send("claude:one", "do this instead"); };
+    };
+    t.adapter.script = () => t.adapter.drivers.at(-1)!.opts.credential?.source === "anthropic" ? [(s) => at(s, KEY as any), reply] : [(s) => at(s), tool, limit()];
+    await t.live.send("claude:one", "fix it");
+    const s = await settled(t, () => t.adapter.drivers.flatMap((d) => d.sent).includes("do this instead"));
+    await Bun.sleep(30);
+    // The process the continue was for is undone, and the step starts again with nothing to send.
+    expect(t.adapter.drivers.map((d) => [d.opts.credential?.source, d.sent])).toEqual([["subscription", ["fix it"]], ["anthropic", []], ["anthropic", ["do this instead"]]]);
+    expect(t.prefs.get(s.id).source).toBe("anthropic");
+    expect(notices(s)).toEqual(["Hit its limit. Switched to step 1 · Anthropic API key. The turn already acted. Your waiting message goes next."]);
+  });
+
   test("tools already ran and the queue is held: the continue goes, the queue stays held", async () => {
     const t = setup();
     t.adapter.script = () => t.adapter.drivers.at(-1)!.opts.credential?.source === "anthropic" ? [(s) => at(s, KEY as any), reply]
@@ -2284,6 +2299,33 @@ describe("multi-account fallback hops & provisionalStart", () => {
     expect(t.codex!.drivers.filter((d) => d.nativeId === "c-2").flatMap((d) => d.sent)).toEqual(["do this instead"]);
     expect(discarded).toEqual(["c-1"]);
     expect(notices(await t.core.open("codex:cx1"))[0]).toBe("Hit its limit. Next source: step 1 · OpenAI API key. The turn already acted. Your waiting message goes next.");
+  });
+
+  test("an acted Codex turn: the person's message sent as the continue is going goes instead", async () => {
+    const t = setupAccounts({ codex: true });
+    const discarded: string[] = [];
+    t.codex!.move!.discard = async (id) => { discarded.push(id); };
+    t.credentials.set("openai", `fake-openai-${crypto.randomUUID()}`);
+    t.prefs.set("codex:cx1", { source: "subscription", model: "gpt", permissionMode: "read-only" });
+    await t.live.setFallbackChain("codex:cx1", true, [
+      { harness: "codex", source: "openai", model: "gpt", permissionMode: "read-only" },
+    ]);
+    let n = 0;
+    t.live.carrier = async (_from, source) => {
+      const id = `c-${++n}`;
+      t.codex!.addStored(id, []);
+      t.prefs.set(`codex:${id}`, { carrying: true, projectPath: "/p", source });
+      return `codex:${id}`;
+    };
+    t.codex!.onDriver = (d) => {
+      if (d.nativeId === "c-1") d.beforeSend = async (text) => { if (text === FALLBACK_CONTINUE_TEXT) await t.live.send("codex:cx1", "do this instead"); };
+    };
+    t.codex!.script = () => t.codex!.drivers.at(-1)!.nativeId.startsWith("c-") ? [reply] : [(s) => at(s), tool, limit()];
+    await t.live.send("codex:cx1", "acted");
+    await waitUntil(() => t.prefs.get("codex:cx1").movedTo === "codex:c-2");
+    expect(t.codex!.drivers.filter((d) => d.nativeId === "c-1").flatMap((d) => d.sent)).toEqual([]);
+    expect(t.codex!.drivers.filter((d) => d.nativeId === "c-2").flatMap((d) => d.sent)).toEqual(["do this instead"]);
+    expect(discarded).toEqual(["c-1"]);
   });
 
   test("an acted Codex turn carries to the next source at once, with Tether's continue", async () => {
