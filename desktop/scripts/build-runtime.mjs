@@ -126,18 +126,35 @@ export async function buildRuntime(target) {
     console.log(`bun install for ${pkg} (${platform}-${arch})`);
     execFileSync('bun', ['install', '--production', '--frozen-lockfile', `--os=${platform}`, `--cpu=${arch}`], { cwd: join(out, pkg), stdio: 'inherit' });
   }
-  // Bun installs both libc builds of a Linux optional package; the desktop app's Linux build (tests,
-  // development) runs on glibc, so the musl ones only take room (hundreds of MB for the Claude SDK).
-  if (platform === 'linux') {
-    for (const pkg of ['server', 'runner']) {
-      const scope = join(out, pkg, 'node_modules', '@anthropic-ai');
-      for (const name of existsSync(scope) ? readdirSync(scope) : []) if (name.endsWith('-musl')) rmSync(join(scope, name), { recursive: true, force: true });
-    }
-  }
+  for (const pkg of ['server', 'runner']) prune(join(out, pkg, 'node_modules'));
   writeFileSync(join(out, 'runtime.json'), `${JSON.stringify({ id, runnerId, version, bun: bun.version, target: `${platform}-${arch}` }, null, 2)}\n`);
   console.log(`runtime ${id} (runner ${runnerId}) in ${out} (${size(out)})`);
   return { out, id };
 }
+
+/**
+ * Drops what the runtime never loads from node_modules:
+ * - the Claude Code binary the Agent SDK bundles (@anthropic-ai/claude-agent-sdk-<platform>, ~270 MB
+ *   for each libc): the runner always passes pathToClaudeCodeExecutable (the installed `claude`, see
+ *   runner/src/adapters/claude/bin.ts) and leaves Claude off without one, so the SDK never falls back to it;
+ * - type declarations, source maps and Markdown other than licences (Bun runs the JavaScript; ~20 MB).
+ */
+export function prune(dir) {
+  if (!existsSync(dir)) return;
+  const scope = join(dir, '@anthropic-ai');
+  for (const name of existsSync(scope) ? readdirSync(scope) : []) if (name.startsWith('claude-agent-sdk-')) rmSync(join(scope, name), { recursive: true, force: true });
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile() && prunable(e.name)) rmSync(p);
+    }
+  };
+  walk(dir);
+}
+
+/** A file in node_modules that nothing runs: declarations, source maps, Markdown (licences and notices stay). */
+export const prunable = (name) => /\.(?:d\.[cm]?ts|map|md|markdown)$/i.test(name) && !/^(?:licen[cs]e|notice|copying)/i.test(name);
 
 function size(dir) {
   let n = 0;
