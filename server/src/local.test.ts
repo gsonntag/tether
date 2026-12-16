@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startApp } from "./app";
 import { Relay } from "./relay";
-import { cookieValue, LOCAL_KEY_COOKIE, localConfigFrom, localCsp, localIdentify, TokenFile } from "./local";
+import { cookieValue, LOCAL_KEY_COOKIE, localConfigFrom, localCsp, localIdentify, localRunnerName, TokenFile } from "./local";
 import { PROTOCOL_VERSION } from "../../shared/protocol";
 
 const stops: (() => void)[] = [];
@@ -141,6 +141,57 @@ describe("runner tokens", () => {
       await until(() => r.closed.code !== undefined);
       expect(r.closed.code).toBe(4004);
     }
+  });
+
+  test("a token named after an existing runner's id claims exactly that id (and id:*), nothing else", async () => {
+    const ADOPT = "i".repeat(40);
+    const { base } = setup({ app: APP, "runner-mac": MAC, "instance-20260403-0633": ADOPT });
+    const auth = { headers: { Authorization: `Bearer ${ADOPT}` } };
+    for (const id of ["instance-20260403-0633", "instance-20260403-0633:x"]) {
+      const r = await open(`ws://${base}/api/runner`, auth);
+      r.ws.send(JSON.stringify(hello(id)));
+      await until(() => r.frames.some((m) => m.t === "welcome"));
+      r.ws.close();
+    }
+    for (const id of ["runner-mac", "instance-20260403-0634", "instance-20260403-06331", "instance", "runner", "app"]) {
+      const r = await open(`ws://${base}/api/runner`, auth);
+      r.ws.send(JSON.stringify(hello(id)));
+      await until(() => r.closed.code !== undefined);
+      expect(r.closed.code).toBe(4004);
+    }
+    // ...and runner-mac's token still can't claim the adopted id.
+    const r = await open(`ws://${base}/api/runner`, { headers: { Authorization: `Bearer ${MAC}` } });
+    r.ws.send(JSON.stringify(hello("instance-20260403-0633")));
+    await until(() => r.closed.code !== undefined);
+    expect(r.closed.code).toBe(4004);
+  });
+
+  test("tokens named runner or app, or with a malformed name, are never runner tokens", async () => {
+    const RUN = "r".repeat(40);
+    const BAD = ["b".repeat(40), "c".repeat(40), "d".repeat(40), "e".repeat(40), "f".repeat(40), "g".repeat(40)];
+    const { base, file } = setup({
+      app: APP,
+      runner: RUN,
+      "has:colon": BAD[0]!,
+      "has space": BAD[1]!,
+      "": BAD[2]!,
+      ["x".repeat(81)]: BAD[3]!,
+      "slash/name": BAD[4]!,
+      "émoji": BAD[5]!,
+    });
+    // `runner` would get the owner token's wildcard (any id not starting with runner-): refused.
+    await expect(open(`ws://${base}/api/runner`, { headers: { Authorization: `Bearer ${RUN}` } })).rejects.toThrow();
+    for (const t of BAD) await expect(open(`ws://${base}/api/runner`, { headers: { Authorization: `Bearer ${t}` } })).rejects.toThrow();
+    // The app token is still the app, never a runner.
+    await expect(open(`ws://${base}/api/runner`, { headers: { Authorization: `Bearer ${APP}` } })).rejects.toThrow();
+    expect([...new TokenFile(file).current().keys()]).toEqual(["app"]);
+  });
+
+  test("localRunnerName: any runner id but app and runner", () => {
+    for (const n of ["runner-mac", "instance-20260403-0633", "a", "x.y_z-1", "x".repeat(80)]) expect(localRunnerName(n)).toBe(true);
+    for (const n of ["app", "runner", "", "a:b", "a b", "x".repeat(81), "a/b", ".", "..", ".hidden", "-x", "_x"]) expect(localRunnerName(n)).toBe(false);
+    expect(localRunnerName("x".repeat(80))).toBe(true);
+    expect(localRunnerName("0x")).toBe(true);
   });
 
   test("the app token is never a runner; a runner token never opens the app", async () => {

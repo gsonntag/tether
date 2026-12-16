@@ -132,6 +132,11 @@ export interface RunnerInfo {
   azureCopyKey?: string;
   /** the people its owner shared it with (shared/access.ts); only sent to its owners */
   shared?: RunnerGrant[];
+  /**
+   * The other servers this runner also serves (TETHER_UPSTREAMS_DIR, docs: one runner per host), never
+   * the one receiving it. Absent: it serves only this one, or is an older runner. Only sent to its owners.
+   */
+  upstreams?: RunnerUpstream[];
   /** set by the server for each browser: what you may do on it. Absent: you own it (shared/access.ts) */
   access?: "drive" | "view";
   /** it takes `stopAll` and `resumeAll`. Absent: an older runner */
@@ -140,6 +145,13 @@ export interface RunnerInfo {
   folderCommands?: boolean;
   /** "stopped": stopAll paused it, so nothing is sent until resumeAll. Absent: not paused */
   paused?: "stopped";
+}
+
+/** Another server a runner also serves: what kind, its label, and whether the runner is connected to it now. */
+export interface RunnerUpstream {
+  kind: "cloud" | "desktop";
+  label: string;
+  connected: boolean;
 }
 
 /**
