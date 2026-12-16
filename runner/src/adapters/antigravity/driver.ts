@@ -466,7 +466,8 @@ export class AgyDriver implements Driver {
     // A command that went on running (Antigravity's async commands): its writes come after its call ends.
     if (g.phase === "after" && kind === "shell" && (g.args.IsDaemon === true || /^Background command ID:/m.test(g.result ?? ""))) input.run_in_background = true;
     const paths = kind === "edit" || kind === "write" ? agyPaths(g.args) : undefined;
-    const gate: ToolGate = { ...(g.toolId ? { toolId: g.toolId } : {}), name: g.tool, kind, input, ...(paths ? { paths } : {}) };
+    // ACP's id for the call is the tool card's, and the same before and after: it keys the call too.
+    const gate: ToolGate = { ...(g.toolId ? { toolId: g.toolId, callId: g.toolId } : {}), name: g.tool, kind, input, ...(paths ? { paths } : {}) };
     if (g.phase === "before") await sink.beforeTool?.(gate);
     else sink.afterTool?.({ ...gate, ok: !g.error });
   }

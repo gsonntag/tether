@@ -61,14 +61,16 @@ test("the matcher takes the calls that may change files, and MCP tools; not read
 
 test("a hook's input as a gate: phase, conversation, ACP's id, slim arguments; an after's error and result", () => {
   const big = "x".repeat(10_000);
-  expect(gateOf({ hookEventName: "PreToolUse", conversationId: "c1", rootConversationId: "c0", toolCall: { id: "call_1", name: "write_to_file", args: { TargetFile: "/w/a", CodeContent: big, Overwrite: true, Nested: { a: 1 } } }, lastUserInput: "hi" })).toEqual({
+  expect(gateOf({ hookEventName: "PreToolUse", conversationId: "c1", rootConversationId: "c0", toolCall: { id: "call_1", name: "write_to_file", args: { TargetFile: "/w/a", CodeContent: "short", Instruction: "x", Overwrite: true, Nested: { a: 1 } } }, lastUserInput: "hi" })).toEqual({
     phase: "before",
     conversationId: "c1",
     rootConversationId: "c0",
     toolId: "call_1",
     tool: "write_to_file",
-    args: { TargetFile: "/w/a", CodeContent: "", Overwrite: true },
+    args: { TargetFile: "/w/a", CodeContent: "", Instruction: "", Overwrite: true },
   });
+  expect(gateOf({ hookEventName: "PreToolUse", conversationId: "c1", toolCall: { name: "run_command", args: { CommandLine: "ls", Cwd: "/w" } } })?.args).toEqual({ CommandLine: "ls", Cwd: "/w" });
+  expect(gateOf({ hookEventName: "PreToolUse", conversationId: "c1", toolCall: { name: "run_command", args: { CommandLine: big } } })?.args).toEqual({ CommandLine: "" });
   expect(gateOf({ hookEventName: "PostToolUse", conversationId: "c1", toolCall: { id: "call_2", name: "run_command", args: {} }, error: "exit status 1", result: "Background command ID: 7" })).toMatchObject({ phase: "after", error: true, result: "Background command ID: 7" });
   expect(gateOf({ hookEventName: "PostToolUse", conversationId: "c1", toolCall: { id: "call_2", name: "run_command", args: {} }, error: "" })).not.toHaveProperty("error");
   expect(gateOf({ hookEventName: "Stop", conversationId: "c1", toolCall: { name: "x" } })).toBeUndefined();
@@ -124,7 +126,7 @@ test("a turn's edit and command each wait for their point before they run, under
     // Held: the edit hasn't happened.
     await Bun.sleep(200);
     expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("hello\n");
-    expect(sink.befores[0]).toEqual({ toolId: "call_e1", name: "edit_file", kind: "edit", input: { Path: join(dir, "a.txt"), Target: "hello", Replacement: "hi" }, paths: [join(dir, "a.txt")] });
+    expect(sink.befores[0]).toEqual({ toolId: "call_e1", callId: "call_e1", name: "edit_file", kind: "edit", input: { Path: join(dir, "a.txt"), Target: "", Replacement: "" }, paths: [join(dir, "a.txt")] });
     release();
     await until(() => sink.status === "idle");
     expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("hi\n");

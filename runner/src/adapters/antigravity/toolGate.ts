@@ -78,10 +78,15 @@ export function agyToolKind(name: string): ToolKind {
   return classifyTool(n, {}).kind;
 }
 
-/** The files a call's arguments name (Antigravity's argument names, and the common ones). */
+/** Antigravity's arguments that name a file (and the common names). */
+const PATH_KEYS = ["TargetFile", "Path", "AbsolutePath", "FilePath", "File", "path", "file_path", "filePath"];
+/** and that name a command or where it runs */
+const COMMAND_KEYS = ["CommandLine", "Cwd", "command"];
+
+/** The files a call's arguments name. */
 export function agyPaths(args: Record<string, unknown>): string[] | undefined {
   const out: string[] = [];
-  for (const k of ["TargetFile", "Path", "AbsolutePath", "FilePath", "File", "path", "file_path", "filePath"]) {
+  for (const k of PATH_KEYS) {
     const v = args[k];
     if (typeof v === "string" && v && !out.includes(v)) out.push(v);
   }
@@ -93,12 +98,12 @@ const ARG_MAX = 4096;
 /** A hook's input bigger than this isn't read (a write of a huge file): answered at once, no point. */
 const BODY_MAX = 32 * 1024 * 1024;
 
-/** The arguments the gate keeps: the paths and command, never a file's content. */
+/** The arguments the gate keeps: the paths and command (numbers and flags too), never a file's content or an edit's text (their keys stay, empty). */
 export function slimArgs(args: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (!args || typeof args !== "object" || Array.isArray(args)) return out;
   for (const [k, v] of Object.entries(args)) {
-    if (typeof v === "string") out[k] = v.length <= ARG_MAX ? v : "";
+    if (typeof v === "string") out[k] = v.length <= ARG_MAX && (PATH_KEYS.includes(k) || COMMAND_KEYS.includes(k)) ? v : "";
     else if (typeof v === "number" || typeof v === "boolean") out[k] = v;
   }
   return out;
