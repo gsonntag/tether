@@ -18,7 +18,10 @@ import { RequestBroker } from "./broker";
 import { EventBus } from "./bus";
 import type { CoreEvents } from "./events";
 import { FAKE_CAPS, FakeAdapter, FakeDriver, idle, say, subagent, toolCall, type Step } from "./fakeAdapter";
+import { CONFIRM_TTL_MS } from "./commands";
 import { LiveControl } from "./live";
+import { OpRegistry } from "./ops";
+import { registerSessionOps } from "./sessionOps";
 import { Prefs } from "./prefs";
 import { SessionCore } from "./sessions";
 
@@ -849,8 +852,8 @@ describe("each harness's own routes, through the core (SPEC §9 Commands)", () =
   }
 
   test("Codex /init typed mid-turn waits for the turn, then needs the terminal; it never reaches the model", () => midTurn("codex", "/init", "/init needs the terminal."));
-  test("OpenCode /undo typed mid-turn waits, then is answered; it never goes as prompt text", () => midTurn("opencode", "/undo", "/undo needs the terminal."));
-  test("Antigravity (which can't steer) /diff typed mid-turn waits in the queue instead of being refused, then is answered", () => midTurn("antigravity", "/diff", "/diff needs the terminal."));
+  test("OpenCode /themes typed mid-turn waits, then is answered; it never goes as prompt text", () => midTurn("opencode", "/themes", "/themes needs the terminal."));
+  test("Antigravity (which can't steer) /theme typed mid-turn waits in the queue instead of being refused, then is answered", () => midTurn("antigravity", "/theme", "/theme needs the terminal."));
 
   test("Antigravity: its own advertised /plan (a workflow) typed mid-turn waits for the turn, then goes to agy", async () => {
     const { adapter, live, core, id } = harness("antigravity");
@@ -926,6 +929,461 @@ describe("each harness's own routes, through the core (SPEC §9 Commands)", () =
       }
       expect(adapter.drivers.flatMap((d) => d.sent)).toEqual([]);
     });
+});
+
+describe("Tether's equivalents of the harnesses' commands (SPEC §9 Commands)", () => {
+  const MODES = [{ id: "default", label: "Ask first" }, { id: "plan", label: "Plan" }];
+  const last = (live: LiveControl, id: string) => live["core"].sessions.get(id)!.transcript!.messages.at(-1)!;
+  const texts = (live: LiveControl, id: string) => live["core"].sessions.get(id)!.transcript!.messages.map((m) => (m.parts[0] as any)?.text);
+  function routed(h: HarnessId = "claude") {
+    const c = setup({ commands: true, canSteer: true }, { harness: h });
+    const folder = mkdtempSync(join(tmpdir(), "tether-eq-"));
+    c.adapter.addStored("s1", [], { projectPath: folder, title: "Fixing the parser" });
+    c.adapter.commandRoute = { claude: claudeCommandRoute, codex: codexCommandRoute, antigravity: agyCommandRoute, opencode: opencodeCommandRoute }[h];
+    c.adapter.listModels = async () => ({ models: [{ id: "default", label: "Default" }, { id: "haiku", label: "Haiku" }], efforts: [{ id: "low", label: "Low" }], permissionModes: MODES });
+    return { ...c, folder, id: `${h}:s1` };
+  }
+
+  test("/status: harness and version, model, effort, mode, source, folder, context; nothing reaches the harness", async () => {
+    const { adapter, live, core, folder, id } = routed();
+    live.harnessVersion = async () => "2.1.348";
+    await live.setModel(id, "haiku");
+    await live.setEffort(id, "low");
+    await live.setPermissionMode(id, "plan");
+    adapter.script = () => [idle];
+    await live.send(id, "hi");
+    await Bun.sleep(5);
+    (await core.open(id)).setState({ context: { used: 23_400, total: 1_000_000 } });
+    await live.send(id, "/status");
+    const text = (last(live, id).parts[0] as any).text as string;
+    expect(text).toContain("Harness: Claude Code 2.1.348");
+    expect(text).toContain("Model: Haiku");
+    expect(text).toContain("Effort: Low");
+    expect(text).toContain("Mode: Plan");
+    expect(text).toContain("Source: Claude plan");
+    expect(text).toContain(`Folder: \`${folder}\``);
+    expect(text).toContain("Context: 23k of 1M tokens (2%)");
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual(["hi"]);
+  });
+
+  test("/diff, /rewind, /usage, /resume, /export, /login, /btw: a notice with the page's action, done by the page that sent it", async () => {
+    const { adapter, live, id } = routed();
+    const cases: [string, object][] = [
+      ["/diff", { kind: "diff" }],
+      ["/rewind", { kind: "diff", scope: "turn" }],
+      ["/usage", { kind: "usage" }],
+      ["/cost", { kind: "usage" }],
+      ["/resume auth bug", { kind: "sessions", query: "auth bug" }],
+      ["/resume", { kind: "sessions" }],
+      ["/export", { kind: "export" }],
+      ["/login", { kind: "login" }],
+      ["/logout", { kind: "login" }],
+      ["/btw why?", { kind: "side", question: "why?" }],
+    ];
+    for (const [t, action] of cases) {
+      await live.send(id, t, [], { clientId: `c-${t}` });
+      expect(last(live, id)).toMatchObject({ role: "notice", action, actionFor: `c-${t}` });
+    }
+    // Without a page's send (an agent's queue, another device's Run), no one does it at once.
+    await live.send(id, "/diff");
+    expect(last(live, id).actionFor).toBeUndefined();
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual([]);
+  });
+
+  test("/copy: the reply that ends the last finished turn (Copy's parts); /copy 2 the one before; none says so", async () => {
+    const { adapter, live, id } = routed();
+    await live.send(id, "/copy");
+    expect(last(live, id)).toMatchObject({ level: "warning", parts: [{ text: "No finished reply to copy yet." }] });
+    adapter.script = (t) => [say(`a-${t}`, `answer to ${t}`), idle];
+    await live.send(id, "one");
+    await Bun.sleep(5);
+    await live.send(id, "two");
+    await Bun.sleep(5);
+    await live.send(id, "/copy", [], { clientId: "c1" });
+    expect(last(live, id)).toMatchObject({ action: { kind: "copy", msgId: "a-two", parts: [0] }, actionFor: "c1", parts: [{ text: "Copying the last reply." }] });
+    await live.send(id, "/copy 2");
+    expect(last(live, id).action).toEqual({ kind: "copy", msgId: "a-one", parts: [0] });
+    await live.send(id, "/copy 9");
+    expect(last(live, id)).toMatchObject({ level: "warning", parts: [{ text: "There aren't 9 finished replies to copy." }] });
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual(["one", "two"]);
+  });
+
+  test("/fork and /branch: the fork module's whole-session fork, linked and opened by the page", async () => {
+    const { live, core, id } = routed();
+    const forked: string[] = [];
+    // The fork module forks finished turns only: the session must still show idle when it asks.
+    live.forker = async (from) => (forked.push(`${from} ${(await core.open(from)).state.status}`), "claude:f1");
+    await live.send(id, "/fork", [], { clientId: "c1" });
+    expect(forked).toEqual([`${id} idle`]);
+    expect(last(live, id)).toMatchObject({ parts: [{ text: "Forked into a new session." }], link: { sessionId: "claude:f1", label: "Open it" }, action: { kind: "open" }, actionFor: "c1" });
+    live.forker = async () => {
+      throw new Error("Nothing to fork yet.");
+    };
+    await live.send(id, "/branch");
+    expect(last(live, id)).toMatchObject({ level: "error", parts: [{ text: "Nothing to fork yet." }] });
+  });
+
+  test("a command Tether answers is no turn: none starts (Diff's Turn scope counts none), and the queue behind it moves on", async () => {
+    const { adapter, live, core, id } = routed();
+    let turns = 0;
+    core.o.bus.on("turnStarted", () => void turns++);
+    for (const t of ["/status", "/diff", "/mode", "/copy"]) await live.send(id, t);
+    expect(turns).toBe(0);
+    // Queued behind a turn: each answered in its turn, then the plain message goes.
+    const h = held();
+    adapter.script = (t) => (t === "start" ? [h.step, idle] : [idle]);
+    void live.send(id, "start");
+    await Bun.sleep(5);
+    await live.queue.add(id, "/mode", []);
+    await live.queue.add(id, "/fork", []);
+    await live.queue.add(id, "after", []);
+    live.forker = async () => "claude:f9";
+    h.release();
+    await Bun.sleep(600);
+    expect(adapter.drivers[0]!.sent).toEqual(["start", "after"]);
+    expect((await core.open(id)).state.queue ?? []).toEqual([]);
+  });
+
+  test("Codex /pwd says the folder", async () => {
+    const { live, id, folder } = routed("codex");
+    await live.send(id, "/pwd");
+    expect(texts(live, id)).toEqual(["/pwd", `Folder: ${folder}`]);
+  });
+
+  test("while a turn runs, /diff /copy /status are answered at once: the turn goes on, nothing is steered or queued", async () => {
+    const { adapter, live, core, id } = routed();
+    const h = held();
+    adapter.script = (t) => (t === "start" ? [h.step, idle] : [idle]);
+    void live.send(id, "start");
+    await Bun.sleep(5);
+    await live.steer(id, "/diff", [], { clientId: "c1" });
+    await live.steer(id, "/status");
+    const s = await core.open(id);
+    expect(s.state.status).toBe("running");
+    expect(s.state.queue ?? []).toEqual([]);
+    expect(adapter.drivers[0]!.steered).toEqual([]);
+    expect(s.transcript!.messages.find((m) => m.action?.kind === "diff")?.actionFor).toBe("c1");
+    // Your typed command shows as yours, tagged so the page's copy gives way.
+    expect(s.transcript!.messages.find((m) => (m.parts[0] as any)?.text === "/diff")?.clientId).toBe("c1");
+    // One that changes the session still waits for the turn.
+    await live.steer(id, "/fork");
+    expect(s.state.queue?.map((q) => q.text)).toEqual(["/fork"]);
+    h.release();
+    await Bun.sleep(400);
+    expect(adapter.drivers[0]!.sent).toEqual(["start"]);
+  });
+
+  test("/ultrareview is asked about first: Run sends it as typed, once; Cancel sends nothing", async () => {
+    const { adapter, live, core, id } = routed();
+    adapter.script = () => [idle];
+    await live.send(id, "/ultrareview 123", [], { clientId: "c1" });
+    const ask = last(live, id);
+    expect(ask.action).toEqual({ kind: "confirm", text: "/ultrareview 123" });
+    expect((ask.parts[0] as any).text).toContain("$5–25");
+    // A question isn't done for you: no page runs it at once.
+    expect(ask.actionFor).toBeUndefined();
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual([]);
+    await live.answerCommand(id, ask.id, true);
+    await Bun.sleep(5);
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual(["/ultrareview 123"]);
+    expect((await core.open(id)).transcript!.get(ask.id)!.action).toEqual({ kind: "confirm", text: "/ultrareview 123", answer: "run" });
+    await expect(live.answerCommand(id, ask.id, true)).rejects.toThrow("It already ran.");
+    await live.send(id, "/usage-credits");
+    const ask2 = last(live, id);
+    await live.answerCommand(id, ask2.id, false);
+    expect((await core.open(id)).transcript!.get(ask2.id)!.action).toMatchObject({ answer: "cancel" });
+    await expect(live.answerCommand(id, ask2.id, true)).rejects.toThrow("It was cancelled.");
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual(["/ultrareview 123"]);
+    await expect(live.answerCommand(id, "nope", true)).rejects.toThrow("isn't in this session");
+  });
+
+  test("Run while a turn runs: it waits in the queue and goes as confirmed (not asked again)", async () => {
+    const { adapter, live, core, id } = routed();
+    const h = held();
+    adapter.script = (t) => (t === "start" ? [h.step, idle] : [idle]);
+    void live.send(id, "start");
+    await Bun.sleep(5);
+    // Asked mid-turn (a question is answered at once), Run while that turn still runs.
+    await live.steer(id, "/ultrareview");
+    const ask = last(live, id);
+    expect(ask.action?.kind).toBe("confirm");
+    await live.answerCommand(id, ask.id, true);
+    expect((await core.open(id)).state.queue?.map((q) => [q.text, q.confirmed])).toEqual([["/ultrareview", true]]);
+    h.release();
+    await Bun.sleep(400);
+    expect(adapter.drivers[0]!.sent).toEqual(["start", "/ultrareview"]);
+  });
+
+  test("Run keeps the question's answer wherever the send waits: in the terminal, held by a module, paused", async () => {
+    const cases: [string, (live: LiveControl, core: SessionCore, id: string) => Promise<void>][] = [
+      ["terminal", async (_live, core, id) => void (await core.open(id)).setState({ mode: "terminal" })],
+      ["held", async (live, _core, id) => void live["holds"].set(id, "Restoring files.")],
+      ["paused", async (_live, core) => core.o.prefs.setPaused("stopped")],
+    ];
+    for (const [why, hold] of cases) {
+      const { adapter, live, core, id } = routed();
+      adapter.script = () => [idle];
+      await live.send(id, "/ultrareview", [], { clientId: "c1" });
+      const ask = last(live, id);
+      await hold(live, core, id);
+      await live.answerCommand(id, ask.id, true, "c2");
+      expect([why, (await core.open(id)).state.queue?.map((q) => [q.text, q.confirmed, q.clientId])]).toEqual([why, [["/ultrareview", true, "c2"]]]);
+      expect(adapter.drivers.flatMap((d) => d.sent)).toEqual([]);
+      core.o.prefs.setPaused(undefined);
+    }
+  });
+
+  test("two Runs at once: it runs once, the other is told", async () => {
+    const { adapter, live, id } = routed();
+    adapter.script = () => [idle];
+    await live.send(id, "/ultrareview");
+    const ask = last(live, id);
+    const out = await Promise.allSettled([live.answerCommand(id, ask.id, true), live.answerCommand(id, ask.id, true)]);
+    expect(out.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(String((out.find((r) => r.status === "rejected") as PromiseRejectedResult).reason)).toContain("It already ran.");
+    await Bun.sleep(10);
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual(["/ultrareview"]);
+  });
+
+  test("a question goes out of date: after a turn of yours, or after a while, Run is refused (cancelled) and nothing runs", async () => {
+    const { adapter, live, core, id } = routed();
+    adapter.script = () => [idle];
+    await live.send(id, "/ultrareview");
+    const ask = last(live, id);
+    await live.send(id, "something else");
+    await Bun.sleep(5);
+    await expect(live.answerCommand(id, ask.id, true)).rejects.toThrow("out of date. Type /ultrareview again");
+    expect((await core.open(id)).transcript!.get(ask.id)!.action).toMatchObject({ answer: "cancel" });
+    await live.send(id, "/usage-credits");
+    const ask2 = last(live, id);
+    (await core.open(id)).transcript!.get(ask2.id)!.ts = Date.now() - CONFIRM_TTL_MS - 1;
+    await expect(live.answerCommand(id, ask2.id, true)).rejects.toThrow("out of date");
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual(["something else"]);
+  });
+
+  test("Run said where it no longer stands (the session went on on a harness that doesn't ask): not sent, said so", async () => {
+    const { adapter, live, id } = routed("codex");
+    adapter.script = () => [idle];
+    await live.send(id, "/ultrareview 12", [], { confirmed: true });
+    await Bun.sleep(5);
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual([]);
+    expect(last(live, id)).toMatchObject({ level: "warning", parts: [{ text: "/ultrareview didn't run: the session changed since you said Run. Type it again if you still want it." }] });
+  });
+
+  test("attachments with a command Tether answers are refused (they'd be lost); /plan's message takes them", async () => {
+    const { adapter, live, core, id } = routed();
+    const ops = new OpRegistry();
+    registerSessionOps(ops, core, live);
+    adapter.script = () => [idle];
+    const file = [{ id: "a1", name: "x.png", path: "/tmp/x.png", mime: "image/png", size: 1 }] as any;
+    await expect(live.send(id, "/status", file)).rejects.toThrow("Tether answers /status itself, so it takes no attachments.");
+    const h = held();
+    adapter.script = (t) => (t === "start" ? [h.step, idle] : [idle]);
+    void live.send(id, "start");
+    await Bun.sleep(5);
+    await expect(live.steer(id, "/diff", file)).rejects.toThrow("takes no attachments");
+    await expect(ops.call("queue", { sessionId: id, text: "/copy", attachments: [{ path: "/tmp/x.png" }] as any })).rejects.toThrow("takes no attachments");
+    // Scheduled for later (or queued while idle): refused too, before it waits.
+    await expect(ops.call("queue", { sessionId: id, text: "/status", at: Date.now() + 60_000, attachments: [{ path: "/tmp/x.png" }] as any })).rejects.toThrow("takes no attachments");
+    const s = await core.open(id);
+    expect(s.transcript!.messages.filter((m) => m.tetherCommand)).toEqual([]);
+    expect(s.state.queue ?? []).toEqual([]);
+    h.release();
+    await Bun.sleep(20);
+    // Not a command Tether answers: goes as before.
+    adapter.script = () => [idle];
+    await live.send(id, "/plan look at this", file);
+    await until(() => adapter.drivers.flatMap((d) => d.sent).some((t) => t.startsWith("look at this")));
+  });
+
+  test("a command answered while idle leaves no page's id behind: the next message isn't taken for that page's", async () => {
+    const { live, core, id } = routed();
+    await live.send(id, "/status", [], { clientId: "c1" });
+    const s = await core.open(id);
+    expect(s.clientId).toBeUndefined();
+    s.apply({ type: "msg", msg: { id: "tui-1", role: "user", ts: Date.now(), parts: [{ type: "text", text: "typed in the terminal" }] } });
+    expect(s.transcript!.get("tui-1")!.clientId).toBeUndefined();
+    // The command itself is that page's (its copy gives way).
+    expect(s.transcript!.messages.find((m) => m.tetherCommand)?.clientId).toBe("c1");
+  });
+
+  test("commands and their answers stay where they were when the page reloads, a later stored turn after them", async () => {
+    const { adapter, live, core, id } = routed();
+    const at = Date.now() - 60_000;
+    const msg = (mid: string, role: "user" | "assistant", text: string, ts: number) => ({ id: mid, role, ts, parts: [{ type: "text" as const, text }] });
+    adapter.write("s1", [msg("u1", "user", "one", at), msg("a1", "assistant", "answer one", at + 1)]);
+    await live.send(id, "/ultrareview", [], { clientId: "c1" });
+    await live.send(id, "/diff", [], { clientId: "c1" });
+    // A turn the store has after them (the TUI's, or the next one's), then a reload: the runner let the session go meanwhile.
+    adapter.write("s1", [msg("u1", "user", "one", at), msg("a1", "assistant", "answer one", at + 1), msg("u2", "user", "two", Date.now() + 1000), msg("a2", "assistant", "answer two", Date.now() + 1001)]);
+    core.sessions.delete(id);
+    const snap = await core.subscribe(id);
+    const shown = snap.messages.map((m) => (m.parts[0] as any)?.text as string);
+    expect(shown.map((t) => t.split(" ")[0])).toEqual(["one", "answer", "/ultrareview", "/ultrareview", "/diff", "Opening", "two", "answer"]);
+    const q = snap.messages[3]!;
+    expect(q.action?.kind).toBe("confirm");
+    expect(snap.messages[5]!.action).toEqual({ kind: "diff" });
+    // A browser's id isn't kept past the runner's memory.
+    expect(snap.messages[2]!.clientId).toBeUndefined();
+    // Still the question it was: Run answers it (out of date now, as a turn came after).
+    await expect(live.answerCommand(id, q.id, true)).rejects.toThrow("out of date");
+  });
+
+  test("commands answered before the store has anything stay at the top, in order, on a reload", async () => {
+    const { adapter, live, core, id } = routed();
+    await live.send(id, "/status");
+    await live.send(id, "/diff");
+    adapter.write("s1", [{ id: "u1", role: "user", ts: Date.now() + 1000, parts: [{ type: "text", text: "one" }] }]);
+    core.sessions.delete(id);
+    const snap = await core.subscribe(id);
+    expect(snap.messages.map((m) => ((m.parts[0] as any)?.text as string).split(/\s/)[0])).toEqual(["/status", "**Status**", "/diff", "Opening", "one"]);
+  });
+
+  test("a custom command or skill of the harness's with a Tether name is theirs: it goes to the harness, its menu row stays", async () => {
+    const { adapter, live, id } = routed("opencode");
+    adapter.script = () => [idle];
+    adapter.listCommands = async () => [
+      { name: "status", description: "Our deploy status", custom: true },
+      { name: "diff", description: "A review skill", skill: true },
+      { name: "init", description: "OpenCode's own" },
+    ];
+    const menu = await live.commands.list(id);
+    expect(menu.filter((c) => c.name === "status" || c.name === "diff")).toEqual([
+      { name: "status", description: "Our deploy status", custom: true },
+      { name: "diff", description: "A review skill", skill: true },
+    ]);
+    // Tether's own where nothing of theirs has the name.
+    expect(menu.find((c) => c.name === "export")).toMatchObject({ description: "Download the transcript as Markdown" });
+    await live.send(id, "/status");
+    await Bun.sleep(5);
+    await live.send(id, "/diff main");
+    await Bun.sleep(5);
+    await live.send(id, "/export");
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual(["/status", "/diff main"]);
+    expect(last(live, id).action).toEqual({ kind: "export" });
+  });
+
+  test("theirs from the live process's list too, before any menu was asked for", async () => {
+    const { adapter, live, id } = routed("opencode");
+    adapter.script = () => [idle];
+    (FakeDriver.prototype as any).lists = (name: string) => (name === "copy" ? { name, description: "", custom: true } : name === "usage" ? { name, description: "" } : undefined);
+    try {
+      await live.send(id, "warm up");
+      await Bun.sleep(5);
+      await live.send(id, "/copy");
+      await Bun.sleep(5);
+      // The harness's own command of that name (not a custom one) doesn't take it from Tether.
+      await live.send(id, "/usage");
+    } finally {
+      delete (FakeDriver.prototype as any).lists;
+    }
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual(["warm up", "/copy"]);
+    expect(last(live, id).action).toEqual({ kind: "usage" });
+  });
+
+  test("exportTranscript: another session's download, or one replaced by a newer /export, is refused", async () => {
+    const { adapter, live, core, id } = routed();
+    const ops = new OpRegistry();
+    registerSessionOps(ops, core, live);
+    adapter.addStored("s2", []);
+    adapter.script = (t) => [say(`a-${t}`, `${"x".repeat(300_000)} ${t}`), idle];
+    await live.send(id, "one");
+    await Bun.sleep(5);
+    const first = await ops.call("exportTranscript", { sessionId: id });
+    expect(first.done).toBe(false);
+    await expect(ops.call("exportTranscript", { sessionId: "claude:s2", exportId: first.exportId, offset: first.chunk.length })).rejects.toThrow("expired");
+    const second = await ops.call("exportTranscript", { sessionId: id });
+    await expect(ops.call("exportTranscript", { sessionId: id, exportId: first.exportId, offset: first.chunk.length })).rejects.toThrow("expired");
+    const more = await ops.call("exportTranscript", { sessionId: id, exportId: second.exportId, offset: second.chunk.length });
+    expect(more.done).toBe(true);
+  });
+
+  test("an agent (tether_send) can't run /ultrareview or /usage-credits: only the person can, through Run", async () => {
+    const { adapter, live, id } = routed();
+    adapter.script = () => [idle];
+    for (const t of ["/ultrareview 123", "/usage-credits", "/extra-usage"]) await expect(live.send(id, t, [], { tether: true })).rejects.toThrow(/Only the person can run \/(ultrareview|usage-credits|extra-usage)/);
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual([]);
+    // Nothing waits either, nor is a question left for anyone to Run.
+    expect((live["core"].sessions.get(id)!.transcript?.messages ?? []).filter((m) => m.action?.kind === "confirm")).toEqual([]);
+    // Its other commands still go as before.
+    await live.send(id, "/compact", [], { tether: true });
+    await until(() => adapter.drivers.flatMap((d) => d.sent).length === 1);
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual(["/compact"]);
+  });
+
+  test("a command queued from one page is acted on by that page when it goes (its clientId kept through the queue)", async () => {
+    const { adapter, live, core, id } = routed();
+    const ops = new OpRegistry();
+    registerSessionOps(ops, core, live);
+    live.forker = async () => "claude:f2";
+    const h = held();
+    adapter.script = (t) => (t === "start" ? [h.step, idle] : [idle]);
+    void live.send(id, "start");
+    await Bun.sleep(5);
+    // Page A queues /fork (and steers /fork, which waits too); page B only views.
+    await ops.call("queue", { sessionId: id, text: "/fork", clientId: "page-a" });
+    await live.steer(id, "/branch", [], { clientId: "page-a2" });
+    const s = await core.open(id);
+    expect(s.state.queue?.map((q) => [q.text, q.clientId])).toEqual([["/fork", "page-a"], ["/branch", "page-a2"]]);
+    h.release();
+    await until(() => (s.state.queue ?? []).length === 0 && s.transcript!.messages.filter((m) => m.action?.kind === "open").length === 2);
+    expect(s.transcript!.messages.filter((m) => m.action?.kind === "open").map((m) => m.actionFor)).toEqual(["page-a", "page-a2"]);
+  });
+
+  test("exportTranscript: the transcript as Markdown, in slices that join up; an unknown export is refused", async () => {
+    const { adapter, live, core, id } = routed();
+    const ops = new OpRegistry();
+    registerSessionOps(ops, core, live);
+    adapter.script = (t) => [say(`a-${t}`, `${"x".repeat(200_000)} answer to ${t}`), idle];
+    await live.send(id, "one");
+    await Bun.sleep(5);
+    await live.send(id, "two");
+    await Bun.sleep(5);
+    let r = await ops.call("exportTranscript", { sessionId: id });
+    expect(r.name).toMatch(/^Fixing-the-parser-\d{4}-\d{2}-\d{2}\.md$/);
+    expect(r.done).toBe(false);
+    let text = r.chunk;
+    while (!r.done) {
+      r = await ops.call("exportTranscript", { sessionId: id, exportId: r.exportId, offset: text.length });
+      text += r.chunk;
+    }
+    expect(text.startsWith("# Fixing the parser\n")).toBe(true);
+    expect(text).toContain("## You\n\none");
+    expect(text).toContain("## Claude\n\nxxx");
+    expect(text).toContain("answer to two");
+    // Done: that export is gone.
+    await expect(ops.call("exportTranscript", { sessionId: id, exportId: r.exportId, offset: 0 })).rejects.toThrow("expired");
+  });
+
+  test("the queue op answers /diff and the like at once while a turn runs; anything else waits", async () => {
+    const { adapter, live, core, id } = routed();
+    const ops = new OpRegistry();
+    registerSessionOps(ops, core, live);
+    const h = held();
+    adapter.script = (t) => (t === "start" ? [h.step, idle] : [idle]);
+    void live.send(id, "start");
+    await Bun.sleep(5);
+    await ops.call("queue", { sessionId: id, text: "/diff", clientId: "c9" });
+    await ops.call("queue", { sessionId: id, text: "later words" });
+    const s = await core.open(id);
+    expect(s.transcript!.messages.find((m) => m.action?.kind === "diff")?.actionFor).toBe("c9");
+    expect(s.state.queue?.map((q) => q.text)).toEqual(["later words"]);
+    h.release();
+    await Bun.sleep(400);
+  });
+
+  test("OpenCode /undo and /redo: the driver's own call, its line as the notice; no turn", async () => {
+    const { adapter, live, id } = routed("opencode");
+    (FakeDriver.prototype as any).command = async (name: string) => `did ${name}`;
+    try {
+      await live.send(id, "/undo");
+      await live.send(id, "/redo");
+    } finally {
+      delete (FakeDriver.prototype as any).command;
+    }
+    expect(texts(live, id)).toEqual(["/undo", "did undo", "/redo", "did redo"]);
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual([]);
+  });
 });
 
 describe("a stored session's mode (the harness's own store against the one Tether kept)", () => {

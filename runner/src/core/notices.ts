@@ -208,10 +208,12 @@ export function withOverlay(store: Msg[], overlay: OverlayNotice[]): Msg[] {
   const out = [...store];
   const have = new Set(out.map((m) => m.id));
   const typed = (m: Msg) => m.role === "user" && !m.origin;
+  // The ones at the top keep their order.
+  let top = 0;
   for (const { msg, after, turnOf, first } of overlay) {
     if (have.has(msg.id)) continue;
     let at = out.length;
-    if (first) at = 0;
+    if (first) at = top++;
     else if (turnOf) {
       const i = out.findIndex((m) => m.id === turnOf);
       if (i >= 0) {

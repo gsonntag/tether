@@ -17,10 +17,18 @@ const TUI_ONLY = new Set([
 export const isTuiCommand = (text: string) => TUI_ONLY.has(parseCommand(text)?.name ?? "");
 
 /**
- * /model (OpenCode's /models, /mo), /effort (its /variants: a model's variant is Tether's effort),
- * /rename, /mode (its /agents: Tether's modes are agents), /plan (its plan agent), /clear and /new. Its other TUI commands
- * have no server call Tether makes: "needs the terminal", never prompt text.
+ * Tether's own commands (SPEC §9 Commands), by OpenCode's names too: /model (its /models, /mo),
+ * /effort (its /variants: a model's variant is Tether's effort), /mode (its /agents: Tether's modes
+ * are agents), /plan (its plan agent), /resume (its /sessions, /continue), and the rest every
+ * harness shares. Its own /undo and /redo are its server's revert and unrevert; /compact
+ * (/summarize) goes to the driver, which runs its server's summarize as a turn. Its other TUI
+ * commands have no server call Tether makes: "needs the terminal", never prompt text.
  */
 export function opencodeCommandRoute(name: string, args: string): CommandRoute | undefined {
+  if (name === "undo" || name === "redo") return { harness: name };
+  if (name === "compact" || name === "summarize") return undefined;
   return tetherRoute(name, args, TETHER_NAMES.opencode) ?? (TUI_ONLY.has(name) ? { terminal: true } : undefined);
 }
+
+/** /compact, as OpenCode's TUI names it too: its server's summarize (OcDriver.send). */
+export const isCompact = (name: string | undefined) => name === "compact" || name === "summarize";

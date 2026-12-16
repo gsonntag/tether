@@ -39,9 +39,14 @@ export function isTuiCommand(text: string, terminal: ReadonlySet<string> = new S
   return !!c && (TUI_ONLY.has(c.name) || TERMINAL_ONLY.has(c.name) || terminal.has(c.name));
 }
 
-/** Tether's own commands; /clear (and Claude Code's /new, /reset) never reach Claude Code, so its conversation never changes under Tether. */
+/**
+ * Tether's own commands (SPEC §9 Commands); /clear (and Claude Code's /new, /reset) never reach
+ * Claude Code, so its conversation never changes under Tether. /usage (its /cost, /stats) is
+ * Tether's Usage page, /login and /logout its settings; /ultrareview and /usage-credits are asked
+ * about first.
+ */
 export function claudeCommandRoute(name: string, args: string): CommandRoute | undefined {
-  return TERMINAL_ONLY.has(name) ? { terminal: true } : tetherRoute(name, args, TETHER_NAMES.claude);
+  return tetherRoute(name, args, TETHER_NAMES.claude) ?? (TERMINAL_ONLY.has(name) ? { terminal: true } : undefined);
 }
 
 export { needsTerminal };
@@ -49,6 +54,8 @@ export { needsTerminal };
 /** Claude Code's list as the menu shows it. `terminal`: what the init message says only suits a terminal. */
 export function commandList(list: SlashCommand[], skills: ReadonlySet<string>, terminal: ReadonlySet<string> = new Set()): HarnessCommand[] {
   const out = new Map<string, HarnessCommand>();
+  // A Claude Code that doesn't mark its own (builtin) can't tell custom commands apart either.
+  const marks = list.some((c) => c.builtin);
   for (const c of list) {
     if (!c.name || c.name.startsWith("__") || TERMINAL_ONLY.has(c.name) || terminal.has(c.name)) continue;
     // Rows can share a name: the marked row is the one /name runs.
@@ -58,7 +65,8 @@ export function commandList(list: SlashCommand[], skills: ReadonlySet<string>, t
       name: c.name,
       description: c.description.replace(/\s+/g, " ").trim(),
       ...(args ? { args } : {}),
-      ...(skills.has(c.name) ? { skill: true } : {}),
+      // Not Claude Code's own: the user's, a project's, a plugin's or an MCP server's.
+      ...(skills.has(c.name) ? { skill: true } : c.builtin || !marks ? {} : { custom: true }),
       ...(c.aliases?.length ? { aliases: c.aliases } : {}),
     });
   }

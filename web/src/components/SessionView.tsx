@@ -14,9 +14,16 @@ import { effortLabel, modelLabel } from "../../../shared/labels";
 import { shouldAnimateStreaming, useStreamingAnimationSetting } from "../streamingSettings";
 import { rpc } from "../connection";
 import { setSessionCovered } from "../presence";
-import { openSession, replaceSession } from "../route";
+import { navigate, openSession, replaceSession } from "../route";
+import { copyTextOf, download, fetchExport, onNoticeAction, sentHere, sessionsTarget, setActionResult } from "../noticeActions";
+import { openSearch } from "./SearchPanel";
+import { copyText } from "../clipboard";
+import { fetchFullPart } from "../../../shared/limits";
+import { harnessLoginHref } from "../../../shared/harnessLogin";
+import type { DiffScope } from "../../../shared/gitDiff";
+import type { Msg } from "../../../shared/transcript";
 import { failedSend, loadModels, loadOlder, modelListKey, openView, sendPending, setArchived, useStore, viewKey } from "../store";
-import { startRow, wasSentHere } from "../pendingSends";
+import { noteSent, startRow, wasSentHere } from "../pendingSends";
 import { PendingSends, StartStatus, usePending } from "./PendingSends";
 import { handoffPrompt } from "../terminal";
 import { Composer, putDraft, type ComposerHandle } from "./Composer";
@@ -44,6 +51,9 @@ import { reviewSent } from "../reviewStore";
 import { connectHostOf } from "../hostConnect";
 import { hostOfRunner, useHosts } from "../desktop";
 import { RateLimitRetry } from "./RateLimitRetry";
+
+/** A phone-sized page (the search panel covers it, SearchPanel.tsx): the session list is Home there. */
+const phoneSized = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse), (max-width: 767px)").matches;
 
 /** A session to focus the composer of once it opens (a new session just created). */
 let focusNext: string | undefined;
@@ -122,7 +132,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   const [changes, setChanges] = useState(false);
   /** the Changes pane's tab in front, and one the header asked for (its Files button) */
   const [changesTab, setChangesTab] = useState<"changes" | "files">("changes");
-  const [changesWant, setChangesWant] = useState<{ tab: "changes" | "files"; n: number }>();
+  const [changesWant, setChangesWant] = useState<{ tab: "changes" | "files"; scope?: DiffScope; n: number }>();
   /** the side chat in the panel's place (SPEC §16a), for this session */
   const [sideFor, setSideFor] = useState<{ k: string; side: SideState } | null>(null);
   const side = sideFor?.k === k ? sideFor.side : null;
@@ -229,6 +239,11 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   const turnRuns = !!view?.state && view.state.mode !== "terminal" && (view.state.status !== "idle" || view.state.requests.length > 0);
   const settings = view?.state ? [modelLabel(view.state.model, models?.models, view.state.modelResolved), view.state.effort && effortLabel(view.state.effort)].filter(Boolean).join(" · ") : undefined;
   const modelList = models?.models;
+  // A notice's action (a command's answer, SPEC §9 Commands): its button, and at once for this
+  // page's own sends. Set below, once the session is open (the panels are defined there).
+  const doAction = useRef<((msg: Msg) => void) | undefined>(undefined);
+  const act = useCallback((msg: Msg) => doAction.current?.(msg), []);
+  useEffect(() => onNoticeAction(k, act), [k, act]);
   const ctx = useMemo(
     () => ({
       runnerId,
@@ -239,8 +254,10 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
       settings,
       modelName: (id: string) => modelList?.find((m) => m.resolved === id || m.id === id)?.label ?? id,
       ...(forks && forksHere ? { fork: { running: forkBusy, from: (messageId: string) => void forkSession(runnerId, sessionId, messageId) } } : {}),
+      act,
+      viewOnly,
     }),
-    [runnerId, sessionId, summary?.projectPath, animateStreaming, forks, forksHere, forkBusy, turnRuns, settings, modelList],
+    [runnerId, sessionId, summary?.projectPath, animateStreaming, forks, forksHere, forkBusy, turnRuns, settings, modelList, viewOnly],
   );
   // The session's PR (SPEC §10 Git actions): its chip in the header, and the pane's Open PR.
   const prs = usePr(runnerId, sessionId, { enabled: runnerGitActions && !!summary && !summary.parentSessionId && !summary.sideOf, paneOpen: changes, status: view?.state?.status ?? "idle" });
@@ -280,6 +297,49 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     } catch (e) {
       setSideFor((cur) => (cur?.k === k && "opening" in cur.side ? null : cur));
       failedSend(runnerId, sessionId, `Side chat failed: ${(e as Error).message}`);
+    }
+  };
+  doAction.current = (msg) => {
+    const a = msg.action;
+    if (!a) return;
+    const failed = (what: string) => failedSend(runnerId, sessionId, what);
+    switch (a.kind) {
+      case "diff":
+        if (!runnerGit) return failed("This runner has no Diff. Update it to see the changes here.");
+        return showChanges("changes", a.scope);
+      case "usage":
+        return navigate({ page: "usage" });
+      case "sessions":
+        return sessionsTarget(a.query, phoneSized()) === "home" ? navigate({ page: "home" }) : openSearch(a.query);
+      case "login":
+        location.hash = harnessLoginHref(runnerId, summary.harness);
+        return;
+      case "side":
+        if (!sides) return failed("This session can't have side chats.");
+        return void openSide(a.question ?? "");
+      case "open":
+        if (msg.link) openSession(runnerId, msg.link.sessionId);
+        return;
+      case "copy": {
+        setActionResult(msg.id, "busy");
+        const reply = view.window?.messages.find((m) => m.id === a.msgId);
+        void copyTextOf(reply?.parts, a.parts, (i) => fetchFullPart((offset) => rpc(runnerId, "fullPart", { sessionId, msgId: a.msgId, part: i, offset })))
+          .then((text) => (text ? copyText(text) : false))
+          .then((ok) => setActionResult(msg.id, ok ? "done" : "failed"), () => setActionResult(msg.id, "failed"));
+        return;
+      }
+      case "export":
+        setActionResult(msg.id, "busy");
+        void fetchExport((x) => rpc(runnerId, "exportTranscript", { sessionId, ...x }))
+          .then(({ name, text }) => {
+            download(name, text);
+            setActionResult(msg.id, "done");
+          })
+          .catch((e) => {
+            setActionResult(msg.id, "failed");
+            failed(`The transcript didn't download: ${(e as Error).message}`);
+          });
+        return;
     }
   };
   /** One of its side chats again (a closed one comes back). */
@@ -335,14 +395,15 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   };
   /** Changes or Files beside the chat, in the terminal panel's place (one or the other). */
   /** `tab`: the one to show; none: the pane opens on the tab used last (kept per device). */
-  const showChanges = (tab?: "changes" | "files") => {
+  /** `scope`: the scope to show (/rewind: the Turn scope); none: the one used last. */
+  const showChanges = (tab?: "changes" | "files", scope?: DiffScope) => {
     setAsk(null);
     setPanel(null);
     // In the side chat's place too: tucked away (Side chats opens it again), not closed.
     setSide(null);
     setChanges(true);
     // Without one, no ask: a pane opening now shows its stored tab.
-    setChangesWant((w) => (tab ? { tab, n: (w?.n ?? 0) + 1 } : undefined));
+    setChangesWant((w) => (tab ? { tab, ...(scope ? { scope } : {}), n: (w?.n ?? 0) + 1 } : undefined));
   };
   panelKeys.current = (e) => {
     if (!hasPanel || e.altKey) return;
@@ -583,9 +644,11 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
               const attachments = list.length ? { attachments: list } : {};
               // A `!` command: runs now, whatever the agent does (SPEC §9 Shell commands).
               if (kind === "shell") return void (await rpc(runnerId, "runShell", { sessionId, command: text }));
-              if (kind === "steer") await rpc(runnerId, "steer", { sessionId, text, ...attachments });
-              else if (kind === "queue") await rpc(runnerId, "queue", { sessionId, text, ...attachments });
-              else await rpc(runnerId, "send", { sessionId, text, ...attachments, ...(kind === "stopSend" ? { stop: true } : {}) });
+              // Tagged: a command's answer with an action (Diff, Copy) is done on this page.
+              const clientId = noteSent(sentHere());
+              if (kind === "steer") await rpc(runnerId, "steer", { sessionId, text, clientId, ...attachments });
+              else if (kind === "queue") await rpc(runnerId, "queue", { sessionId, text, clientId, ...attachments });
+              else await rpc(runnerId, "send", { sessionId, text, clientId, ...attachments, ...(kind === "stopSend" ? { stop: true } : {}) });
               // It went: the review comments it carries are done (Changes pane).
               reviewSent(runnerId, sessionId, text);
             }}

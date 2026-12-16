@@ -43,3 +43,14 @@ test("an origin kind that only exists on Object.prototype isn't a messaging app"
   expect(out).not.toContain("via ");
   expect(out).not.toContain("undefined");
 });
+
+test("a question's Run and Cancel only for someone who may send: not for a view-only share", async () => {
+  const { SessionCtx } = await import("./sessionContext");
+  const ask: Msg = { id: "n-q", role: "notice", level: "info", ts: 1, action: { kind: "confirm", text: "/ultrareview" }, parts: [{ type: "text", text: "/ultrareview costs money. Run it?" }] };
+  const shown = (viewOnly: boolean) => renderToStaticMarkup(<SessionCtx.Provider value={{ runnerId: "r", sessionId: "s", viewOnly }}><Message msg={ask} /></SessionCtx.Provider>);
+  expect(shown(false)).toContain(">Run<");
+  expect(shown(false)).toContain(">Cancel<");
+  expect(shown(true)).not.toContain(">Run<");
+  expect(shown(true)).not.toContain(">Cancel<");
+  expect(shown(true)).toContain("Run it?");
+});

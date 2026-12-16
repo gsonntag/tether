@@ -168,6 +168,8 @@ export function createRunner(o: RunnerOptions) {
   const broker = new RequestBroker(o.policy, { saved: prefs.requests(), closed: prefs.closedRequests(), persist: (open, closed) => prefs.setRequests(open, closed), log: o.log });
   const claudeAccounts = o.credentials?.file ? new ClaudeAccounts(join(dirname(o.credentials.file), "claude-accounts")) : undefined;
   const live = new LiveControl(core, broker, { idleMs: o.core?.idleMs, maxLive: o.core?.maxLive, attachmentsDir: o.attachmentsDir, credentials: o.credentials, claudeAccounts, costs });
+  // /status says the harness's version.
+  live.harnessVersion = async (h) => (await harnesses).find((x) => x.id === h)?.version;
   const stopHarnessLogin = registerHarnessLogin(ops, (harness, source) => {
     live.harnessLoginChanged(harness, source);
     if (!source) void core.refreshPlan(harness).catch(() => {});
@@ -366,7 +368,11 @@ export function createRunner(o: RunnerOptions) {
         fallbackMover: (f: NonNullable<LiveControl["fallbackMover"]>) => { live.fallbackMover = f; },
         fallbackArchiver: (f: NonNullable<LiveControl["fallbackArchive"]>) => { live.fallbackArchive = f; },
         fork: (id: string, f: ForkOptions = {}) => (forker ? forker(id, f) : Promise.reject(new Error("This runner can't fork sessions."))),
-        forker: (f: (id: string, o: ForkOptions) => Promise<string>) => { forker = f; },
+        forker: (f: (id: string, o: ForkOptions) => Promise<string>) => {
+          forker = f;
+          // /fork (SPEC §9 Commands): the whole session.
+          live.forker = (id) => f(id, {});
+        },
         moveSides: (from: string, to: string) => core.moveSides(from, to),
         sideChatsOf: (id: string) => core.o.prefs.sideChatsOf(id),
         closeDriver: async (id: string) => {
