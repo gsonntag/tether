@@ -1,5 +1,6 @@
 import { LOCAL_RUNNER_ID } from "../localMode";
-import { HOST_STATE_LABEL, hostConnection, hostOfRunner, hostsBridge, useHosts } from "../desktop";
+import { HOST_STATE_LABEL, hostConnection, hostOfRunner, hostsBridge, hostWait, useHosts } from "../desktop";
+import { HostWaitLine } from "./HostWait";
 import { runnerReady } from "../hostConnect";
 import { needsHarnessLogin } from "../../../shared/harnessLogin";
 import { HarnessLoginLink } from "./HarnessLogin";
@@ -97,6 +98,13 @@ function Inbox() {
   const now = useNow();
   const rows = useMemo(() => inbox(summaries), [summaries]);
   const many = runners.filter((r) => r.online).length > 1;
+  // Desktop app: SSH hosts still connecting (or failing to): their sessions show here once they're in.
+  const linkOpen = useStore((s) => s.link === "open");
+  const hosts = useHosts((s) => s.hosts);
+  const waits = linkOpen ? hosts.flatMap((h) => {
+    const w = hostWait(h, runners.find((r) => r.id === h.runnerId)?.online);
+    return w && w.kind !== "off" ? [{ host: h, wait: w }] : [];
+  }) : [];
   const unread = rows.filter((r) => r.inbox === "failed" || r.inbox === "finished" || (r.failure && needsHarnessLogin(r.failure)));
   // A session on a host that isn't connected: the host connects first (hostConnect.ts).
   const markRead = (r: InboxRow) => void runnerReady(r.runnerId).then(() => rpc(r.runnerId, "setRead", { sessionId: r.id, read: true })).catch(() => {});
@@ -115,6 +123,13 @@ function Inbox() {
           {unread.length > 1 && <Button label="Mark all read" size="sm" variant="ghost" onClick={() => unread.forEach(markRead)} />}
         </span>
       </div>
+      {waits.length > 0 && (
+        <div className="t-home-host-waits">
+          {waits.map(({ host, wait }) => (
+            <HostWaitLine key={host.id} host={host} wait={wait} />
+          ))}
+        </div>
+      )}
       {rows.length === 0 ? (
         <div className="t-empty-card">Finished and failed turns show here until you look at them.</div>
       ) : (
@@ -194,6 +209,7 @@ function RunnerCard({ runner, linkOpen }: { runner: KnownRunner; linkOpen: boole
   // An SSH host's own state: "Not connected" (Connect in the menu), not a runner gone offline.
   const host = useHosts((s) => (local && !isLocal ? hostOfRunner(s.hosts, runner.id) : undefined));
   const hostConn = host ? hostConnection(host) : undefined;
+  const wait = hostWait(host, runner.online);
   const [renaming, setRenaming] = useState(false);
   const [renameBusy, setRenameBusy] = useState(false);
   const nameInput = useRef<HTMLInputElement>(null);
@@ -225,9 +241,10 @@ function RunnerCard({ runner, linkOpen }: { runner: KnownRunner; linkOpen: boole
   const live = linkOpen && runner.online;
   const line = live
     ? [status.label, working ? `${working} working` : "", waiting.length ? `${waiting.length} need${waiting.length === 1 ? "s" : ""} you` : "", check ?? ""].filter(Boolean).join(" · ")
-    : [host && linkOpen ? HOST_STATE_LABEL[host.state] : status.label, check ?? ""].filter(Boolean).join(" · ");
+    : [host && linkOpen ? (wait?.kind === "failed" ? "Couldn't connect" : HOST_STATE_LABEL[host.state]) : status.label, check ?? ""].filter(Boolean).join(" · ");
   const menu = [
     ...(host && hostConn === "connect" ? [<DropdownMenuItem key="connect" label="Connect" onClick={() => void hostsBridge()?.connect(host.id)} />] : []),
+    ...(host && wait?.kind === "failed" && !wait.trying ? [<DropdownMenuItem key="retry" label="Retry now" onClick={() => void hostsBridge()?.connect(host.id).catch(() => {})} />] : []),
     ...(host && hostConn === "disconnect" ? [<DropdownMenuItem key="disconnect" label="Disconnect" onClick={() => void hostsBridge()?.disconnect(host.id)} />] : []),
     ...(live && !isLocal ? [<DropdownMenuItem key="ping" label="Ping" onClick={() => void ping()} />] : []),
     ...(canRename ? [<DropdownMenuItem key="rename" label="Rename" isDisabled={renameBusy} onClick={() => { editingName.current = true; setRenaming(true); }} />] : []),

@@ -197,6 +197,17 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   Connect (or the next launch with Always connect). A dropped connection retries until Disconnect.
   Opening one of a host's sessions, or marking it read, connects the host (`web/src/hostConnect.ts`)
   instead of saying the runner is offline.
+- **While a host connects** (at launch, after sleep, a dropped connection) its sessions aren't gone,
+  and the page says so (`desktop.ts` hostWait, `HostWait.tsx`). Its sidebar group keeps a line
+  under the host: a spinner and "Connecting to <host>…" (with "Waiting for its runner." once the
+  tunnel is up); the sessions this window still has from before stay listed, grayed, until it's
+  back (nothing is kept across launches). A try that failed shows "Couldn't reach <host>" and why
+  (the tunnel keeps the last failure while the next try runs, so it doesn't flicker), then
+  "Trying again…" or **Retry** (Connect on a host already trying starts its next try now). A host
+  that needs attention links its page. Home's Sessions has the same line; one of its sessions
+  opened meanwhile says "Waiting for <host> to connect…" (or why not, with Retry or Connect), not
+  "Can't open this session", and opens by itself once it's in. The web app has no hosts: nothing
+  changes there.
 - **A host's page** has its checklist and tools (Always connect, Connect or Disconnect, Check again,
   Update runner (not for a guest), Remove) and a **Terminal** on its right half: a shell in the host's home folder
   (reusing one already open there); End closes it.

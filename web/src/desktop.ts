@@ -71,6 +71,8 @@ export interface HostView {
   /** the tunnel: stopped, connecting, up, or down (trying again) */
   tunnel: "stopped" | "connecting" | "up" | "down";
   detail: string;
+  /** why the last try to connect failed, while it keeps trying (absent from an older app) */
+  failure?: string | null;
   steps: HostStep[];
   os: string | null;
   osVersion: string | null;
@@ -196,4 +198,39 @@ export function splitSteps(steps: HostStep[]) {
 export function hostConnection(h: Pick<HostView, "state" | "tunnel" | "busy">): "connect" | "disconnect" | undefined {
   if (h.busy || h.state === "removing") return undefined;
   return h.state === "connected" || h.tunnel !== "stopped" ? "disconnect" : "connect";
+}
+
+/**
+ * What the page says about an SSH host whose runner isn't here yet, so its sessions read as on their
+ * way, not gone: connecting (at launch, after sleep, a reconnect), failing and trying again (with
+ * why, and Retry), needing attention (its page), or not connected (Connect). Nothing once the runner
+ * is online, for a host being removed, or one not set up yet (it has no sessions).
+ */
+export interface HostWait {
+  kind: "connecting" | "failed" | "attention" | "off";
+  /** "Connecting to devbox…", "Couldn't reach devbox", "devbox needs attention", "devbox isn't connected" */
+  title: string;
+  /** why it failed, or what it's doing now */
+  detail?: string;
+  /** a try is running now (a spinner), else it's waiting to try again (Retry) */
+  trying: boolean;
+}
+
+export function hostWait(host: HostView | undefined, runnerOnline: boolean | undefined): HostWait | undefined {
+  if (!host || runnerOnline || !host.runnerId || !host.setupDone) return undefined;
+  const n = host.name || host.alias;
+  switch (host.state) {
+    case "removing":
+      return undefined;
+    case "setting_up":
+      return { kind: "connecting", title: `Setting up ${n}…`, trying: true };
+    case "attention":
+      return { kind: "attention", title: `${n} needs attention`, detail: host.error || splitSteps(host.steps).current?.message || undefined, trying: false };
+    case "disconnected":
+      return { kind: "off", title: `${n} isn't connected`, trying: false };
+  }
+  // connecting, reconnecting, or connected with its runner not at this page yet
+  const failure = host.failure || (host.tunnel === "down" ? host.detail : "");
+  if (failure) return { kind: "failed", title: `Couldn't reach ${n}`, detail: failure.replace(/\s*Trying again\.$/u, ""), trying: host.tunnel !== "down" };
+  return { kind: "connecting", title: `Connecting to ${n}…`, ...(host.tunnel === "up" || host.state === "connected" ? { detail: "Waiting for its runner." } : {}), trying: true };
 }

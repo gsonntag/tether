@@ -486,6 +486,68 @@ test('the tunnel keeps trying with backoff, and stops for good when told', async
   assert.equal(args[args.indexOf('-R') + 1], '/home/t/.tether/run/app.sock:/tmp/x.sock');
 });
 
+test('a failed try is remembered while the next one runs; Retry tries now instead of after the wait', async () => {
+  const f = fakeHost();
+  let before = 0;
+  const t = new HostTunnel({ alias: 'drop-me', remoteSocket: '/home/t/.tether/run/app.sock', localSocket: '/tmp/x.sock', sshPath: FAKE_SSH, env: f.env, backoff: [60_000], upAfterMs: 5000, beforeStart: async () => before++ });
+  assert.equal(t.retryNow(), false, 'nothing to retry before it starts');
+  const down = new Promise((r) => t.on('state', (s) => s === 'down' && r()));
+  t.start();
+  await down;
+  assert.equal(t.state, 'down');
+  assert.match(t.failure, /refused the connection's socket forward/);
+  assert.equal(before, 1);
+  // The wait is a minute: Retry starts the next try at once, and the failure stays until it ends.
+  assert.equal(t.retryNow(), true);
+  assert.equal(t.state, 'connecting');
+  assert.match(t.failure, /refused/, 'still says why the last try failed');
+  assert.equal(t.retryNow(), false, 'already trying');
+  await sleep(50);
+  assert.equal(before, 2);
+  t.stop();
+  assert.equal(t.failure, '', 'cleared when stopped');
+
+  const up = new HostTunnel({ alias: 'devbox', remoteSocket: '/home/t/.tether/run/app.sock', localSocket: '/tmp/x.sock', sshPath: FAKE_SSH, env: f.env, upAfterMs: 50 });
+  up.failure = 'old';
+  up.start();
+  await sleep(250);
+  assert.equal(up.state, 'up');
+  assert.equal(up.failure, '', 'cleared once up');
+  up.stop();
+});
+
+test('the view: a host that keeps failing says why while it tries again; Connect on it tries now', async () => {
+  const dir = tmp();
+  const tokensFile = join(dir, 'runner-tokens.json');
+  prepareTokens(tokensFile);
+  const file = join(dir, 'hosts.json');
+  writeFileSync(file, JSON.stringify({ hosts: [{ id: 'h_00000000000000b1', alias: 'away', name: 'away', runnerId: 'runner-x', home: '/home/t', setupDone: true, always: true, connect: true }] }));
+  const { EventEmitter } = require('node:events');
+  const client = Object.assign(new EventEmitter(), { runners: new Map() });
+  const hm = new HostManager({ file, tokensFile, localSocket: '/tmp/x.sock', client, runtime: { root: dir, dev: true }, cacheDirs: [], instance: INSTANCE });
+  const calls = [];
+  const fake = { wanted: false, failure: '', start: () => ((fake.wanted = true), calls.push('start')), retryNow: () => calls.push('retryNow'), stop: () => {} };
+  hm.tunnelFor = (h) => (hm.liveOf(h.id).tunnel = fake);
+  const h = hm.hosts[0];
+  const l = hm.liveOf(h.id);
+  await hm.connect(h.id);
+  assert.deepEqual(calls, ['start']);
+  l.tunnelState = 'connecting';
+  assert.equal(hm.view(h).failure, null, 'a first try is just connecting');
+  fake.failure = 'The host could not be reached.';
+  l.tunnelState = 'down';
+  assert.equal(hm.view(h).state, 'reconnecting');
+  assert.equal(hm.view(h).failure, 'The host could not be reached.');
+  l.tunnelState = 'connecting';
+  assert.equal(hm.view(h).state, 'connecting');
+  assert.equal(hm.view(h).failure, 'The host could not be reached.', 'kept while the next try runs');
+  await hm.connect(h.id);
+  assert.deepEqual(calls, ['start', 'retryNow'], 'Connect on a host already trying: the next try now');
+  l.tunnelState = 'stopped';
+  assert.equal(hm.view(h).failure, null);
+  hm.shutdown();
+});
+
 test('the host list: add starts setup, views carry no secrets, remove forgets the host and its token', async () => {
   const f = fakeHost();
   const dir = tmp();

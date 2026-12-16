@@ -4442,3 +4442,43 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-panel-tabs-scroll::-webkit-scrollbar { display: none; }
 .t-panel-tabs-scroll:empty { display: none; }
 .t-panel-tabs { overflow: visible; }
+
+/* An SSH host whose runner isn't here yet (HostWait.tsx): connecting, couldn't be reached (why, Retry),
+   needs attention. A quiet line in its sidebar group and on Home; its older rows grayed meanwhile. */
+.t-host-wait {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--t-quiet);
+}
+.t-host-wait-mark { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 13px; height: 16px; }
+.t-host-wait-mark svg, .t-host-wait-mark .astryx-icon { width: 13px; height: 13px; }
+.t-host-wait.failed .t-host-wait-mark, .t-host-wait.attention .t-host-wait-mark { color: var(--t-attention); }
+.t-host-wait-mark .t-host-dot { margin: 0; }
+.t-host-wait-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.t-host-wait-title { color: var(--t-muted); }
+.t-host-wait-detail {
+  font-size: 11px;
+  color: var(--t-faint);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.t-host-wait-actions { display: flex; align-items: center; gap: 10px; font-size: 11px; }
+.t-host-wait-trying { display: inline-flex; align-items: center; gap: 6px; color: var(--t-faint); }
+.t-host-waiting > .t-tree-folder { opacity: 0.5; }
+.t-home-host-waits {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 10px;
+  padding: 4px 6px;
+  border: 1px solid var(--t-line);
+  border-radius: 8px;
+}
+.t-host-wait-page { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 64px 24px; text-align: center; }
+.t-host-wait-page-detail { margin: 0; font-size: 13px; color: var(--t-quiet); }
