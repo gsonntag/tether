@@ -18,7 +18,9 @@
 //           runner starts a daemon there, which installs its release and repoints
 //           packages/app-server-daemon/current by that home's path: through a link it rewrote
 //           ~/.codex's own pin to a /tmp path that later vanished. The runner now refuses to start or
-//           use a daemon in such a home (adapters/codex/daemon.ts).
+//           use a daemon in such a home (adapters/codex/daemon.ts). If an earlier run already
+//           broke ~/.codex's pin (plain `codex` says "daemon executable not found"), repair it with
+//           `codex app-server daemon update --from-cli --yes && codex app-server daemon update`.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
