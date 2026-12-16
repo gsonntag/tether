@@ -1,0 +1,131 @@
+(globalThis as any).location ??= { protocol: "http:", host: "localhost", hash: "", search: "" };
+(globalThis as any).document ??= { addEventListener() {}, removeEventListener() {}, visibilityState: "visible" };
+(globalThis as any).window ??= { addEventListener() {}, removeEventListener() {} };
+(globalThis as any).requestAnimationFrame ??= () => 0;
+(globalThis as any).matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+(globalThis as any).localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} };
+
+import { afterAll, expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { HostStep, HostView } from "../desktop";
+
+const calls: string[] = [];
+(globalThis as any).tetherDesktop = { desktop: true, platform: "darwin", hosts: new Proxy({}, { get: (_t, k) => (...a: unknown[]) => (calls.push(`${String(k)} ${JSON.stringify(a)}`), Promise.resolve()) }) };
+afterAll(() => delete (globalThis as any).tetherDesktop);
+
+const { HostPage, SwitchConsequences } = await import("./HostPage");
+const { useHosts, alsoUsedBy } = await import("../desktop");
+const { useStore } = await import("../store");
+
+const CLOUD = "instance-20260403-0633";
+const ok = (id: string, label = id): HostStep => ({ id, label, status: "ok" });
+const base: HostView = {
+  id: "h_0000000000000001",
+  alias: "devbox",
+  name: "Dev box",
+  runnerId: CLOUD,
+  use: "guest",
+  guest: { name: "dev", service: "tether-runner", upstreamsDir: "/home/me/.config/tether/upstreams.d" },
+  existing: { state: "capable", runnerId: CLOUD, name: "dev", service: "tether-runner", upstreamsDir: "/home/me/.config/tether/upstreams.d" },
+  always: true,
+  setupDone: true,
+  state: "connected",
+  busy: null,
+  tunnel: "up",
+  detail: "",
+  steps: ["reach", "host_key", "sign_in", "platform", "git", "existing", "folder", "linger", "join", "connect", "harnesses"].map((s) => ok(s)),
+  os: "Linux",
+  osVersion: "Ubuntu 24.04",
+  arch: "x86_64",
+  mode: null,
+  runtimeId: null,
+  appRuntimeId: "0.1.0-abc",
+  updateAvailable: false,
+  hostKey: null,
+  error: null,
+};
+// Server rendering reads a store's initial state (zustand's server snapshot): set it there too, and put it back after.
+const hostsInitial = { ...useHosts.getInitialState() };
+const runnersInitial = useStore.getInitialState().runners;
+afterAll(() => {
+  Object.assign(useHosts.getInitialState(), hostsInitial);
+  Object.assign(useStore.getInitialState(), { runners: runnersInitial });
+});
+const page = (h: HostView, runner?: object) => {
+  const hosts = { hosts: [h], loaded: true };
+  const runners = { runners: runner ? [{ id: h.runnerId, name: "dev", hostname: "devbox", version: "0.1.0", protocol: 2, harnesses: [], online: true, ...runner } as any] : [] };
+  Object.assign(useHosts.getInitialState(), hosts);
+  Object.assign(useStore.getInitialState(), runners);
+  useHosts.setState(hosts);
+  useStore.setState(runners);
+  return renderToStaticMarkup(<HostPage hostId={h.id} />);
+};
+
+test("a guest host: no Update runner, who runs it, its build, and Also used by from hello's upstreams", () => {
+  const html = page(base, { build: { commit: "a1b2c3d", date: "2026-12-16", dirty: false, behind: 3 }, upstreams: [{ kind: "cloud", label: "tether.example", connected: true }, { kind: "desktop", label: "Tether on other-mac", connected: false }] });
+  expect(html).not.toContain("Update runner");
+  expect(html).toContain("Uses dev (instance-20260403-0633), the runner already on devbox, run by its own service (tether-runner).");
+  expect(html).toContain("Runner build a1b2c3d, 3 behind.");
+  expect(html).toContain("never updates, restarts or removes it");
+  expect(html).toContain("Also used by: tether.example (web app), Tether on other-mac (not connected)");
+  expect(html).not.toContain("Switch to the runner already on this host");
+  expect(html).not.toContain("don&#x27;t work in one session from both");
+  expect(html).toContain("Remove host");
+});
+
+test("alsoUsedBy names the web app and other computers", () => {
+  expect(alsoUsedBy(undefined)).toEqual([]);
+  expect(alsoUsedBy([{ kind: "cloud", label: "tether.example", connected: true }])).toEqual(["tether.example (web app)"]);
+});
+
+test("the existing step: two choices, the recommended one with the owner-rights consent", () => {
+  const consent = "devbox already runs a Tether runner, dev (instance-20260403-0633), as the tether-runner service, which your web app uses. … Every app connected to a runner gets full owner rights on it … never updates, restarts or removes that runner";
+  const step: HostStep = {
+    id: "existing",
+    label: "Tether runner already there",
+    status: "action",
+    code: "existing_runner",
+    message: "devbox already runs Tether's runner. Use it from this computer too, or install a separate one?",
+    action: { id: "use_existing", kind: "one-click", label: "Use the runner already on devbox", recommended: true, description: consent, secondary: { id: "install_separate", kind: "one-click", label: "Install a separate runner", description: "Tether installs a runner of its own…" } },
+  };
+  const html = page({ ...base, use: null, setupDone: false, state: "attention", runnerId: "runner-devbox", guest: null, steps: [ok("reach"), ok("git"), step, { id: "folder", label: "Tether folder", status: "pending" }] });
+  expect(html).toContain("Use the runner already on devbox");
+  expect(html).toContain("Recommended");
+  expect(html).toContain("Install a separate runner");
+  expect(html).toContain("full owner rights");
+  expect(html.indexOf("Use the runner already on devbox")).toBeLessThan(html.indexOf("Install a separate runner"));
+});
+
+test("a runner that can't be joined yet: the person's steps there, and only a separate runner", () => {
+  const step: HostStep = { id: "existing", label: "Tether runner already there", status: "action", code: "existing_old", message: "… add TETHER_UPSTREAMS_DIR=1 to ~/.config/tether/runner.env and restart it …", action: { id: "install_separate", kind: "one-click", label: "Install a separate runner" } };
+  const html = page({ ...base, use: null, setupDone: false, state: "attention", guest: null, steps: [step] });
+  expect(html).toContain("TETHER_UPSTREAMS_DIR=1");
+  expect(html).toContain("Install a separate runner");
+  expect(html).toContain("Check again");
+  expect(html).not.toContain("Recommended");
+});
+
+test("a host Tether set up itself offers the switch when a runner that takes more apps is there; a legacy one gets the steps", () => {
+  const own: HostView = { ...base, use: "own", guest: null, runnerId: "runner-devbox", mode: "systemd", runtimeId: "0.1.0-abc" };
+  const html = page(own);
+  expect(html).toContain("Switch to the runner already on this host");
+  expect(html).toContain("Update runner");
+  expect(html).toContain("don&#x27;t work in one session from both at once");
+  const legacy = page({ ...own, existing: { state: "legacy", runnerId: CLOUD, name: null, service: "tether-runner", upstreamsDir: null } });
+  expect(legacy).not.toContain("Switch to the runner already on this host");
+  expect(legacy).toContain("TETHER_UPSTREAMS_DIR=1");
+  expect(page({ ...own, existing: null })).not.toContain("another Tether runner");
+});
+
+test("the switch's confirmation says what really happens: verified first, the old runner's files not moved, transcripts read from the harnesses' files", () => {
+  const html = renderToStaticMarkup(<SwitchConsequences alias="devbox" short="dev" />);
+  expect(html).toContain("This computer first connects to dev; only once that works");
+  expect(html).toContain("If anything fails on the way, nothing is switched.");
+  expect(html).toContain("not moved or merged");
+  expect(html).toContain("names, pins, notices and API costs of its sessions");
+  expect(html).toContain("dev doesn&#x27;t show those");
+  expect(html).toContain("<code>~/.claude</code>");
+  expect(html).toContain("which any runner there reads");
+  // Not the old claim that the old runner's transcripts move under the new one.
+  expect(html).not.toContain("show under");
+});

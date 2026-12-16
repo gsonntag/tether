@@ -168,6 +168,27 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   `RemoteCommand=none`, `ControlMaster=no` and `ControlPath=none`. The host's state is stamped with
   the app's instance id; a host set up by Tether on another computer is left alone until **Take
   over**. **Remove** deletes only the app's own entries in `~/.tether`.
+- **Guest mode: one runner per host.** When the host already runs a Tether runner that takes more
+  than one app (`TETHER_UPSTREAMS_DIR`; it says so in `~/.local/state/tether/runners/<id>.json`),
+  the checklist's "Tether runner already there" step asks once: **Use the runner already on
+  <host>** (recommended; the consent says every connected app gets full owner rights) or **Install
+  a separate runner** (as before). A guest installs nothing: it adopts that runner's id (its token
+  in `runner-tokens.json` is named after it, which local mode allows for any id but `app` and
+  `runner`), writes `desktop-<instance>.json` (mode 600, through mktemp and a rename) in the
+  runner's upstreams folder after checking it is a real folder of the user's with mode 700, the
+  one the discovery file names, and that every folder above its real path is root's or the user's
+  and writable by nobody else (it then works inside it by relative names and checks it again right
+  before the rename; a folder moved or replaced meanwhile gets nothing), and tunnels to its own `~/.tether/run/<instance>.sock`. It never
+  starts, stops, restarts, updates or removes that runner: its host page has no Update runner, its
+  check before connecting only checks (a stopped runner is explained, with the command to run
+  there), and Remove deletes only its own file and socket. The page says which other apps use the
+  runner (hello's `upstreams`). A runner without a discovery file is too old or not opted in: the
+  step says to update it, add `TETHER_UPSTREAMS_DIR=1` to its `runner.env` and restart it, which is
+  the person's to do. A host Tether set up itself offers **Switch to the runner already on this
+  host** when one is found: the app joins that runner and waits for it to connect under its id; only
+  then does its own runner stop and its service go (its files in `~/.tether` stay, not merged). A
+  failure on the way rolls back: its file there goes, its own runner runs (started again if it had
+  been stopped) and connects again, and the page shows the error.
 - **Connecting a host.** Each host has **Always connect** (off for new hosts; hosts saved before keep
   how they connected). Only those connect when Tether opens. The rest show a gray dot, "Not
   connected" and **Connect** (the sidebar row, the host page's header, Home's runner card).
@@ -177,7 +198,7 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   Opening one of a host's sessions, or marking it read, connects the host (`web/src/hostConnect.ts`)
   instead of saying the runner is offline.
 - **A host's page** has its checklist and tools (Always connect, Connect or Disconnect, Check again,
-  Update runner, Remove) and a **Terminal** on its right half: a shell in the host's home folder
+  Update runner (not for a guest), Remove) and a **Terminal** on its right half: a shell in the host's home folder
   (reusing one already open there); End closes it.
 - **Notifications.** The runner's notifier (the push module) also sends each notice as a `notify`
   frame; in local mode the server passes it to the windows that see that runner, and the app shows it
@@ -191,11 +212,12 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   `xvfb-run -a node smoke/smoke.mjs` (the packaged app, a fake harness); `test/ssh-e2e.mjs` against a
   Docker host; `smoke/mac-real.mjs`, `mac-host.mjs`, `mac-peers.mjs` on a real Mac.
 
-**Known gaps.** An SSH host that also runs the web app's runner (`tether-runner`) gets a second one
-(`tether-desktop-runner`); both read the same `~/.claude` sessions, so one session can be driven
-from both apps at once. Merging the two is under way: a runner can now serve the web app and Macs at
-once (§3, "One runner, several servers"); the app joining such a runner as a guest is next. Moving a
-session to another runner isn't planned now.
+**Known gaps.** An SSH host whose runner (`tether-runner`) doesn't take other apps yet, or a host
+where the person chose **Install a separate runner**, has two runners (`tether-desktop-runner` too);
+both read the same `~/.claude` sessions, so one session can be worked on from both apps at once.
+Guest mode (above) avoids that. Moving the old desktop runner's Tether data (queues, keys) into the
+runner a host switched to is a merge tool, not written yet. Several Macs joining a runner a Mac
+installed itself still means Take over. Moving a session to another runner isn't planned now.
 
 ## 4. Domain model
 

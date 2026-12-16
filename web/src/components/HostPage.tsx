@@ -3,6 +3,11 @@
 // harnesses its runner found with their versions and sign-in, its sessions, and the connection's
 // tools: Always connect, Connect or Disconnect, Check again, Update runner, Remove. A host that isn't
 // connected has Connect in its header too.
+// A guest host (it uses the Tether runner already there, docs/notes/desktop-plan.md, "Guest mode") has no
+// Update runner: that runner is run by its own service, and Tether never updates, restarts or
+// removes it; Remove takes away only Tether's own file there. Its page says which other apps use the
+// runner (hello's `upstreams`). A host Tether set up itself offers "Switch to the runner already on
+// this host" when its check found one.
 // Everything about the host comes from the app's main process (desktop.ts); its runner's harnesses
 // and sessions come from the server like any runner's.
 
@@ -14,7 +19,8 @@ import { TermView } from "./TermView";
 import { harnessLoginHref, type HarnessLoginStatus } from "../../../shared/harnessLogin";
 import { HARNESS_LABELS, type HarnessId } from "../../../shared/transcript";
 import { rpc } from "../connection";
-import { bridgeError, HOST_STATE_LABEL, hostConnection, hostDot, hostsBridge, splitSteps, useHosts, type HostAction, type HostStep, type HostView } from "../desktop";
+import { alsoUsedBy, bridgeError, HOST_STATE_LABEL, hostConnection, hostDot, hostsBridge, splitSteps, useHosts, type HostAction, type HostStep, type HostView } from "../desktop";
+import type { RunnerInfo } from "../../../shared/protocol";
 import { navigate, openSession } from "../route";
 import { folderName, recentSessions } from "../sessionList";
 import { newSessionDraft, useStore } from "../store";
@@ -61,10 +67,10 @@ export function HostPage({ hostId }: { hostId: string }) {
       <div className="t-host-split">
         <div className="t-page-body">
           <div className="t-page-column">
-            <StatusSection host={host} />
+            <StatusSection host={host} runner={runner} />
             <HarnessesSection host={host} online={!!runner} harnesses={runner?.harnesses ?? []} />
             <SessionsSection host={host} />
-            <ToolsSection host={host} />
+            <ToolsSection host={host} runner={runner} />
           </div>
         </div>
         {terminal && runner && <HostTerminal runnerId={runner.id} folder={runner.userHome ?? "~"} name={host.name} onClose={() => setTerminal(false)} />}
@@ -73,7 +79,7 @@ export function HostPage({ hostId }: { hostId: string }) {
   );
 }
 
-function StatusSection({ host }: { host: HostView }) {
+function StatusSection({ host, runner }: { host: HostView; runner?: RunnerInfo }) {
   const { passed, current, later } = splitSteps(host.steps);
   const [showPassed, setShowPassed] = useState(false);
   const links = host.steps.flatMap((s) => s.links ?? []);
@@ -88,6 +94,7 @@ function StatusSection({ host }: { host: HostView }) {
         {/* Why the connection is down; a failed step says it itself below. */}
         {host.detail && host.state !== "connected" && !(current && current.status !== "running") ? <span className="t-host-detail"> · {host.detail}</span> : null}
       </div>
+      {host.use === "guest" && host.setupDone && <GuestRunnerNote host={host} runner={runner} />}
       {host.steps.length > 0 && (
         <div className="t-checklist" aria-label="Setup checklist">
           {passed.length > 0 && (
@@ -176,6 +183,7 @@ function StepFix({ host, action }: { host: HostView; action: HostAction }) {
     }
   };
   if (!bridge) return null;
+  if (action.id === "use_existing" || action.id === "install_separate") return <RunnerChoice host={host} action={action} />;
   if (action.id === "accept_host_key") {
     return host.hostKey ? (
       <HostKeyFix host={host} />
@@ -219,6 +227,51 @@ function StepFix({ host, action }: { host: HostView; action: HostAction }) {
       {action.secondary && assisted(action.secondary, false)}
       {terminal && <FixTerminal hostId={host.id} fix={terminal.id} onClose={() => setTerminal(undefined)} />}
     </>
+  );
+}
+
+/**
+ * The existing step's question: use the Tether runner already on the host (recommended; the consent
+ * says every app connected to it gets full owner rights), or install a separate one. For a runner
+ * that can't be joined yet, the step's message has the person's steps there, and only the second.
+ */
+function RunnerChoice({ host, action }: { host: HostView; action: HostAction }) {
+  const bridge = hostsBridge()!;
+  const [busy, setBusy] = useState<"guest" | "own">();
+  const [error, setError] = useState<string>();
+  const choose = async (choice: "guest" | "own") => {
+    setBusy(choice);
+    setError(undefined);
+    try {
+      await bridge.chooseRunner(host.id, choice);
+    } catch (e) {
+      setError(bridgeError(e));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  const options = [action, action.secondary].filter((a): a is HostAction => !!a);
+  return (
+    <div className="t-fix t-runner-choice" role="group" aria-label="Which runner to use">
+      {options.map((a) => {
+        const choice = a.id === "use_existing" ? "guest" : "own";
+        return (
+          <div key={a.id} className={`t-runner-option${a.recommended ? " recommended" : ""}`}>
+            <div className="t-runner-option-head">
+              <Button label={busy === choice ? "Working…" : a.label} size="sm" variant={a.recommended ? "primary" : "secondary"} isDisabled={!!busy || !!host.busy} onClick={() => void choose(choice)} />
+              {a.recommended && <span className="t-runner-recommended">Recommended</span>}
+            </div>
+            {a.description && <p className="t-fix-text">{a.description}</p>}
+          </div>
+        );
+      })}
+      {action.id === "install_separate" && (
+        <div className="t-fix-actions">
+          <CheckAgain host={host} />
+        </div>
+      )}
+      {error && <div className="t-inline-status error">{error}</div>}
+    </div>
   );
 }
 
@@ -352,8 +405,99 @@ function SessionsSection({ host }: { host: HostView }) {
   );
 }
 
-function ToolsSection({ host }: { host: HostView }) {
+/** The runner a guest uses (under its status): who runs it, its build, and which other apps use it too. */
+function GuestRunnerNote({ host, runner }: { host: HostView; runner?: RunnerInfo }) {
+  const name = host.guest?.name && host.guest.name !== host.runnerId ? `${host.guest.name} (${host.runnerId})` : (host.runnerId ?? "");
+  const build = runner?.build;
+  const others = alsoUsedBy(runner?.upstreams);
+  return (
+    <>
+      <div className="t-host-quiet">
+        Uses {name}, the runner already on {host.alias}, run by its own service{host.guest?.service ? ` (${host.guest.service})` : ""}.
+        {build ? ` Runner build ${build.commit}${build.behind ? `, ${build.behind} behind` : ""}.` : ""} Tether on this computer never updates, restarts or removes it: update it on {host.alias}.
+      </div>
+      {others.length > 0 && (
+        <div className="t-host-quiet t-host-also" aria-label="Also used by">
+          Also used by: {others.join(", ")}
+        </div>
+      )}
+    </>
+  );
+}
+
+/**
+ * What switching does, as the confirmation says it: the runner there is verified before this
+ * computer's own one stops; the old runner's files stay where they are (nothing is merged); what
+ * shows under the runner there is what any runner on the host reads (the harnesses' own files).
+ */
+export function SwitchConsequences({ alias, short }: { alias: string; short: string }) {
+  return (
+    <>
+      <p className="t-fix-text">
+        This computer first connects to {short}; only once that works does Tether stop this computer's own runner on {alias} (tether-desktop-runner) and remove its service. If anything fails on the way, nothing is switched. Sessions running in the old runner stop.
+      </p>
+      <p className="t-fix-text">
+        Its files stay in <code>~/.tether</code> and are not moved or merged: its settings, the keys and accounts added to it, the names, pins, notices and API costs of its sessions, and Codex threads on its API keys. {short} doesn't show those. The conversations on your harnesses' own sign-ins are the harnesses' files in your home folder on {alias} (such as <code>~/.claude</code> and <code>~/.codex</code>), which any runner there reads, so {short} lists them as its own sessions.
+      </p>
+      <p className="t-fix-text">
+        Every app connected to a runner gets full owner rights on it, this computer and your web app alike. Tether on this computer never updates, restarts or removes {short}.
+      </p>
+    </>
+  );
+}
+
+/** A host Tether set up itself, where its check found a runner that takes more apps: switch to it (confirmed). */
+function SwitchToExisting({ host }: { host: HostView }) {
   const bridge = hostsBridge()!;
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const e = host.existing!;
+  const name = e.name && e.name !== e.runnerId ? `${e.name} (${e.runnerId})` : (e.runnerId ?? "the runner there");
+  const short = e.name ?? e.runnerId ?? "it";
+  return (
+    <div className="t-fix t-switch-runner" role="group" aria-label="Switch to the runner already on this host">
+      <p className="t-fix-text">
+        {host.alias} also runs {name}{e.service ? `, as the ${e.service} service` : ""}, the runner your web app uses. This computer can use it instead of its own: one runner, the same sessions in both apps.
+      </p>
+      {!confirm ? (
+        <div className="t-fix-actions">
+          <Button label="Switch to the runner already on this host…" size="sm" variant="secondary" isDisabled={!!host.busy} onClick={() => setConfirm(true)} />
+        </div>
+      ) : (
+        <>
+          <SwitchConsequences alias={host.alias} short={short} />
+          <div className="t-fix-actions">
+            <Button
+              label={busy ? "Switching…" : `Switch to ${short}`}
+              size="sm"
+              variant="primary"
+              isDisabled={busy || !!host.busy}
+              onClick={async () => {
+                setBusy(true);
+                setError(undefined);
+                try {
+                  await bridge.switchToExisting(host.id);
+                  setConfirm(false);
+                } catch (x) {
+                  setError(bridgeError(x));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            />
+            <Button label="Cancel" size="sm" variant="ghost" isDisabled={busy} onClick={() => setConfirm(false)} />
+          </div>
+        </>
+      )}
+      {error && <div className="t-inline-status error">{error}</div>}
+    </div>
+  );
+}
+
+function ToolsSection({ host, runner }: { host: HostView; runner?: RunnerInfo }) {
+  const bridge = hostsBridge()!;
+  const guest = host.use === "guest";
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -382,22 +526,39 @@ function ToolsSection({ host }: { host: HostView }) {
       <div className="t-fix-actions">
         {connected ? <Button label="Disconnect" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => void run(() => bridge.disconnect(host.id))} /> : <Button label="Connect" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => void run(() => bridge.connect(host.id))} />}
         <Button label="Check again" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => void run(() => bridge.check(host.id))} />
-        <Button label={host.busy === "update" ? "Updating…" : "Update runner"} size="sm" variant="secondary" isDisabled={busy || !!host.busy || !host.updateAvailable} onClick={() => void run(() => bridge.update(host.id))} />
+        {!guest && <Button label={host.busy === "update" ? "Updating…" : "Update runner"} size="sm" variant="secondary" isDisabled={busy || !!host.busy || !host.updateAvailable} onClick={() => void run(() => bridge.update(host.id))} />}
         <Button label="Remove host" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => setConfirm(true)} />
       </div>
+      {guest ? (
+        host.osVersion ? <div className="t-host-quiet">{host.osVersion}</div> : null
+      ) : (
+        <div className="t-host-quiet">
+          {host.runtimeId ? `Runner ${host.runtimeId}${host.updateAvailable ? `; this app has ${host.appRuntimeId}` : ""}` : "The runner isn't installed yet."}
+          {host.mode ? ` · ${host.mode === "systemd" ? "systemd user service" : host.mode === "launchd" ? "launchd agent" : "background process"}` : ""}
+          {host.osVersion ? ` · ${host.osVersion}` : ""}
+        </div>
+      )}
       <div className="t-host-quiet">
-        {host.runtimeId ? `Runner ${host.runtimeId}${host.updateAvailable ? `; this app has ${host.appRuntimeId}` : ""}` : "The runner isn't installed yet."}
-        {host.mode ? ` · ${host.mode === "systemd" ? "systemd user service" : host.mode === "launchd" ? "launchd agent" : "background process"}` : ""}
-        {host.osVersion ? ` · ${host.osVersion}` : ""}
+        Quitting Tether (or Disconnect) leaves {host.name}'s runner working; it reconnects {host.always ? "when Tether opens" : "when you press Connect"}.
+        {!guest && host.existing ? ` ${host.alias} also runs another Tether runner: both see the same harness sessions, so don't work in one session from both at once.` : ""}
       </div>
-      <div className="t-host-quiet">
-        Quitting Tether (or Disconnect) leaves {host.name}'s runner working; it reconnects {host.always ? "when Tether opens" : "when you press Connect"}. If {host.name} also runs a cloud Tether runner, both see the same harness sessions: don't drive one session from both at once.
-      </div>
+      {!guest && host.setupDone && host.existing?.state === "capable" && <SwitchToExisting host={host} />}
+      {!guest && host.setupDone && host.existing?.state === "legacy" && (
+        <div className="t-host-quiet">
+          To use one runner for both apps: on {host.alias}, add <code>TETHER_UPSTREAMS_DIR=1</code> to its <code>runner.env</code> and restart it ({host.existing.service ?? "tether-runner"}), updating it first if it's older. Then Check again here to switch. Tether never changes or restarts it for you.
+        </div>
+      )}
       {confirm && (
         <div className="t-fix t-remove-confirm" role="group" aria-label="Remove host">
-          <p className="t-fix-text">
-            Remove {host.name}? Tether stops its runner there and deletes <code>~/.tether</code> (the runner, its service and its settings). Sessions running there stop. The harnesses' own transcripts stay.
-          </p>
+          {guest ? (
+            <p className="t-fix-text">
+              Remove {host.name}? Tether disconnects and deletes only its own file in the runner's folder there{host.guest?.upstreamsDir ? <> (<code>{host.guest.upstreamsDir}</code>)</> : null} and its own socket. {host.guest?.name ?? "The runner"}, its service and its sessions keep running for your other apps.
+            </p>
+          ) : (
+            <p className="t-fix-text">
+              Remove {host.name}? Tether stops its runner there and deletes <code>~/.tether</code> (the runner, its service and its settings). Sessions running there stop. The harnesses' own transcripts stay.
+            </p>
+          )}
           <div className="t-fix-actions">
             <Button
               label={host.busy === "remove" ? "Removing…" : "Remove"}

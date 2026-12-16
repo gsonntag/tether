@@ -4226,6 +4226,16 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-check-row input { accent-color: #9a9da5; transform: translateY(1px); }
 .t-remove-confirm { padding: 10px 12px; border: 1px solid #5a3b37; border-radius: 8px; background: #241c1b; }
 .t-remove-confirm .t-fix-text, .t-remove-confirm .t-fix-actions { margin-left: 0; }
+/* The existing step's question (guest mode): two options, the recommended one first. */
+.t-runner-choice { margin-left: 21px; gap: 8px; }
+.t-runner-option { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--t-line); border-radius: 8px; background: var(--t-raised); }
+.t-runner-option.recommended { border-color: var(--t-line-strong, #4a4d55); }
+.t-runner-option-head { display: flex; align-items: center; gap: 8px; }
+.t-runner-recommended { color: var(--t-ok); font-size: 11.5px; font-weight: 560; }
+.t-runner-choice .t-fix-text, .t-runner-choice .t-fix-actions { margin-left: 0; }
+.t-switch-runner { padding: 10px 12px; border: 1px solid var(--t-line); border-radius: 8px; background: var(--t-raised); }
+.t-switch-runner .t-fix-text, .t-switch-runner .t-fix-actions { margin-left: 0; }
+.t-host-quiet code { font-family: var(--t-mono); font-size: 11px; color: var(--t-muted); }
 .t-host-harness, .t-host-session { align-items: center; }
 .t-host-harness .t-list-title, .t-host-session .t-list-title { flex: none; max-width: 60%; }
 .t-host-harness .t-grow, .t-host-session .t-grow { flex: 1; }

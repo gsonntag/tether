@@ -186,6 +186,30 @@ keeps working while the app is closed. Every ssh is strict about host keys and i
   **Terminal** in the host's home folder on its right half.
 - A host set up by Tether on another computer is left alone until you **Take over**.
 
+**A host that already runs Tether's runner** (the web app's `tether-runner`): the app can use that
+runner instead of installing a second one. The runner must take more than one app: set
+`TETHER_UPSTREAMS_DIR=1` in its `runner.env` (on a cloud runner, `~/.config/tether/runner.env`) and
+restart it (`systemctl --user restart tether-runner`); it then writes
+`~/.local/state/tether/runners/<id>.json`, which is how the app finds it. The app never edits
+`runner.env` or restarts that runner for you. Setup then asks once:
+
+- **Use the runner already on <host>** (recommended): nothing is installed. The app writes one file,
+  `desktop-<instance>.json` (mode 600), in the runner's `upstreams.d` folder (it checks that the
+  folder is yours, mode 700, not a link), and tunnels to its own socket,
+  `~/.tether/run/<instance>.sock`. The Mac sees the runner under its own id, the same sessions as
+  the web app. **Every app connected to a runner gets full owner rights on it**, so only join
+  runners you own. The host's page has no Update runner (update it on the host), says which other
+  apps use it ("Also used by"), and **Remove** deletes only the app's file and socket: the runner,
+  its service and its sessions keep running.
+- **Install a separate runner**: as above (`tether-desktop-runner`). Both runners see the same
+  harness sessions; don't work in one session from both apps at once.
+
+A runner that is too old, or wasn't started with `TETHER_UPSTREAMS_DIR`, can't be joined: setup says
+what to do there (update it, add the variable, restart it), or install a separate runner. A host the
+app set up itself offers **Switch to the runner already on this host** once a joinable runner is
+there: the app's own runner stops and its service is removed; its files in `~/.tether` (settings,
+keys, data) stay.
+
 **Sessions on different computers can message each other** while the app is open: `tether_sessions`
 lists the Mac's and its hosts' sessions as `<id>@<runner>`, and `tether_send`/`tether_ask` reach
 them.
