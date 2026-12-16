@@ -6,6 +6,7 @@
 // on a Tether-managed source (an API key, Azure, Bedrock) runs on a private host of its own
 // (sources.ts, privateHost.ts) and never changes host: another source carries it to a new session.
 
+import { OPENCODE_TERMINAL_COMMANDS, opencodeCommandRoute } from "./commands";
 import { basename } from "node:path";
 import { LEVELS } from "../../../../shared/move";
 import type { Msg, ProjectInfo, SessionSummary } from "../../../../shared/transcript";
@@ -283,6 +284,8 @@ export const opencodeAdapter: Adapter = {
     if (driver instanceof OcDriver) return driver.commands();
     return listCommands(await daemon(), projectPath);
   },
+  commandRoute: opencodeCommandRoute,
+  terminalCommands: OPENCODE_TERMINAL_COMMANDS,
 
   start: (projectPath, nativeId, opts, sink) => OcDriver.open(nativeId, projectPath, opts, sink),
   resume: (nativeId, projectPath, opts, sink) => OcDriver.open(nativeId, projectPath, opts, sink),

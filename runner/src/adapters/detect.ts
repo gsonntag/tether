@@ -4,6 +4,7 @@
 import type { HarnessInfo } from "../../../shared/protocol";
 import type { HarnessId } from "../../../shared/transcript";
 import { parseVersion } from "../../../shared/harnessUpdates";
+import { realpathSync, statSync } from "node:fs";
 import { childEnv } from "../childEnv";
 
 export { parseVersion };
@@ -48,4 +49,54 @@ export async function detectHarnesses(bins = HARNESS_BINS, timeoutMs = 30_000): 
     }),
   );
   return found.filter((h): h is HarnessInfo => !!h);
+}
+
+/** The binary a harness runs as, by its real path, size and time changed: a new one (an update in place, a downgrade) changes it. */
+function binStamp(id: HarnessId): string | undefined {
+  const bin = HARNESS_BINS[id];
+  const path = bin.includes("/") ? bin : Bun.which(bin, { PATH: childEnv().PATH ?? process.env.PATH ?? "" });
+  if (!path) return undefined;
+  try {
+    const real = realpathSync(path);
+    const st = statSync(real);
+    // ctime and the inode change with any replacement, even one that keeps the time it was made.
+    return `${real}\0${st.ino}\0${st.size}\0${st.mtimeMs}\0${st.ctimeMs}`;
+  } catch {
+    return undefined;
+  }
+}
+
+const freshSeen = new Map<HarnessId, { stamp: string; version: string }>();
+/** A binary that gave no version: not asked again for a minute (each start would wait for it). */
+const freshFailed = new Map<HarnessId, { stamp: string; at: number }>();
+
+/**
+ * A harness's version as the binary that will run says it now: asked again whenever the binary
+ * changed since (updated in place, replaced, downgraded), never taken from an earlier detection.
+ * For what an older version would get wrong (agy's hooks: `{}` denied a call before 1.5.30).
+ * Null: not installed, or it didn't answer.
+ */
+export async function versionFresh(id: HarnessId, timeoutMs = 5_000): Promise<string | null> {
+  const stamp = binStamp(id);
+  if (!stamp) return null;
+  const had = freshSeen.get(id);
+  if (had?.stamp === stamp) return had.version;
+  const failed = freshFailed.get(id);
+  if (failed?.stamp === stamp && Date.now() - failed.at < 60_000) return null;
+  const v = await versionOf(HARNESS_BINS[id], timeoutMs);
+  if (typeof v !== "string") {
+    if (failed?.stamp !== stamp) console.log(`${HARNESS_BINS[id]} --version gave no version${v === TIMED_OUT ? ` in ${Math.round(timeoutMs / 1000)} s` : ""}: what needs its version is off for now`);
+    freshFailed.set(id, { stamp, at: Date.now() });
+    return null;
+  }
+  // Changed while it answered: not kept, so the next asks again.
+  if (binStamp(id) === stamp) freshSeen.set(id, { stamp, version: v });
+  return v;
+}
+
+/** Tests: forget the versions seen. */
+export function forgetVersionsForTests() {
+  lastSeen.clear();
+  freshSeen.clear();
+  freshFailed.clear();
 }

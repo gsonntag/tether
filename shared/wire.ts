@@ -4,7 +4,7 @@
 import { parsePeerFrame } from "./peerLink";
 import { cleanGrants } from "./access";
 import { AZURE_COPY_PUBLIC_KEY } from "./credentials";
-import type { BrowserToServer, HarnessInfo, OpName, RunnerBuild, RunnerInfo, RunnerToServer, SummaryUpdate } from "./protocol";
+import type { BrowserToServer, HarnessInfo, OpName, RunnerBuild, RunnerInfo, RunnerToServer, RunnerUpstream, SummaryUpdate } from "./protocol";
 import { HARNESS_LABELS, type HarnessId, type SessionEvent } from "./transcript";
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -57,6 +57,24 @@ function parseRunnerBuild(v: unknown): RunnerBuild | undefined {
   return { commit: v.commit, date: v.date, ...(branch ? { branch } : {}), dirty: v.dirty, ...(behind !== undefined ? { behind } : {}) };
 }
 
+/** The most other servers a hello may name (the runner allows 8 by default). */
+const MAX_UPSTREAMS = 16;
+
+/** hello's `upstreams` (the other servers a runner also serves), rebuilt; anything malformed is left out. */
+function cleanUpstreams(v: unknown): RunnerUpstream[] {
+  if (!Array.isArray(v)) return [];
+  const out: RunnerUpstream[] = [];
+  for (const u of v.slice(0, MAX_UPSTREAMS)) {
+    if (!isObj(u) || (u.kind !== "cloud" && u.kind !== "desktop") || typeof u.connected !== "boolean" || typeof u.label !== "string") continue;
+    // Control and format characters (bidi overrides, zero-width) out, cut by code points; an entry
+    // whose label is then empty is left out.
+    const label = [...u.label.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim()].slice(0, 80).join("").trim();
+    if (!label) continue;
+    out.push({ kind: u.kind, label, connected: u.connected });
+  }
+  return out;
+}
+
 function parseRunnerInfo(v: unknown): Omit<RunnerInfo, "connectedAt"> | null {
   if (!isObj(v) || !isId(v.id) || typeof v.hostname !== "string" || typeof v.version !== "string" || !isNum(v.protocol) || !Array.isArray(v.harnesses)) return null;
   // Unknown harnesses (a newer runner) are left out rather than refusing the runner.
@@ -66,9 +84,10 @@ function parseRunnerInfo(v: unknown): Omit<RunnerInfo, "connectedAt"> | null {
   const homeFolder = typeof v.homeFolder === "string" && v.homeFolder.startsWith("/") && v.homeFolder.length <= 4096 ? v.homeFolder : undefined;
   const userHome = typeof v.userHome === "string" && v.userHome.startsWith("/") && v.userHome.length <= 4096 ? v.userHome : undefined;
   const shared = cleanGrants(v.shared);
+  const upstreams = cleanUpstreams(v.upstreams);
   const build = parseRunnerBuild(v.build);
   const azureCopyKey = typeof v.azureCopyKey === "string" && AZURE_COPY_PUBLIC_KEY.test(v.azureCopyKey) ? v.azureCopyKey : undefined;
-  return { id: v.id, name, hostname: v.hostname, version: v.version, protocol: v.protocol, harnesses, ...(homeFolder ? { homeFolder } : {}), ...(userHome ? { userHome } : {}), ...(v.git === true ? { git: true } : {}), ...(v.gitActions === true ? { gitActions: true } : {}), ...(v.agentDiff === true ? { agentDiff: true } : {}), ...(v.files === true ? { files: true } : {}), ...(v.pinning === true ? { pinning: true } : {}), ...(v.spawnedFamily === true ? { spawnedFamily: true } : {}), ...(v.existingWorktrees === true ? { existingWorktrees: true } : {}), ...(v.archiveWorktree === true ? { archiveWorktree: true } : {}), ...(azureCopyKey ? { azureCopyKey } : {}), ...(shared.length ? { shared } : {}), ...(build ? { build } : {}), ...(v.stopAll === true ? { stopAll: true } : {}), ...(v.paused === "stopped" ? { paused: "stopped" as const } : {}) };
+  return { id: v.id, name, hostname: v.hostname, version: v.version, protocol: v.protocol, harnesses, ...(homeFolder ? { homeFolder } : {}), ...(userHome ? { userHome } : {}), ...(v.git === true ? { git: true } : {}), ...(v.gitActions === true ? { gitActions: true } : {}), ...(v.agentDiff === true ? { agentDiff: true } : {}), ...(v.files === true ? { files: true } : {}), ...(v.pinning === true ? { pinning: true } : {}), ...(v.spawnedFamily === true ? { spawnedFamily: true } : {}), ...(v.existingWorktrees === true ? { existingWorktrees: true } : {}), ...(v.archiveWorktree === true ? { archiveWorktree: true } : {}), ...(azureCopyKey ? { azureCopyKey } : {}), ...(shared.length ? { shared } : {}), ...(build ? { build } : {}), ...(v.stopAll === true ? { stopAll: true } : {}), ...(v.checkpointSteps === true ? { checkpointSteps: true } : {}), ...(v.folderCommands === true ? { folderCommands: true } : {}), ...(upstreams.length ? { upstreams } : {}), ...(v.paused === "stopped" ? { paused: "stopped" as const } : {}) };
 }
 
 /** A runner frame, or null when it isn't one the server understands. Rebuilt like browser frames. */

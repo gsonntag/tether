@@ -12,6 +12,28 @@ import { decodeChunk, encodeChunk } from "../../shared/wire";
 export type TermTarget = { sessionId: string } | { shellId: string };
 export type TermStatus = "connecting" | "open" | "reconnecting" | "ended";
 
+/**
+ * A TUI-only command for the runner to type into the terminal's box (openTerminal `type`, SPEC §9
+ * Commands): the text, and the request's id, so a page showing the terminal again never has it
+ * typed twice (the runner ignores an id it has seen).
+ */
+export interface TypeRequest {
+  text: string;
+  id: string;
+}
+
+/** A new request to type `text`. */
+export const typeRequest = (text: string): TypeRequest => ({ text, id: crypto.randomUUID() });
+
+/** What the agent terminal's state (TerminalPanel TuiState) keeps for its first attach only, and the picked command's note while it first shows. */
+type FirstAttach = { shown: boolean; stop?: boolean; type?: TypeRequest; note?: string };
+/** Attached: Stop and the command were that first attach's, spent now. */
+export const tuiAttached = <T extends FirstAttach>(t: T | null): T | null => (t && (t.stop || t.type) ? { ...t, stop: false, type: undefined } : t);
+/** Hidden (the chat shown instead): its view unmounts, and one mounted again neither stops nor types (nor says the note again). */
+export const tuiHidden = <T extends FirstAttach>(t: T | null): T | null => t && { ...t, shown: false, stop: false, type: undefined, note: undefined };
+/** Shown again, as it was: nothing stopped or typed again. */
+export const tuiShown = <T extends FirstAttach>(t: T): T => ({ ...t, shown: true, stop: false, type: undefined, note: undefined });
+
 export interface TermDeps {
   rpc: <K extends OpName>(runnerId: string, op: K, args: OpArgs<K>) => Promise<OpResult<K>>;
   on: <T extends ServerToBrowser["t"]>(t: T, fn: (m: Extract<ServerToBrowser, { t: T }>) => void) => () => void;
@@ -86,7 +108,7 @@ export class TermConn {
   /** the first attach succeeded: later ones are reattaches */
   private attachedOnce = false;
   /** the first attach waits for the runner (it was offline when the view opened) */
-  private first?: { stop: boolean };
+  private first?: { stop: boolean; type?: TypeRequest };
   /** keys typed while the attach is away (a reattach): sent when it's back, if that's soon */
   private held: { at: number; text: string; leave?: boolean }[] = [];
   /** a line's Enter on its way: it goes to this terminal even if the view has moved on */
@@ -116,25 +138,26 @@ export class TermConn {
    * Attaches. The first attach of a session may hand it to its TUI; `stop` stops a running turn
    * first (the person said so). Rejects with the runner's error (TERMINAL_BUSY, …).
    */
-  async open(cols: number, rows: number, stop = false): Promise<void> {
+  async open(cols: number, rows: number, stop = false, type?: TypeRequest): Promise<void> {
     this.cols = cols;
     this.rows = rows;
     // The runner (or the link) is away: attach when it's back rather than fail now.
     if (!this.d.linkOpen() || !this.d.runnerOnline(this.runnerId)) {
-      this.first = { stop };
+      this.first = { stop, ...(type ? { type } : {}) };
       this.set("reconnecting", "Waiting for the runner…");
       return;
     }
-    await this.attach(stop, false);
+    await this.attach(stop, false, type);
   }
 
-  private attach(stop: boolean, reattach: boolean): Promise<void> {
+  /** `type`: a TUI-only command the runner types once the TUI is up; the first attach's only, never a reattach's. */
+  private attach(stop: boolean, reattach: boolean, type?: TypeRequest): Promise<void> {
     this.attaching ??= (async () => {
       this.set(this.attachedOnce ? "reconnecting" : "connecting");
       try {
         const cols = this.cols;
         const rows = this.rows;
-        const r = await this.d.rpc(this.runnerId, "openTerminal", { ...this.target, cols, rows, ...(stop ? { stop } : {}), ...(reattach ? { reattach } : {}) });
+        const r = await this.d.rpc(this.runnerId, "openTerminal", { ...this.target, cols, rows, ...(stop ? { stop } : {}), ...(reattach ? { reattach } : {}), ...(type && !reattach ? { type: type.text, typeId: type.id } : {}) });
         if (this.closed) {
           void this.d.rpc(this.runnerId, "closeTerminal", { attachId: r.attachId }).catch(() => {});
           return;
@@ -196,9 +219,9 @@ export class TermConn {
     if (this.closed || this.status === "ended" || this.attachId || this.attaching) return;
     if (!this.d.linkOpen() || !this.d.runnerOnline(this.runnerId)) return;
     if (this.first) {
-      const { stop } = this.first;
+      const { stop, type } = this.first;
       this.first = undefined;
-      this.attach(stop, false).catch((e: Error) => {
+      this.attach(stop, false, type).catch((e: Error) => {
         this.set("ended", e.message);
         this.cb.failed?.(e.message);
       });

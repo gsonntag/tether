@@ -14,6 +14,7 @@ import { openPeer, openSession } from "../route";
 import { splitRemote } from "../../../shared/peerLink";
 import { useStore, viewKey } from "../store";
 import { useRowState, useSessionCtx } from "./sessionContext";
+import { CardRestoreLine, hasStepMenu, StepMenu, useCardRestore } from "./StepMenu";
 
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 const firstLine = (s: string) => s.split("\n")[0]!;
@@ -239,7 +240,9 @@ const openByDefault = (p: ToolPart) => p.kind === "edit" || p.kind === "todo" ||
 export const ToolCard = memo(function ToolCard({ part, root, extra }: { part: ToolPart; root?: string; extra?: ReactNode }) {
   const [open, setOpen] = useRowState<boolean | undefined>(`tool:${part.id}`, undefined);
   const isOpen = open ?? openByDefault(part);
-  const { runnerId, sessionId } = useSessionCtx();
+  const { runnerId, sessionId, steps } = useSessionCtx();
+  const [restored, setRestored] = useCardRestore(part);
+  const stepMenu = hasStepMenu(part, steps);
   const peer = part.kind === "peer";
   const target = usePeerTarget(runnerId, peer ? part : undefined);
   const head = peer ? peerHead(part, target.title) : undefined;
@@ -281,7 +284,9 @@ export const ToolCard = memo(function ToolCard({ part, root, extra }: { part: To
             Stop
           </button>
         )}
+        {stepMenu && <StepMenu part={part} setResult={setRestored} />}
       </div>
+      <CardRestoreLine result={restored} setResult={setRestored} />
       {part.kind === "task" && part.childSessionId && !isOpen && (
         <div className="t-tool-body t-tool-row">
           <button type="button" className="t-link" onClick={() => openSession(runnerId, part.childSessionId!)}>

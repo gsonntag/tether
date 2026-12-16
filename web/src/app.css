@@ -1280,6 +1280,19 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   font-weight: 520;
   padding: 0;
 }
+/* A restore's line for the agent, sent in front of this message (shared/restoreNote.ts): quiet, over it. */
+.t-restore-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 85%;
+  margin: 0 2px 6px auto;
+  color: var(--t-quiet);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.t-restore-note svg { flex: none; width: 13px; height: 13px; margin-top: 2px; }
 .t-msg.user .t-bubble {
   max-width: min(100%, 520px);
   width: fit-content;
@@ -1470,6 +1483,44 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 @media (pointer: coarse) {
   .t-tool-stop { min-height: 36px; padding: 4px 12px; }
 }
+/* A card's ⋯ (checkpoint steps): with a mouse only on hover or focus, on touch always. */
+.t-tool-more {
+  all: unset;
+  box-sizing: border-box;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  margin-right: 4px;
+  border-radius: 5px;
+  color: var(--t-quiet);
+  cursor: pointer;
+}
+.t-tool-more svg { width: 15px; height: 15px; }
+.t-tool-more:hover, .t-tool-more[aria-expanded="true"] { background: #2a2c31; color: var(--t-text); }
+.t-tool-more:focus-visible { outline: 2px solid var(--t-accent); outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) {
+  .t-tool-more { opacity: 0; }
+  .t-tool:hover .t-tool-more, .t-tool-top:focus-within .t-tool-more, .t-tool-more[aria-expanded="true"] { opacity: 1; }
+}
+@media (hover: none), (pointer: coarse) {
+  .t-tool-more { width: 36px; height: 36px; color: var(--t-faint); }
+}
+.t-tool-restored {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  border-top: 1px solid var(--t-line);
+  padding: 5px 10px;
+  color: var(--t-muted);
+  font-size: 11.5px;
+}
+.t-tool-restored.error { color: var(--t-failed); }
+.t-tool-restored > span { flex: 1 1 200px; min-width: 0; }
+.t-tool-restored-close { color: var(--t-faint); }
 .t-tool-head {
   all: unset;
   box-sizing: border-box;
@@ -3442,6 +3493,8 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-paid-badge > span:first-child { flex: none; }
 .t-term-api-badge { display: flex; flex: none; flex-wrap: wrap; gap: 8px; padding: 7px 12px; background: var(--t-api); color: var(--t-api-ink); font-size: 12px; }
 .t-term-api-badge > span { border-left: 1px solid currentColor; padding-left: 8px; }
+/* What picking a terminal command says, over the terminal (it covers the chat's box). */
+.t-term-note { flex: none; padding: 7px 12px; color: var(--t-text); border-bottom: 1px solid var(--t-border); }
 .t-row-title.t-api-title { color: var(--t-api); }
 .t-billing-unknown { color: var(--t-muted); margin-right: 6px; }
 /* Settings: Railyard's page head, then the pages' list beside the one shown. */
@@ -3612,6 +3665,28 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A section's header: Tether, the harness's name, Skills, Custom commands */
+.t-command-head {
+  padding: 8px 8px 2px;
+  color: var(--t-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.t-command-head:first-child {
+  padding-top: 4px;
+}
+/* Only the harness's terminal does it: greyed, with what picking it does */
+.t-command-term .t-command-name {
+  color: var(--t-muted);
+}
+.t-command-term .t-command-desc {
+  opacity: 0.75;
+}
+.t-command-note {
+  font-style: italic;
 }
 @media (pointer: coarse), (max-width: 600px) {
   .t-command {

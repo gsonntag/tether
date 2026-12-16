@@ -37,6 +37,8 @@ test("questions ask: a permission prompt, plan approval, the trust question", ()
   // Claude's own menus are pickers: they block typing but ask nobody anything.
   expect(state("  ❯ 5.  Haiku 5.5 ✔\n  Enter to set as default · s to use this session only · Esc to cancel")).toBe("picker");
   expect(state(" Do you trust the files in this folder?\n ❯ 1. Yes, I trust this folder\n   2. No, exit\n Enter to confirm · Esc to cancel")).toBe("asking");
+  // 2.1.348's wording: "No, exit" first, the footer in lower case.
+  expect(state("────\n Accessing workspace:\n /tmp/x\n Quick safety check: Is this a project you created or one you trust?\n ❯ No, exit\n   Yes, I trust this folder\n enter to confirm · esc to cancel")).toBe("asking");
 });
 
 test("a question in Claude's reply, above the prompt box, isn't a dialog", () => {

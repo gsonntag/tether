@@ -1,6 +1,7 @@
 // App state the shell renders: the link to the server, who is signed in, the runners, their
 // session lists and projects, and the sessions this page has open.
 
+import { noticeArrived } from "./noticeActions";
 import { create } from "zustand";
 import { checkBuild } from "./build";
 import { PROTOCOL_VERSION, type ArchiveWorktree, type RunnerBuild, type User, type WorktreeCleanup } from "../../shared/protocol";
@@ -217,6 +218,8 @@ export function start() {
     const entry = models.get(key(m.runnerId, m.sessionId));
     if (!entry) return;
     act(m.runnerId, m.sessionId, entry.model.onEvent(m.seq, m.event));
+    // A command's answer this page asked for (SPEC §9 Commands): its action, done here.
+    if (m.event.type === "msg" && m.event.msg.action) noticeArrived(viewKey(m.runnerId, m.sessionId), m.event.msg);
   });
   connect();
 }

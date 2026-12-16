@@ -15,9 +15,9 @@ import { existsSync } from "node:fs";
 import { SendCancelled, type Driver, type PlanIdentity, type SendHooks, type Sink, type StartOpts } from "../../core/adapter";
 import { movedDir } from "../../core/moved";
 import { runnerSettings } from "../../core/runnerSettings";
-import { parseCommand } from "../../../../shared/commands";
+import { parseCommand, type HarnessCommand } from "../../../../shared/commands";
 import { CLAUDE_BIN } from "./bin";
-import { commandList, lastGoalStatus } from "./commands";
+import { commandList, isTuiCommand, lastGoalStatus } from "./commands";
 import { sessionFile } from "./paths";
 import { movedReadRule } from "./move";
 import { canonicalCommand } from "./content";
@@ -28,6 +28,7 @@ import { ClaudeStream, type SessionCron } from "./stream";
 import { ClaudeCostCounter } from "./cost";
 import { claudeToolServerFor } from "./setup";
 import { readOnlyOptions } from "./readOnly";
+import { toolGateHooks } from "./toolGate";
 
 /** The tool that starts a subagent ("Task" before Claude Code 2.1.x renamed it). */
 const SUBAGENT_TOOLS = "^(Agent|Task)$";
@@ -121,6 +122,11 @@ export class ClaudeDriver implements Driver {
     if (!existsSync(projectPath)) throw new Error(`The session's folder ${projectPath} doesn't exist any more.`);
     const d = new ClaudeDriver(nativeId, projectPath, sink);
     await d.start(opts, resume);
+    // Its list known early: a custom command or skill with a Tether name stays its (lists).
+    void Promise.resolve()
+      .then(() => d.q.supportedCommands())
+      .then((list) => (d.listed ??= new Map(commandList(list, d.stream.skills, d.stream.terminalCommands).map((c) => [c.name, c]))))
+      .catch(() => {});
     return d;
   }
 
@@ -154,6 +160,8 @@ export class ClaudeDriver implements Driver {
     const tools = claudeToolServerFor(this.projectPath, this.nativeId);
     // A side chat (SPEC §16a): nothing but reading, whatever the mode, settings and the person's hooks allow.
     const ro = readOnlyOptions(opts.readOnly);
+    // Checkpoints' steps (SPEC §10): a point before each file-changing call, the call waiting for it (capped).
+    const gates = toolGateHooks((agentId) => (agentId && this.stream.sinkOfAgent(agentId)) || this.sink, opts.readOnly);
     const append = [tools?.append, ro.append].filter(Boolean).join("\n\n");
     const allowed = [...(existsSync(movedDir(`claude:${this.nativeId}`)) ? [movedReadRule(this.nativeId)] : []), ...(tools?.allow ?? [])];
     this.q = query({
@@ -179,7 +187,14 @@ export class ClaudeDriver implements Driver {
         // Tether's instructions for every session (concise replies, archiving what it starts).
         systemPrompt: { type: "preset", preset: "claude_code", ...(append ? { append } : {}) },
         canUseTool,
-        hooks: { PreToolUse: [...ro.preToolUse, { matcher: SUBAGENT_TOOLS, hooks: [background] }], Stop: [{ hooks: [crons] }], SubagentStop: [{ hooks: [crons] }] },
+        hooks: {
+          // A read-only side chat has no gates (toolGateHooks): it changes no files.
+          PreToolUse: [...ro.preToolUse, { matcher: SUBAGENT_TOOLS, hooks: [background] }, ...gates.PreToolUse],
+          PostToolUse: gates.PostToolUse,
+          PostToolUseFailure: gates.PostToolUseFailure,
+          Stop: [{ hooks: [crons] }],
+          SubagentStop: [{ hooks: [crons] }],
+        },
         env: { ...claudeEnv(opts.credential), ...this.lease.env },
         pathToClaudeCodeExecutable: CLAUDE_BIN,
         stderr: (data: string) => {
@@ -441,12 +456,23 @@ export class ClaudeDriver implements Driver {
       const r = await this.q.reloadSkills().catch(() => undefined);
       if (r) this.reloaded = { at: Date.now(), names: new Set(r.skills.map((s) => s.name)) };
     }
-    return commandList(await this.q.supportedCommands(), this.reloaded?.names ?? this.stream.skills, this.stream.terminalCommands);
+    const list = commandList(await this.q.supportedCommands(), this.reloaded?.names ?? this.stream.skills, this.stream.terminalCommands);
+    this.listed = new Map(list.map((c) => [c.name, c]));
+    return list;
+  }
+
+  /** what commands() last listed, by name */
+  private listed?: Map<string, HarnessCommand>;
+
+  /** This name in the last list: a custom command or skill with a Tether name is its own (Commands.route). */
+  lists(name: string) {
+    return this.listed?.get(name);
   }
 
   async isCommand(text: string) {
     const c = parseCommand(text);
     if (!c) return false;
+    if (isTuiCommand(text, this.stream.terminalCommands)) return true;
     const list = await this.q.supportedCommands().catch(() => []);
     return list.some((x) => x.name === c.name || x.aliases?.includes(c.name));
   }

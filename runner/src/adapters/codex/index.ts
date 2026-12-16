@@ -12,7 +12,7 @@ import { codexAsk } from "./ask";
 import { call } from "./daemon";
 import { CODEX_HOME, CodexRpc, DAEMON_SOCKET } from "./rpc";
 import { codexBackgroundRuns, codexHistory, codexNoStore, codexPlan, codexProjects, codexSessionInfo, codexSessions, codexStoredBilling, codexStoredContext, codexSubagents, readThread, threadSettings, watchThread } from "./discovery";
-import { codexCommandRoute, commandList, enabledSkills } from "./commands";
+import { CODEX_TERMINAL_COMMANDS, codexCommandRoute, commandList, enabledSkills } from "./commands";
 import { CodexDriver, codexTools, createThread } from "./driver";
 import { codexMove, importedMsgs } from "./move";
 import { codexFork } from "./fork";
@@ -128,6 +128,7 @@ export const codexAdapter: Adapter = {
     return commandList(enabledSkills(await call("skills/list", { cwds: [projectPath] })));
   },
   commandRoute: codexCommandRoute,
+  terminalCommands: CODEX_TERMINAL_COMMANDS,
 
   async listModels() {
     return modelList(await fetchModels().catch(() => []));

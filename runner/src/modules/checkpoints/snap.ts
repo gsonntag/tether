@@ -94,28 +94,39 @@ async function headCommit(root: string): Promise<string | undefined> {
   return r.code === 0 ? r.out.trim() || undefined : undefined;
 }
 
-/** Fills the temporary index at `path` with the working tree; what it left out. */
-async function snapInto(root: string, env: Record<string, string>, path: string): Promise<Omit<Snap, "tree">> {
-  const o = { env, timeoutMs: SNAP_TIMEOUT_MS };
-  const real = (await git(root, ["rev-parse", "--path-format=absolute", "--git-path", "index"])).out.trim();
-  let seeded = false;
+/** Where the repo's real index is. */
+const realIndex = async (root: string) => (await git(root, ["rev-parse", "--path-format=absolute", "--git-path", "index"])).out.trim();
+
+/** Seeds the temporary index at `path` from the real one (a copy, its mtime kept), or HEAD's tree when there's none. */
+async function seedIndex(root: string, env: Record<string, string>, path: string) {
+  const real = await realIndex(root);
   try {
     await copyFile(real, path);
     // The real index's own mtime: entries written in the same second as it stay "racy", so a
     // same-size edit right after `git add` is hashed again rather than taken as unchanged.
     const st = await stat(real);
     await utimes(path, st.atime, st.mtime);
-    seeded = true;
+    return;
   } catch {}
-  if (!seeded) {
-    await rm(path, { force: true });
-    const head = await headCommit(root);
-    if (head) await git(root, [...SAFE, "read-tree", head], o);
-  }
+  await rm(path, { force: true });
+  const head = await headCommit(root);
+  if (head) await git(root, [...SAFE, "read-tree", head], { env, timeoutMs: SNAP_TIMEOUT_MS });
+}
+
+/** Fills the temporary index at `path` with the working tree; what it left out. */
+async function snapInto(root: string, env: Record<string, string>, path: string): Promise<Omit<Snap, "tree">> {
+  await seedIndex(root, env, path);
+  const { added: _, ...rest } = await addAll(root, env);
+  return rest;
+}
+
+/** `add -A` into a seeded temporary index: what it left out, and the untracked paths it added. */
+async function addAll(root: string, env: Record<string, string>): Promise<Omit<Snap, "tree"> & { added: string[] }> {
+  const o = { env, timeoutMs: SNAP_TIMEOUT_MS };
   const others = await git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", ".", RESTORE_TMP_EXCLUDE], { ...o, maxBytes: OTHERS_BYTES_MAX });
   if (others.cut) {
     await git(root, [...SAFE, "add", "-u", "--ignore-errors", "--", "."], { ...o, ok: [0, 1] });
-    return { noUntracked: true };
+    return { noUntracked: true, added: [] };
   }
   // Untracked files too big to keep or unreadable: left out, and listed so a restore never removes them.
   const left: string[] = [];
@@ -127,18 +138,150 @@ async function snapInto(root: string, env: Record<string, string>, path: string)
   }
   if (left.length > LEFT_MAX) {
     await git(root, [...SAFE, "add", "-u", "--ignore-errors", "--", "."], { ...o, ok: [0, 1] });
-    return { noUntracked: true };
+    return { noUntracked: true, added: [] };
   }
   const specs = [".", RESTORE_TMP_EXCLUDE, ...left.map((p) => `:(exclude,literal)${p}`)];
   await git(root, [...SAFE, "add", "-A", "--ignore-errors", "--pathspec-from-file=-", "--pathspec-file-nul"], { ...o, ok: [0, 1], input: specs.join("\0") + "\0" });
-  return left.length ? { left: left.slice(0, LEFT_KEPT), leftCount: left.length } : {};
+  const out = new Set(left);
+  const added = others.out.split("\0").filter((p) => p && !out.has(p));
+  return { ...(left.length ? { left: left.slice(0, LEFT_KEPT), leftCount: left.length } : {}), added };
 }
 
-/** The working tree of the repo at `root` as a tree. Changes nothing but the object store. */
-export async function snapshot(root: string, tmpDir: string): Promise<Snap> {
+/**
+ * A session's own temporary index, kept between the snapshots of its turn so its stat cache stays
+ * warm: a file the agent changed is hashed once, not again at every point (a fresh copy of the real
+ * index knows nothing of the agent's edits). Before each snapshot it goes back to the real index's
+ * set of paths, so what's taken is exactly what a fresh copy would take: the untracked paths the
+ * last one added are taken out again (judged afresh: ignored now, too big now), and tracked paths a
+ * snapshot dropped because they were gone go back in (still tracked, should they come back). When
+ * the real index changes (a commit, `git add`) it's seeded again. One per session, used only on the
+ * session's own chain.
+ */
+export interface KeptIndex {
+  path: string;
+  root?: string;
+  /** the real index (or HEAD) it was seeded from: another one seeds it again */
+  seed?: string;
+  /** untracked paths the last snapshot added */
+  extra: string[];
+  /** tracked paths snapshots dropped (gone from disk): their mode and blob, "<mode> <sha>" */
+  gone: Map<string, string>;
+  /** the last tree it wrote */
+  last?: string;
+}
+
+/** Past this many paths to put right, a kept index is seeded afresh instead. */
+const KEPT_FIX_MAX = 20_000;
+
+/** What the real index (or HEAD, without one) is now: a change means the kept index is stale. */
+async function seedMark(root: string): Promise<string> {
+  const st = await stat(await realIndex(root)).catch(() => undefined);
+  return st ? `i:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}` : `h:${(await headCommit(root)) ?? ""}`;
+}
+
+async function keptSnapshot(root: string, k: KeptIndex): Promise<Snap> {
+  const env = { GIT_INDEX_FILE: k.path, ...IDENTITY };
+  const o = { env, timeoutMs: SNAP_TIMEOUT_MS };
+  const mark = await seedMark(root);
+  const there = await stat(k.path).then(() => true, () => false);
+  if (!there || k.root !== root || k.seed !== mark || k.extra.length + k.gone.size > KEPT_FIX_MAX) {
+    await seedIndex(root, env, k.path);
+    Object.assign(k, { root, seed: mark, extra: [], last: undefined });
+    k.gone.clear();
+  } else {
+    if (k.extra.length) await git(root, [...SAFE, "update-index", "--force-remove", "-z", "--stdin"], { ...o, input: k.extra.join("\0") + "\0" });
+    if (k.gone.size) await git(root, [...SAFE, "update-index", "-z", "--index-info"], { ...o, input: [...k.gone].map(([p, m]) => `${m}\t${p}`).join("\0") + "\0" });
+  }
+  const before = new Set(k.extra);
+  const { added, ...rest } = await addAll(root, env);
+  const tree = (await git(root, [...SAFE, "write-tree"], { env })).out.trim();
+  k.extra = added;
+  if (k.last && k.last !== tree) {
+    for (const c of await treeDiff(root, k.last, tree)) {
+      if (!c.gone) k.gone.delete(c.path);
+      else if (!before.has(c.path) && c.oldMode && c.oldSha) k.gone.set(c.path, `${c.oldMode} ${c.oldSha}`);
+    }
+  }
+  k.last = tree;
+  return { tree, ...rest };
+}
+
+/**
+ * The working tree of the repo at `root` as a tree. Changes nothing but the object store. `kept`: the
+ * session's own index (KeptIndex), else a fresh one, removed after.
+ */
+export async function snapshot(root: string, tmpDir: string, kept?: KeptIndex): Promise<Snap> {
+  if (kept) {
+    try {
+      return await keptSnapshot(root, kept);
+    } catch (e) {
+      // Whatever state it was left in: seeded afresh next time.
+      kept.seed = undefined;
+      throw e;
+    }
+  }
   return withIndex(tmpDir, async (env, path) => {
     const rest = await snapInto(root, env, path);
     return { tree: (await git(root, [...SAFE, "write-tree"], { env })).out.trim(), ...rest };
+  });
+}
+
+/** Paths a targeted snapshot takes at most; more, and it's a full one. */
+export const TARGET_MAX = 500;
+
+/** A targeted snapshot: its tree, the paths it took afresh, and the ones it left out (`omitted`). */
+export interface PathsSnap {
+  tree: string;
+  /** paths taken afresh (each now as on disk, or gone) */
+  taken: string[];
+  /**
+   * Files there on disk that weren't in `base` and weren't taken (an untracked file over
+   * CHECKPOINT_FILE_BYTES_MAX, or unreadable): the tree says nothing of them, so a restore to it
+   * must leave them alone (a checkpoint's `left`), never remove them.
+   */
+  omitted: string[];
+}
+
+/**
+ * `base` (a tree) with just `paths` (from the repo's root) taken afresh from the working tree: a
+ * file or symlink as `git add` would take it, a missing one removed. Only `paths` are hashed, whatever the repo's
+ * size. Left as in `base`: a path that's ignored and wasn't in it, an untracked file over
+ * CHECKPOINT_FILE_BYTES_MAX or unreadable (listed in `omitted`), a folder, one under a symlink or in
+ * a nested repository. Undefined when a path can't be taken this way (a folder): the caller takes a
+ * full snapshot instead.
+ */
+export async function snapshotPaths(root: string, tmpDir: string, base: string, paths: string[]): Promise<PathsSnap | undefined> {
+  if (paths.length > TARGET_MAX) return undefined;
+  return withIndex(tmpDir, async (env) => {
+    const o = { env, timeoutMs: SNAP_TIMEOUT_MS };
+    await git(root, [...SAFE, "read-tree", base], o);
+    const ok: string[] = [];
+    for (const p of [...new Set(paths)]) {
+      if (p.includes("\n") || (await whyNot(root, p))) continue;
+      const st = await lstat(join(root, p)).catch(() => undefined);
+      if (st?.isDirectory()) return undefined;
+      ok.push(p);
+    }
+    if (!ok.length) return { tree: base, taken: [], omitted: [] };
+    // Not in `base` and ignored (check-ignore leaves out what the index has): never taken, as `add -A` wouldn't.
+    const ign = await git(root, ["check-ignore", "-z", "--stdin"], { ...o, input: ok.join("\0") + "\0", ok: [0, 1] });
+    const ignored = new Set(ign.out.split("\0").filter(Boolean));
+    const known = new Set((await git(root, ["ls-files", "-z", "--", ...ok.map((p) => `:(literal)${p}`)], o)).out.split("\0").filter(Boolean));
+    const take: string[] = [];
+    const omitted: string[] = [];
+    for (const p of ok) {
+      if (ignored.has(p)) continue;
+      if (!known.has(p)) {
+        const st = await lstat(join(root, p)).catch(() => undefined);
+        if (st && (st.size > CHECKPOINT_FILE_BYTES_MAX || (st.isFile() && !(await access(join(root, p), constants.R_OK).then(() => true, () => false))))) {
+          omitted.push(p);
+          continue;
+        }
+      }
+      take.push(p);
+    }
+    if (take.length) await git(root, [...SAFE, "update-index", "--add", "--remove", "-z", "--stdin"], { ...o, input: take.join("\0") + "\0" });
+    return { tree: (await git(root, [...SAFE, "write-tree"], { env })).out.trim(), taken: take, omitted };
   });
 }
 
@@ -161,7 +304,42 @@ export async function updateRefs(root: string, set: Record<string, string>, del:
 
 /** Files that differ between two trees (nested repositories aside). */
 export async function changedFiles(root: string, a: string, b: string): Promise<number> {
-  return (await treeDiff(root, a, b)).filter((c) => !c.gitlink).length;
+  return (await changedPaths(root, a, b)).length;
+}
+
+/** The paths of the files that differ between two trees (nested repositories aside). */
+export async function changedPaths(root: string, a: string, b: string): Promise<string[]> {
+  return (await treeDiff(root, a, b)).filter((c) => !c.gitlink).map((c) => c.path);
+}
+
+/**
+ * `base` (a tree) with some paths as they are in other trees: each `from` tree's entry for its
+ * paths (a file, a symlink), or none where it has none. Changes nothing but the object store.
+ */
+export async function overlayTree(root: string, tmpDir: string, base: string, from: { tree: string; paths: string[] }[]): Promise<string> {
+  const wanted = from.filter((f) => f.paths.length);
+  if (!wanted.length) return base;
+  return withIndex(tmpDir, async (env) => {
+    const o = { env, timeoutMs: SNAP_TIMEOUT_MS };
+    await git(root, [...SAFE, "read-tree", base], o);
+    const lines: string[] = [];
+    for (const f of wanted) {
+      const want = new Set(f.paths);
+      const had = new Set<string>();
+      for (const l of (await whole(root, ["ls-tree", "-r", "-z", "--full-tree", f.tree], { timeoutMs: SNAP_TIMEOUT_MS })).out.split("\0")) {
+        const tab = l.indexOf("\t");
+        const path = l.slice(tab + 1);
+        if (tab < 0 || !want.has(path)) continue;
+        const [mode, type, sha] = l.slice(0, tab).split(" ");
+        if (type !== "blob") continue;
+        lines.push(`${mode} ${sha}\t${path}`);
+        had.add(path);
+      }
+      for (const p of f.paths) if (!had.has(p)) lines.push(`0 ${ZERO}\t${p}`);
+    }
+    if (lines.length) await git(root, [...SAFE, "update-index", "-z", "--index-info"], { ...o, input: lines.join("\0") + "\0" });
+    return (await git(root, [...SAFE, "write-tree"], { env })).out.trim();
+  });
 }
 
 interface Change {
@@ -170,6 +348,9 @@ interface Change {
   gone: boolean;
   /** a nested repository (a gitlink) on either side */
   gitlink: boolean;
+  /** in `a`: its mode and object */
+  oldMode?: string;
+  oldSha?: string;
 }
 
 /** `diff-tree -r --raw` between two trees: each path that differs. */
@@ -182,8 +363,8 @@ async function treeDiff(root: string, a: string, b: string): Promise<Change[]> {
       i--;
       continue;
     }
-    const [oldMode, newMode, , , st] = meta.slice(1).split(" ");
-    list.push({ path: out[i + 1]!, gone: st === "D", gitlink: oldMode === "160000" || newMode === "160000" });
+    const [oldMode, newMode, oldSha, , st] = meta.slice(1).split(" ");
+    list.push({ path: out[i + 1]!, gone: st === "D", gitlink: oldMode === "160000" || newMode === "160000", ...(oldMode && oldMode !== "000000" ? { oldMode, oldSha } : {}) });
   }
   return list;
 }
@@ -328,15 +509,20 @@ export interface Restored {
   undo: Snap;
   written: number;
   removed: number;
+  /** the paths it wrote or removed */
+  paths: string[];
   /** paths it left alone, and why */
   skipped: Skipped[];
 }
 
 /**
  * Puts the working tree back to `target` (the real index and HEAD stay as they are). Before any file
- * changes, `undo` gets the snapshot that undoes it; it may throw to call the restore off.
+ * changes, `undo` gets the snapshot that undoes it; it may throw to call the restore off. `only`:
+ * just these paths are put back (a step's restore); every other file stays as it is.
  */
-export async function restoreTo(root: string, target: Snap, tmpDir: string, undo: (u: Snap) => Promise<void>, hooks: { afterSnap?: () => Promise<void> | void } = {}): Promise<Restored> {
+export async function restoreTo(root: string, target: Snap, tmpDir: string, undo: (u: Snap) => Promise<void>, hooks: { afterSnap?: () => Promise<void> | void; only?: Set<string> } = {}): Promise<Restored> {
+  const only = hooks.only;
+  const mine = (c: { path: string }) => !only || only.has(c.path);
   const skipped = new Map<string, Skipped["why"]>();
   const skip = (path: string, why: Skipped["why"]) => void (skipped.has(path) || skipped.set(path, why));
   await sweepTemp(root);
@@ -346,7 +532,7 @@ export async function restoreTo(root: string, target: Snap, tmpDir: string, undo
     const first = (await git(root, [...SAFE, "write-tree"], { env })).out.trim();
     await hooks.afterSnap?.();
     // Every path the restore would touch, into the undo exactly as it is on disk now.
-    const touched = await treeDiff(root, first, target.tree);
+    const touched = (await treeDiff(root, first, target.tree)).filter(mine);
     const fileMode = (await git(root, ["config", "--bool", "core.fileMode"], { ok: [0, 1] })).out.trim() !== "false";
     const modes = new Map<string, string>();
     if (!fileMode) {
@@ -402,7 +588,7 @@ export async function restoreTo(root: string, target: Snap, tmpDir: string, undo
   });
   await undo(u);
 
-  const changes = (await treeDiff(root, u.tree, target.tree)).filter((c) => !skipped.has(c.path));
+  const changes = (await treeDiff(root, u.tree, target.tree)).filter((c) => !skipped.has(c.path) && mine(c));
   for (const c of changes) if (c.gitlink) skip(c.path, "nested");
   const targetLeft = new Set(target.left);
   const partial = target.noUntracked || (target.leftCount ?? 0) > (target.left?.length ?? 0);
@@ -417,6 +603,7 @@ export async function restoreTo(root: string, target: Snap, tmpDir: string, undo
   return withIndex(tmpDir, async (env) => {
     const o = { env, timeoutMs: FORCE_TIMEOUT_MS };
     await git(root, [...SAFE, "read-tree", target.tree], o);
+    const done: string[] = [];
     const checkout = async (paths: string[]) => {
       const ok: string[] = [];
       for (const p of paths) {
@@ -434,6 +621,7 @@ export async function restoreTo(root: string, target: Snap, tmpDir: string, undo
       const filtered = ok.filter((p) => !rawSet.has(p));
       if (filtered.length) await git(root, [...SAFE, "checkout-index", "-f", "-z", "--stdin"], { ...o, input: filtered.join("\0") + "\0" });
       if (raw.length) await writeRaw(root, target.tree, raw);
+      done.push(...ok);
       return ok.length;
     };
     const isIgnoreFile = (p: string) => p === ".gitignore" || p.endsWith("/.gitignore");
@@ -455,6 +643,6 @@ export async function restoreTo(root: string, target: Snap, tmpDir: string, undo
     const removed = removedPaths.length;
     await pruneDirs(root, removedPaths);
     written += await checkout(writes.filter((p) => !isIgnoreFile(p)));
-    return { undo: u, written, removed, skipped: [...skipped].map(([path, why]) => ({ path, why })) };
+    return { undo: u, written, removed, paths: [...removedPaths, ...done], skipped: [...skipped].map(([path, why]) => ({ path, why })) };
   });
 }

@@ -34,7 +34,9 @@ stored after 5 idle minutes. Subagents appear as child sessions. See SPEC §4–
 
 - **Composer** (SPEC §9): Enter sends, or steers a running turn. Tab queues the message and
   ⌘/Ctrl+Enter stops the turn and sends now. Esc stops. The queue is kept on the runner, and any device can edit, reorder or cancel it. Typing `/` opens the
-  harness's own commands and skills. Text starting with `!` runs a shell command in the session's
+  harness's own commands and skills. Some are Tether's own on every harness: `/model`, `/effort`,
+  `/rename`, `/mode`, `/plan` (Claude, Codex), and `/clear` or `/new`, which open a new session
+  with the same settings. Text starting with `!` runs a shell command in the session's
   folder right away, and its card has a Stop button. You can attach images and files by pasting,
   dropping, the file picker or the camera.
 - **Send later** (SPEC §9): schedule a message from the send menu (in 1 hour, tonight, tomorrow
@@ -59,7 +61,12 @@ stored after 5 idle minutes. Subagents appear as child sessions. See SPEC §4–
   get a dot, and a toggle lists only the changed files. **Mention** puts `@path` in the composer. It reads only inside the session's folder.
 - **Turn checkpoints** (SPEC §10): each turn's files are snapshotted under hidden git refs, so the
   Diff pane's **Turn** scope shows what a turn changed, and **Restore files to before this turn**
-  puts them back (undoable). Your index, `HEAD` and stash are never touched.
+  puts them back (undoable). Your index, `HEAD` and stash are never touched. Inside a turn, a point
+  before each file-changing call (a step): the Turn scope lists them ("Edit src/a.ts", "Bash npm
+  test"), shows each one's diff and restores files to before one (only the files the agent changed from
+  there on; your other edits stay); a tool card's ⋯ does the same (Show changes, Restore files to
+  before this step). The next message you send tells the agent, in
+  one line shown over your message, which files went back.
 - **Git actions** (SPEC §10): the Diff pane shows the branch and how far it is ahead of or behind
   its upstream, with **Commit** (a generated message you can edit; the default branch needs a
   tick), **Push** (never forced) and **Open PR** through `gh`. The session's PR shows as a chip in
@@ -266,7 +273,7 @@ Server:
 | `TETHER_ALLOWED_ORIGINS` | comma-separated extra origins allowed to open browser sockets. By default only the app's own host can |
 | `TETHER_DEV_RUNNER_TOKEN` | dev mode: the runner token (default `dev`) |
 | `TETHER_DEV_PICTURE` | dev mode: a profile picture URL for the fake owner (default none), to try the account avatar |
-| `TETHER_LOCAL` | `1`: local mode, the desktop app's server (no Foliation, never dev mode). Needs `PORT` (fixed), `TETHER_LOCAL_KEY` (the per-launch browser key, sent as the `tether_local_key` cookie) and `TETHER_LOCAL_TOKENS` (`runner-tokens.json`, mode 600: `{"app": "…", "runner-<name>": "…"}`, read again when it changes). Answers only `127.0.0.1:<port>`/`localhost:<port>` with exactly that Origin, and serves `TETHER_WEB_DIR` (default `web/dist`). `TETHER_LOCAL_SOCKET`: also a Unix socket for runners only (SSH tunnels) |
+| `TETHER_LOCAL` | `1`: local mode, the desktop app's server (no Foliation, never dev mode). Needs `PORT` (fixed), `TETHER_LOCAL_KEY` (the per-launch browser key, sent as the `tether_local_key` cookie) and `TETHER_LOCAL_TOKENS` (`runner-tokens.json`, mode 600: `{"app": "…", "runner-<name>": "…"}`, read again when it changes; a runner token may be named after any runner id (letters, digits, `.`, `_`, `-`, starting with a letter or digit), e.g. an existing runner's `instance-…` id, except `app` and `runner`, and claims only that id or `<id>:<anything>`). Answers only `127.0.0.1:<port>`/`localhost:<port>` with exactly that Origin, and serves `TETHER_WEB_DIR` (default `web/dist`). `TETHER_LOCAL_SOCKET`: also a Unix socket for runners only (SSH tunnels) |
 | `TETHER_RUNNER_OWNERS` | several tenants on one app: JSON `{"runner-<name>": ["email or user id", …]}`. Each person sees and drives only the runners of tokens listing them, and listed people may sign in with any app role. Unset: every app owner sees every runner. See [docs/multi-tenant-test-plan.md](docs/multi-tenant-test-plan.md) |
 
 ## Development
