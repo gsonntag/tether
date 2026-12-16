@@ -1090,15 +1090,17 @@ typed is what Enter picks. Keys and taps are as above.
 **The terminal's own (decision 1).** Each adapter lists its harness's TUI-only commands
 (`terminalCommands`, commands.md classes C and D), shown greyed in the harness's section:
 - "opens the terminal" (class C: Claude's `/doctor`, `/hooks`, `/memory`, `/skills`, …; Codex's
-  `/init`, `/mcp`, `/ps`, …; agy's `/context`, `/mcp`, …; OpenCode's `/mcps`, `/skills`). Picking
+  `/mcp`, `/ps`, …; agy's `/context`, `/mcp`, …; OpenCode's `/mcps`, `/skills`). Picking
   one (any key, or a tap) opens the harness's own terminal as the ⋯ menu's "Open … in terminal"
   does, asking first when a turn runs, and the runner types the command at its prompt once the
-  TUI is up (`openTerminal`'s `type`: read from its screen as idle at an empty prompt, or with no
-  screen reader its screen unchanged a moment; given up after a minute, typed once, never on a
-  reattach). Claude and agy hand the session over; Codex and OpenCode join beside Tether. The runner
-  types only a bare `/name` its adapter lists as "opens".
+  TUI is up (`openTerminal`'s `type`: read from its screen as idle at an empty prompt; given up
+  after a minute, typed once, never on a reattach). A harness whose screen Tether can't read (Codex,
+  OpenCode) never gets it typed, since a steady screen may be a trust or startup question: its
+  terminal just opens, and you type it there. Claude and agy hand the session over; Codex and
+  OpenCode join beside Tether. The runner types only a bare `/name` its adapter lists as "opens".
 - "needs the terminal" (class D: login-like, config, plugins, install, upgrade, billing; and the
-  ones that would take the session from under Tether: Claude's `/cd`, Codex's `/archive`, `/delete`,
+  ones that would take the session from under Tether, or write files on their own: Codex's `/init`
+  (it writes AGENTS.md), Claude's `/cd`, Codex's `/archive`, `/delete`,
   `/worktree`, `/cd`, OpenCode's `/move`, `/workspaces`). Never typed for you: picking one only says
   "/name needs the terminal: open <harness>'s terminal from ⋯ and type it there." under the box.
 - Pointless in Tether (themes, vim, color, buddy, exit, voice, keybindings, …) and the unsafe

@@ -48,7 +48,7 @@ export const CODEX_TERMINAL_COMMANDS: HarnessCommand[] = [
   opens("agents", "Open the agent command center"),
   opens("approve", "Approve one retry of a recent auto-review denial"),
   opens("hooks", "View and manage lifecycle hooks"),
-  opens("init", "Create an AGENTS.md file with instructions for Codex"),
+  needs("init", "Create an AGENTS.md file with instructions for Codex"),
   opens("mcp", "List MCP tools"),
   opens("memories", "Configure memory use and generation"),
   opens("presets", "Run or save reusable prompts and slash commands"),

@@ -1664,15 +1664,17 @@ describe("a TUI-only command typed for you (openTerminal `type`, SPEC §9 Comman
     expect(tmux.typed).toEqual([["t-claude-s1", "/skills"]]);
   });
 
-  test("a harness with no screen reader: typed once its screen has stayed the same a moment", async () => {
+  test("a harness with no screen reader: never typed (a steady screen may be a trust question); its terminal still opens", async () => {
     const adapter = withCommands();
     (adapter as any).screen = undefined;
     const { term, tmux } = setup({ adapter });
     adapter.addStored("s1", []);
-    tmux.screens.set("t-claude-s1", "> ");
+    tmux.screens.set("t-claude-s1", "Do you trust the files in this folder? 1. Yes 2. No");
     await term.open({ sessionId: "claude:s1", attachId: "a1", cols: 80, rows: 24, type: "/skills" });
-    await until(() => tmux.pressed.length > 0);
-    expect(tmux.log).toEqual(["type /skills", "key Enter"]);
+    await Bun.sleep(200);
+    expect(tmux.typed).toEqual([]);
+    expect(tmux.pressed).toEqual([]);
+    expect(tmux.sessions.has("t-claude-s1")).toBe(true);
   });
 
   test("never typed: an account or global one (\"needs\"), one it doesn't list, one with arguments; nothing opens", async () => {

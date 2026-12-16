@@ -247,27 +247,27 @@ export class TerminalControl {
 
   /**
    * Types a command at the TUI's prompt once it's up: its screen read as idle at an empty, plain
-   * prompt (a harness with no reader: the screen unchanged for a moment), then Enter. A TUI that
-   * doesn't get there in time, or quits, gets nothing.
+   * prompt, then Enter. A TUI that doesn't get there in time, or quits, gets nothing. A harness
+   * whose screen Tether can't read (Codex, OpenCode) never gets it typed: a steady screen may be a
+   * trust or startup question, and the command and Enter would answer it. Its terminal just opens.
    */
   private async typeWhenUp(s: Session, text: string) {
     const name = this.nameOf(s.id);
+    const h = s.summary.harness;
+    if (!this.readers.has(h)) this.readers.set(h, this.launch(s).screen);
+    if (!this.readers.get(h)) {
+      this.log(`${s.id}: ${text} wasn't typed: Tether can't read this harness's screen, so it can't tell its prompt from a question`);
+      return;
+    }
     // Long enough for a question first (the folder trust one), which the person answers there.
     const until = Date.now() + (this.o.typeTimeoutMs ?? 60_000);
-    const settle = this.o.typeSettleMs ?? 1500;
-    let last: { screen: string; since: number } | undefined;
     let read: ScreenRead | undefined;
     while (Date.now() < until) {
       if (!(await this.o.tmux.has(name))) return;
       const seen = await this.readScreen(s, name, 1);
       read = seen;
-      let ready = false;
-      if (seen) ready = seen.state === "idle" && (seen.prompt ?? "normal") === "normal" && !seen.input;
-      else {
-        const screen = await this.o.tmux.capture(name).catch(() => "");
-        if (!screen.trim() || screen !== last?.screen) last = { screen, since: Date.now() };
-        else ready = Date.now() - last.since >= settle;
-      }
+      // A screen it couldn't read this time: not ready (never typed into what it can't see).
+      const ready = !!seen && seen.state === "idle" && (seen.prompt ?? "normal") === "normal" && !seen.input;
       if (ready) {
         await this.o.tmux.type(name, text);
         await Bun.sleep(300);
