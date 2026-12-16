@@ -322,8 +322,10 @@ test("what agy advertised is a command (it waits for a turn) and its own name (n
     expect(await d.isCommand("/plan the refactor")).toBe(true);
     expect(await d.isCommand("/nosuch")).toBe(false);
     expect(await d.isCommand("plain words")).toBe(false);
-    expect(d.lists("context")).toBe(true);
-    expect(d.lists("theme")).toBe(false);
+    // A workflow of the person's reads as a skill (theirs: a Tether name doesn't hide it); agy's own /plan doesn't.
+    expect(d.lists("context")).toEqual({ name: "context", description: "a workflow of the person's", skill: true });
+    expect(d.lists("plan")).toEqual({ name: "plan", description: "Plan carefully" });
+    expect(d.lists("theme")).toBeUndefined();
   } finally {
     await d.close();
   }

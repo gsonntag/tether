@@ -4,7 +4,7 @@
 // Subagents are conversations of their own (subagents.ts); a fork is a copy of the store (fork.ts);
 // a move comes in by Tether's context route (SPEC §15), as ACP has no import.
 
-import { agyCommandRoute } from "./commands";
+import { agyCommandList, agyCommandRoute } from "./commands";
 import { basename } from "node:path";
 import { LEVELS } from "../../../../shared/move";
 import type { Msg, ProjectInfo, SessionSummary, ToolPart } from "../../../../shared/transcript";
@@ -218,7 +218,7 @@ export const antigravityAdapter: Adapter = {
 
   async listCommands(_projectPath, driver) {
     const list = driver instanceof AgyDriver ? driver.commands() : (lastCommands ?? []);
-    return list.map((c) => ({ name: c.name, description: c.description ?? "" }));
+    return agyCommandList(list);
   },
   commandRoute: agyCommandRoute,
 

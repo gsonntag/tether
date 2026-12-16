@@ -54,6 +54,8 @@ export { needsTerminal };
 /** Claude Code's list as the menu shows it. `terminal`: what the init message says only suits a terminal. */
 export function commandList(list: SlashCommand[], skills: ReadonlySet<string>, terminal: ReadonlySet<string> = new Set()): HarnessCommand[] {
   const out = new Map<string, HarnessCommand>();
+  // A Claude Code that doesn't mark its own (builtin) can't tell custom commands apart either.
+  const marks = list.some((c) => c.builtin);
   for (const c of list) {
     if (!c.name || c.name.startsWith("__") || TERMINAL_ONLY.has(c.name) || terminal.has(c.name)) continue;
     // Rows can share a name: the marked row is the one /name runs.
@@ -63,7 +65,8 @@ export function commandList(list: SlashCommand[], skills: ReadonlySet<string>, t
       name: c.name,
       description: c.description.replace(/\s+/g, " ").trim(),
       ...(args ? { args } : {}),
-      ...(skills.has(c.name) ? { skill: true } : {}),
+      // Not Claude Code's own: the user's, a project's, a plugin's or an MCP server's.
+      ...(skills.has(c.name) ? { skill: true } : c.builtin || !marks ? {} : { custom: true }),
       ...(c.aliases?.length ? { aliases: c.aliases } : {}),
     });
   }

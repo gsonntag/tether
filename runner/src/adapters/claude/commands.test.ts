@@ -32,6 +32,17 @@ describe("the list", () => {
   test("/goal takes a condition, though its non-interactive row has no hint", () => {
     expect(list.find((c) => c.name === "goal")?.args).toBe("[<condition> | clear]");
   });
+  test("a command that isn't Claude Code's own (builtin) is marked custom; with no marks at all, none is", () => {
+    const rows = [
+      { name: "usage", description: "Show usage", argumentHint: "", builtin: true },
+      { name: "status", description: "Our deploy status", argumentHint: "" },
+      { name: "grilling", description: "Grill", argumentHint: "" },
+    ];
+    const marked = commandList(rows as any, new Set(["grilling"]));
+    expect(marked.map((c) => [c.name, !!c.custom, !!c.skill])).toEqual([["usage", false, false], ["status", true, false], ["grilling", false, true]]);
+    const old = commandList(rows.map(({ builtin: _b, ...r }) => r) as any, new Set());
+    expect(old.some((c) => c.custom)).toBe(false);
+  });
   test("skills are marked, an argument hint kept", () => {
     expect(list.find((c) => c.name === "grilling")?.skill).toBe(true);
     expect(list.find((c) => c.name === "compact")?.args).toBeTruthy();

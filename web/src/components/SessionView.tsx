@@ -255,8 +255,9 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
       modelName: (id: string) => modelList?.find((m) => m.resolved === id || m.id === id)?.label ?? id,
       ...(forks && forksHere ? { fork: { running: forkBusy, from: (messageId: string) => void forkSession(runnerId, sessionId, messageId) } } : {}),
       act,
+      viewOnly,
     }),
-    [runnerId, sessionId, summary?.projectPath, animateStreaming, forks, forksHere, forkBusy, turnRuns, settings, modelList],
+    [runnerId, sessionId, summary?.projectPath, animateStreaming, forks, forksHere, forkBusy, turnRuns, settings, modelList, viewOnly],
   );
   // The session's PR (SPEC §10 Git actions): its chip in the header, and the pane's Open PR.
   const prs = usePr(runnerId, sessionId, { enabled: runnerGitActions && !!summary && !summary.parentSessionId && !summary.sideOf, paneOpen: changes, status: view?.state?.status ?? "idle" });

@@ -21,6 +21,7 @@ import { movedDir } from "../../core/moved";
 import { AcpClient, type AcpUpdate } from "../acp/client";
 import { acpTool, AcpTranscript } from "../acp/transcript";
 import { ToolServerSlot } from "../toolServer";
+import { agyCommandList } from "./commands";
 import { billingOf, BYPASS } from "./models";
 import { hookArgs } from "./hooks";
 import { keptPlan, refreshAntigravityQuota } from "./quota";
@@ -616,7 +617,7 @@ export class AgyDriver implements Driver {
 
   /** agy advertised this name (a workflow, a skill): its own, never "needs the terminal" (Commands.route). */
   lists(name: string) {
-    return this.commandList.some((c) => c.name === name);
+    return agyCommandList(this.commandList.filter((c) => c.name === name))[0];
   }
 
   /** One of the commands agy advertised (its workflows, skills): typed mid-turn it waits for the turn, as a command does. */

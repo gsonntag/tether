@@ -2,7 +2,7 @@
 // (availableCommands: its workflows, /usage and skills), which go to agy as typed. Its other TUI
 // commands aren't advertised, and Tether answers the ones it has itself.
 
-import { TETHER_NAMES, tetherRoute, type CommandRoute } from "../../../../shared/commands";
+import { TETHER_NAMES, tetherRoute, type CommandRoute, type HarnessCommand } from "../../../../shared/commands";
 
 /**
  * agy's TUI commands (1.5.30) that its ACP doesn't advertise and Tether has no equivalent for,
@@ -22,3 +22,10 @@ const TUI_ONLY = new Set([
 export function agyCommandRoute(name: string, args: string): CommandRoute | undefined {
   return tetherRoute(name, args, TETHER_NAMES.antigravity) ?? (TUI_ONLY.has(name) ? { terminal: true } : undefined);
 }
+
+/** What agy's ACP advertises that is its own (its workflows and /usage), not a skill (1.5.30). */
+const AGY_OWN = new Set(["goal", "compact", "schedule", "browser", "plan", "grill-me", "teamwork", "learn", "boost", "usage"]);
+
+/** agy's advertised list as the menu shows it: its own commands, the rest skills. */
+export const agyCommandList = (list: { name: string; description?: string }[]): HarnessCommand[] =>
+  list.map((c) => ({ name: c.name, description: c.description ?? "", ...(AGY_OWN.has(c.name) ? {} : { skill: true }) }));

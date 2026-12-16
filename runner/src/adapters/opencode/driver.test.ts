@@ -156,7 +156,11 @@ test("settings: model and mode changes, a steer while busy, commands", async () 
   await d.steer("also this");
   expect(fake.posted("/prompt_async")).toHaveLength(2);
   expect(sink.t.newest(50).messages.filter((m) => m.role === "user").map((m) => (m.parts[0] as any).text)).toEqual(["hi", "also this"]);
-  fake.commands = [{ name: "review", description: "review changes" }];
+  fake.commands = [{ name: "review", description: "review changes", source: "command" }, { name: "status", description: "deploy status", source: "command" }, { name: "find", description: "a skill", source: "skill" }, { name: "docs", description: "an MCP prompt", source: "mcp" }];
+  // Its own (/review), the config's commands and MCP prompts (custom), skills: as the core tells them apart (theirs).
+  expect((await d.commands()).map((c) => [c.name, !!c.custom, !!c.skill])).toEqual([["review", false, false], ["status", true, false], ["find", false, true], ["docs", true, false]]);
+  expect(d.lists("status")).toMatchObject({ custom: true });
+  expect(d.lists("nope")).toBeUndefined();
   expect(await d.isCommand("/review HEAD")).toBe(true);
   expect(await d.isCommand("/nope")).toBe(false);
   // A TUI command waits for a running turn, but isn't the server's: never prompt text.

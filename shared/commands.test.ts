@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { findMode, instantRoute, TETHER_NAMES, withTetherCommands, menuMatches, menuPick, menuQuery, parseCommand, tetherRoute, type HarnessCommand } from "./commands";
+import { findMode, instantRoute, TETHER_NAMES, theirs, withTetherCommands, menuMatches, menuPick, menuQuery, parseCommand, tetherRoute, type HarnessCommand } from "./commands";
 
 const list: HarnessCommand[] = [
   { name: "posthog:compact-thing", description: "" },
@@ -110,6 +110,22 @@ describe("Tether's own commands in the menu", () => {
     const menu = withTetherCommands([{ name: "plan", description: "agy's workflow" }], (n, a) => (n === "config" ? { terminal: true } : tetherRoute(n, a)));
     expect(menu.filter((c) => c.name === "plan")).toEqual([{ name: "plan", description: "agy's workflow" }]);
     expect(withTetherCommands([{ name: "config", description: "c" }], (n) => (n === "config" ? { terminal: true } : undefined))).toEqual([{ name: "config", description: "c" }]);
+  });
+  test("a custom command or skill with a stand-in's name keeps its row, and Tether's goes; settings stay Tether's", () => {
+    const list: HarnessCommand[] = [
+      { name: "status", description: "Our deploy status", custom: true },
+      { name: "export", description: "An export skill", skill: true },
+      { name: "usage", description: "Claude Code's own" },
+      { name: "model", description: "A custom /model", custom: true },
+    ];
+    const menu = withTetherCommands(list, route);
+    expect(menu.filter((c) => ["status", "export", "usage", "model"].includes(c.name)).map((c) => c.description)).toEqual(["Switch the model; bare, say which it is", "Open Usage", "Our deploy status", "An export skill"]);
+    expect(theirs({ status: true }, list[0])).toBe(true);
+    expect(theirs({ act: "export" }, list[1])).toBe(true);
+    expect(theirs({ act: "usage" }, list[2])).toBe(false);
+    expect(theirs({ setting: "model" }, list[3])).toBe(false);
+    expect(theirs({ status: true }, undefined)).toBe(false);
+    expect(theirs({ terminal: true }, { name: "context", description: "" })).toBe(true);
   });
   test("a bare /mode finds /mode before /model, and sends on Enter", () => {
     const menu = withTetherCommands(claude, route);

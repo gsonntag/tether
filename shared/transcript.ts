@@ -169,6 +169,8 @@ export interface Msg {
   action?: NoticeAction;
   /** notice: the browser's id for the send that asked for `action` (protocol send `clientId`): that page does it at once */
   actionFor?: string;
+  /** notice: Tether's answer to the command it answered itself (`tetherCommand`), that message's id */
+  answers?: string;
   /** assistant: the turn ended in this error */
   error?: string;
   streaming?: boolean;

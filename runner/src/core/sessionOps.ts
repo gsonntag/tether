@@ -22,6 +22,8 @@ const harness = (v: unknown): HarnessId => (v === "codex" || v === "antigravity"
 
 /** An exported transcript's slice, in characters: well under a frame (shared/limits.ts) even escaped. */
 const EXPORT_CHUNK = 256 * 1024;
+/** Downloads held at once (each a whole transcript): the oldest goes first. */
+const EXPORTS_MAX = 8;
 
 /** How long an archive with "remove" waits for the cleanup's word before answering `slow`. */
 export const CLEANUP_WAIT_MS = 30_000;
@@ -103,6 +105,13 @@ export function registerSessionOps(ops: OpRegistry, core: SessionCore, live: Liv
       const at = Date.now();
       const text = transcriptMarkdown(s.transcript?.messages ?? [], { title: s.summary.title, harness: s.summary.harness, projectPath: s.summary.projectPath, at });
       exportId = randomUUID();
+      // One download per session at a time (a new /export replaces the last), and a few in all:
+      // each holds a whole transcript.
+      for (const [k, x] of exports)
+        if (x.sessionId === sessionId || exports.size >= EXPORTS_MAX) {
+          clearTimeout(x.timer);
+          exports.delete(k);
+        }
       e = { sessionId, name: exportName(s.summary.title, at), text, timer: setTimeout(() => exports.delete(exportId), 60_000) };
       e.timer.unref?.();
       exports.set(exportId, e);
@@ -164,6 +173,7 @@ export function registerSessionOps(ops: OpRegistry, core: SessionCore, live: Liv
     if (a.at === undefined || a.at === null) {
       const s = await core.open(id);
       const t = typed(a.text);
+      if (!s.summary.parentSessionId) live.commands.refuseAttachments(s, t, Array.isArray(a.attachments) ? a.attachments.length : 0);
       if (s.state.status !== "idle" && !s.summary.parentSessionId && !core.o.prefs.get(id).sideOf && live.commands.instant(s, t)) {
         await live.commands.run(s, t, clientIdOf(a));
         return { id: "" };

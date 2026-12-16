@@ -13,6 +13,8 @@ export interface HarnessCommand {
   /** a skill rather than a command */
   skill?: boolean;
   aliases?: string[];
+  /** someone's own command rather than the harness's: the user's, a project's, a plugin's or an MCP server's prompt */
+  custom?: boolean;
 }
 
 /** "/name args" as a command: a path ("/tmp/x") or a word with other punctuation isn't one. */
@@ -97,6 +99,20 @@ export type CommandRoute =
 
 /** A route the core answers at once, even while a turn runs: it neither changes the session nor reaches the harness. */
 export const instantRoute = (r: CommandRoute) => "act" in r || "copy" in r || "status" in r || "folder" in r || "confirm" in r;
+
+/**
+ * A route that stands in for one of the harness's built-in commands (/status, /diff, /copy, /export,
+ * /fork, /resume, /usage, OpenCode's /undo): a custom command or skill of the person's with that
+ * name is theirs, and goes to the harness (theirs).
+ */
+export const standInRoute = (r: CommandRoute) => "act" in r || "copy" in r || "status" in r || "folder" in r || "harness" in r || "fork" in r;
+
+/**
+ * Whether a typed name with this route is the harness's after all: a TUI-only name its list has at
+ * all (an agy workflow called /context), or a stand-in's name its list has as a custom command or a
+ * skill (an OpenCode command called /status). `row`: that name in the harness's list.
+ */
+export const theirs = (route: CommandRoute, row: HarnessCommand | undefined) => !!row && ("terminal" in route || (standInRoute(route) && !!(row.custom || row.skill)));
 
 /** The names a harness gives Tether's own commands beside the shared ones (OpenCode's /models is /model). */
 export interface TetherNames {
@@ -213,10 +229,12 @@ const TETHER_COMMANDS: HarnessCommand[] = [
  * without the rows they replace (Claude Code's own /clear, say, which Tether no longer sends).
  */
 export function withTetherCommands(list: HarnessCommand[], route: (name: string, args: string) => CommandRoute | undefined, names: TetherNames = {}): HarnessCommand[] {
+  // A custom command or skill with a stand-in's name is the person's (theirs): its row stays, and Tether's goes.
+  const listed = new Map(list.map((c) => [c.name, c]));
   // Asked first, it's still the harness's command: its row stays.
   const own = (name: string) => {
     const r = route(name, "x");
-    return !!r && !("terminal" in r) && !("confirm" in r);
+    return !!r && !("terminal" in r) && !("confirm" in r) && !theirs(r, listed.get(name));
   };
   // A row for what its name does here: /undo and /redo are rows only where they're the harness's
   // own undo (OpenCode's); agy's /undo is Diff's Turn scope, an alias of /rewind.

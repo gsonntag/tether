@@ -28,6 +28,8 @@ export const SessionCtx = createContext<{
   settings?: string;
   /** a notice's action (a command's answer, SPEC §9 Commands): its button does it */
   act?: (msg: Msg) => void;
+  /** shared with you to view only (shared/access.ts): no Run or Cancel on a question */
+  viewOnly?: boolean;
 }>({ runnerId: "", sessionId: "" });
 export const useSessionCtx = () => useContext(SessionCtx);
 

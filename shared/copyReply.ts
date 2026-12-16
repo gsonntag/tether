@@ -3,23 +3,14 @@ import type { Msg, Part } from "./transcript";
 
 /**
  * The transcript without the commands Tether answered (SPEC §9 Commands): a `tetherCommand` message
- * of yours and the notices right after it (its answer). They aren't turns, and one answered mid-turn
- * (/diff, /copy) sits inside the running turn without ending it.
+ * of yours and its answer (the notice that `answers` it). They aren't turns, and one answered
+ * mid-turn (/diff, /copy) sits inside the running turn without ending it. Any other notice after
+ * one (the turn's "Stopped", an error) stays.
  */
 export function withoutCommands(msgs: Msg[]): Msg[] {
   if (!msgs.some((m) => m.tetherCommand)) return msgs;
-  const out: Msg[] = [];
-  let answering = false;
-  for (const m of msgs) {
-    if (m.role === "user" && m.tetherCommand) {
-      answering = true;
-      continue;
-    }
-    if (answering && m.role === "notice") continue;
-    answering = false;
-    out.push(m);
-  }
-  return out;
+  const commands = new Set(msgs.flatMap((m) => (m.role === "user" && m.tetherCommand ? [m.id] : [])));
+  return msgs.filter((m) => !commands.has(m.id) && !(m.role === "notice" && m.answers && commands.has(m.answers)));
 }
 
 /**

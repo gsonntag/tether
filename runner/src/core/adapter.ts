@@ -185,8 +185,11 @@ export interface Driver {
   beforeTerminal?(): Promise<void>;
   /** whether this text is one of the session's commands (capabilities.commands): it waits for the turn, never steers */
   isCommand?(text: string): Promise<boolean>;
-  /** the harness's last list of commands has this name (a custom command, a skill): a TUI-only name's terminal route doesn't hide it */
-  lists?(name: string): boolean;
+  /**
+   * This name in the harness's last list of commands (a custom command, a skill): a TUI-only name's
+   * terminal route doesn't hide it, nor does a Tether stand-in hide a custom command or skill (theirs).
+   */
+  lists?(name: string): HarnessCommand | undefined;
   /** a command route's own call in the harness (CommandRoute `harness`: OpenCode's /undo, /redo), no turn; what it did, in a line */
   command?(name: "undo" | "redo", args: string): Promise<string>;
   /** a turn is running in the harness right now (one another client started, found on joining) */

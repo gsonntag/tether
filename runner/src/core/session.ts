@@ -163,7 +163,7 @@ export class Session {
     // The same error again, right after itself: one row is enough (a send's failure says so elsewhere).
     if (e.type === "msg" && !this.transcript.get(e.msg.id) && repeatsError(this.transcript.messages.at(-1), e.msg)) return null;
     // The person's message for a send from a browser: tagged so its optimistic copy gives way.
-    if (this.clientId && e.type === "msg" && e.msg.role === "user" && !e.msg.clientId && !e.msg.origin && !e.msg.shell && !e.msg.relay && !this.transcript.get(e.msg.id)) {
+    if (this.clientId && e.type === "msg" && e.msg.role === "user" && !e.msg.clientId && !e.msg.origin && !e.msg.shell && !e.msg.relay && !e.msg.tetherCommand && !this.transcript.get(e.msg.id)) {
       e = { ...e, msg: { ...e.msg, clientId: this.clientId } };
       this.clientId = undefined;
     }
@@ -172,7 +172,11 @@ export class Session {
     const last = this.transcript.messages.findLast((m) => !isTetherNotice(m))?.id;
     const out = this.transcript.apply(e);
     if (out?.type === "msg" && out.isNew && isTetherNotice(out.msg)) {
-      const n = { msg: out.msg, after: last };
+      // A command Tether answered, and its answer, before anything the store has: at the top, in order.
+      const top = !last && (!!out.msg.tetherCommand || !!out.msg.answers);
+      // (A browser's clientId only means something while the runner holds the message in memory.)
+      const { clientId: _c, ...kept } = out.msg;
+      const n: OverlayNotice = { msg: kept, ...(top ? { first: true } : { after: last }) };
       this.overlay.push(n);
       this.noticeAdded?.(n);
     }
@@ -205,6 +209,6 @@ export class Session {
   }
 }
 
-/** A message only Tether has (not in the harness's store): its notices, and `!` command cards. */
-export const isTetherNotice = (m: Msg) => m.id.startsWith("n-") && (m.role === "notice" || !!m.shell);
+/** A message only Tether has (not in the harness's store): its notices, `!` command cards, and the commands it answered itself. */
+export const isTetherNotice = (m: Msg) => m.id.startsWith("n-") && (m.role === "notice" || !!m.shell || !!m.tetherCommand);
 

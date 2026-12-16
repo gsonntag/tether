@@ -1125,7 +1125,14 @@ clipboard and a download may need a tap where the browser wants one; the button 
 **No turn.** A command Tether answers runs no turn: the session's status doesn't change, nothing
 is counted in Diff's Turn scope, and the queue behind it moves on. In the chat it shows as yours
 (`Msg.tetherCommand`), but it and its answer don't start or end a turn: answered mid-turn, the
-running turn keeps its head and working line, and `/copy` doesn't take the reply so far as a finished one.
+running turn keeps its head and working line, and `/copy` doesn't take the reply so far as a finished one
+(nor does Fork from here, nor the newest message's model line). Only its own answer (`Msg.answers`, the
+command's id) goes with it: a "Stopped" or an error after it still ends the turn that way. Only Tether
+has the command and its answer (their ids start "n-"), so they're kept with its notices
+(notices.json) and stay where they were when the page reloads, a later turn after them; ones answered
+before the store has anything stay at the top, in order. A command Tether answers takes no
+attachments (they'd be lost): sending one with any is refused, saying so; `/plan <text>`'s message
+takes them.
 
 **Answered at once, even mid-turn.** `/diff`, `/rewind`, `/copy`, `/export`, `/resume`, `/usage`,
 `/login`, `/btw`, `/status` and the questions below change nothing and reach no harness: sent while a
@@ -1137,6 +1144,11 @@ turn runs (Steer, or Queue), they're answered now and the turn goes on. The rest
 and not asked again); Cancel sends nothing. Either is answered once, for every device: the notice
 then says Ran. or Cancelled. An agent (`tether_send`) can't run either: it can't answer the question,
 so its send is refused ("Only the person can run /ultrareview…") and nothing is sent or queued.
+Run keeps the question's answer wherever the send waits (a turn, the terminal, a module's hold, the
+pause). A question goes out of date after 15 minutes or once a message of yours came after it: Run
+on it is refused, it shows Cancelled., and the command is asked again when typed again. Run that
+reaches a session where the command isn't asked about any more (it went on on another harness, or
+a custom command took the name) doesn't send it: a warning says it didn't run.
 
 Each harness's own names for them, from its TUI:
 
@@ -1172,7 +1184,12 @@ same); on Codex the TUI's commands the app-server has no call for and Tether has
 `/theme`, …); on OpenCode its TUI's own commands that aren't the server's (`/themes`, `/timeline`,
 …). Without this they would reach the model as text. A
 name the harness itself lists wins over this (an OpenCode custom command or skill called `/debug`,
-an agy workflow called `/context`): it goes to the harness. The menu's Tether rows carry the
+an agy workflow called `/context`): it goes to the harness. So does a custom command or a skill of
+the person's (`HarnessCommand.custom`, `skill`: Claude Code's rows not marked `builtin`, OpenCode's
+config commands, MCP prompts and skills, agy's workflows and skills but not its own `/usage`) named
+like one Tether stands in for (`/status`, `/diff`, `/copy`, `/export`, `/fork`, `/resume`, `/usage`,
+OpenCode's `/undo`): it goes to the harness, and its menu row stays in place of Tether's. Tether's
+settings (`/model`, `/mode`, `/plan`, `/clear`) stay Tether's. The menu's Tether rows carry the
 harness's own names for them as aliases (`/permissions`, `/models`, `/reset`, `/branch`, `/quota`),
 so typing those finds them.
 

@@ -2,6 +2,7 @@
 // to one message, in the same folder, on the same harness and source. The original is never
 // changed. Shared so the runner and the UI agree on where a fork can end.
 
+import { withoutCommands } from "./copyReply";
 import type { Msg } from "./transcript";
 
 /** Which session a fork was made from, and the message its conversation ends at (absent: all of it). */
@@ -25,7 +26,9 @@ export const forkedNotice = (title: string) => `Forked from “${title.trim() ||
  * is running. While a turn runs (`running`), nothing after your latest message counts. A message
  * the harness can't fork at (`Msg.noFork`: history brought in from elsewhere) never is one.
  */
-export function forkPoints(msgs: Msg[], running: boolean): Set<string> {
+export function forkPoints(all: Msg[], running: boolean): Set<string> {
+  // A command Tether answered (and its answer) is no turn, nor the start of one.
+  const msgs = withoutCommands(all);
   const out = new Set<string>();
   let lastUser = msgs.length;
   if (running) while (--lastUser >= 0 && msgs[lastUser]!.role !== "user");
@@ -52,7 +55,8 @@ export function forkPoints(msgs: Msg[], running: boolean): Set<string> {
  * the last finished turn, as while a turn runs. That covers a turn running outside Tether, whose
  * store ends on your message or mid-reply. Undefined: nothing to fork.
  */
-export function wholeForkPoint(msgs: Msg[], running: boolean): { upTo?: string } | undefined {
+export function wholeForkPoint(all: Msg[], running: boolean): { upTo?: string } | undefined {
+  const msgs = withoutCommands(all);
   const said = msgs.filter((m) => m.role !== "notice");
   const last = said.at(-1);
   if (!last) return undefined;
@@ -68,7 +72,7 @@ export function wholeForkPoint(msgs: Msg[], running: boolean): { upTo?: string }
  */
 export function leftOutNote(msgs: Msg[], upTo: string | undefined, running: boolean): string | undefined {
   if (!upTo) return undefined;
-  const after = msgs.slice(msgs.findIndex((m) => m.id === upTo) + 1).filter((m) => m.role !== "notice");
+  const after = withoutCommands(msgs.slice(msgs.findIndex((m) => m.id === upTo) + 1)).filter((m) => m.role !== "notice");
   if (!after.length) return undefined;
   const why = running ? "running" : after.some((m) => m.role === "assistant" && m.error) ? "failed" : "unfinished";
   return `Forked through the last finished turn; the ${why} turn after it isn't included.`;

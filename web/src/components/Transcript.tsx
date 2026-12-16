@@ -14,6 +14,7 @@ import { Follow, FOLLOW_KEEP, Gesture, nextWindow, remap, restoreTop, rowAt, scr
 import { Message } from "./Message";
 import { useSessionCtx } from "./sessionContext";
 import { forkPoints } from "../../../shared/fork";
+import { withoutCommands } from "../../../shared/copyReply";
 import { turnEnds } from "../copyReply";
 import type { Msg } from "../../../shared/transcript";
 import { turnHeads, turnStatus } from "../turns";
@@ -88,9 +89,11 @@ export function Transcript({ window: w, onOlder, footer }: { window: TranscriptW
   const rows = useMemo(() => collapseErrors(w.messages), [w.messages]);
   const { fork, running, modelName, settings } = useSessionCtx();
   const turns = useMemo(() => turnHeads(rows.messages, !!running, w.hasOlder), [rows.messages, running, w.hasOlder]);
+  // Your messages since the last reply (a command Tether answered isn't one: no reply comes to it).
   const unanswered = useMemo(() => {
     const out = new Set<string>();
-    for (let i = rows.messages.length - 1; i >= 0 && rows.messages[i]!.role !== "assistant"; i--) if (rows.messages[i]!.role === "user") out.add(rows.messages[i]!.id);
+    const said = withoutCommands(rows.messages);
+    for (let i = said.length - 1; i >= 0 && said[i]!.role !== "assistant"; i--) if (said[i]!.role === "user") out.add(said[i]!.id);
     return out;
   }, [rows.messages]);
   const forkable = useMemo(() => (fork ? forkPoints(w.messages, fork.running) : undefined), [w.messages, fork?.running, !!fork]);

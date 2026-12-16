@@ -93,10 +93,18 @@ export function parseCommand(text: string): { name: string; args: string } | und
   return m ? { name: m[1]!, args: (m[2] ?? "").trim() } : undefined;
 }
 
-/** OpenCode's commands (and skills) for a folder, for the message box's menu. */
+/** OpenCode's own server commands (1.19.6); the rest of its "command" source is the config's. */
+const OC_OWN = new Set(["init", "review"]);
+
+/**
+ * OpenCode's commands (and skills) for a folder, for the message box's menu: its own, skills
+ * (`source` "skill"), and custom commands (the config's commands, MCP prompts).
+ */
 export async function listCommands(c: OcClient, directory: string): Promise<HarnessCommand[]> {
-  const list = await c.req<{ name?: string; description?: string }[]>("GET", "/command", { directory });
-  return (Array.isArray(list) ? list : []).filter((x) => typeof x?.name === "string" && x.name).map((x) => ({ name: x.name!, description: x.description ?? "" }));
+  const list = await c.req<{ name?: string; description?: string; source?: string }[]>("GET", "/command", { directory });
+  return (Array.isArray(list) ? list : [])
+    .filter((x) => typeof x?.name === "string" && x.name)
+    .map((x) => ({ name: x.name!, description: x.description ?? "", ...(x.source === "skill" ? { skill: true } : x.source === "mcp" || (x.source === "command" && !OC_OWN.has(x.name!)) ? { custom: true } : {}) }));
 }
 
 interface Settings {
@@ -123,8 +131,8 @@ export class OcDriver implements Driver {
   private confirmedModels?: OcProvider["models"];
   private readOnly = false;
   private asks = new Map<string, AbortController>();
-  /** the names the server last listed (commands, skills, MCP prompts) */
-  private listed = new Set<string>();
+  /** what the server last listed (commands, skills, MCP prompts), by name */
+  private listed = new Map<string, HarnessCommand>();
   /** the session each open ask is from */
   private askFrom = new Map<string, string>();
   /** this session's subagents (child sessions) */
@@ -802,13 +810,13 @@ export class OcDriver implements Driver {
 
   async commands() {
     const list = await listCommands(this.c, this.projectPath);
-    this.listed = new Set(list.map((c) => c.name));
+    this.listed = new Map(list.map((c) => [c.name, c]));
     return list;
   }
 
   /** The server's last list has this name: its own command, never "needs the terminal" (Commands.route). */
   lists(name: string) {
-    return this.listed.has(name);
+    return this.listed.get(name);
   }
 
   /** A command typed while a turn runs waits for it: the server's, or one of the TUI's (which then goes as text). */

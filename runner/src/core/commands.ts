@@ -2,7 +2,7 @@
 // Branches only on what the adapter says, never on the harness.
 
 import { randomUUID } from "node:crypto";
-import { findMode, instantRoute, needsTerminal, parseCommand, TETHER_NAMES, withTetherCommands, type CommandRoute, type HarnessCommand, type NoticeAction } from "../../../shared/commands";
+import { findMode, instantRoute, needsTerminal, parseCommand, TETHER_NAMES, theirs, withTetherCommands, type CommandRoute, type HarnessCommand, type NoticeAction } from "../../../shared/commands";
 import { replyBack } from "../../../shared/copyReply";
 import { modelLabel } from "../../../shared/labels";
 import { HARNESS_LABELS, type ModelList, type Msg } from "../../../shared/transcript";
@@ -30,13 +30,15 @@ export interface CommandHost {
 }
 
 const said = (text: string, level: Msg["level"] = "info"): Msg => ({ id: `n-${randomUUID()}`, role: "notice", level, ts: Date.now(), parts: [{ type: "text", text }] });
+/** How long Run on a question stays good (decision 4): after that, or once a turn came after it, it's asked again. */
+export const CONFIRM_TTL_MS = 15 * 60_000;
 const acting = (text: string, action: NoticeAction): Msg => ({ ...said(text), action });
 /** 12345 → "12k", 1000000 → "1M" */
 const kilo = (n: number) => (n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 
 export class Commands {
-  /** each session's names in the harness's last list for its menu (with no process to ask: lists) */
-  private listed = new Map<string, Set<string>>();
+  /** each session's harness's last list for its menu, by name (with no process to ask: lists) */
+  private listed = new Map<string, Map<string, HarnessCommand>>();
 
   constructor(private h: CommandHost) {}
 
@@ -45,7 +47,7 @@ export class Commands {
     const a = this.h.core.adapter(s.summary.harness);
     if (!a.capabilities.commands || !a.listCommands) return [];
     const list = await a.listCommands(s.summary.projectPath, s.driver);
-    this.listed.set(s.id, new Set(list.map((c) => c.name)));
+    this.listed.set(s.id, new Map(list.map((c) => [c.name, c])));
     return a.commandRoute ? withTetherCommands(list, (name, args) => a.commandRoute!(name, args), TETHER_NAMES[s.summary.harness]) : list;
   }
 
@@ -60,10 +62,12 @@ export class Commands {
     const c = parseCommand(text);
     const a = this.h.core.adapter(s.summary.harness);
     const route = c && a.capabilities.commands ? a.commandRoute?.(c.name, c.args) : undefined;
-    // A TUI-only name the harness itself lists (an OpenCode custom command called /status, an agy
-    // workflow called /context) is the harness's: it goes there, never "needs the terminal".
-    if (c && route && "terminal" in route && (s.driver?.lists?.(c.name) || this.listed.get(s.id)?.has(c.name))) return undefined;
-    return c && route ? { name: c.name, route } : undefined;
+    if (!c || !route) return undefined;
+    // A TUI-only name the harness itself lists (an agy workflow called /context) is the harness's:
+    // it goes there, never "needs the terminal". So is a custom command or skill with the name of
+    // one Tether stands in for (an OpenCode command called /status): theirs.
+    if (theirs(route, s.driver?.lists?.(c.name) ?? this.listed.get(s.id)?.get(c.name))) return undefined;
+    return { name: c.name, route };
   }
 
   routed(s: Session, text: string) {
@@ -74,6 +78,15 @@ export class Commands {
   costly(s: Session, text: string): string | undefined {
     const r = this.route(s, text);
     return r && "confirm" in r.route ? r.name : undefined;
+  }
+
+  /**
+   * Attachments with a command Tether answers itself would be lost: refused, said why. Only /plan's
+   * message takes them (it goes on as a message).
+   */
+  refuseAttachments(s: Session, text: string, count: number) {
+    const r = count ? this.route(s, text) : undefined;
+    if (r && !("plan" in r.route && r.route.then)) throw new Error(`Tether answers /${r.name} itself, so it takes no attachments. Send them in a message of their own.`);
   }
 
   /** Answered at once, even while a turn runs (instantRoute): it changes nothing and reaches no harness. */
@@ -90,23 +103,26 @@ export class Commands {
     const r = this.route(s, text);
     if (!r) return;
     const { name, route } = r;
-    // The page that sent it does the notice's action at once (Msg.actionFor).
-    const sender = o.clientId ?? s.clientId;
+    // The page that sent it does the notice's action at once (Msg.actionFor). Only this send's: the
+    // session's clientId is a turn's.
+    const sender = o.clientId;
     // No turn: the session's status stays as it is (a turn may be running, for an instant one),
     // and no turn is counted (Diff's Turn scope has none for it). A fork forks finished turns only.
-    const instant = instantRoute(route);
     await this.h.core.load(s);
     // The page that sent it: the one that follows /clear (continuedBy).
     const by = sender ?? "";
-    s.apply({ type: "msg", msg: { id: randomUUID(), role: "user", ts: Date.now(), localCommand: true, tetherCommand: true, parts: [{ type: "text", text: text.trim() }], ...(o.clientId && instant ? { clientId: o.clientId } : {}) } });
+    // Only Tether has it (an "n-" id): kept with its notices, so it stays where it was on a reload
+    // (Session.apply, notices.ts withOverlay), its answer right after it.
+    const cmd: Msg = { id: `n-cmd-${randomUUID()}`, role: "user", ts: Date.now(), localCommand: true, tetherCommand: true, parts: [{ type: "text", text: text.trim() }], ...(sender ? { clientId: sender } : {}) };
+    s.apply({ type: "msg", msg: cmd });
     let then: string | undefined;
     try {
       const out = await this.answer(s, name, route, text.trim());
-      if (out.msg) s.apply({ type: "msg", msg: out.msg.action && sender && out.msg.action.kind !== "confirm" ? { ...out.msg, actionFor: sender } : out.msg });
+      if (out.msg) s.apply({ type: "msg", msg: { ...out.msg, answers: cmd.id, ...(out.msg.action && sender && out.msg.action.kind !== "confirm" ? { actionFor: sender } : {}) } });
       if (out.fresh) s.setState({ continuedIn: out.fresh, continuedBy: by });
       then = out.then;
     } catch (e) {
-      s.apply({ type: "msg", msg: said((e as Error)?.message ?? String(e), "error") });
+      s.apply({ type: "msg", msg: { ...said((e as Error)?.message ?? String(e), "error"), answers: cmd.id } });
     }
     this.h.settled(s);
     return then ? { then } : undefined;

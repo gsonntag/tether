@@ -182,11 +182,13 @@ function CopyReply({ msgId, parts, full }: { msgId: string; parts: Part[]; full:
  * (Copied); a question first (decision 4): Run and Cancel, then which it was.
  */
 export function NoticeActionButtons({ msg, action }: { msg: Msg; action: NoticeAction }) {
-  const { runnerId, sessionId, act } = useSessionCtx();
+  const { runnerId, sessionId, act, viewOnly } = useSessionCtx();
   const result = useActionResult(msg.id);
   const [answering, setAnswering] = useState(false);
   if (action.kind === "confirm") {
     if (action.answer) return <span className="t-notice-answer"> {action.answer === "run" ? "Ran." : "Cancelled."}</span>;
+    // Only someone who may send to the session answers it (the runner refuses the rest anyway).
+    if (viewOnly) return null;
     const answer = async (run: boolean) => {
       setAnswering(true);
       try {
