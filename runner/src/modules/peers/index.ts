@@ -7,11 +7,12 @@
 //
 // The same server carries Tether's instructions for every session it runs (instructions.ts).
 
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { markTitle, parseSessionMessage, peerHops, sessionMessage } from "../../../../shared/fromTether";
 import { MESSAGE_TEXT_MAX } from "../../../../shared/limits";
 import { matching, NOTIFY_PERSON, PEER_SERVER, PEER_TOOLS, reachable, statusWord } from "../../../../shared/peers";
-import { remoteId, splitRemote, type PeerLinkOp, type PeerRunner } from "../../../../shared/peerLink";
+import { cleanPrompt, MAC_RUNNER_ID, peerAccessOf, remoteId, splitRemote, type PeerAccess, type PeerLinkOp, type PeerRunner, type PeerStartRequest } from "../../../../shared/peerLink";
+import { isSubscriptionSource } from "../../../../shared/credentials";
 import { runnerSettings } from "../../core/runnerSettings";
 import { sessionInstructions } from "./instructions";
 import { AGENT_NAMES, HARNESS_LABELS, type HarnessId, type Msg, type SessionSummary } from "../../../../shared/transcript";
@@ -19,10 +20,13 @@ import { LEVELS, type Level } from "../../../../shared/move";
 import { worktreeArg } from "../../../../shared/worktree";
 import { LEVEL_WORDS, levelOf } from "../../core/permissionLevel";
 import type { Module, ModuleContext, SessionLook } from "..";
-import { BROADCAST_MAX, PeerCaps } from "./caps";
+import { INTERNAL } from "../../core/upstreams";
+import { BROADCAST_MAX, MAX_HOPS, PeerCaps } from "./caps";
+import { APPROVAL_MS, PROMPT_MAX, StartApprovals } from "./approvals";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { peerSecret, peerToken, PeerSocket, type PeerAnswer, type PeerCall } from "./server";
 import { ASK_DEFAULT_MIN, ASK_MAX_MIN } from "./tools";
-import { Children } from "./children";
+import { Children, DEPTH_MAX, MAX_REPORTS } from "./children";
 
 /** A session another computer can message, as `list` sends it. */
 interface RemoteRow {
@@ -66,6 +70,17 @@ export function answerIn(msgs: Msg[], asker: string, target: string): string | u
   return answer.length > ANSWER_MAX ? `${answer.slice(0, ANSWER_MAX)}\n… (truncated: open session ${target} for the rest)` : answer;
 }
 
+/** A session started on another computer (tether_start with `computer`): its reports come back to `parent`. */
+interface AwayChild {
+  parent: string;
+  hops: number;
+  reports: number;
+}
+/** How many of those are remembered. */
+const AWAY_MAX = 500;
+/** How long tether_start waits for another computer: the person's answer, and a little. */
+const START_MS = APPROVAL_MS + 2 * 60_000;
+
 /** A question waiting for its answer. */
 interface Ask {
   from: string;
@@ -82,15 +97,75 @@ export class Peers {
   readonly children: Children;
   private asks: Ask[] = [];
 
+  /** starts agents on other computers asked for here, waiting for the person */
+  readonly approvals: StartApprovals;
+  /** sessions here started on other computers: `<id>@<runner>` → who started it (only their reports are taken) */
+  private away: Record<string, AwayChild> = {};
+  private awayFile?: string;
+
   constructor(
-    private ctx: Pick<ModuleContext, "sessions" | "session" | "log" | "hiddenFolder"> & Partial<Pick<ModuleContext, "peerLink" | "runnerId">> & { notifyPerson?: (sessionId: string, message: string) => void } & { ops?: Pick<ModuleContext["ops"], "call">; dataDir?: string } & Pick<ConstructorParameters<typeof Children>[0], "worktreeCleaned" | "worktreeKeeps">,
+    private ctx: Pick<ModuleContext, "sessions" | "session" | "log" | "hiddenFolder"> & Partial<Pick<ModuleContext, "peerLink" | "runnerId" | "notifyAppVia" | "runnerInfo">> & { notifyPerson?: (sessionId: string, message: string) => void } & { ops?: Pick<ModuleContext["ops"], "call">; dataDir?: string; peerAccess?: () => PeerAccess; approvalMs?: number } & Pick<ConstructorParameters<typeof Children>[0], "worktreeCleaned" | "worktreeKeeps">,
     now: () => number = Date.now,
   ) {
     this.caps = new PeerCaps(now);
     this.children = new Children(ctx);
+    this.children.reportAway = (r) => this.reportAway(r);
     this.now = now;
+    this.approvals = new StartApprovals({
+      changed: () => ctx.runnerInfo?.changed(),
+      notify: (upstream, r) =>
+        ctx.notifyAppVia?.(upstream, {
+          kind: "request",
+          title: `An agent on ${r.fromRunner.name} asks to start a session`,
+          body: `${HARNESS_LABELS[r.harness as HarnessId] ?? r.harness} in ${r.folder}: ${r.prompt.replace(/\s+/g, " ").slice(0, 140)}`,
+          tag: `peer-start-${r.id}`,
+          // The window shows the request itself while it's in front: only a notification when it isn't.
+          viewed: true,
+        }),
+      now,
+      ...(ctx.approvalMs ? { ms: ctx.approvalMs } : {}),
+    });
+    // A computer gone from the link takes back what it asked for: nobody would hear the answer.
+    this.offRunners = ctx.peerLink?.onRunners(() => this.approvals.prune((runner, upstream) => !!ctx.peerLink?.reachableVia(runner, upstream)));
+    if (ctx.dataDir) {
+      this.awayFile = join(ctx.dataDir, "away-children.json");
+      try {
+        if (existsSync(this.awayFile)) {
+          const v = JSON.parse(readFileSync(this.awayFile, "utf8"));
+          if (v && typeof v === "object" && !Array.isArray(v)) this.away = v;
+        }
+      } catch (e) {
+        ctx.log(`peers: couldn't read ${this.awayFile}: ${(e as Error).message}`);
+      }
+    }
   }
   private now: () => number;
+  private offRunners?: () => void;
+
+  /** Stops: what waits for the person is withdrawn. */
+  stop() {
+    this.offRunners?.();
+    this.approvals.stop();
+  }
+
+  /** What agents on other computers may do here (Settings → Runners): its setting, else its default. */
+  access(): PeerAccess {
+    return this.ctx.peerAccess?.() ?? peerAccessOf(runnerSettings().peerAccess, this.ctx.runnerId ?? "");
+  }
+
+  private saveAway() {
+    // The newest AWAY_MAX only: an old one's reports stopped long ago.
+    const keys = Object.keys(this.away);
+    for (const k of keys.slice(0, Math.max(0, keys.length - AWAY_MAX))) delete this.away[k];
+    if (!this.awayFile) return;
+    try {
+      mkdirSync(dirname(this.awayFile), { recursive: true });
+      writeFileSync(`${this.awayFile}.tmp`, JSON.stringify(this.away));
+      renameSync(`${this.awayFile}.tmp`, this.awayFile);
+    } catch (e) {
+      this.ctx.log(`peers: couldn't save ${this.awayFile}: ${(e as Error).message}`);
+    }
+  }
 
   // ---------------- events ----------------
 
@@ -150,7 +225,7 @@ export class Peers {
       case PEER_TOOLS.ask:
         return this.ask(from, str(a.to), str(a.text), Number(a.timeout_minutes) || ASK_DEFAULT_MIN, c.signal);
       case PEER_TOOLS.start:
-        return this.start(from, a);
+        return this.start(from, a, c.signal);
       case PEER_TOOLS.models:
         return this.children.models(str(a.harness));
       case PEER_TOOLS.archive:
@@ -344,8 +419,15 @@ export class Peers {
    * the sessions here it can message, or `deliver` its message or question to one, with the same
    * checks as one from here. A question's answer is the request's answer.
    */
-  async fromRemote(runner: PeerRunner, op: PeerLinkOp, a: Record<string, unknown>): Promise<unknown> {
+  async fromRemote(runner: PeerRunner, op: PeerLinkOp, a: Record<string, unknown>, upstream = ""): Promise<unknown> {
     const str = (v: unknown) => (typeof v === "string" ? v : "");
+    // Answers to what this runner asked for itself: reports of the sessions it started there, a request it may withdraw.
+    if (op === "report") return this.reportFrom(runner, a);
+    if (op === "cancelStart") return this.approvals.cancel(runner.id, str(a.ticket)), null;
+    // The rest is what this runner's setting allows (Settings → Runners), decided here, whatever the other runner says.
+    const access = this.access();
+    if (access === "none") throw new Error("The person doesn't let agents on other computers reach sessions on this one (Settings → Runners).");
+    if (op === "start") return this.startFrom(runner, a, upstream, access);
     if (op === "list") {
       const rows = this.rows("", str(a.project), str(a.query));
       return { rows: rows.slice(0, 50), more: rows.length };
@@ -520,14 +602,174 @@ export class Peers {
   }
 
   /** tether_start: a new session on any harness that reports each turn back to `from` (children.ts). */
-  async start(from: string, a: Record<string, unknown>): Promise<PeerAnswer> {
+  async start(from: string, a: Record<string, unknown>, signal?: AbortSignal): Promise<PeerAnswer> {
     const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+    const computer = str(a.computer)?.trim().replace(/^@/, "");
+    if (computer) return this.startAway(from, computer, a, signal);
     // The caps first: refusal() reserves a child slot when it passes.
     const why = this.caps.check(from, "", "send") ?? this.children.refusal(from);
     if (why) return this.refused(from, why, "a new session");
     const hops = this.caps.hopsFrom(from);
     const undo = this.caps.count(from);
     return this.children.start(from, { harness: str(a.harness), prompt: str(a.prompt), source: str(a.source), model: str(a.model), effort: str(a.effort), title: str(a.title), project: str(a.project), worktree: worktreeArg(a.worktree) }, hops, undo);
+  }
+
+  /**
+   * tether_start on another of the person's computers: that runner decides (its setting, the
+   * person's answer there). The session made there reports each turn back here (reportFrom).
+   */
+  private async startAway(from: string, computer: string, a: Record<string, unknown>, signal?: AbortSignal): Promise<PeerAnswer> {
+    const runner = this.ctx.peerLink?.find(computer);
+    if (!runner || !this.ctx.runnerId)
+      return { text: `There's no computer "${computer}" to start a session on: other computers can be reached only while Tether on the person's Mac is open and that computer is connected. tether_sessions lists the ones you can reach (the part after @).`, isError: true };
+    if (runner.id === this.ctx.runnerId) return this.start(from, { ...a, computer: undefined }, signal);
+    const owner = this.children.ownerOf(from);
+    const why = this.caps.check(from, "", "send") ?? this.children.refusal(from);
+    if (why) return this.refused(from, why, "a new session");
+    const hops = this.caps.hopsFrom(from);
+    const undo = this.caps.count(from);
+    const ticket = `t-${Math.random().toString(36).slice(2, 12)}`;
+    try {
+      const me = await this.sender(owner);
+      const pick = (k: string) => (typeof a[k] === "string" ? { [k]: a[k] } : {});
+      const args = {
+        ticket,
+        hops,
+        depth: this.children.of(owner)?.depth ?? 0,
+        from: { id: remoteId(owner, this.ctx.runnerId), title: me.title, level: me.level },
+        ...pick("harness"), ...pick("prompt"), ...pick("source"), ...pick("model"), ...pick("effort"), ...pick("title"), ...pick("project"),
+        ...(typeof a.worktree === "boolean" || typeof a.worktree === "string" ? { worktree: worktreeArg(a.worktree) } : {}),
+      };
+      const asked = this.ctx.peerLink!.request(runner.id, "start", args, START_MS);
+      const stopped = new Promise<"stopped">((resolve) => signal?.addEventListener("abort", () => resolve("stopped")));
+      const r = (await Promise.race([asked, stopped])) as "stopped" | { id?: string; text?: string; refused?: boolean };
+      if (r === "stopped") {
+        void this.ctx.peerLink!.request(runner.id, "cancelStart", { ticket }, SEND_MS).catch(() => {});
+        undo();
+        return { text: "Stopped waiting: the request was withdrawn, so nothing was started.", isError: true };
+      }
+      if (r.refused || !r.id) {
+        undo();
+        return this.refused(from, r.text || "The other computer didn't start it.", "a new session");
+      }
+      const child = remoteId(r.id, runner.id);
+      this.away[child] = { parent: owner, hops, reports: 0 };
+      this.saveAway();
+      // Its first line names it as "<title>" (<id>@<runner>), which the transcript's card reads.
+      const text = (r.text ?? "").replace(`(${r.id})`, `(${child})`);
+      return { text: `${text}\nIt runs on ${runner.name} on its own. Each time it finishes a turn, its reply comes to you as a message from it. Follow up with tether_send to ${child}. tether_archive doesn't reach other computers: it stays in the person's sidebar until they archive it.` };
+    } catch (e) {
+      undo();
+      return { text: `Nothing was started on ${runner.name}: ${(e as Error).message}`, isError: true };
+    } finally {
+      this.children.unreserve(owner);
+    }
+  }
+
+  /**
+   * A start an agent on another computer asks for (`start`). The Mac starts sessions on its own
+   * SSH hosts without asking (it controls them already); anyone else needs this runner set to
+   * "Start sessions here, ask me first" and the person's yes. Its mode is never looser than the
+   * asker's nor this runner's default for that harness, and the person sees what they approve.
+   */
+  private async startFrom(runner: PeerRunner, a: Record<string, unknown>, upstream: string, access: PeerAccess): Promise<unknown> {
+    const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+    const refuse = (why: string) => ({ refused: true, text: why });
+    // The Mac, to one of its hosts: the server only lets the Mac's own token be runner-local (shared/peerLink.ts).
+    const fromMac = runner.id === MAC_RUNNER_ID && this.ctx.runnerId !== MAC_RUNNER_ID;
+    if (!fromMac && access !== "start") return refuse("The person doesn't let agents on other computers start sessions on this one (Settings → Runners). Ask the person, or message one of its sessions instead.");
+    const f = typeof a.from === "object" && a.from ? (a.from as Record<string, unknown>) : {};
+    const fromId = str(f.id) ?? "";
+    // Its name here is `<its session>@<its runner>`: only the runner it came from may speak for it.
+    if (splitRemote(fromId).runner !== runner.id) throw new Error("A start from another computer must name its own session.");
+    const level = (Object.values(LEVELS) as number[]).includes(Number(f.level)) ? (Number(f.level) as Level) : LEVELS.readOnly;
+    const hops = Number(a.hops) > 0 ? Math.floor(Number(a.hops)) : 1;
+    if (hops > MAX_HOPS) return refuse(`This would be the ${hops}th in a chain of sessions passing work along (at most ${MAX_HOPS}). Stop here and tell the person what you have.`);
+    const depth = (Number(a.depth) > 0 ? Math.floor(Number(a.depth)) : 0) + 1;
+    if (depth > DEPTH_MAX) return refuse(`The asking session was itself started by another session's agent; sessions that deep can't start more.`);
+    // What the person reads is what the session gets: no bidi overrides or control characters in it.
+    const prompt = cleanPrompt(str(a.prompt) ?? "");
+    if (prompt.length > PROMPT_MAX) return refuse(`That first message is too long to put before the person (at most ${PROMPT_MAX} characters): shorten it, and send the rest with tether_send once it runs.`);
+    const ask = !fromMac;
+    if (ask) {
+      const why = this.approvals.refusal(runner.id);
+      if (why) return refuse(why);
+    }
+    const title = `${str(f.title) || "Untitled"} (on ${runner.name})`;
+    let plan;
+    try {
+      plan = await this.children.plan(
+        { harness: str(a.harness), prompt, source: str(a.source), model: str(a.model), effort: str(a.effort), title: str(a.title), project: str(a.project), worktree: worktreeArg(a.worktree) },
+        { level, ceilingFor: (h, folder) => this.children.defaultLevel(h, folder), approved: ask },
+      );
+    } catch (e) {
+      return refuse(`Nothing was started: ${(e as Error).message}`);
+    }
+    if (ask) {
+      const req: Omit<PeerStartRequest, "id" | "at" | "expiresAt"> = {
+        fromRunner: { id: runner.id, name: runner.name },
+        fromSession: { id: fromId, title: str(f.title) || "Untitled" },
+        folder: plan.folder,
+        ...(plan.newWorktree ? { worktree: "new" } : plan.existing ? { worktree: plan.existing } : {}),
+        harness: plan.harness,
+        ...(plan.model ? { model: plan.model } : {}),
+        ...(plan.effort ? { effort: plan.effort } : {}),
+        mode: plan.mode,
+        modeWords: LEVEL_WORDS[plan.modeLevel],
+        source: plan.source,
+        ...(isSubscriptionSource(plan.source) ? {} : { apiKey: true }),
+        ...(plan.title ? { title: plan.title } : {}),
+        prompt: plan.prompt,
+      };
+      const { decided } = this.approvals.ask(req, upstream, str(a.ticket) ?? "");
+      const d = await decided;
+      if (d === "declined") return refuse("The person declined: nothing was started. Don't ask again for this; tell the person in your reply if it matters.");
+      if (d === "expired") return refuse(`The person didn't answer within ${Math.round(APPROVAL_MS / 60_000)} minutes, so nothing was started.`);
+      if (d === "cancelled") return refuse("The request was withdrawn: nothing was started.");
+      // Approved, but the asker went meanwhile: nobody would hear from it.
+      if (this.ctx.peerLink && !this.ctx.peerLink.find(runner.id)) return refuse("Your computer disconnected before the person answered: nothing was started.");
+    }
+    const hint = `an agent on ${runner.name}, another of the person's computers, started you${ask ? " (the person approved it)" : ""}, not the person. Your final reply each turn goes back to it automatically; it may follow up. The starter's permissions: ${LEVEL_WORDS[level]}.`;
+    try {
+      const made = await this.children.launch(plan, { id: fromId, title, depth, hops, remote: { runner: runner.id, computer: runner.name, title: str(f.title) || "Untitled", ...(ask ? { approved: true } : {}) } }, hint);
+      if (made.isError || !made.id) return refuse(made.text);
+      return { id: made.id, text: `${made.text}${ask ? " The person approved it." : ""}` };
+    } catch (e) {
+      return refuse(`Nothing was started: ${(e as Error).message}`);
+    }
+  }
+
+  /** A session this runner's child on `r.runner` reports its turn to its starter there. False: the starter no longer wants them. */
+  private async reportAway(r: { runner: string; parent: string; child: string; title: string; body: string; last: boolean; hops: number }): Promise<boolean> {
+    if (!this.ctx.peerLink) return true;
+    const { sessionId } = splitRemote(r.parent);
+    const got = (await this.ctx.peerLink.request(r.runner, "report", { parent: sessionId, child: r.child, title: r.title, body: r.body, last: r.last }, SEND_MS)) as { gone?: boolean } | null;
+    return !got?.gone;
+  }
+
+  /**
+   * A report from a session this runner's agent started on `runner`: taken only for one it knows
+   * it started there, for that starter, at most MAX_REPORTS. Queued into the starter as a message.
+   */
+  private async reportFrom(runner: PeerRunner, a: Record<string, unknown>): Promise<unknown> {
+    const str = (v: unknown) => (typeof v === "string" ? v : "");
+    const key = remoteId(str(a.child), runner.id);
+    const rec = this.away[key];
+    if (!rec || rec.parent !== str(a.parent)) throw new Error("No session here started that one.");
+    if (rec.reports >= MAX_REPORTS) return { gone: true };
+    const look = this.ctx.session(rec.parent) ?? (await this.ctx.sessions.open(rec.parent).catch(() => undefined));
+    if (!look || look.summary.archived) {
+      delete this.away[key];
+      this.saveAway();
+      return { gone: true };
+    }
+    rec.reports++;
+    if (a.last === true) rec.reports = MAX_REPORTS;
+    this.saveAway();
+    const body = str(a.body).slice(0, MESSAGE_TEXT_MAX - 1000);
+    const me = { id: key, title: `${str(a.title) || "Untitled"} (on ${runner.name})` };
+    await this.ctx.sessions.queue(rec.parent, sessionMessage(me, body, `a report from a session you started on ${runner.name} with tether_start, not the person.`, false, rec.hops));
+    return { ok: true };
   }
 
   /**
@@ -616,7 +858,17 @@ export const peersModule: Module = {
     const cleaned = new CleanupWaits();
     const peers = new Peers({ ...ctx, worktreeCleaned: (id) => cleaned.wait(id), notifyPerson: (sessionId, message) => ctx.bus.emit("personNotice", { sessionId, message }) });
     // Sessions on the person's other computers reach these through the server (shared/peerLink.ts).
-    const offLink = ctx.peerLink?.onRequest((runner, op, args) => peers.fromRemote(runner, op, args));
+    const offLink = ctx.peerLink?.onRequest((runner, op, args, upstream) => peers.fromRemote(runner, op, args, upstream));
+    // Starts asked for from other computers, waiting for the person: each server's own, in hello.
+    const offInfo = ctx.runnerInfo?.add((u) => {
+      const list = peers.approvals.list(u);
+      return list.length ? { peerStarts: list } : {};
+    });
+    // Owners only (shared/access.ts MANAGE_OPS), and only from the server the request came through.
+    ctx.ops.register("answerPeerStart", (a, c) => {
+      peers.approvals.answer(String(a?.id ?? ""), a?.approve === true, c.upstream, c.upstream === INTERNAL);
+      return { ok: true as const };
+    });
     const secret = peerSecret(ctx.dataDir);
     // A harness that can say which session makes a call (OpenCode: its running tool calls) is asked.
     const verify = async (from: string, tool: string) => {
@@ -666,6 +918,8 @@ export const peersModule: Module = {
       clearInterval(every);
       offs.forEach((off) => off());
       offLink?.();
+      offInfo?.();
+      peers.stop();
       unset.forEach((u) => u?.());
       socket.stop();
     };

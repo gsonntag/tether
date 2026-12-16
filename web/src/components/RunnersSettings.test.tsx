@@ -85,3 +85,24 @@ test("local mode (the desktop app): no sharing; the cloud's card keeps it", () =
   expect(local).not.toContain("Shared with");
   expect(local).toContain("Rename");
 });
+
+test("the Mac app's card says what agents on other computers can do there; the web's card doesn't", async () => {
+  const { PeerAccessField, peerAccessNote } = await import("./RunnersSettings");
+  const web = renderToStaticMarkup(<RunnerCard runner={runner()} />);
+  expect(web).not.toContain("Agents on other computers");
+  const local = renderToStaticMarkup(<RunnerCard runner={runner()} sharing={false} peerAccess />);
+  expect(local).toContain("Agents on other computers can:");
+  expect(local).not.toContain("Email to share with");
+  const mac = renderToStaticMarkup(<PeerAccessField runner={runner({ id: "runner-local", name: "Local" })} disabled={false} initial="start" />);
+  for (const label of ["Nothing", "Message existing sessions", "Start sessions here, ask me first"]) expect(mac).toContain(`>${label}</option>`);
+  expect(mac).toMatch(/<option value="start" selected="">/);
+  expect(mac).toContain("Tether asks you first, every time.");
+  const host = renderToStaticMarkup(<PeerAccessField runner={runner({ id: "runner-dev", name: "dev" })} disabled={false} initial="message" />);
+  expect(host).toMatch(/<option value="message" selected="">/);
+  expect(host).toContain("Sessions on the Mac can also start new ones here, without asking.");
+  expect(peerAccessNote("none", false)).toContain("not even the Mac's");
+  expect(peerAccessNote("none", true)).toContain("can't see or reach sessions here");
+  // Not known yet (offline): nothing picked, nothing to change.
+  const offline = renderToStaticMarkup(<PeerAccessField runner={runner({ online: false })} disabled />);
+  expect(offline).toContain("Unknown while offline");
+});

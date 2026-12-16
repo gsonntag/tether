@@ -149,8 +149,9 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   own id when the app joins a runner already on a host; never `app` or `runner`). A token claims only
   its own name or `<name>:<anything>` (`server/src/runnerIds.ts`). It serves `web/dist` itself. The web UI asks `/api/me` whether it is
   local (`web/src/localMode.ts`) and shows the local-only parts (SSH hosts, host pages, connect on
-  demand, Add host, desktop notifications) only then; the account menu, runner sharing and Web Push
-  are the web app's only.
+  demand, Add host, desktop notifications, what agents on other computers may do on each runner and
+  the dialog to approve a start one asked for, §9a) only then; the account menu, runner sharing and
+  Web Push are the web app's only.
 - **Local runner.** The app copies its runtime to `~/.tether-desktop` (a short path: Codex's private
   socket must fit in 104 bytes) and runs it as a launchd agent (`dev.tether.desktop.runner`), a
   systemd user unit (`tether-desktop-runner-<hash>`) or a detached process. It reads its URL and token
@@ -1445,6 +1446,48 @@ event (with the message's text) and the queued message's id from `SessionActions
   waits there for that session's turn and its answer comes back over the link. The sender is named
   `<id>@<runner>`, so a reply finds its way back.
 
+- **What other computers' agents may do (the Mac app's Settings → Runners).** Each runner's card has
+  "Agents on other computers can:" **Nothing** (its sessions aren't listed to or reachable from
+  other computers), **Message existing sessions** (list, `tether_send`, `tether_ask`), or **Start
+  sessions here, ask me first** (also `tether_start` with `computer`, each start approved by the
+  person). The Mac (`runner-local`) defaults to asking first; an SSH host to messages only. It's
+  the runner's own setting (`RunnerSettings.peerAccess`, `runnerSettings` answers the level in
+  force, `setRunnerSettings` is owners only) and the runner that receives a request enforces it
+  (`peers/index.ts` fromRemote), never the sender: the server stamps each forwarded frame with the
+  sending connection's runner id, which its token is bound to (`runnerIds.ts`), and only the Mac's
+  own token may be `runner-local` (`shared/peerLink.ts` MAC_RUNNER_ID). The web app shows nothing
+  of this and nothing changes there (the cloud relays no peer frames). Threat model: the Mac
+  installs and controls its hosts, so the Mac reaching a host adds no power; a host reaching the
+  Mac is the escalation the setting guards (a prompt-injected or rogue agent on a less-trusted box),
+  and host to host is no wider than before.
+- **Starting a session on another computer.** `tether_start {…, computer, project}` (the part after
+  `@` in `tether_sessions`, or the computer's name; `project` is required and must be one of that
+  computer's projects). The receiving runner decides: at **Nothing** or **Message existing sessions**
+  it refuses, except that a session on the Mac may start one on its own SSH host without asking
+  (anything but Nothing there). Otherwise the start waits for the person: the runner keeps it
+  (`peers/approvals.ts`) and shows it in its hello (`RunnerInfo.peerStarts`) to the server it came
+  through only, plus a system notification while the window isn't in front. The Mac app's dialog
+  (`PeerStartDialog.tsx`) names the asking computer (its name and runner id) and session, the
+  folder (and worktree), harness, model and effort, mode with what it allows, the billing (an API
+  key called out) and the first message (cut at 400 characters, Show all). **Approve and start** or
+  **Decline** (`answerPeerStart`, owners only, and only from that server); no answer in 10 minutes
+  declines. The requesting call waits and says what happened; stopping it withdraws the request
+  (`cancelStart`). Limits per asking computer: 2 waiting, 4 asked per 10 minutes, 6 waiting in all;
+  a first message over 20,000 characters is refused (the person sees all of what they approve).
+  The mode is the loosest at or under both the asker's level (as its runner says; an unknown one is
+  read only) and the level of this runner's default mode for that harness in that folder (its own
+  settings; unknown counts as asking first). The folder rules for a confined starter (its own folder
+  only, a new worktree only from sandboxed or looser) hold for the Mac's starts on its hosts; the
+  person's approval lifts them, not the mode's ceiling. Billing as for any `tether_start`. Hops and
+  depth carry over (the 5th hop, or a third level, is refused there too). The new session is
+  marked `startedFrom` (the sidebar row says "from <computer>", the header "← Started by an agent on
+  <computer>", linking the asking session while that computer is connected). It reports each turn
+  back over the link (`report`): the asking runner keeps `away-children.json` and takes reports only
+  for a session it started there, from that runner, at most 20; once the starter is archived, it
+  answers `gone` and the child stops reporting. Reports are taken whatever the asking runner's own
+  setting, as an ask's answer is. `tether_archive` doesn't reach other computers: the person
+  archives such a session.
+
 - **`notify_person {message}`.** One short sentence for the person, shown as a desktop notification by
   the Mac app (a `message` notice on the bus, §3a). Empty and long notes are refused; the answer says
   it's shown only while Tether on the Mac is open. Web Push never carries these. Agents no longer text
@@ -1519,7 +1562,7 @@ event (with the message's text) and the queued message's id from `SessionActions
   side by side can't all pass; one that doesn't go is given back.
   A refusal is the tool's error and a warning notice in the sender's transcript.
 - **Starting sessions** (`children.ts`). `tether_start {harness, prompt, source?, model?, effort?, title?,
-  project?, worktree?}` starts an ordinary session on any harness (claude, codex, antigravity),
+  project?, worktree?, computer?}` (`computer`: on another computer, above) starts an ordinary session on any harness (claude, codex, antigravity),
   from any harness, and returns at once with `"<title>" (<id>)`. Folder: the caller's; `project`
   only names a known project, and only from a caller nothing confines (judged or full), as another
   folder would widen a sandboxed one. `worktree: true` makes a new worktree through

@@ -176,8 +176,9 @@ export class Relay {
     for (const r of this.runners.values()) {
       const a = this.access(b, r);
       if (!a) continue;
-      // Only its owners learn who else it's shared with, and which other servers it serves.
-      const { shared: _, upstreams: __, ...info } = r.info;
+      // Only its owners learn who else it's shared with, which other servers it serves, and the
+      // starts agents on other computers asked for (only they may answer those: answerPeerStart).
+      const { shared: _, upstreams: __, peerStarts: ___, ...info } = r.info;
       out.push(a === "manage" ? r.info : { ...info, access: a });
     }
     return out;

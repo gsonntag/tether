@@ -11,6 +11,10 @@
 // app's), whose tokens are per runner, with a second fake as the Local runner.
 // CONTEXT_USED=164000: every session's context in use (of 200k; from 70% the ring shows, and pressing
 // it sends /compact, which compacts here: a notice, and the context drops).
+// FAKE_PEER_STARTS='[…]' (shared/peerLink.ts PeerStartRequest, or `1` for a canned one) puts hello's
+// `peerStarts`: starts agents on other computers asked for, for the Mac app's approval dialog;
+// answerPeerStart takes one off. runnerSettings answers peerAccess as a real runner does (runner-local:
+// "start", else "message", until set).
 // FAKE_UPSTREAMS='[{"kind":"cloud","label":"…","connected":true}]' puts hello's `upstreams` (the other
 // servers a runner also serves), FAKE_BUILD='{"commit":"…","date":"…","dirty":false,"behind":3}' its build.
 //
@@ -41,6 +45,7 @@ import type { MoveOptions } from "../shared/move";
 import { PROTOCOL_VERSION, type RunnerSettings, type ShellInfo, type SummaryUpdate } from "../shared/protocol";
 import type { Billing, HarnessCapabilities, HarnessId, LiveState, ModelList, Msg, Part, PlanUsage, QueuedMessage, Request, SessionEvent, SessionSummary, ToolPart } from "../shared/transcript";
 import { addTotals, emptyTotals, USAGE_DAYS_MAX, type UsageReport, type UsageTotals } from "../shared/usage";
+import { defaultPeerAccess, type PeerStartRequest } from "../shared/peerLink";
 
 const url = process.env.TETHER_URL ?? "http://127.0.0.1:8791";
 const runnerId = process.argv[2] ?? "fake";
@@ -974,6 +979,27 @@ const MODELS_CODEX: ModelList = {
   ],
 };
 
+// ---------- starts other computers' agents asked for (the Mac app's approval dialog) ----------
+
+const CANNED_START: PeerStartRequest = {
+  id: "ps-1",
+  fromRunner: { id: "runner-devbox", name: "devbox" },
+  fromSession: { id: "claude:7f3a2c@runner-devbox", title: "Release checklist" },
+  folder: "/Users/me/code/site",
+  harness: "claude",
+  model: "opus",
+  effort: "high",
+  mode: "acceptEdits",
+  modeWords: "edits without asking, asks for commands",
+  source: "subscription",
+  title: "Check the Mac build",
+  prompt:
+    "The release build fails only on macOS. In /Users/me/code/site, run `bun run build:mac` and read the error. It's probably the codesign step: check scripts/sign.mjs against the notarization notes in docs/release.md, fix what's wrong, and run the build again until it passes. Don't push; tell me what you changed and paste the last 20 lines of the build output. If it needs the signing identity or a password, stop and say so rather than guessing.",
+  at: Date.now(),
+  expiresAt: Date.now() + 10 * 60_000,
+};
+let peerStarts: PeerStartRequest[] = !process.env.FAKE_PEER_STARTS ? [] : process.env.FAKE_PEER_STARTS === "1" ? [CANNED_START] : JSON.parse(process.env.FAKE_PEER_STARTS);
+
 // ---------- wire ----------
 
 const conn = new Connection({
@@ -1005,6 +1031,7 @@ const conn = new Connection({
     ...(process.env.NO_PIN ? {} : { pinning: true }),
     ...(process.env.NO_SPAWNED ? {} : { spawnedFamily: true }),
     ...(process.env.NO_STEPS ? {} : { checkpointSteps: true }),
+    ...(peerStarts.length ? { peerStarts } : {}),
   }),
   onDetach: (ids) => ids.forEach((a) => attaches.delete(a)),
   onRpc: async (op, args) => {
@@ -1606,10 +1633,14 @@ async function handle(op: string, a: any): Promise<unknown> {
     case "renameHarnessAccount":
       return { ...LOGINS.claude, displayName: a.displayName };
     case "runnerSettings":
-      return settings;
+      return { ...settings, peerAccess: settings.peerAccess ?? defaultPeerAccess(runnerId) };
     case "setRunnerSettings":
       settings = { ...settings, ...a };
-      return settings;
+      return { ...settings, peerAccess: settings.peerAccess ?? defaultPeerAccess(runnerId) };
+    case "answerPeerStart":
+      peerStarts = peerStarts.filter((p) => p.id !== a.id);
+      conn.send({ t: "hello", runner: await (conn as any).opts.hello() });
+      return { ok: true };
     case "setRunnerName":
       return { name: String(a.name ?? "").trim() || runnerId };
     case "setRunnerAccess":

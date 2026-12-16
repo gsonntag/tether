@@ -59,6 +59,25 @@ describe("peer links", () => {
     expect(mac.take("peer")).toEqual([{ t: "peer", from: "runner-dev", m: { k: "res", rid: "r1", ok: true, data: { rows: [] } } }]);
   });
 
+  test("a start request is marked with the connection it came on, whatever it says inside; a host's token can't be the Mac", () => {
+    const { relay, join } = setup();
+    const mac = join("runner-local");
+    const dev = join("runner-dev");
+    const start = { k: "req" as const, rid: "r2", op: "start" as const, args: { from: { id: "claude:x@runner-local" }, fromMac: true } };
+    mac.take("peer");
+    relay.onRunnerMessage(dev, { t: "peer", to: "runner-local", m: start });
+    expect(mac.take("peer")).toEqual([{ t: "peer", from: "runner-dev", m: start }]);
+    // A host's token claiming the Mac's id is refused at hello: its frames go nowhere.
+    const rogue = new FakeSocket();
+    relay.addRunner(rogue, "runner-dev2");
+    relay.onRunnerMessage(rogue, { t: "hello", runner: info("runner-local") });
+    relay.onRunnerMessage(rogue, { t: "peer", to: "runner-dev", m: start });
+    expect(dev.take("peer")).toEqual([]);
+    expect(relay.runnerList().find((r) => r.id === "runner-local")).toBeTruthy();
+    relay.onRunnerMessage(mac, { t: "peer", to: "runner-dev", m: start });
+    expect(dev.take("peer")).toEqual([{ t: "peer", from: "runner-local", m: start }]);
+  });
+
   test("an offline runner, itself, or another person's: the request is answered with an error, nothing forwarded", () => {
     const { relay, join } = setup({ owners: new Map([["runner-local", new Set(["me"])], ["runner-other", new Set(["someone"])]]) });
     const mine = join("runner-local");

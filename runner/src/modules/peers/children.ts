@@ -14,7 +14,7 @@ import { markTitle, parseSessionMessage, sessionMessage, TEXTED_VIA } from "../.
 import { LEVELS, mapMode, type Level } from "../../../../shared/move";
 import { waitingNow } from "../../../../shared/schedule";
 import { HARNESS_LABELS, type HarnessId, type Msg, type SessionSummary } from "../../../../shared/transcript";
-import { hasSourceModels, isSubscriptionSource, resolveSourceModel, type SourceOption } from "../../../../shared/credentials";
+import { hasSourceModels, isSubscriptionSource, resolveSourceModel, type BillingSource, type SourceOption } from "../../../../shared/credentials";
 import type { SpawnedFamily } from "../../../../shared/protocol";
 import { pickWorktree, type WorktreeJoined, type WorktreeMade } from "../../../../shared/worktree";
 import { LEVEL_WORDS, levelOf } from "../../core/permissionLevel";
@@ -77,6 +77,40 @@ export interface Child {
   cascade?: true;
   /** what `released` was before the cascade, restored when it comes back */
   beforeCascade?: "person" | "limit" | "gone" | "done";
+  /**
+   * Its starter is on another of the person's computers (tether_start with `computer`): `parent` is
+   * `<session>@<runner>`, and reports go back over the peer link (the starter's runner takes only
+   * those of sessions it knows it started there).
+   */
+  remote?: { runner: string; computer: string; title: string; approved?: boolean };
+}
+
+/** Who asks for a start (Children.plan): what limits the session it makes. */
+export interface Starter {
+  /** its permission level: the new session's mode is never looser */
+  level: Level;
+  /** its own folder; absent: it's on another computer, so every folder here is another one */
+  own?: string;
+  /** a second ceiling (a start from another computer: this runner's default mode for that harness there) */
+  ceilingFor?: (harness: HarnessId, folder: string) => Promise<Level>;
+  /** the person approved this start: the folder rules for a confined starter don't apply (the mode's ceiling does) */
+  approved?: boolean;
+}
+
+/** A start, checked and resolved (Children.plan), not made yet. */
+export interface StartPlan {
+  harness: HarnessId;
+  prompt: string;
+  folder: string;
+  /** an existing worktree's path */
+  existing?: string;
+  newWorktree: boolean;
+  mode: string;
+  modeLevel: Level;
+  source: BillingSource;
+  model?: string;
+  effort?: string;
+  title?: string;
 }
 
 export interface StartArgs {
@@ -92,6 +126,8 @@ export interface StartArgs {
 }
 
 type Ctx = Pick<ModuleContext, "sessions" | "session" | "log" | "hiddenFolder"> & {
+  /** this runner's id: a child of a starter on another computer is `<id>@<this>` there */
+  runnerId?: string;
   ops?: Pick<ModuleContext["ops"], "call">;
   dataDir?: string;
   /** what archiving `id`'s worktree cleanup decides (the worktrees module's worktreeCleaned event), "slow" past a wait; asked before the archive */
@@ -100,6 +136,9 @@ type Ctx = Pick<ModuleContext, "sessions" | "session" | "log" | "hiddenFolder"> 
   worktreeKeeps?: (id: string) => Promise<string | undefined>;
 };
 
+/** A report to a starter on another computer (Peers.reportAway): false when it no longer wants them. */
+export type ReportAway = (r: { runner: string; parent: string; child: string; title: string; body: string; last: boolean; hops: number }) => Promise<boolean>;
+
 export class Children {
   private kids: Record<string, Child> = {};
   /** starts under way, per starter: counted against CHILDREN_MAX before anything waits */
@@ -107,6 +146,8 @@ export class Children {
   /** sessions this archives itself (their `archived` event isn't a cascade's start: archiveTree goes on itself) */
   private archiving = new Set<string>();
   private file?: string;
+  /** how a child of a starter on another computer reports (set by Peers) */
+  reportAway?: ReportAway;
 
   constructor(private ctx: Ctx) {
     if (ctx.dataDir) {
@@ -170,7 +211,8 @@ export class Children {
       return undefined;
     };
     const mine = this.kids[id];
-    const up = mine && (await find(mine.parent));
+    // Started from another computer: named as it was then (it isn't here to look at).
+    const up = mine?.remote ? { id: mine.parent, title: mine.remote.title, computer: mine.remote.computer } : mine && (await find(mine.parent));
     const ids = Object.entries(this.kids)
       .filter(([, c]) => c.parent === id)
       .map(([k]) => k)
@@ -178,7 +220,7 @@ export class Children {
     const found = await pooled(ids, FAMILY_OPENS, find);
     const seen = new Set<string>();
     const children = found.filter((s): s is SessionSummary => !!s && !seen.has(s.id) && !!seen.add(s.id));
-    return { ...(up ? { parent: { id: up.id, title: up.title } } : {}), children: children.sort((a, b) => b.updatedAt - a.updatedAt) };
+    return { ...(up ? { parent: { id: up.id, title: up.title, ...("computer" in up ? { computer: up.computer } : {}) } } : {}), children: children.sort((a, b) => b.updatedAt - a.updatedAt) };
   }
 
   /** The session a start from `from` belongs to: a side chat's starts are its session's (SPEC §16a). */
@@ -307,31 +349,64 @@ export class Children {
     return undefined;
   }
 
+  /** Gives back the slot refusal() reserved (a start that went to another computer, done). */
+  unreserve(caller: string) {
+    const owner = this.ownerOf(caller);
+    const n = (this.pending.get(owner) ?? 1) - 1;
+    if (n > 0) this.pending.set(owner, n);
+    else this.pending.delete(owner);
+  }
+
   private async make(from: string, a: StartArgs, hops: number): Promise<PeerAnswer> {
+    const me = await this.look(from);
+    if (!me) throw new Error("Tether can't find this session.");
+    // The caller's own level (a side chat's is read only), but its session is the starter.
+    const level = this.level(me) ?? LEVELS.readOnly;
+    const starter = me.summary.sideOf ?? from;
+    const plan = await this.plan(a, { level, own: me.summary.projectPath });
+    const title = (starter === from ? me : this.ctx.session(starter))?.summary.title || "Untitled";
+    const hint = `a session's agent started you, not the person. Your final reply each turn goes back to it automatically; it may follow up. The starter's permissions: ${LEVEL_WORDS[level]}.`;
+    const made = await this.launch(plan, { id: starter, title, depth: (this.kids[starter]?.depth ?? 0) + 1, hops }, hint);
+    if (made.isError) return made;
+    return { text: `${made.text}\nIt works on its own. Each time it finishes a turn, its reply comes to you as a message from it. Follow up with tether_send to ${made.id}, or start a fresh session for new context. When you're done with it, archive it with tether_archive to ${made.id}: until then it's in the person's sidebar.` };
+  }
+
+  /** The level the harness's default mode has here for a new session in `folder` (its own settings), or "asks" when Tether can't tell. */
+  async defaultLevel(harness: HarnessId, folder: string): Promise<Level> {
+    const a = this.ctx.sessions.adapters().find((x) => x.id === harness);
+    const mode = (await a?.defaults(folder).catch(() => undefined))?.permissionMode;
+    return levelOf(a, mode) ?? LEVELS.ask;
+  }
+
+  /**
+   * What a start would make, checked: the harness, folder (and worktree), mode, source, model.
+   * Nothing is made yet. The checks are the starter's (`by`): a starter on another computer has no
+   * folder here, so every folder is another one; the person's approval lifts the folder rules that
+   * keep a confined starter in its own folder, never the mode's ceiling.
+   */
+  async plan(a: StartArgs, by: Starter): Promise<StartPlan> {
     const s = this.ctx.sessions;
     const prompt = (a.prompt ?? "").trim();
     if (!prompt) throw new Error("the prompt is empty.");
     const harness = (a.harness ?? "").trim() as HarnessId;
     if (!HARNESSES.includes(harness)) throw new Error(`harness must be one of ${HARNESSES.join(", ")}.`);
     if (!s.adapters().some((x) => x.id === harness)) throw new Error(`${HARNESS_LABELS[harness]} isn't available on this runner.`);
-    const me = await this.look(from);
-    if (!me) throw new Error("Tether can't find this session.");
-    // The caller's own level (a side chat's is read only), but its session is the starter.
-    const level = this.level(me) ?? LEVELS.readOnly;
-    const starter = me.summary.sideOf ?? from;
-    const own = me.summary.projectPath;
-    const folder = a.project?.trim() ? s.folder(a.project.trim()) : own;
+    const level = by.level;
+    const own = by.own;
+    if (!a.project?.trim() && own === undefined) throw new Error("pass project: one of that computer's project folders (tether_sessions lists its sessions' folders).");
+    const folder = a.project?.trim() ? s.folder(a.project.trim()) : own!;
     // A hidden folder's sessions are out of the lists (TETHER_HIDE_PROJECTS, the removed Home agent's old one).
     if (this.ctx.hiddenFolder?.(folder)) throw new Error(`${folder} is a folder Tether hides, not a project.`);
-    // Another folder widens where a sandboxed starter could write: only from one nothing confines, and only a known project.
+    // Another folder widens where a sandboxed starter could write: only from one nothing confines (or
+    // with the person's yes), and only a known project.
     const elsewhere = async (where: string, known: boolean) => {
-      if (resolve(where) === resolve(own)) return;
-      if (level < LEVELS.judged) throw new Error(`this session (${LEVEL_WORDS[level]}) can only start sessions in its own folder.`);
-      if (!known && !(await s.projects().catch(() => [])).some((p) => resolve(p.path) === resolve(where))) throw new Error(`${where} isn't one of Tether's projects.`);
+      if (own !== undefined && resolve(where) === resolve(own)) return;
+      if (!by.approved && level < LEVELS.judged) throw new Error(`this session (${LEVEL_WORDS[level]}) can only start sessions in its own folder.`);
+      if (!known && !(await s.projects().catch(() => [])).some((p) => resolve(p.path) === resolve(where))) throw new Error(`${where} isn't one of Tether's projects${own === undefined ? " on that computer" : ""}.`);
     };
     await elsewhere(folder, false);
-    // A new worktree runs git and the repo's setup without asking: only for a starter that may run commands itself.
-    if (a.worktree === true && level < LEVELS.sandboxed) throw new Error(`this session (${LEVEL_WORDS[level]}) can't make worktrees: that runs commands.`);
+    // A new worktree runs git and the repo's setup without asking: only for a starter that may run commands itself (or the person's yes).
+    if (a.worktree === true && !by.approved && level < LEVELS.sandboxed) throw new Error(`this session (${LEVEL_WORDS[level]}) can't make worktrees: that runs commands.`);
     // An existing worktree runs nothing: it's just another folder, one of the (allowed) folder's repo's worktrees.
     let existing: string | undefined;
     if (typeof a.worktree === "string") {
@@ -343,7 +418,10 @@ export class Children {
       await elsewhere(w.path, true);
       existing = w.path;
     }
-    const mode = await this.modeFor(harness, level);
+    if (a.worktree === true && !this.ctx.ops) throw new Error("worktrees aren't available on this runner.");
+    // Never looser than the starter, nor than the ceiling it brings (another computer's start: this runner's default).
+    const ceiling = by.ceilingFor ? (Math.min(level, await by.ceilingFor(harness, existing ?? folder)) as Level) : level;
+    const mode = await this.modeFor(harness, ceiling);
     const { options } = harness === "antigravity"
       ? { options: [{ source: "subscription" as const, deployments: undefined }] }
       : await s.sources(harness);
@@ -364,21 +442,29 @@ export class Children {
     }
     const effort = a.effort?.trim() || undefined;
     const title = a.title?.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 80) || undefined;
+    const modeLevel = levelOf(s.adapters().find((x) => x.id === harness), mode) ?? LEVELS.readOnly;
+    return { harness, prompt, folder, ...(existing ? { existing } : {}), newWorktree: a.worktree === true, mode, modeLevel, source, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(title ? { title } : {}) };
+  }
+
+  /**
+   * Makes the session a plan says, records who started it (`parent`: a session here, or `<id>@<runner>`
+   * with `remote`) and sends it the prompt as a message from its starter. The answer's first line
+   * names it as `"<title>" (<id>)`.
+   */
+  async launch(plan: StartPlan, parent: { id: string; title: string; depth: number; hops: number; remote?: Child["remote"] }, hint: string): Promise<PeerAnswer & { id?: string }> {
+    const s = this.ctx.sessions;
+    const { harness, folder, existing, mode, source, model, effort, title, prompt } = plan;
     let made: WorktreeMade | undefined;
     let joined: WorktreeJoined | undefined;
     if (existing) joined = await this.ctx.ops!.call("existingWorktreeSession", { harness, projectPath: folder, worktree: existing, source, permissionMode: mode, ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
-    if (a.worktree === true) {
-      if (!this.ctx.ops) throw new Error("worktrees aren't available on this runner.");
-      made = await this.ctx.ops.call("newWorktreeSession", { harness, projectPath: folder, source, permissionMode: mode, ...(model ? { model } : {}), ...(effort ? { effort } : {}), name: title || prompt });
-    }
+    if (plan.newWorktree) made = await this.ctx.ops!.call("newWorktreeSession", { harness, projectPath: folder, source, permissionMode: mode, ...(model ? { model } : {}), ...(effort ? { effort } : {}), name: title || prompt });
     const id = made?.sessionId ?? joined?.sessionId ?? (await s.create({ harness, projectPath: folder, source, permissionMode: mode, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }));
-    this.kids[id] = { parent: starter, depth: (this.kids[starter]?.depth ?? 0) + 1, reports: 0, hops };
+    this.kids[id] = { parent: parent.id, depth: parent.depth, reports: 0, hops: parent.hops, ...(parent.remote ? { remote: parent.remote } : {}) };
     this.save();
+    if (parent.remote) s.setStartedFrom?.(id, { runnerId: parent.remote.runner, computer: parent.remote.computer, sessionId: parent.id, title: parent.remote.title, ...(parent.remote.approved ? { approved: true } : {}) });
     if (title) await s.rename(id, title).catch(() => {});
-    const sender = { id: starter, title: (starter === from ? me : this.ctx.session(starter))?.summary.title || "Untitled" };
-    const hint = `a session's agent started you, not the person. Your final reply each turn goes back to it automatically; it may follow up. The starter's permissions: ${LEVEL_WORDS[level]}.`;
     try {
-      await s.send(id, sessionMessage(sender, prompt, hint, false, hops));
+      await s.send(id, sessionMessage({ id: parent.id, title: parent.title }, prompt, hint, false, parent.hops));
     } catch (e) {
       // Made, but the prompt didn't go: it isn't this agent's to follow.
       delete this.kids[id];
@@ -392,7 +478,7 @@ export class Children {
       : joined
         ? `in the existing worktree ${joined.path}${joined.branch ? ` on branch ${joined.branch}` : ""}.`
         : `in ${folder}.`;
-    return { text: `Started ${name} (${how}) ${where}\nIt works on its own. Each time it finishes a turn, its reply comes to you as a message from it. Follow up with tether_send to ${id}, or start a fresh session for new context. When you're done with it, archive it with tether_archive to ${id}: until then it's in the person's sidebar.` };
+    return { id, text: `Started ${name} (${how}) ${where}` };
   }
 
   // ---------------- archiving ----------------
@@ -591,7 +677,8 @@ export class Children {
   async sweep() {
     const archived = async (id: string) => this.ctx.sessions.kept?.(id)?.archived ?? (await this.look(id))?.summary.archived;
     for (const [id, c] of Object.entries(this.kids)) {
-      if (c.released === "person" || this.ctx.sessions.kept?.(id)?.archived) continue;
+      // A starter on another computer isn't here to look at: its child goes on as the person's sessions do.
+      if (c.remote || c.released === "person" || this.ctx.sessions.kept?.(id)?.archived) continue;
       if (!(await archived(c.parent))) continue;
       const look = await this.look(id);
       if (await this.mayNotGo(id, look)) continue;
@@ -675,14 +762,20 @@ export class Children {
     const body = [
       error ? `finished a turn with an error: ${error}` : "finished a turn.",
       reply ? `Its last reply:\n<<<\n${reply.length > REPORT_MAX ? `${reply.slice(0, REPORT_MAX)}\n… (cut: open the session for the rest)` : reply}\n>>>` : "It said nothing.",
-      last
-        ? `That's report ${MAX_REPORTS} of ${MAX_REPORTS}: you won't hear from it again. Tell the person where it stands; once you're done with it, archive it with tether_archive to ${id}.`
-        : `Report ${c.reports} of ${MAX_REPORTS}. Follow up with tether_send to ${id} if it isn't done; once you're done with it, archive it with tether_archive to ${id}.`,
+      c.remote
+        ? // Its starter is on another computer: there it's <id>@<this runner>, and tether_archive doesn't reach it.
+          last
+          ? `That's report ${MAX_REPORTS} of ${MAX_REPORTS}: you won't hear from it again. Tell the person where it stands.`
+          : `Report ${c.reports} of ${MAX_REPORTS}. Follow up with tether_send to ${id}@${this.ctx.runnerId ?? "?"} if it isn't done; it stays in the person's sidebar there until they archive it.`
+        : last
+          ? `That's report ${MAX_REPORTS} of ${MAX_REPORTS}: you won't hear from it again. Tell the person where it stands; once you're done with it, archive it with tether_archive to ${id}.`
+          : `Report ${c.reports} of ${MAX_REPORTS}. Follow up with tether_send to ${id} if it isn't done; once you're done with it, archive it with tether_archive to ${id}.`,
     ].join("\n\n");
     await this.report(id, c, body, last);
   }
 
   private async report(id: string, c: Child, body: string, last: boolean) {
+    if (c.remote) return this.sendAway(id, c, body, last);
     const parent = await this.look(c.parent);
     // Archived: gone for good, and the child too, as a cascade, when it may go. Not found now: maybe a passing failure, so skip this one only.
     if (parent?.summary.archived) {
@@ -704,6 +797,19 @@ export class Children {
     const me = { id, title: child?.summary.title || "Untitled" };
     const text = sessionMessage(me, body, `a report from a session you started with tether_start, not the person.`, false, c.hops);
     await this.ctx.sessions.queue(c.parent, text).catch((e) => this.ctx.log(`peers: couldn't report ${id} to ${c.parent}: ${(e as Error).message}`));
+  }
+
+  /** A report to a starter on another computer, over the peer link; it says when the starter is gone (archived, unknown there). */
+  private async sendAway(id: string, c: Child, body: string, last: boolean) {
+    if (c.released || !c.remote) return;
+    if (last) c.released = "limit";
+    this.save();
+    const title = (await this.look(id))?.summary.title || "Untitled";
+    const wanted = await (this.reportAway?.({ runner: c.remote.runner, parent: c.parent, child: id, title, body, last, hops: c.hops ?? 1 }) ?? Promise.resolve(true)).catch((e) => {
+      this.ctx.log(`peers: couldn't report ${id} to ${c.parent}: ${(e as Error).message}`);
+      return true;
+    });
+    if (!wanted) this.release(id, "gone");
   }
 
   private release(id: string, why: NonNullable<Child["released"]>) {

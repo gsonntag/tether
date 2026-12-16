@@ -62,6 +62,8 @@ export const MANAGE_OPS: ReadonlySet<OpName> = new Set<OpName>([
   // The desktop app's quit dialog: stop (and later resume) every session on the runner.
   "stopAll",
   "resumeAll",
+  // A start an agent on another computer asked for (SPEC §9a): only the person who owns the runner says yes.
+  "answerPeerStart",
 ]);
 
 /**

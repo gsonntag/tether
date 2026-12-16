@@ -23,6 +23,7 @@ import { AddHostDialog } from "./components/AddHostDialog";
 import { HostPage } from "./components/HostPage";
 import { hostsBridge } from "./desktop";
 import { signedOutCopy } from "./localMode";
+import { PeerStartDialog } from "./components/PeerStartDialog";
 import { SearchPanel, useSearchShortcut } from "./components/SearchPanel";
 
 export function App() {
@@ -77,6 +78,8 @@ export function App() {
       </div>
       <ArchiveWorktreeDialog />
       <AddHostDialog />
+      {/* The Mac app: a start an agent on another computer asked for, waiting for the person. */}
+      {auth === "ok" && <PeerStartDialog />}
     </AppShell>
   );
 }

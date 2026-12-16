@@ -2,7 +2,8 @@
 // subscribes to core events and registers ops through the narrow context it's given; the core
 // never imports a module (SPEC §2, §3).
 
-import type { AppNotice } from "../../../shared/protocol";
+import type { AppNotice, RunnerInfo } from "../../../shared/protocol";
+import type { StartedFrom } from "../../../shared/peerLink";
 import type { EventBus } from "../core/bus";
 import type { CoreEvents } from "../core/events";
 import type { OpRegistry } from "../core/ops";
@@ -88,6 +89,8 @@ export interface SessionActions {
   moveSides?(from: string, to: string): void;
   /** what makes forks (the fork module) */
   forker(make: (id: string, o: ForkOptions) => Promise<string>): void;
+  /** marks a session an agent on another computer started (SessionSummary.startedFrom) */
+  setStartedFrom?(id: string, from: StartedFrom): void;
   /** a new session; its first send starts it */
   create(args: { harness: HarnessId; projectPath: string; source: BillingSource } & StartOpts): Promise<string>;
   /** a new native id, on that source */
@@ -169,6 +172,10 @@ export interface ModuleContext {
   viewersOf(id: string): string[];
   /** Sends a notification to the desktop app (shared/protocol.ts AppNotice); the server passes it on only in local mode. */
   notifyApp?: (n: AppNotice) => void;
+  /** notifyApp, to one server (upstreams.ts) only */
+  notifyAppVia?: (upstream: string, n: AppNotice) => void;
+  /** parts of the runner's hello a module adds, per server (`add` returns its removal), and `changed()` to say hello again */
+  runnerInfo?: { add(f: (upstream: string) => Partial<RunnerInfo>): () => void; changed(): void };
   /** the app's URL (TETHER_URL, or TETHER_URL_FILE's now: index.ts makes it a getter, so read it when used) */
   readonly appUrl: string;
   /** where attachments are kept (CONFIG_DIR/attachments) */

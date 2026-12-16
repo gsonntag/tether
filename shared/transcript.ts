@@ -5,6 +5,7 @@ import type { NoticeAction } from "./commands";
 import type { FallbackChain } from "./fallbackChain";
 import type { Attachment } from "./attachments";
 import type { ForkedFrom } from "./fork";
+import type { StartedFrom } from "./peerLink";
 import type { SessionCost } from "./costs";
 import type { BillingSource } from "./credentials";
 import type { ShellRun } from "./shellRun";
@@ -553,6 +554,8 @@ export interface SessionSummary {
   forkedFrom?: ForkedFrom;
   /** a side chat (SPEC §16a): the session it's beside. Left out of the lists; shown under that session */
   sideOf?: string;
+  /** an agent on another of the person's computers started it (tether_start with `computer`, SPEC §9a) */
+  startedFrom?: StartedFrom;
 }
 
 /** A folder sessions run in, as discovered from the harness stores (SPEC §4). */

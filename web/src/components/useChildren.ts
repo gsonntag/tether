@@ -54,7 +54,9 @@ export function useFamily(runnerId: string | undefined, sessionId: string | unde
     if (runnerId && sessionId && linkOpen && spawnable && stale) loadFamily(runnerId, sessionId, key, () => useStore.getState().summaries, (r, s) => rpc(r, "spawnedFamily", { sessionId: s }));
   }, [runnerId, sessionId, key, fresh, stale, linkOpen, spawnable]);
   const children = useMemo(() => withSpawned(mergeRows(stored.for === k ? stored.rows : [], live), runnerId && spawnable ? spawnedRows(f, summaries, runnerId) : []), [stored, live, k, f, summaries, runnerId, spawnable]);
-  const parentTitle = f?.parent && runnerId ? (summaries[runnerId]?.sessions[f.parent.id]?.title ?? f.parent.title) : undefined;
-  const parent = useMemo(() => (f?.parent ? { id: f.parent.id, title: parentTitle ?? "" } : undefined), [f?.parent?.id, parentTitle]);
+  // A starter on another computer isn't a session here: the header names it from the summary's startedFrom.
+  const here = f?.parent && !f.parent.computer ? f.parent : undefined;
+  const parentTitle = here && runnerId ? (summaries[runnerId]?.sessions[here.id]?.title ?? here.title) : undefined;
+  const parent = useMemo(() => (here ? { id: here.id, title: parentTitle ?? "" } : undefined), [here?.id, parentTitle]);
   return { children, parent };
 }

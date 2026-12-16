@@ -1,7 +1,7 @@
 // Parsing what comes off a socket. Browsers and runners are authenticated, but a malformed
 // frame must still never throw inside the relay or reach a handler half-formed.
 
-import { parsePeerFrame } from "./peerLink";
+import { parsePeerFrame, parsePeerStarts } from "./peerLink";
 import { cleanGrants } from "./access";
 import { AZURE_COPY_PUBLIC_KEY } from "./credentials";
 import type { BrowserToServer, HarnessInfo, OpName, RunnerBuild, RunnerInfo, RunnerToServer, RunnerUpstream, SummaryUpdate } from "./protocol";
@@ -87,7 +87,9 @@ function parseRunnerInfo(v: unknown): Omit<RunnerInfo, "connectedAt"> | null {
   const upstreams = cleanUpstreams(v.upstreams);
   const build = parseRunnerBuild(v.build);
   const azureCopyKey = typeof v.azureCopyKey === "string" && AZURE_COPY_PUBLIC_KEY.test(v.azureCopyKey) ? v.azureCopyKey : undefined;
-  return { id: v.id, name, hostname: v.hostname, version: v.version, protocol: v.protocol, harnesses, ...(homeFolder ? { homeFolder } : {}), ...(userHome ? { userHome } : {}), ...(v.git === true ? { git: true } : {}), ...(v.gitActions === true ? { gitActions: true } : {}), ...(v.agentDiff === true ? { agentDiff: true } : {}), ...(v.files === true ? { files: true } : {}), ...(v.pinning === true ? { pinning: true } : {}), ...(v.spawnedFamily === true ? { spawnedFamily: true } : {}), ...(v.existingWorktrees === true ? { existingWorktrees: true } : {}), ...(v.archiveWorktree === true ? { archiveWorktree: true } : {}), ...(azureCopyKey ? { azureCopyKey } : {}), ...(shared.length ? { shared } : {}), ...(build ? { build } : {}), ...(v.stopAll === true ? { stopAll: true } : {}), ...(v.checkpointSteps === true ? { checkpointSteps: true } : {}), ...(v.folderCommands === true ? { folderCommands: true } : {}), ...(upstreams.length ? { upstreams } : {}), ...(v.paused === "stopped" ? { paused: "stopped" as const } : {}) };
+  // Starts agents on other computers asked for (the Mac app's approval dialog), checked field by field.
+  const peerStarts = parsePeerStarts(v.peerStarts);
+  return { id: v.id, name, hostname: v.hostname, version: v.version, protocol: v.protocol, harnesses, ...(homeFolder ? { homeFolder } : {}), ...(userHome ? { userHome } : {}), ...(v.git === true ? { git: true } : {}), ...(v.gitActions === true ? { gitActions: true } : {}), ...(v.agentDiff === true ? { agentDiff: true } : {}), ...(v.files === true ? { files: true } : {}), ...(v.pinning === true ? { pinning: true } : {}), ...(v.spawnedFamily === true ? { spawnedFamily: true } : {}), ...(v.existingWorktrees === true ? { existingWorktrees: true } : {}), ...(v.archiveWorktree === true ? { archiveWorktree: true } : {}), ...(azureCopyKey ? { azureCopyKey } : {}), ...(shared.length ? { shared } : {}), ...(build ? { build } : {}), ...(v.stopAll === true ? { stopAll: true } : {}), ...(v.checkpointSteps === true ? { checkpointSteps: true } : {}), ...(v.folderCommands === true ? { folderCommands: true } : {}), ...(upstreams.length ? { upstreams } : {}), ...(v.paused === "stopped" ? { paused: "stopped" as const } : {}), ...(peerStarts.length ? { peerStarts } : {}) };
 }
 
 /** A runner frame, or null when it isn't one the server understands. Rebuilt like browser frames. */

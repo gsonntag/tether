@@ -48,6 +48,14 @@ describe("wire", () => {
     expect(parseBrowserMessage('{"t":"rpc","id":"1","runnerId":"b","op":"ping","args":[1]}')).toBeNull();
     expect(parseBrowserMessage(JSON.stringify({ t: "rpc", id: "x".repeat(600), runnerId: "b", op: "ping" }))).toBeNull();
   });
+  test("hello's starts waiting for the person (peerStarts) pass checked, and peer frames take the start ops", () => {
+    const runner = { id: "runner-local", name: "Local", hostname: "mac", version: "0", protocol: 1, harnesses: [] };
+    const start = { id: "ps-1", fromRunner: { id: "runner-dev", name: "dev" }, fromSession: { id: "claude:d@runner-dev", title: "t" }, folder: "/p", harness: "claude", mode: "default", modeWords: "asks", source: "subscription", prompt: "go", at: 1, expiresAt: 2 };
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, peerStarts: [start, { ...start, prompt: 5 }] } })) as any).runner.peerStarts).toEqual([start]);
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, peerStarts: "x" } })) as any).runner.peerStarts).toBeUndefined();
+    for (const op of ["start", "cancelStart", "report"]) expect(parseRunnerMessage(JSON.stringify({ t: "peer", to: "runner-dev", m: { k: "req", rid: "1", op, args: {} } }))).toBeTruthy();
+    expect(parseRunnerMessage(JSON.stringify({ t: "peer", to: "runner-dev", m: { k: "req", rid: "1", op: "answerPeerStart", args: {} } }))).toBeNull();
+  });
   test("hello needs the full runner shape; unknown harnesses are dropped", () => {
     const runner = { id: "u1", name: "box", hostname: "box.local", version: "0.2.0", protocol: 1, harnesses: [{ id: "claude", version: "2.1" }, { id: "pi", version: "1" }, { id: "toString", version: "1" }] };
     expect(parseRunnerMessage(JSON.stringify({ t: "hello", runner }))).toEqual({ t: "hello", runner: { ...runner, harnesses: [{ id: "claude", version: "2.1" }] } });
