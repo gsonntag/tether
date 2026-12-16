@@ -52,24 +52,45 @@ export function claudeCommandRoute(name: string, args: string): CommandRoute | u
 
 export { needsTerminal };
 
-/** Typed into its box for you (its screen is read: never into a question); you press Enter there. */
-const opens = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "opens", typed: true });
+/**
+ * The only commands Tether types into Claude Code's box for you (SPEC §9 Commands; you press Enter
+ * there): ones that just open a dialog or a list in its TUI, start no model turn, edit no file or
+ * setting by themselves, and move nothing. Checked against the installed 2.1.348:
+ * - none of them is in the SDK's `supportedCommands()` (48 rows, asked with no turn), which has every
+ *   prompt command and skill Claude Code runs without a TUI (compact, context, doctor, init,
+ *   security-review, simplify, …): they are its TUI's own local-JSX dialogs;
+ * - in the binary's strings their descriptions sit with the other dialogs' ("View hook
+ *   configurations for tool events", "Edit CLAUDE.md files and memory settings", "Add a working
+ *   directory", "List available skills", "View and manage this session's background work", "Browse
+ *   running and completed workflows", "View release notes"), with no progress message ("running
+ *   …"), which a prompt command has.
+ * /memory opens a picker of CLAUDE.md files (choosing one opens your editor); /add-dir asks for a
+ * folder. Not typed, though they only open in the terminal: /doctor, a bundled prompt command
+ * (`supportedCommands()` lists it, alias checkup; the binary's "running checkup") whose turn edits
+ * settings and memory files; /claude-in-chrome, a bundled skill (the binary has its "When the user
+ * wants to interact with web pages … Always invoke BEFORE …"), a model turn.
+ */
+const TYPED = new Set(["add-dir", "hooks", "memory", "release-notes", "skills", "tasks", "workflows"]);
+
+/** Opens its terminal; typed into its box for you only when on TYPED (its screen is read: never into a question). */
+const opens = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "opens", ...(TYPED.has(name) ? { typed: true } : {}) });
 const needs = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "needs" });
 
 /**
  * Claude Code's TUI-only commands for the menu (SPEC §9 Commands, commands.md §1 classes C and D,
- * 2.1.346, its own words): "opens" ones open its terminal and are typed into its box, for you to
- * run with Enter there; "needs" ones are account, install or global settings, never typed for you
- * (and /cd, which would move the session out of its folder under Tether; /statusline, a turn that
- * writes ~/.claude/settings.json; /autofix-pr, a cloud agent pushing to the PR, spending without a
- * question; /teleport, which swaps the conversation under Tether). Claude Code can't report these as such. Left out as pointless in
- * Tether: background, buddy, color, exit, focus, help, ide, keybindings, mobile, powerup, radio,
- * restart, stickers, terminal-setup, theme, tui, voice; and remote-control, which hands the session
- * to claude.ai.
+ * 2.1.346, its own words): "opens" ones open its terminal (typed into its box for you, for you to
+ * run with Enter there, only the TYPED ones; the rest you type there); "needs" ones are account,
+ * install or global settings, never typed for you (and /chrome, Claude in Chrome's global
+ * settings; /cd, which would move the session out of its folder under Tether; /statusline, a turn
+ * that writes ~/.claude/settings.json; /autofix-pr, a cloud agent pushing to the PR, spending
+ * without a question; /teleport, which swaps the conversation under Tether). Claude Code can't
+ * report these as such. Left out as pointless in Tether: background, buddy, color, exit, focus,
+ * help, ide, keybindings, mobile, powerup, radio, restart, stickers, terminal-setup, theme, tui,
+ * voice; and remote-control, which hands the session to claude.ai.
  */
 export const CLAUDE_TERMINAL_COMMANDS: HarnessCommand[] = [
   opens("add-dir", "Add a working directory"),
-  opens("chrome", "Open Claude in Chrome settings"),
+  needs("chrome", "Open Claude in Chrome settings"),
   opens("claude-in-chrome", "Let Claude browse and interact with pages in your Chrome"),
   opens("doctor", "Health-check your setup and fix issues"),
   opens("hooks", "View hook configurations for tool events"),

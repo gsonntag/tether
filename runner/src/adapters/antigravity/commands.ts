@@ -23,15 +23,30 @@ export function agyCommandRoute(name: string, args: string): CommandRoute | unde
   return tetherRoute(name, args, TETHER_NAMES.antigravity) ?? (TUI_ONLY.has(name) ? { terminal: true } : undefined);
 }
 
-/** Typed into its box for you (its screen is read: never into a question); you press Enter there. */
-const opens = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "opens", typed: true });
+/**
+ * The only commands Tether types into agy's box for you (SPEC §9 Commands; you press Enter there):
+ * ones that just show a panel, start no turn, change nothing by themselves. Checked against the
+ * installed agy 1.5.32's binary strings, beside each one's description: /context ("Visualize
+ * current context usage", its "context %s ... ~%s (%s summary)" readout), /hooks ("No hooks
+ * configured"), /skills ("No skills found.", "Workspace skills"), /tasks ("No background tasks.",
+ * "%d task(s)"). None of them is in its ACP `availableCommands` (1.5.30: workflows, /usage and
+ * skills only).
+ * Not typed: /add-dir (adds a folder to the workspace), /agents (switches the agent), /artifact
+ * (its review is sent to the agent), /mcp (manages servers), /open (opens your editor), /projects
+ * (creates projects): you type those there.
+ */
+const TYPED = new Set(["context", "hooks", "skills", "tasks"]);
+
+/** Opens its terminal; typed into its box for you only when on TYPED (its screen is read: never into a question). */
+const opens = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "opens", ...(TYPED.has(name) ? { typed: true } : {}) });
 const needs = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "needs" });
 
 /**
  * agy's TUI-only commands for the menu (SPEC §9 Commands, commands.md §3 classes C and D, 1.5.30,
- * its own words): "opens" ones hand the session to its terminal and are typed there; "needs" ones
- * are settings and feedback, never typed for you. Left out as pointless in Tether: changelog, exit,
- * help, keybindings, record, statusline, theme, thinking, title, voice; and remote-control.
+ * its own words): "opens" ones hand the session to its terminal (typed there for you only the
+ * TYPED ones); "needs" ones are settings and feedback, never typed for you. Left out as pointless
+ * in Tether: changelog, exit, help, keybindings, record, statusline, theme, thinking, title, voice;
+ * and remote-control.
  */
 export const AGY_TERMINAL_COMMANDS: HarnessCommand[] = [
   opens("add-dir", "Add a directory to the workspace"),

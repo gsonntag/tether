@@ -210,7 +210,7 @@ describe("the menu in sections, and the terminal's own (C3)", () => {
   ];
   const terminal: HarnessCommand[] = [
     { name: "doctor", description: "Health-check", terminal: "opens" },
-    { name: "hooks", description: "Hooks", terminal: "opens" },
+    { name: "hooks", description: "Hooks", terminal: "opens", typed: true },
     { name: "config", description: "Settings", terminal: "needs" },
   ];
   const names = TETHER_NAMES.claude;
@@ -219,9 +219,13 @@ describe("the menu in sections, and the terminal's own (C3)", () => {
   test("Tether's own first and marked; the harness's list; its terminal-only ones marked or added", () => {
     expect(menu[0]).toMatchObject({ name: "model", tether: true });
     expect(menu.find((c) => c.name === "doctor")).toEqual({ name: "doctor", description: "listed by the harness", terminal: "opens" });
-    expect(menu.find((c) => c.name === "hooks")?.terminal).toBe("opens");
+    expect(menu.find((c) => c.name === "hooks")).toMatchObject({ terminal: "opens", typed: true });
     expect(menu.find((c) => c.name === "config")?.terminal).toBe("needs");
     expect(menu.filter((c) => c.name === "doctor")).toHaveLength(1);
+    // A row the harness lists too takes the terminal list's `typed` as well as `terminal`: typed when it says so, else not.
+    const both = commandMenu([{ name: "hooks", description: "listed" }, { name: "doctor", description: "listed", typed: true }], undefined, terminal);
+    expect(both.find((c) => c.name === "hooks")).toEqual({ name: "hooks", description: "listed", terminal: "opens", typed: true });
+    expect(both.find((c) => c.name === "doctor")).toEqual({ name: "doctor", description: "listed", terminal: "opens" });
     // With no route (an older adapter), no Tether rows.
     expect(commandMenu(harness, undefined, terminal).some((c) => c.tether)).toBe(false);
   });

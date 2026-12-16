@@ -314,13 +314,16 @@ export function withTetherCommands(list: HarnessCommand[], route: (name: string,
 /**
  * The whole menu (SPEC §9 Commands): Tether's own first (withTetherCommands), the harness's list,
  * and the harness's terminal-only commands (`terminal`, classes C and D) its list leaves out. One of
- * those the list has too is marked as the terminal's.
+ * those the list has too is marked as the terminal's (`terminal`, and `typed` as the terminal's list says).
  */
 export function commandMenu(list: HarnessCommand[], route: ((name: string, args: string) => CommandRoute | undefined) | undefined, terminal: HarnessCommand[] = [], names: TetherNames = {}): HarnessCommand[] {
   const byName = new Map(terminal.map((c) => [c.name, c]));
   const marked = list.map((c) => {
     const t = byName.get(c.name);
-    return t ? { ...c, terminal: t.terminal } : c;
+    if (!t) return c;
+    // The terminal's marks, both: where it goes and whether Tether types it there.
+    const { typed: _typed, ...row } = c;
+    return { ...row, terminal: t.terminal, ...(t.typed ? { typed: true } : {}) };
   });
   const have = new Set(list.map((c) => c.name));
   const all = [...marked, ...terminal.filter((c) => !have.has(c.name))];

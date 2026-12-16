@@ -1092,22 +1092,39 @@ typed is what Enter picks. Keys and taps are as above.
 - "opens the terminal" (class C: Claude's `/doctor`, `/hooks`, `/memory`, `/skills`, …; Codex's
   `/mcp`, `/ps`, …; agy's `/context`, `/mcp`, …; OpenCode's `/mcps`, `/skills`). Picking
   one (Enter, or a tap; Tab only fills the box) opens the harness's own terminal as the ⋯ menu's
-  "Open … in terminal" does, asking first when a turn runs. On Claude and agy, whose screen Tether
-  reads, the menu says "opens the terminal, typed for you to run" (`HarnessCommand.typed`): the
-  runner types the command into the TUI's box once it's up (`openTerminal`'s `type`: read from its
-  screen as idle at an empty prompt; given up after a minute) and **never presses Enter**: you run
-  it there. It reads the box again after typing: anything but exactly the command there, at a plain
-  prompt, is cleared (Ctrl-U); under a question it's left alone. It's typed once: never on a
-  reattach (refused), never for a request it has seen (`typeId`: a page showing the terminal again),
-  one pending per session (a newer one replaces it), dropped when the session goes back to Tether or
-  its TUI quits; the page forgets it once the first attach is up, and when the terminal is hidden or
-  shown again. A harness whose screen Tether can't read (Codex, OpenCode) never gets it typed, since a
-  steady screen may be a trust or startup question: its terminal just opens, and the box says "Type
-  /mcp in Codex's terminal." Claude and agy hand the session over; Codex and OpenCode join beside
-  Tether. The runner types only a bare `/name` its adapter lists as "opens" and `typed`.
+  "Open … in terminal" does, asking first when a turn runs. Tether types it into the TUI's box for
+  you only when it just opens a dialog or a list there, starts no model turn, edits nothing by
+  itself and moves nothing, on a harness whose screen Tether reads: an allowlist per adapter
+  (`HarnessCommand.typed`; Claude's `/add-dir`, `/hooks`, `/memory`, `/release-notes`, `/skills`,
+  `/tasks`, `/workflows`; agy's `/context`, `/hooks`, `/skills`, `/tasks`; checked against the
+  installed builds, in the adapters). The menu says "opens the terminal, typed for you to run"; the
+  runner types it once the TUI is up (`openTerminal`'s `type`) and **never presses Enter**: you run
+  it there. Every other "opens" one (Claude's `/doctor`, a prompt command whose turn edits settings
+  and memory; `/claude-in-chrome`, a skill; all of Codex's and OpenCode's, whose screen Tether can't
+  tell from a question) only opens the terminal, and the box says "Type /doctor in Claude Code's
+  terminal." The runner types only a bare `/name` its adapter lists as "opens" and `typed`, and
+  only:
+  - on the first attach of a TUI the runner has just started for the session (never on a
+    reattach, refused; never into a TUI that was up already: someone may be using it), for a
+    request it hasn't seen (`typeId`, at most 100 characters: a page showing the terminal again),
+    and only at the first prompt the TUI reaches: read from its screen as idle at an empty, plain
+    prompt. A question before it (the folder trust one) is waited for, up to a minute; text in its
+    box, a turn, a picker or another prompt mode (shell, history, vim) means the person is using it,
+    and nothing is typed;
+  - while the TUI is the one it was for: dropped when the session goes back to Tether or its TUI
+    goes (a TUI started again under the same name gets nothing).
+  After typing it reads the box again for a couple of seconds and logs what it holds; nothing is
+  cleared (the box may hold the person's own keys by then). Back to Tether stops a type under way
+  and lets what it typed land before it reads the screen; it quits with `/exit` only at an empty,
+  plain prompt, and presses Enter only once the box holds exactly `/exit` (else Esc and Ctrl-C).
+  The page forgets the request once the first attach is up, and when the terminal is hidden or
+  shown again. Claude and agy hand the session over; Codex and OpenCode join beside Tether. A
+  terminal-only command the harness's own list has too (Claude's `/doctor`) carries the terminal
+  list's marks, `terminal` and `typed`.
 - "needs the terminal" (class D: login-like, config, plugins, install, upgrade, billing; and the
   ones that would take the session from under Tether, act on their own, or write files on their own:
-  Codex's `/init` (it writes AGENTS.md), Claude's `/cd`, `/statusline` (a turn that writes
+  Codex's `/init` (it writes AGENTS.md), Claude's `/cd`, `/chrome` (Claude in Chrome's global
+  settings, like `/config`), `/statusline` (a turn that writes
   `~/.claude/settings.json`), `/autofix-pr` (a cloud agent pushing to the PR, spending unasked),
   `/teleport` (swaps the conversation under Tether), Codex's `/archive`, `/delete`, `/worktree`,
   `/cd`, `/approve`, `/recap`, `/stop`, `/presets`, OpenCode's `/move`, `/workspaces`). Never typed

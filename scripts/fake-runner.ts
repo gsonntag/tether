@@ -445,7 +445,7 @@ const HARNESS_COMMANDS: HarnessCommand[] = [
 ];
 /** Its TUI-only commands, as the runner's adapter lists them (CLAUDE_TERMINAL_COMMANDS, a few). */
 const TERMINAL_COMMANDS: HarnessCommand[] = [
-  { name: "doctor", description: "Health-check your setup and fix issues", terminal: "opens", typed: true },
+  { name: "doctor", description: "Health-check your setup and fix issues", terminal: "opens" },
   { name: "hooks", description: "View hook configurations for tool events", terminal: "opens", typed: true },
   { name: "memory", description: "Edit CLAUDE.md files and memory settings", terminal: "opens", typed: true },
   { name: "skills", description: "List available skills", terminal: "opens", typed: true },
@@ -1398,8 +1398,8 @@ async function handle(op: string, a: any): Promise<unknown> {
       attaches.set(a.attachId, { shell: !!shell, line: "", text: "" });
       const screen = shell ? SHELL_SCREEN : TUI_SCREEN;
       setTimeout(() => termOut(a.attachId, `\x1b[2J\x1b[H${screen}`), 60);
-      // A TUI-only command from the "/" menu: typed at the prompt once it's up, as the runner does.
-      if (!shell && typeof a.type === "string") setTimeout(() => termIn(a.attachId, b64(`${a.type}\r`)), 700);
+      // A TUI-only command from the "/" menu: typed at the prompt once it's up, never Enter, as the runner does.
+      if (!shell && typeof a.type === "string") setTimeout(() => termIn(a.attachId, b64(a.type)), 700);
       return { attachId: a.attachId, target: shell ? `tether-shell-${shell.id}` : `tether-${a.sessionId}` };
     }
     case "terminalInput":

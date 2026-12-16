@@ -154,10 +154,14 @@ describe("the menu's sections and the terminal's own (C3)", () => {
     }
     for (const n of ["config", "plugin", "install", "upgrade", "bug", "cd"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("needs");
     for (const n of ["doctor", "hooks", "skills", "memory"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("opens");
-    // Typed into its box for you (its screen is read), never with Enter.
-    expect(CLAUDE_TERMINAL_COMMANDS.filter((c) => c.terminal === "opens").every((c) => c.typed)).toBe(true);
-    // A turn writing settings, a cloud agent pushing (spending, unasked), a swapped conversation: never typed.
-    for (const n of ["statusline", "autofix-pr", "teleport"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("needs");
+    // Typed into its box for you (its screen is read), never with Enter: only the ones that just open a dialog or a list (2.1.348).
+    expect(CLAUDE_TERMINAL_COMMANDS.filter((c) => c.typed).map((c) => c.name).sort()).toEqual(["add-dir", "hooks", "memory", "release-notes", "skills", "tasks", "workflows"]);
+    expect(CLAUDE_TERMINAL_COMMANDS.filter((c) => c.typed).every((c) => c.terminal === "opens")).toBe(true);
+    // A prompt command whose turn edits settings and memory, a skill (a turn): they open the terminal, but you type them.
+    for (const n of ["doctor", "claude-in-chrome"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)).toMatchObject({ terminal: "opens" });
+    for (const n of ["doctor", "claude-in-chrome"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)?.typed).toBeUndefined();
+    // A turn writing settings, a cloud agent pushing (spending, unasked), a swapped conversation, Chrome's global settings: never typed.
+    for (const n of ["statusline", "autofix-pr", "teleport", "chrome"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("needs");
     // Pointless or unsafe in Tether: not in the menu at all.
     for (const n of ["theme", "vim", "color", "buddy", "exit", "remote-control", "login", "logout"]) expect(names).not.toContain(n);
   });

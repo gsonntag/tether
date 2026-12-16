@@ -55,7 +55,10 @@ test("its TUI-only commands for the menu: never Tether's own; settings only say 
   }
   expect(AGY_TERMINAL_COMMANDS.find((c) => c.name === "config")?.terminal).toBe("needs");
   expect(AGY_TERMINAL_COMMANDS.find((c) => c.name === "context")?.terminal).toBe("opens");
-  expect(AGY_TERMINAL_COMMANDS.filter((c) => c.terminal === "opens").every((c) => c.typed)).toBe(true);
+  // Typed for you only where it just shows a panel (1.5.32); the rest you type there.
+  expect(AGY_TERMINAL_COMMANDS.filter((c) => c.typed).map((c) => c.name).sort()).toEqual(["context", "hooks", "skills", "tasks"]);
+  for (const n of ["add-dir", "agents", "artifact", "mcp", "open", "projects"]) expect(AGY_TERMINAL_COMMANDS.find((c) => c.name === n)).toEqual(expect.objectContaining({ terminal: "opens" }));
+  for (const n of ["add-dir", "agents", "artifact", "mcp", "open", "projects"]) expect(AGY_TERMINAL_COMMANDS.find((c) => c.name === n)?.typed).toBeUndefined();
 });
 
 test("a folder with no session: what a session there last listed, never another folder's; kept across restarts; never a new conversation", async () => {

@@ -44,6 +44,8 @@ import { cleanEnv, forProgram, LEAVE_KEY, projectKey, shellName, swipeKeys, Tmux
 
 /** How many times the box is read after typing (typePollMs apart) for it to hold just the command. */
 const TYPE_CHECKS = 8;
+/** The longest openTerminal `typeId` taken (a page's random id is far shorter). */
+const TYPE_ID_MAX = 100;
 
 export interface TerminalOptions {
   core: SessionCore;
@@ -230,26 +232,37 @@ export class TerminalControl {
       if (a.type !== undefined) {
         const text = this.typable(s, a.type);
         if (!a.typeId) throw new Error("A command to type needs its request id.");
+        if (a.typeId.length > TYPE_ID_MAX) throw new Error("A command to type needs a shorter request id.");
         const seen = this.typeIds.get(s.id) ?? new Set<string>();
         if (!seen.has(a.typeId)) typing = { s, text };
-        seen.add(a.typeId.slice(0, 100));
+        seen.add(a.typeId);
         this.typeIds.set(s.id, seen);
       }
       if (s.retry?.phase === "waiting") await this.o.live.cancelRetry(s.id);
       await this.enter(s, { stop: a.stop, cols: a.cols, rows: a.rows });
+      // Typed only on the first attach of a TUI this runner just started: one that was up already
+      // (another device's, or one that outlived a runner restart) may be in use. Taken at once, so
+      // of two requests at the same time only one can type.
+      const first = this.unattached.delete(s.id);
+      if (typing && !first) {
+        this.log(`${s.id}: ${typing.text} wasn't typed: its terminal was open already, and someone may be using it`);
+        typing = undefined;
+      }
       target = this.nameOf(s.id);
     } else throw new Error("Say which terminal to open.");
     // A tmux server older than this runner gets today's settings before anyone types.
     await this.o.tmux.ensureServer().catch((e) => this.log(`tmux: ${e?.message ?? e}`));
     this.attaches.open(a.attachId, target, this.o.tmux.argv("attach-session", "-t", `=${target}`), a.cols, a.rows, { ...cleanEnv(), TERM: "xterm-256color" });
-    if (typing) void this.typeWhenUp(typing.s, typing.text).catch((e) => this.log(`${typing!.s.id}: couldn't type ${typing!.text}: ${e?.message ?? e}`));
+    if (typing) this.typeWhenUp(typing.s, typing.text);
     return { attachId: a.attachId, target };
   }
 
   /** each session's openTerminal `type` requests taken (their `typeId`s), for its TUI's lifetime: one is typed once at most. */
   private typeIds = new Map<string, Set<string>>();
-  /** each session's pending type (one at a time: a newer one replaces it) */
-  private typing = new Map<string, symbol>();
+  /** sessions whose TUI this runner started and nobody has attached to yet: the first attach may type */
+  private unattached = new Set<string>();
+  /** each session's type under way: `done` once it has stopped looking; `sent` once it typed */
+  private typing = new Map<string, { done: Promise<void>; sent: boolean }>();
 
   /**
    * openTerminal's `type` (SPEC §9 Commands): only a bare `/name` the harness's terminalCommands
@@ -264,65 +277,68 @@ export class TerminalControl {
   }
 
   /**
-   * Types a command into the TUI's box once it's up: its screen read as idle at an empty, plain
-   * prompt. Never Enter: the person runs it there (SPEC §9 Commands). Then the box is read again: it
-   * must hold exactly that, else what was typed is cleared (C-u) at a plain prompt, and left alone
-   * under a question. A TUI that doesn't get there in time, quits, goes back to Tether, or gets a
-   * newer command to type gets nothing. A harness whose screen Tether can't read (Codex, OpenCode)
+   * Types a command into the TUI's box at the first prompt it reaches: its screen read as idle at an
+   * empty, plain prompt. Never Enter: the person runs it there (SPEC §9 Commands). Before that, a
+   * question (the folder trust one) is waited for, up to a minute, since the person answers it
+   * there; anything that says the person is using the TUI ends it with nothing typed: text in its
+   * box, a turn running, a picker, another prompt mode (shell, history, vim). After typing, the box
+   * is read again for a couple of seconds and what it shows is logged; nothing is cleared, since by
+   * then the box may hold the person's own keys. A TUI that quits, goes back to Tether or gets
+   * started again meanwhile gets nothing. A harness whose screen Tether can't read (Codex, OpenCode)
    * never gets it typed: a steady screen may be a trust or startup question.
    */
-  private async typeWhenUp(s: Session, text: string) {
+  private typeWhenUp(s: Session, text: string) {
     const name = this.nameOf(s.id);
     const h = s.summary.harness;
-    if (!this.readers.has(h)) this.readers.set(h, this.launch(s).screen);
+    try {
+      if (!this.readers.has(h)) this.readers.set(h, this.launch(s).screen);
+    } catch (e: any) {
+      return this.log(`${s.id}: couldn't type ${text}: ${e?.message ?? e}`);
+    }
     if (!this.readers.get(h)) {
       this.log(`${s.id}: ${text} wasn't typed: Tether can't read this harness's screen, so it can't tell its prompt from a question`);
       return;
     }
-    const me = Symbol(text);
-    this.typing.set(s.id, me);
-    // Over: a newer one took its place, or the TUI isn't the session's any more (back to Tether, quit).
-    const over = () => this.typing.get(s.id) !== me || this.returning.has(s.id) || this.tuis.get(s.id) !== name;
-    try {
-      // Long enough for a question first (the folder trust one), which the person answers there.
-      const until = Date.now() + (this.o.typeTimeoutMs ?? 60_000);
-      let read: ScreenRead | undefined;
-      while (Date.now() < until) {
-        if (over() || !(await this.o.tmux.has(name))) return;
-        const seen = await this.readScreen(s, name, 1);
-        read = seen;
-        // A screen it couldn't read this time: not ready (never typed into what it can't see).
-        const ready = !!seen && seen.state === "idle" && (seen.prompt ?? "normal") === "normal" && !seen.input;
-        if (ready) {
-          if (over()) return;
+    const t = { done: Promise.resolve(), sent: false };
+    this.typing.set(s.id, t);
+    t.done = this.typeAtPrompt(s, name, text, t)
+      .catch((e) => this.log(`${s.id}: couldn't type ${text}: ${e?.message ?? e}`))
+      .finally(() => {
+        if (this.typing.get(s.id) === t) this.typing.delete(s.id);
+      });
+  }
+
+  private async typeAtPrompt(s: Session, name: string, text: string, t: { sent: boolean }) {
+    // Over: back to Tether took it (quit), the TUI is gone, or another one runs under its name.
+    const over = () => this.typing.get(s.id) !== t || this.returning.has(s.id) || this.tuis.get(s.id) !== name;
+    const until = Date.now() + (this.o.typeTimeoutMs ?? 60_000);
+    let read: ScreenRead | undefined;
+    while (Date.now() < until) {
+      if (over() || !(await this.o.tmux.has(name))) return;
+      const seen = await this.readScreen(s, name, 1);
+      if (over()) return;
+      read = seen ?? read;
+      // A screen it couldn't read this time, a question (trust), one still drawing: looked at again.
+      if (seen) {
+        const used = seen.input?.trim() ? "there's text in its box" : seen.state === "busy" ? "a turn runs there" : seen.state === "picker" ? "a picker is open there" : seen.state === "idle" && (seen.prompt ?? "normal") !== "normal" ? `its prompt is in ${seen.prompt} mode` : undefined;
+        if (used) return this.log(`${s.id}: ${text} wasn't typed: ${used}, so the terminal is in use`);
+        if (seen.state === "idle") {
+          t.sent = true;
           await this.o.tmux.type(name, text);
-          // The box redraws as the text lands (and its list of commands opens under it): read again
-          // for a couple of seconds until it holds just that.
+          // The box redraws as the text lands (and its list of commands opens under it).
           let after: ScreenRead | undefined;
-          let plain = false;
           for (let i = 0; i < TYPE_CHECKS; i++) {
             await Bun.sleep(this.o.typePollMs ?? 250);
             if (over()) return;
             after = await this.readScreen(s, name, 1);
-            plain = !!after && after.state === "idle" && (after.prompt ?? "normal") === "normal";
-            if (plain && after!.input?.trim() === text) return this.log(`${s.id}: typed ${text} in its terminal, for the person to run`);
+            if (after?.state === "idle" && (after.prompt ?? "normal") === "normal" && after.input?.trim() === text) return this.log(`${s.id}: typed ${text} in its terminal, for the person to run`);
           }
-          // Only part of it landed (the box holds a start of it, nothing else): cleared, not left
-          // half-typed. Anything else there (the person typed on) is theirs: left alone.
-          const box = after?.input?.trim() ?? "";
-          if (plain && box && box !== text && text.startsWith(box)) {
-            await this.o.tmux.keys(name, "C-u");
-            return this.log(`${s.id}: ${text} was typed but only ${JSON.stringify(box)} landed; cleared`);
-          }
-          if (plain) return this.log(`${s.id}: ${text} was typed and the box holds more now (the person's own); left as it is`);
-          return this.log(`${s.id}: ${text} was typed, then the screen wasn't at its prompt (${after?.state ?? "unread"}); left as it is`);
+          return this.log(`${s.id}: typed ${text} in its terminal, but its box then read ${after ? `${after.state}${after.input ? ` ${JSON.stringify(after.input.trim())}` : ""}` : "unreadable"}; left as it is`);
         }
-        await Bun.sleep(this.o.typePollMs ?? 500);
       }
-      this.log(`${s.id}: ${text} wasn't typed: the terminal's prompt didn't come up${read ? ` (last read: ${read.state}, prompt ${read.prompt ?? "?"}${read.input ? ", text in its box" : ""})` : ""}`);
-    } finally {
-      if (this.typing.get(s.id) === me) this.typing.delete(s.id);
+      await Bun.sleep(this.o.typePollMs ?? 500);
     }
+    this.log(`${s.id}: ${text} wasn't typed: the terminal's prompt didn't come up${read ? ` (last read: ${read.state}, prompt ${read.prompt ?? "?"})` : ""}`);
   }
 
   /**
@@ -386,6 +402,14 @@ export class TerminalControl {
   private async quit(s: Session) {
     s.setState({ terminal: { ...s.state.terminal!, returning: true } });
     const name = this.nameOf(s.id);
+    // A command being typed for the person stops first, and what it typed is let land before the
+    // screen is read: else /exit could go in after it (and Enter run both).
+    const typing = this.typing.get(s.id);
+    this.typing.delete(s.id);
+    if (typing) {
+      await typing.done;
+      if (typing.sent) await Bun.sleep(2 * (this.o.typePollMs ?? 250));
+    }
     try {
       // Scrolled back in the terminal (tmux's copy mode): keys go to the TUI again.
       await this.o.tmux.leaveCopyMode(name);
@@ -394,7 +418,9 @@ export class TerminalControl {
       const seen = await this.readScreen(s, name, 1);
       if (seen?.mode) this.seenMode(s, seen.mode);
       const atPrompt = seen?.state === "idle" && seen.prompt === "normal" && !seen.input;
-      await this.runSteps(name, (atPrompt && launch.quitAtPrompt ? launch.quitAtPrompt : launch.quit) ?? []);
+      const clean = atPrompt && launch.quitAtPrompt ? await this.runSteps(name, launch.quitAtPrompt, (typed) => this.boxHolds(s, name, typed)) : false;
+      // Its box didn't hold just /exit before Enter (something else came in): its keys to quit instead.
+      if (!clean) await this.runSteps(name, launch.quit ?? []);
       const until = Date.now() + (this.o.quitTimeoutMs ?? 5000);
       while (Date.now() < until && (await this.o.tmux.has(name))) await Bun.sleep(150);
       if (await this.o.tmux.has(name)) {
@@ -517,6 +543,7 @@ export class TerminalControl {
       throw new Error(error);
     }
     this.log(`${s.id}: started its TUI in tmux (${name})`);
+    this.unattached.add(s.id);
     this.routeCosts(name, s.id);
     if (launch.billing) { s.setState({ billing: launch.billing }); this.o.core.touch(s); }
     if (handoff && (launch.billing?.kind === "apiKey" || launch.billing?.kind === "provider") && this.o.core.o.costs) {
@@ -592,6 +619,9 @@ export class TerminalControl {
     const name = this.tuis.get(id);
     if (!name) return;
     this.typeIds.delete(id);
+    // Nothing typed into a TUI that's gone carries over to the next one (it may get the same name).
+    this.typing.delete(id);
+    this.unattached.delete(id);
     const route = this.costRoutes.get(name);
     if (route) this.dropRouteLater(name, route);
     this.tuis.delete(id);
@@ -726,15 +756,38 @@ export class TerminalControl {
     prefs.set(s.id, { projectPath: s.summary.projectPath, effort });
   }
 
-  private async runSteps(name: string, steps: QuitStep[]) {
+  /**
+   * Runs quit steps. `check`: before an Enter that follows typed text, the box must hold exactly
+   * that text, else nothing more is pressed and it answers false.
+   */
+  private async runSteps(name: string, steps: QuitStep[], check?: (typed: string) => Promise<boolean>): Promise<boolean> {
+    let typed: string | undefined;
     for (const [i, st] of steps.entries()) {
       // Quit already: the rest would go nowhere.
-      if (i > 0 && !("waitMs" in st) && !(await this.o.tmux.has(name))) return;
+      if (i > 0 && !("waitMs" in st) && !(await this.o.tmux.has(name))) return true;
       if ("waitMs" in st && !st.waitMs) continue;
       if ("waitMs" in st) await Bun.sleep(st.waitMs);
-      else if ("keys" in st) await this.o.tmux.keys(name, ...st.keys);
-      else await this.o.tmux.type(name, st.text);
+      else if ("keys" in st) {
+        if (check && typed !== undefined && st.keys.includes("Enter") && !(await check(typed))) return false;
+        await this.o.tmux.keys(name, ...st.keys);
+      } else {
+        await this.o.tmux.type(name, st.text);
+        typed = st.text;
+      }
     }
+    return true;
+  }
+
+  /** Whether the TUI's box holds exactly `text` at its plain prompt (read again while it redraws, a couple of seconds at most). */
+  private async boxHolds(s: Session, name: string, text: string): Promise<boolean> {
+    for (let i = 0; i < TYPE_CHECKS; i++) {
+      const seen = await this.readScreen(s, name, 1);
+      if (!seen) return false;
+      if (seen.state === "idle" && (seen.prompt ?? "normal") === "normal" && seen.input?.trim() === text) return true;
+      await Bun.sleep(this.o.typePollMs ?? 250);
+    }
+    this.log(`${s.id}: its box didn't hold just ${text}; quitting with its keys instead`);
+    return false;
   }
 
   /**
