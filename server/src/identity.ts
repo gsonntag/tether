@@ -34,6 +34,11 @@ export interface Viewer {
    * token, so a socket opened with it is closed once the file no longer has that token.
    */
   tokenKey?: string;
+  /**
+   * Local mode (local.ts): a runner token from the token file. Its name is a runner id, which needn't
+   * start with `runner-` (the app may adopt an existing runner's id), so isRunner can't go by name.
+   */
+  localRunner?: boolean;
 }
 
 const env = process.env;
@@ -117,5 +122,8 @@ export const isOwner = (v: Viewer | null) => !!v && !v.service && !v.guest && v.
  */
 export const isSharedPerson = (v: Viewer | null) => !!v && !v.service && !v.guest && !v.id.startsWith("anon:") && !!v.email && (v.role === "editor" || v.role === "viewer");
 
-/** Runners: a service token named runner or runner-* with the editor role. */
-export const isRunner = (v: Viewer | null) => !!v && v.service && v.role === "editor" && /^runner(-|$)/.test(v.name);
+/**
+ * Runners: a service token named runner or runner-* with the editor role, or in local mode any runner
+ * token from the token file (named after a runner id; local.ts decides which names qualify).
+ */
+export const isRunner = (v: Viewer | null) => !!v && v.service && v.role === "editor" && (v.localRunner === true || /^runner(-|$)/.test(v.name));

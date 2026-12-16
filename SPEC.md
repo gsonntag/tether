@@ -91,7 +91,8 @@ runners are hidden from the menu, and shared people see only their own device no
 secrets too) or making short links. A runner not shared with you leaves no trace: the server never
 lists it, and the browser remembers only runners you own (to show one that went offline), keyed by
 who is signed in, so a runner shared with you that leaves the list (unshared, or offline) is just
-gone, and a browser one person used shows another nothing. A
+gone, and a browser one person used shows another nothing. Which other servers a runner also
+serves (its hello's `upstreams`) is, like its share list, sent to its owners only. A
 change applies at once; a Foliation role change at the next renew ticket, which carries the role.
 Public-link visitors and app calls never get in. A person's app user token (`fol app-token
 tether`, Foliation contracts/app-user-tokens.md: the identity carries `tok: true` with their current
@@ -141,8 +142,10 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
 
 - **Local mode** (`server/src/local.ts`). No sign-in: the window holds a per-launch key as the
   `tether_local_key` cookie, and the server answers only `127.0.0.1:<port>`/`localhost:<port>` with
-  exactly that Origin. Runner tokens are in `runner-tokens.json` (mode 600: `app` and one
-  `runner-<name>` per runner). It serves `web/dist` itself. The web UI asks `/api/me` whether it is
+  exactly that Origin. Runner tokens are in `runner-tokens.json` (mode 600: `app` and one token per
+  runner, named after its id: `runner-<name>` for a runner the app installed, or an existing runner's
+  own id when the app joins a runner already on a host; never `app` or `runner`). A token claims only
+  its own name or `<name>:<anything>` (`server/src/runnerIds.ts`). It serves `web/dist` itself. The web UI asks `/api/me` whether it is
   local (`web/src/localMode.ts`) and shows the local-only parts (SSH hosts, host pages, connect on
   demand, Add host, desktop notifications) only then; the account menu, runner sharing and Web Push
   are the web app's only.
