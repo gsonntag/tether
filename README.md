@@ -235,16 +235,20 @@ runs none of them for you, and the Mac app never updates or restarts `tether-run
 
 1. **Before.** Let the desktop runner's work finish: no running turns, nothing queued or scheduled
    there. End the agents' TUIs in its terminals (they are on its own tmux socket and don't move).
-   Back up both runners' folders, e.g. `cp -a ~/.tether ~/.tether.bak-$(date +%s)`, and the same for
-   the cloud runner's config folder.
-2. **Stop the cloud runner first**, so its code and packages never change under a running runner:
+2. **Stop the cloud runner first**, so its code and packages never change under a running runner,
+   then back up both runners' folders while it is stopped:
 
    ```sh
    systemctl --user stop tether-runner
    git -C ~/tether-prod rev-parse HEAD   # note it: the commit to go back to
+   grep -E '^TETHER_(CONFIG|DATA)_DIR=' ~/.config/tether/runner.env   # its folders, if set there
+   cp -a ~/.tether ~/.tether.bak-$(date +%s)
+   cp -a ~/.config/tether ~/.config/tether.bak-$(date +%s)   # and the same for each folder the grep printed
    ```
 
-   The web app shows the host offline until step 4; the Mac app's own runner is unaffected.
+   The cloud runner's folders are `~/.config/tether` unless its `runner.env` sets
+   `TETHER_CONFIG_DIR` or `TETHER_DATA_DIR`; copy each, data folder included. The web app shows the
+   host offline until step 4; the Mac app's own runner is unaffected.
 3. **Update `tether-prod` and let it take more than one app**, with it stopped:
 
    ```sh
@@ -269,30 +273,57 @@ runs none of them for you, and the Mac app never updates or restarts `tether-run
    ```sh
    systemctl --user stop tether-runner
    # a dry run: prints every decision and changes nothing
-   bun ~/tether-prod/runner/scripts/merge-runner-state.ts --into <config folder> --into-data <data folder>
-   bun ~/tether-prod/runner/scripts/merge-runner-state.ts --into <config folder> --into-data <data folder> --apply
+   bun ~/tether-prod/runner/scripts/merge-runner-state.ts
+   bun ~/tether-prod/runner/scripts/merge-runner-state.ts --apply
    systemctl --user start tether-runner
    ```
 
-   The defaults are `--from ~/.tether/config --from-data ~/.tether/data --into ~/.config/tether`
-   (data in the same folder). It refuses while either runner runs. `--apply` first copies the
-   cloud runner's folders to `<config folder>.bak-merge-<time>` and reads the copy back; it never
-   changes `~/.tether`. Sessions the cloud runner already has keep its settings. Queued messages
-   come held (resume them in the session); the old runner's open approvals are dropped and listed.
-   API keys and Claude accounts are listed by name, not copied: enter them again in Settings, or add
-   `--credentials` to copy the ones the cloud runner doesn't have.
+   The defaults are `--from ~/.tether/config --from-data ~/.tether/data`, and the cloud runner's
+   folders as its `runner.env` sets them (`TETHER_CONFIG_DIR`, `TETHER_DATA_DIR` in
+   `~/.config/tether/runner.env`; `~/.config/tether` when it sets none). The dry run's first lines
+   say which folders it took; if they aren't the ones in the runner's `config in …, data in …` log
+   line, give `--into <config folder> --into-data <data folder>`. It refuses while either runner
+   runs, and again right before its first write. Each merged file is first loaded with the runner's
+   own readers; one that wouldn't load (say, more Azure keys than a runner reads) refuses the
+   merge, or the part that can't go is left out and listed. `--apply` first copies the cloud
+   runner's folders to `<config folder>.bak-merge-<time>` (the dry run says how big that is; it
+   refuses without the room), reads the copy back, and prints how to put it back; it never changes
+   `~/.tether`. Sessions the cloud runner already has keep its settings. Queued messages come held
+   (resume them in the session); the old runner's open approvals are dropped and listed, and a
+   fallback's "continue at reset" isn't carried over. API keys and Claude accounts are listed by
+   name, not copied: enter them again in Settings, or add `--credentials` to copy the ones the
+   cloud runner doesn't have.
 7. **Later, if you like:** `merge-runner-state.ts --remove-old` (a dry run), then
    `--remove-old --apply`, removes the old runner's state from `~/.tether/config` and
-   `~/.tether/data`. It checks that they hold only that runner's files and that the merge ran from
-   them, and makes and verifies a backup (`~/.tether.bak-old-<time>`) first. Stored keys and Claude
-   accounts stay unless you add `--credentials`.
+   `~/.tether/data`. It checks that they hold only that runner's files, that the merge ran from
+   them, that nothing there changed since the merge and nothing was left out of it (else: merge
+   again first), and makes and verifies a backup (`~/.tether.bak-old-<time>`) first. Stored keys and
+   Claude accounts stay unless you add `--credentials` (which needs a merge with `--credentials`).
+   The cloud runner may keep running for this step.
 
-To go back, in this order: Remove the host in the Mac app (only its file and socket go); then
-`systemctl --user stop tether-runner`, restore the cloud runner's folder from the `.bak-merge-…` copy
-if you merged, take `TETHER_UPSTREAMS_DIR=1` out of `runner.env`, and, if you want the old code back,
-`git -C ~/tether-prod checkout --detach <the commit from step 2>` and `bun install` in
-`~/tether-prod/runner`; then `systemctl --user start tether-runner`. Add the host again in the Mac
-app with **Install a separate runner**.
+To go back, in this order:
+
+1. Remove the host in the Mac app (only its file and socket go).
+2. Stop the cloud runner, and if you merged, put its folders back from the merge's backup (the
+   folder `--apply` printed, `<config folder>.bak-merge-<time>`: it holds `config/`, `data/` when
+   the data folder is a separate one, and `manifest.json`). `--apply` prints these lines with your
+   folders filled in, and so does a merge that fails:
+
+   ```sh
+   systemctl --user stop tether-runner
+   B=~/.config/tether.bak-merge-<time>          # the merge's backup
+   mv <config folder> <config folder>.after-merge
+   cp -a "$B/config" <config folder>
+   # only if "$B/data" exists:
+   mv <data folder> <data folder>.after-merge
+   cp -a "$B/data" <data folder>
+   ```
+
+3. Take `TETHER_UPSTREAMS_DIR=1` out of `runner.env`. If you want the old code back:
+   `git -C ~/tether-prod checkout --detach <the commit from step 2>`, then
+   `(cd ~/tether-prod/runner && bun install)`.
+4. `systemctl --user start tether-runner`, and add the host again in the Mac app with **Install a
+   separate runner**.
 
 ## Architecture
 
