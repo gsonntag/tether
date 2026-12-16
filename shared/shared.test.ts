@@ -64,6 +64,10 @@ describe("wire", () => {
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, stopAll: true, paused: "stopped" } })) as any).runner).toMatchObject({ stopAll: true, paused: "stopped" });
     const odd = (parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, stopAll: "yes", paused: "maybe" } })) as any).runner;
     expect([odd.stopAll, odd.paused]).toEqual([undefined, undefined]);
+    // A draft's "/" menu (listFolderCommands): passes as true only; an older runner has none.
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, folderCommands: true } })) as any).runner.folderCommands).toBe(true);
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, folderCommands: "yes" } })) as any).runner.folderCommands).toBeUndefined();
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner })) as any).runner.folderCommands).toBeUndefined();
     // An older runner's Home agent folder passes when it's an absolute path (browsers hide its chats), and is dropped otherwise.
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, homeFolder: "/home/me/.config/tether/home" } })) as any).runner.homeFolder).toBe("/home/me/.config/tether/home");
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, homeFolder: "rel" } })) as any).runner.homeFolder).toBeUndefined();
@@ -75,6 +79,10 @@ describe("wire", () => {
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, git: "yes" } })) as any).runner.git).toBeUndefined();
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, gitActions: true } })) as any).runner.gitActions).toBe(true);
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, gitActions: 1 } })) as any).runner.gitActions).toBeUndefined();
+    // Checkpoint steps (an older runner has none: the web shows turns only).
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, checkpointSteps: true } })) as any).runner.checkpointSteps).toBe(true);
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, checkpointSteps: "yes" } })) as any).runner.checkpointSteps).toBeUndefined();
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner })) as any).runner.checkpointSteps).toBeUndefined();
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, files: true } })) as any).runner.files).toBe(true);
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, files: "yes" } })) as any).runner.files).toBeUndefined();
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, pinning: true } })) as any).runner.pinning).toBe(true);

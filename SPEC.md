@@ -428,7 +428,9 @@ relay directly.
   `auto` where the SDK offers it). `canUseTool` goes to the request broker.
 - **History:** `~/.claude/projects/<slug>/<id>.jsonl`. The parser and fixtures come from v1.
 - **Terminal:** `terminal: "handoff"`. `claude --resume <id>` in the project folder. A new session
-  started in the terminal gets `claude --session-id <uuid>` so Tether picks its id.
+  started in the terminal gets `claude --session-id <uuid>` so Tether picks its id. Once its store
+  file exists, it only resumes (`--session-id` is refused: "already in use"), even when the store holds
+  only local commands (`/hooks` typed in that TUI), which no list shows.
 - **Context:** the last main-thread assistant message's input + cache read + cache creation tokens
   (`<synthetic>` replies and subagents don't count). That matches `/context`. The window is
   `modelUsage[<the message's model>].contextWindow` in the `result` (a result lists every model used,
@@ -1079,7 +1081,89 @@ text: "/tmp/x" or a word that matches nothing goes to the harness as typed.
 The list comes from the harness (`listCommands`, `capabilities.commands`; an older runner has no
 menu). Nothing is hardcoded but what the harness can't report, marked as such in its adapter
 (`commands.ts`). A live session asks its process each time the menu opens; a session with no
-process is answered for its folder (Claude: a throwaway process with no prompt, kept a minute).
+process is answered for its folder (Claude: a throwaway process with no prompt, kept a minute per
+folder and account).
+
+**Sections.** The menu is grouped under small headers, in this order: **Tether** (its own commands,
+below, with the harness's names for them as aliases: `/permissions`, `/models`, `/reset`, …), the
+**harness's own** (headed by its name: "Claude Code"), **Skills**, and **Custom commands** (the
+user's, a project's, a plugin's, an MCP server's prompt: Claude Code's rows it doesn't mark as its
+own, OpenCode's config commands and MCP prompts). Headers show when there's more than one section.
+Typing filters every section; the box starts on the best match wherever it is, so a whole name
+typed is what Enter picks. Keys and taps are as above.
+
+**The terminal's own (decision 1).** Each adapter lists its harness's TUI-only commands
+(`terminalCommands`, commands.md classes C and D), shown greyed in the harness's section:
+- "opens the terminal" (class C: Claude's `/doctor`, `/hooks`, `/memory`, `/skills`, …; Codex's
+  `/mcp`, `/ps`, …; agy's `/context`, `/mcp`, …; OpenCode's `/mcps`, `/skills`). Picking
+  one (Enter, or a tap; Tab only fills the box) opens the harness's own terminal as the ⋯ menu's
+  "Open … in terminal" does, asking first when a turn runs. **Typing for you is off for now**: the
+  allowlists below are empty (`CLAUDE_TYPE_CANDIDATES`, `AGY_TYPE_CANDIDATES` keep the verified
+  names), because review round 5 found the screen reader can't tell the folder trust question from
+  other questions, so a type could land after you answered one. So every "opens" pick opens the
+  terminal and the box says "Type /hooks in Claude Code's terminal." When turned back on, Tether
+  types it into the TUI's box for you only when it just opens a dialog or a list there, starts no model turn, edits nothing by
+  itself and moves nothing, on a harness whose screen Tether reads: an allowlist per adapter
+  (`HarnessCommand.typed`; Claude's `/add-dir`, `/hooks`, `/memory`, `/release-notes`, `/skills`,
+  `/tasks`, `/workflows`; agy's `/context`, `/hooks`, `/skills`, `/tasks`; checked against the
+  installed builds, in the adapters). The menu says "opens the terminal, typed for you to run"; the
+  runner types it once the TUI is up (`openTerminal`'s `type`) and **never presses Enter**: you run
+  it there. Every other "opens" one (Claude's `/doctor`, a prompt command whose turn edits settings
+  and memory; `/claude-in-chrome`, a skill; all of Codex's and OpenCode's, whose screen Tether can't
+  tell from a question) only opens the terminal, and the box says "Type /doctor in Claude Code's
+  terminal." The runner types only a bare `/name` its adapter lists as "opens" and `typed`, and
+  only:
+  - on the first attach of a TUI the runner has just started for the session (never on a
+    reattach, refused; never into a TUI that was up already: someone may be using it), for a
+    request it hasn't seen (`typeId`, at most 100 characters: a page showing the terminal again),
+    and only at the first prompt the TUI reaches: read from its screen as idle at an empty, plain
+    prompt. A question before it (the folder trust one) is waited for, up to a minute; text in its
+    box, a turn, a picker or another prompt mode (shell, history, vim) means the person is using it,
+    and nothing is typed;
+  - while the TUI is the one it was for: dropped when the session goes back to Tether or its TUI
+    goes (a TUI started again under the same name gets nothing).
+  After typing it reads the box again for a couple of seconds and logs what it holds; nothing is
+  cleared (the box may hold the person's own keys by then). Back to Tether stops a type under way
+  and lets what it typed land before it reads the screen; it quits with `/exit` only at an empty,
+  plain prompt, and presses Enter only once the box holds exactly `/exit` (else Esc and Ctrl-C).
+  The page forgets the request once the first attach is up, and when the terminal is hidden or
+  shown again. What picking it says ("/hooks is typed in Claude Code's terminal: press Enter there
+  to run it.", "Type /doctor in Claude Code's terminal.") shows over the terminal too, since the
+  terminal covers the chat's box, until the terminal is hidden. Claude and agy hand the session over; Codex and OpenCode join beside Tether. A
+  terminal-only command the harness's own list has too (Claude's `/doctor`) carries the terminal
+  list's marks, `terminal` and `typed`.
+- "needs the terminal" (class D: login-like, config, plugins, install, upgrade, billing; and the
+  ones that would take the session from under Tether, act on their own, or write files on their own:
+  Codex's `/init` (it writes AGENTS.md), Claude's `/cd`, `/chrome` (Claude in Chrome's global
+  settings, like `/config`), `/statusline` (a turn that writes
+  `~/.claude/settings.json`), `/autofix-pr` (a cloud agent pushing to the PR, spending unasked),
+  `/teleport` (swaps the conversation under Tether), Codex's `/archive`, `/delete`, `/worktree`,
+  `/cd`, `/approve`, `/recap`, `/stop`, `/presets`, OpenCode's `/move`, `/workspaces`). Never typed
+  for you: picking one only says "/name needs the terminal: open <harness>'s terminal from ⋯ and type
+  it there." under the box.
+- Pointless in Tether (themes, vim, color, buddy, exit, voice, keybindings, …) and the unsafe
+  remote-control stay out of the menu. Where there's no terminal (a side chat, a subagent, a runner
+  without `folderCommands`), every one of them only "needs the terminal".
+
+**In a draft** (a new session before its first message) the menu is the folder's, with no session:
+`listFolderCommands {harness, projectPath, source?}` (`RunnerInfo.folderCommands`; an older
+runner: no menu in a draft). It's the adapter's list for the folder with nothing started that
+stays: Claude's throwaway process (on the picked Claude account's config folder, for its plugins);
+Codex's `skills/list`; OpenCode's server list; Antigravity's from what its sessions last listed
+there (a folder none listed for has none: another folder's skills aren't this one's), kept across
+restarts in `antigravity-commands.json`, since asking agy for a folder would make a saved
+conversation. A folder that isn't there has none. Claude's throwaway process runs in the folder with
+its settings: the project's settings and its SessionStart hooks run when "/" is typed in a draft,
+before anything else was started there. Tether's commands for a
+session that isn't there yet (`/fork`, `/status`, `/diff`, `/clear`, …) are left out. `/model`,
+`/effort`, `/mode` (and the harness's names for them) and `/plan` set the draft's chips instead
+of starting a session, and say so under the box ("Mode: Plan"; an unknown name says so and the box
+keeps it); `/plan <text>` starts the session in Plan mode with the text. Anything else (`/rename`,
+the harness's commands, skills) goes with the first message as typed. Picking an "opens the
+terminal" one Tether types (none while typing is off) starts the session in the harness's terminal (as ⋯ "Start in …
+terminal") with the command typed into its box, for you to press Enter; one it doesn't type
+(Codex, OpenCode) starts nothing, and the box says to start the session in its terminal and type it
+there.
 
 What a typed command does (Claude Code 2.1.316, Codex 0.164; checked on real runs):
 
@@ -1095,13 +1179,110 @@ What a typed command does (Claude Code 2.1.316, Codex 0.164; checked on real run
 | `/review` | a skill (`/code-review` alias) | `review/start`: your changes, or the given instructions |
 | Unknown "/word" | the model reads it | the model reads it |
 
-Tether answers some itself, the same on each harness (`Adapter.commandRoute`): `/model` and
-`/effort` are the header's controls (bare, they say what's set; a name that isn't offered says so),
-and `/rename <title>` is the session's title. Commands that change the account or global config,
-and TUI screens, say "/name needs the terminal." in one line: Claude's `/config`, `/login`,
-`/logout`, `/install`, `/plugin`, which never reach it from the chat, and whatever Claude Code
-itself refuses ("isn't available in this environment", worded the same), and on Codex those of the
-TUI's commands the app-server has no call for. Without this Codex's would reach the model as text.
+Tether answers some itself, the same on each harness (`Adapter.commandRoute`, `tetherRoute` in
+`shared/commands.ts`); nothing of these reaches the harness:
+
+| Command | What Tether does |
+|---|---|
+| `/model [name]`, `/effort [level]` | the header's controls: bare, they say what's set; a name that isn't offered says so |
+| `/rename <title>` | the session's title |
+| `/mode [name]` | the permission mode, by its id or its name (`/mode accept edits`, `/mode acceptEdits`); bare, it says the mode; a name that isn't offered says so and lists the modes |
+| `/plan [text]` | Plan mode on; bare when already in it, says so. With text: Plan mode on, then the text goes as a message of its own. A harness with no Plan mode says so and sends nothing |
+| `/clear [name]`, `/new [name]` | a new session in the same folder with the same harness, source, model, effort and mode (a source change or deployment still waiting for the next send: that one), started at once, named by the argument's first line if given; the page that sent it opens it (the old session's `continuedIn`, with `continuedBy` naming that send), every other view keeps the notice's **Open it** link. The old one stays as it was. In a worktree the new session is one more of its users |
+| `/fork`, `/branch` | a fork of the whole session (its finished turns, as the session menu's Fork); a notice "Forked into a new session." with **Open it**, and the page that sent it opens the fork |
+| `/status` | a notice, a line each: the harness and its version, model, effort, mode, source, folder (Codex's `/pwd`: the folder alone), context in use |
+| `/diff` | opens Diff |
+| `/rewind` | opens Diff in its Turn scope, where Restore puts the files back to before a turn |
+| `/copy [n]` | copies what the reply's Copy copies, from the reply that ends the last finished turn (`n`: that many turns back); none says so |
+| `/export` | downloads the transcript as Markdown (`exportTranscript`, shared/export.ts): who said what, tool calls in a line with their output fenced and cut past 4000 characters, thinking left out; named after the title and the date |
+| `/resume [words]` | the sessions: with words, the search panel on them; bare, Home on a phone and the search panel elsewhere |
+| `/usage`, `/credits` | opens Settings → Usage |
+| `/login`, `/logout` | opens Settings → Credentials at the session's harness, where it signs in and out (decision 1: never typed into a terminal) |
+| `/btw [question]`, `/side [question]` | a side chat (§16a); the page catches `/btw` before it's sent, and the runner answers either when it reaches it |
+
+**What the page does.** `/diff`, `/rewind`, `/copy`, `/export`, `/resume`, `/usage`, `/login`, `/btw`
+and `/fork` answer with a notice that carries an action (`Msg.action`) and a button for it (Open
+Diff, Copy, Download, …). The page that sent the command does it at once: the notice names that
+send's `clientId` (`Msg.actionFor`, as `/clear` opens the new session through `continuedIn`), and
+only that page knows it, so another device viewing the session sees the button and nothing opens
+there. One that waited in the queue keeps the page that queued it (`QueuedMessage.clientId`), so
+that page acts when it goes. A button says how it went (Copied, Couldn't copy, Downloaded). The
+clipboard and a download may need a tap where the browser wants one; the button is there for that.
+
+**No turn.** A command Tether answers runs no turn: the session's status doesn't change, nothing
+is counted in Diff's Turn scope, and the queue behind it moves on. In the chat it shows as yours
+(`Msg.tetherCommand`), but it and its answer don't start or end a turn: answered mid-turn, the
+running turn keeps its head and working line, and `/copy` doesn't take the reply so far as a finished one
+(nor does Fork from here, nor the newest message's model line). Only its own answer (`Msg.answers`, the
+command's id) goes with it: a "Stopped" or an error after it still ends the turn that way. Only Tether
+has the command and its answer (their ids start "n-"), so they're kept with its notices
+(notices.json) and stay where they were when the page reloads, a later turn after them; ones answered
+before the store has anything stay at the top, in order. A command Tether answers takes no
+attachments (they'd be lost): sending one with any is refused, saying so; `/plan <text>`'s message
+takes them.
+
+**Answered at once, even mid-turn.** `/diff`, `/rewind`, `/copy`, `/export`, `/resume`, `/usage`,
+`/login`, `/btw`, `/status` and the questions below change nothing and reach no harness: sent while a
+turn runs (Steer, or Queue), they're answered now and the turn goes on. The rest wait for the turn.
+
+**Asked first (decision 4).** Claude's `/ultrareview` (about $5–25 a run) and `/usage-credits`
+(`/extra-usage`, billed) answer with a notice saying what it costs, "Run it?", with **Run** and
+**Cancel** (`answerCommand`). Run sends the command to Claude Code as typed (queued if a turn runs,
+and not asked again); Cancel sends nothing. Either is answered once, for every device: the notice
+then says Ran. or Cancelled. An agent (`tether_send`) can't run either: it can't answer the question,
+so its send is refused ("Only the person can run /ultrareview…") and nothing is sent or queued.
+Run keeps the question's answer wherever the send waits (a turn, the terminal, a module's hold, the
+pause). A question goes out of date after 15 minutes or once a message of yours came after it: Run
+on it is refused, it shows Cancelled., and the command is asked again when typed again. Run that
+reaches a session where the command isn't asked about any more (it went on on another harness, or
+a custom command took the name) doesn't send it: a warning says it didn't run.
+
+Each harness's own names for them, from its TUI:
+
+| | Claude Code | Codex | Antigravity | OpenCode |
+|---|---|---|---|---|
+| `/mode` | `/permissions` | `/permissions` | `/permissions` | `/agents` (Tether's modes are agents) |
+| `/plan` | Plan mode | Plan mode (collaboration mode plan, read-only) | not Tether's: agy's own planning workflow, sent to agy | Plan mode (its plan agent) |
+| `/clear` `/new` | also `/reset` | | | |
+| `/model` `/effort` | | | | also `/models` `/mo`, `/variants` |
+| `/resume` | | | also `/switch` | also `/sessions`, `/continue` |
+| `/rewind` | | | also `/undo` | not Tether's: `/undo` `/redo` are OpenCode's, below |
+| `/usage` | also `/cost`, `/stats` | | also `/quota` (ACP lists `/usage`; Tether's page instead) | |
+| `/btw` | | `/side` | | |
+
+**OpenCode's own, through its server.** `/compact` (`/summarize`) is its server's summarize with
+the session's model (the one pinned, else its last, else OpenCode's default): a turn of its own,
+shown as your command, then "Conversation compacted". `/undo` and `/redo` work as its TUI's: undo
+reverts to before the last prompt not yet undone (the files, through OpenCode's snapshots, and the
+conversation from there), redo moves that point forward a prompt and past the last one takes the
+revert back; a notice says which prompt ("Undid back to before “…”"). The messages undone stay in
+the chat until your next message, which drops them for good; refused while a turn runs.
+
+`/clear` never reaches Claude Code: through the SDK it reset the conversation in the same process
+under a new id, which the Tether session didn't follow, so later turns went to a store file the
+session didn't name. A TUI's own `/clear` is the terminal's (§8: the session follows it there).
+
+Commands that change the account or global config, and TUI screens, say "/name needs the
+terminal." in one line: Claude's `/config`, `/install`, `/plugin`, which never reach it from the
+chat, and whatever Claude Code itself refuses ("isn't available in this environment", worded the
+same); on Codex the TUI's commands the app-server has no call for and Tether has no equivalent of
+(`/init` too, decision 5: Tether doesn't copy the TUI's AGENTS.md prompt; `/archive`, `/worktree`,
+`/mcp`, `/ps`, …); on Antigravity its TUI commands that ACP doesn't advertise (`/context`,
+`/theme`, …); on OpenCode its TUI's own commands that aren't the server's (`/themes`, `/timeline`,
+…). Without this they would reach the model as text. A
+name the harness itself lists wins over this (an OpenCode custom command or skill called `/debug`,
+an agy workflow called `/context`): it goes to the harness. So does a custom command or a skill of
+the person's (`HarnessCommand.custom`, `skill`: Claude Code's rows not marked `builtin`, OpenCode's
+config commands, MCP prompts and skills, agy's workflows and skills but not its own `/usage`) named
+like one Tether stands in for (`/status`, `/diff`, `/copy`, `/export`, `/fork`, `/resume`, `/usage`,
+OpenCode's `/undo`): it goes to the harness, and its menu row stays in place of Tether's. Tether's
+settings (`/model`, `/mode`, `/plan`, `/clear`) stay Tether's. The menu's Tether rows carry the
+harness's own names for them as aliases (`/permissions`, `/models`, `/reset`, `/branch`, `/quota`),
+so typing those finds them.
+
+While only background work runs (a background subagent or task keeps the session running), the main
+agent is free: Tether's own commands are answered then too, sent or from the queue, and never
+steered to the harness as text.
 
 **`/goal` on Claude.** "Goal set: …" shows, and Claude works. Each time it would stop, Claude Code
 evaluates the condition: not met, "Not done yet: <reason>" shows and Claude goes on. Met, "Goal
@@ -1110,7 +1291,11 @@ turn while a goal is open. After 9 refusals in a row Claude Code ends the turn i
 says so.
 
 **While a turn runs** a command follows the queue, whichever way it was sent (`steer` queues it):
-it can't be part of a running turn.
+it can't be part of a running turn (but see "Answered at once" above). That includes the TUI's own commands a harness doesn't list
+(Claude Code's built-ins its SDK leaves out, such as `/diff` or `/resume`, and the init message's
+`terminal_slash_commands`; OpenCode's TUI commands, such as `/undo`): they wait for the turn too,
+instead of reaching the model as text. On a harness that can't steer (Antigravity) a command typed
+mid-turn waits in the queue too, where plain words are refused.
 
 **Freshness.** Claude Code's list is fixed at start: a command file added since shows after the
 next `reloadSkills()`, which runs at most every 30 seconds and only between turns.
@@ -1861,6 +2046,151 @@ repo.
 Kept 14 days and at most 200 per session (pruned as checkpoints are taken and at start). The list
 (times, prompts, commit ids, what was left out) is a JSON file per session in the module's folder; the
 snapshots are ordinary git objects, kept by the refs.
+
+**Steps.** Inside a turn, a point before each call that may change files: edits, writes, patches,
+commands, and unknown and MCP tools (Tether's own and Claude's question, plan and output tools
+aside); never reads, searches, fetches, todos or subagent starts (a subagent's own calls get points,
+on its main session's turn, marked with its session). The harness's pre-tool hook reaches the
+checkpoints through the core's tool gates (a sink's `beforeTool`, awaited; `afterTool`, not): the call
+waits for its point at most 3 s (counted from when the call asked: OpenCode's plugin sends the
+time), then runs, and a point done later is marked **late** (it may hold the call's first writes, so
+it offers no step restore: the runner refuses it, the turn's restore still works); a point that
+couldn't even start within the 3 s (queued behind others) isn't taken at all, and its late step
+reuses the point before. A turn's points may take 30 s in all (`STEP_BUDGET_MS`; a big repo whose
+whole snapshots are slow): past that its later calls have no point of their own and the turn says so
+(`stepsBudget`), and its own before and after stay. Calls that run at the same time **overlap** (Claude,
+OpenCode and Antigravity: a call's before came while another's had come and its after hadn't, or its card hadn't
+ended: parallel calls, subagents' calls at once; any call after a command Claude Code left running in
+the background, or Antigravity left running, and that command): their steps are marked `overlap` and offer no step restore, as
+Codex's below. A gate never denies or changes a call, and any failure lets it run. Points
+chain under the turn's one ref, no new refs: each point is a commit whose parent is the point before
+(the turn's before for the first), and the turn's after is a child of the last; an unchanged tree
+adds no commit (the step reuses the point before). A call that names its files (Edit, Write,
+MultiEdit, NotebookEdit, OpenCode's edit and write, Antigravity's edits and writes, apply_patch's headers, Codex's patch paths) takes
+a **targeted** point: the point before, with just those files taken afresh, as `add -A` would take
+them (an ignored new file, an untracked one over 32 MB, a folder or a path under a symlink are left
+as they were; an untracked file over 32 MB or unreadable that it couldn't take is added to the
+point's left-out list, carried to the points after it, so a restore to them leaves it alone rather
+than removing it), so it hashes only those files; a path outside the repo is marked and nothing
+of it taken. Its after is the same files again, taken as the next point is (or the turn ends), so
+its diff is its own files. A command or an unknown tool takes the whole working tree, before and
+after; files that differ between one call's after and the next point were changed by something
+else and are counted on the next step (`gapBefore`; after the last call, the turn's `gapAfter`).
+Whole snapshots inside a turn go through the session's own temporary index, kept for the turn, so
+a file the agent changed is hashed once, not again at every point; before each snapshot it goes
+back to the real index's set of paths (untracked ones it added are taken out to be judged afresh,
+tracked ones gone from disk go back in), and a change to the real index (a commit, `git add`) seeds
+it afresh, so it takes exactly what a fresh copy would. On a 50,000-file repo with a 64 MB dirty file
+(Linux, warm cache): about 0.2 s for a targeted point and for a whole one (a fresh copy of the real
+index: about 0.4 s, hashing the big file again).
+
+Per harness: Claude through the SDK's in-process PreToolUse (awaited by Claude Code) and
+PostToolUse / PostToolUseFailure, whose `tool_use_id` is the tool card's id and whose `agent_id`
+names a subagent's session (none in a read-only side chat). OpenCode through Tether's plugin:
+`tool.execute.before` (awaited by OpenCode) POSTs the call to a Unix socket in the runner's data
+folder with a token (`opencode-gate.sock`; `TETHER_OC_GATE`, `TETHER_OC_GATE_TOKEN`, given to the servers Tether starts and
+blanked in the agent's shells; the same across runner restarts) and waits up to 5 s; the session's
+driver maps OpenCode's callID to the transcript's part, waiting briefly for a part reported late
+(only for a call that may change files: a read is answered at once). The plugin sends only the
+arguments' paths and command (a value over 4 KB goes empty, a patch keeps its file headers), only from
+Bun (its fetch reaches the socket), to a loopback host. A private host (Azure, Bedrock) passes the
+runner's socket and token on to its server and never listens itself. A server started by an older
+runner has no gates until it restarts. Codex: no pre-tool hook yet
+(decision 9), so a point after each patch, command and tool call (from `item/completed`, never for
+a turn replayed on joining, nor for a declined call). Its steps say so (`point: "afterPrevious"`,
+the others' `"before"`): step N's point is the one after call N−1 (or the turn's before), "Restore
+files to after the previous step". That point is clean only when calls N−1 and N ran alone: if
+either overlapped another call (calls in parallel, a background command, any call beside it), a
+subagent's turn ran between them (a subagent's own calls always count as overlapping), or N had
+started before the point was done (`late`), or its start wasn't seen, the step is marked `overlap`
+and offers no step restore (the runner refuses it; the turn's restore still works); a declined call
+gets no point and doesn't end the window it's in. Antigravity (1.5.30 or later) through its own
+hooks: a `PreToolUse` hook (awaited by Antigravity) and a `PostToolUse` one, matched on its tools
+that may change files (`run_command`, `send_command_input`, `edit_file`, `replace_file_content`,
+`multi_replace_file_content`, `sed_file`, `write_to_file`, `write_file`, `create_file`,
+`delete_file`, `notebook_edit`, `notebook_execution`, `apply_patch`, `call_mcp_tool`, `mcp_*`), POST
+their input with curl (`-m 5`; the runner's own Bun when there's no curl) to the runner's
+`agy-gate.sock` in its data folder, with a token, and print `{}` whatever happens: an allow with
+Antigravity's own permission checks, so a runner that's gone or slow never stops a call. Their
+hooks.json is in a sealed folder of its own (`antigravity-gates`, made as the subagent hook's),
+given with `--add-dir` only to the ACP processes Tether drives (not a side chat's, not the
+terminal's) and only to Antigravity 1.5.30 or later: before 1.5.30 a hook answering `{}` denied the
+call, and before 1.5.25 one that failed blocked it. The hook's input names the conversation
+(`conversationId`, `rootConversationId` for a subagent's) and the call by ACP's own id for it
+(`toolCall.id`, the tool card's id; checked on 1.5.32), so the driver owning the conversation routes
+it to its session or its subagent's (one not known yet: the session's); a conversation no live
+driver owns is answered at once. Only the arguments' paths and command reach the gate (a value over
+4 KB goes empty); a command Antigravity left running (its result says "Background command ID")
+counts as one in the background. Nothing shows in the transcript.
+
+`checkpointSteps { sessionId, checkpointId }` lists a turn's steps (`CheckpointStep`: the tool card's
+id, the subagent's session, name, kind, a label — the command or the paths — when, the files it
+changed, its point — before this call, or after the previous one — and late / targeted / outside
+/ gapBefore / overlap), and `checkpoints` gives each turn
+its count (`steps`). `toolCheckpoint { sessionId, toolId }` is the step of a tool card's call and
+whether a restore could run now (or null). `gitDiff { scope: "turn", checkpoint, step }` diffs one
+step: its point to its after, else to the next point, the turn's after, or the working tree while
+it runs. `restoreCheckpoint { sessionId, checkpointId, step }` restores to before a step with
+everything a turn's restore does (refused while anything runs, the undo first, the same locks and
+holds), but only for the files the agent's calls changed from that step on: each step's point to its
+end (its after, or the next point), and each later turn and restore, before to after; from a step
+that overlapped or was late, or past a turn's last point (`stepsCut`, `stepsBudget`), to the turn's
+end. Each such file goes back as it was just before the first of them changed it (or is removed when
+it wasn't there; a file a later point couldn't take, too big, counts as changed); every other file,
+the person's edits before the step or since among them, stays as it is now. Its undo, as a turn's,
+puts back every file it touched. Its own checkpoint names the step (`toStep`, `toLabel`, `toName`, `toPoint`),
+and what the points its files come from left out is left alone, never removed. Runners whose hello says `checkpointSteps: true`
+have all this (the server passes the flag on); a browser that doesn't ask for steps sees turns as before.
+
+**The note to the agent** (decision 8). Each restore (and undo) keeps a note: the turn, the step, its
+tool and label, its point, and the paths it wrote or removed. The next message the person sends to
+the session (typed, or from their queue; as a new turn, a steer into a running turn, a steer that
+starts the next turn beside background work, or a source change's carry to a new thread) goes to the
+harness with one line in front, tagged
+`[Tether: files restored]`: "Files were restored to how they were before your Bash call "npm test"
+(turn 3, step 2): a.ts, b.ts. Only files changed; this conversation wasn't rewound, so read a file
+again before you edit it." (after the call before, for Codex's points; before turn N, for a turn's;
+"A file restore (to …) was undone" for an undo; ten paths, the rest counted; one line whatever the
+paths hold). The core asks for such lines right before a message goes to the harness (send notes,
+`core/sendNotes.ts`, which the checkpoints module answers) and puts them in the message's own text,
+so the transcript, live and as the harness stores it, holds what the agent got, on every device.
+The note is taken only once the harness took the message (a carry's, once the new thread answered
+it and has the session's place; a handover that fails leaves it): a send that fails or is cancelled
+leaves it for the next, its retry (after a rate limit) asks again, and a steer right behind a send
+that carries it doesn't carry it again. A command (the harness's own, a skill: it must start with
+"/") and a message with one of Tether's markers (a peer's from the queue, a texted one) go as they
+are, and the note waits for the next plain message. A return to a higher-priority source sends the
+person's message through a fallback hop: the line goes first there (before the hop's own "Another
+agent worked on this" line, or a moved session's opening), and is taken once the hop took it. A note
+not yet sent follows the session when it goes on under a new id (a carry, a renewed thread), and a
+message that carried it is marked sent wherever it went. It goes only to the restored session, not
+to others in the repo. Tether's own sends, continues and hops that resend a message carry none. A newer restore replaces an unsent note. The transcript shows the line
+quietly over the message, never as part of it; the turn's label, titles and the pending copy's match
+leave it out; text a person types that starts with the tag is defanged as Tether's markers are.
+
+**In the UI.** Diff → Turn lists the picked turn's steps under the picker: Whole turn, then each call
+(its number, the tool's name and what it did — "Edit src/a.ts", "Bash npm test" — the files it
+changed; a subagent's marked), with "Changed outside the agent · N files" between calls (and after
+the last), a line when later calls have no step (too many, or past the turn's budget for points) and late, outside and overlapped as small flags. Picking a step shows its diff; the button
+becomes **Restore files to before this step** (`point: "before"`) or **Restore files to after the
+previous step** (`afterPrevious`), whose hint says only the files the agent changed from that step on
+go back and the person's other edits stay; a step with `overlap` or `late` has no button but "No restore to
+this step", whose tooltip says why ("its snapshot finished after the step began", for a late one;
+Whole turn still restores the turn). Restores are refused while anything
+runs, said under the button as for turns; the restore is then the newest checkpoint, labelled
+"Restored to before turn 3 · step 2 (Bash npm test)", with **Undo restore**. On a phone the list
+scrolls inside the bar. Tool cards of calls that may change files have a ⋯ (with a mouse only on
+hover or focus, on touch always; none while the call runs, on a subagent's or side chat's
+transcript, for a view-only share, or on an older runner): opening it asks `toolCheckpoint` (no
+fetch per card), then offers **Show changes** (Diff → Turn on that step) and the restore worded as
+above (disabled with the reason while something runs; "No restore to this step" for an overlap or a
+late point, with the reason in a few words).
+A restore from a card says on the card what it did, with **Undo** while it's the newest restore and no turn has started since (after that, Diff → Turn undoes it).
+
+Steps live and die with their turn (14 days, 200 turns). At most 100 per turn (later calls have no
+point of their own, and the turn says so, `stepsCut`) and 2,000 per session: past that the oldest
+finished turns are thinned to their before and after (the after made a child of the before again,
+the ref moved to it, the dropped points left to git's gc).
 
 ### Git actions
 

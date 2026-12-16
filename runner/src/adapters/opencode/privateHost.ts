@@ -9,7 +9,9 @@
 //   bun privateHost.ts <home> <source> <host id> <endpoint> <opencode binary> [<credentials file> <revision>]
 // Environment: TETHER_GATEWAY_KEY (not for a Bedrock profile), TETHER_GATEWAY_PRICING,
 // TETHER_GATEWAY_DEPLOYMENT, TETHER_GATEWAY_API, TETHER_GATEWAY_BLOCK_ANTHROPIC, TETHER_OC_MODEL,
-// TETHER_OC_MODELS (JSON list), TETHER_OC_EXTRA (JSON config: Tether's MCP server).
+// TETHER_OC_MODELS (JSON list), TETHER_OC_EXTRA (JSON config: Tether's MCP server),
+// TETHER_OC_GATE and TETHER_OC_GATE_TOKEN (the runner's tool gates, passed on to the server as they are:
+// the host never listens on the runner's socket itself).
 
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -42,6 +44,13 @@ export function hostConfig(o: { source: OcSource; base: string; bearer: string; 
     plugin: [pathToFileURL(PLUGIN).href, pathToFileURL(MODES_PLUGIN).href],
     ...(o.extra ?? {}),
   };
+}
+
+/** The runner's tool gates (opencode/toolGate.ts), as the runner gave them to the host: for its server's plugin. */
+export function gateForward(from: Record<string, string | undefined> = process.env): Record<string, string> {
+  const gate = from.TETHER_OC_GATE;
+  const token = from.TETHER_OC_GATE_TOKEN;
+  return gate && token ? { TETHER_OC_GATE: gate, TETHER_OC_GATE_TOKEN: token } : {};
 }
 
 export async function servePrivateHost(args = process.argv.slice(2)) {
@@ -107,7 +116,7 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
     s.stop(true);
     return p;
   })();
-  const oc = spawn(bin, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { env: hostEnv(home, password), stdio: ["ignore", "ignore", "ignore"], cwd: home });
+  const oc = spawn(bin, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { env: { ...hostEnv(home, password), ...gateForward() }, stdio: ["ignore", "ignore", "ignore"], cwd: home });
   let ending = false;
   const end = () => {
     if (ending) return;

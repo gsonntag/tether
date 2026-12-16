@@ -28,6 +28,8 @@ import type { CoreEvents } from "./events";
 import type { Prefs } from "./prefs";
 import { NoticeStore, pruneOverlay, settleStopped, withOverlay } from "./notices";
 import { MessageQueue } from "./queue";
+import type { ToolGates } from "./toolGates";
+import type { SendNotes } from "./sendNotes";
 import { Session } from "./session";
 import { PIN_SNAPSHOT_MS, PinnedRows } from "./pinnedRows";
 import { RECENT_MS, SummaryBook } from "./summaries";
@@ -52,6 +54,10 @@ export interface CoreOptions {
   hideProjects?: string;
   log?: (line: string) => void;
   now?: () => number;
+  /** where sinks' beforeTool / afterTool go (modules listen: checkpoints' steps) */
+  gates?: ToolGates;
+  /** lines modules put in front of the person's next message (checkpoints' restore note) */
+  sendNotes?: SendNotes;
 }
 
 /**
@@ -430,9 +436,18 @@ export class SessionCore {
 
   /** Whether a new session's store exists: its id is taken, so it can only resume. */
   async hasStore(s: Session) {
+    if (!(await this.idTaken(s))) return false;
+    return !(await this.adapter(s.summary.harness).noStore?.(s.summary.nativeId).catch(() => true));
+  }
+
+  /**
+   * Whether the harness has stored anything under the session's id, even what no list shows (Claude:
+   * only local commands typed in its TUI): it can't start that id again, only resume it.
+   */
+  async idTaken(s: Session): Promise<boolean> {
     const a = this.adapter(s.summary.harness);
-    if (!(await a.sessionInfo(s.summary.nativeId, s.summary.projectPath).catch(() => undefined))) return false;
-    return !(await a.noStore?.(s.summary.nativeId).catch(() => true));
+    if (a.idTaken) return a.idTaken(s.summary.nativeId, s.summary.projectPath).catch(() => false);
+    return !!(await a.sessionInfo(s.summary.nativeId, s.summary.projectPath).catch(() => undefined));
   }
 
   /** Validates a folder for a new session. */

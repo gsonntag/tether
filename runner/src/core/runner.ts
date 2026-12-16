@@ -39,6 +39,8 @@ import { registerShellOps, ShellRuns, type SetupRun } from "./shellRuns";
 import { resumeAll, stopAll } from "./stopAll";
 import type { Session } from "./session";
 import { chosenOf, SessionCore } from "./sessions";
+import { ToolGates } from "./toolGates";
+import { SendNotes } from "./sendNotes";
 import type { SpawnPty } from "../terminal/attach";
 import { TerminalControl } from "../terminal/control";
 import { registerTerminalOps } from "../terminal/ops";
@@ -115,6 +117,7 @@ export function createRunner(o: RunnerOptions) {
     git: true,
     gitActions: true,
     agentDiff: true,
+    checkpointSteps: true,
     files: true,
     pinning: true,
     // The peers module's op (off with it).
@@ -122,6 +125,7 @@ export function createRunner(o: RunnerOptions) {
     existingWorktrees: true,
     archiveWorktree: true,
     stopAll: true,
+    folderCommands: true,
     ...(prefs.paused() ? { paused: prefs.paused() } : {}),
     ...(azureCopy ? { azureCopyKey: azureCopy.publicKey } : {}),
     // The relay shows the runner to these people (shared/access.ts) and only its owners see the list.
@@ -151,7 +155,11 @@ export function createRunner(o: RunnerOptions) {
   const prefs = new Prefs(o.prefsFile);
   readRunnerSettingsFrom(() => prefs.settings());
   const costs = new CostLedger(o.costsFile);
+  const gates = new ToolGates(o.log);
+  const sendNotes = new SendNotes(o.log);
   const core = new SessionCore({
+    gates,
+    sendNotes,
     costs,
     adapters: o.adapters ?? [],
     bus,
@@ -168,6 +176,8 @@ export function createRunner(o: RunnerOptions) {
   const broker = new RequestBroker(o.policy, { saved: prefs.requests(), closed: prefs.closedRequests(), persist: (open, closed) => prefs.setRequests(open, closed), log: o.log });
   const claudeAccounts = o.credentials?.file ? new ClaudeAccounts(join(dirname(o.credentials.file), "claude-accounts")) : undefined;
   const live = new LiveControl(core, broker, { idleMs: o.core?.idleMs, maxLive: o.core?.maxLive, attachmentsDir: o.attachmentsDir, credentials: o.credentials, claudeAccounts, costs });
+  // /status says the harness's version.
+  live.harnessVersion = async (h) => (await harnesses).find((x) => x.id === h)?.version;
   const stopHarnessLogin = registerHarnessLogin(ops, (harness, source) => {
     live.harnessLoginChanged(harness, source);
     if (!source) void core.refreshPlan(harness).catch(() => {});
@@ -307,8 +317,12 @@ export function createRunner(o: RunnerOptions) {
     shellRuns,
     harnesses: () => harnesses,
     terminal,
+    gates,
+    sendNotes,
     /** what modules may know about sessions (modules/index.ts ModuleContext) */
     look: {
+      gates,
+      sendNotes,
       session: (id: string) => {
         const s = core.sessions.get(id);
         return s ? lookAt(s) : undefined;
@@ -366,7 +380,11 @@ export function createRunner(o: RunnerOptions) {
         fallbackMover: (f: NonNullable<LiveControl["fallbackMover"]>) => { live.fallbackMover = f; },
         fallbackArchiver: (f: NonNullable<LiveControl["fallbackArchive"]>) => { live.fallbackArchive = f; },
         fork: (id: string, f: ForkOptions = {}) => (forker ? forker(id, f) : Promise.reject(new Error("This runner can't fork sessions."))),
-        forker: (f: (id: string, o: ForkOptions) => Promise<string>) => { forker = f; },
+        forker: (f: (id: string, o: ForkOptions) => Promise<string>) => {
+          forker = f;
+          // /fork (SPEC §9 Commands): the whole session.
+          live.forker = (id) => f(id, {});
+        },
         moveSides: (from: string, to: string) => core.moveSides(from, to),
         sideChatsOf: (id: string) => core.o.prefs.sideChatsOf(id),
         closeDriver: async (id: string) => {

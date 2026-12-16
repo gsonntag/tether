@@ -18,6 +18,7 @@ import { FakeAdapter, type Step } from "./fakeAdapter";
 import { LiveControl } from "./live";
 import { Prefs } from "./prefs";
 import { SessionCore } from "./sessions";
+import { SendNotes } from "./sendNotes";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((f) => f()));
@@ -45,7 +46,7 @@ const settled = async (t: ReturnType<typeof setup>, want: (s: any) => boolean) =
   throw new Error("never settled");
 };
 
-function setup({ ticked = true, key = true, now = Date.now, claudeAccounts }: { ticked?: boolean; key?: boolean; now?: () => number; claudeAccounts?: (dir: string) => ClaudeAccounts } = {}) {
+function setup({ ticked = true, key = true, now = Date.now, claudeAccounts, sendNotes }: { ticked?: boolean; key?: boolean; now?: () => number; claudeAccounts?: (dir: string) => ClaudeAccounts; sendNotes?: SendNotes } = {}) {
   const base = "/tmp/claude-1001/auto/unit";
   mkdirSync(base, { recursive: true });
   const dir = mkdtempSync(join(base, "core-")), file = join(dir, "runner.json");
@@ -54,7 +55,7 @@ function setup({ ticked = true, key = true, now = Date.now, claudeAccounts }: { 
   adapter.capabilities = { ...adapter.capabilities, sourceSwitch: true };
   adapter.addStored("one", []);
   const prefs = new Prefs(file, 0);
-  const core = new SessionCore({ adapters: [adapter], now, bus: new EventBus<CoreEvents>(), send: () => true, prefs, epoch: "auto", log: () => {} });
+  const core = new SessionCore({ adapters: [adapter], now, bus: new EventBus<CoreEvents>(), send: () => true, prefs, epoch: "auto", log: () => {}, ...(sendNotes ? { sendNotes } : {}) });
   const accounts = claudeAccounts?.(dir);
   const live = new LiveControl(core, new RequestBroker(), { credentials, idleMs: 60_000, ...(accounts ? { claudeAccounts: accounts } : {}) });
   cleanups.push(() => core.stop());
@@ -336,6 +337,58 @@ describe("the fallback chain", () => {
     expect(sentOn(t)).toEqual([
       ["subscription", ["hit"]], ["anthropic", ["hit", "before reset"]], ["subscription", ["after reset"]],
     ]);
+  });
+
+  test("returning to a higher-priority source: a restore's note goes with the person's message through the hop, first, and is taken", async () => {
+    let now = Date.now();
+    const sendNotes = new SendNotes();
+    const t = setup({ now: () => now, sendNotes });
+    const line = "[Tether: files restored] Files were restored.";
+    let note: string | undefined;
+    const taken: string[] = [];
+    sendNotes.on((id) => (note && (id === "claude:one" || id === "claude:paid") ? { line: note, sent: () => (taken.push(note!), (note = undefined)) } : undefined));
+    const reset = now + 60_000;
+    t.prefs.set("claude:one", { model: "haiku" });
+    await t.live.setFallbackChain("claude:one", true, [{ harness: "claude", source: "subscription", model: "haiku" }, ...steps]);
+    t.adapter.script = (text) => text === "hit" && t.adapter.drivers.at(-1)?.opts.credential?.source === "subscription"
+      ? [(s) => at(s), limit({ resetsAt: reset })]
+      : [reply];
+    await t.live.send("claude:one", "hit");
+    await settled(t, (s) => s.state.fallbackChain?.active === 1);
+    // The same session goes back to the plan (a hop of its own): the line is first in what it sends.
+    note = line;
+    now = reset + 1;
+    await t.live.send("claude:one", "after reset");
+    await settled(t, (s) => s.state.fallbackChain?.active === 0);
+    expect(t.adapter.drivers.at(-1)!.sent).toEqual([`${line}\n\nafter reset`]);
+    expect(taken).toEqual([line]);
+    await t.live.send("claude:one", "next");
+    await settled(t, () => true);
+    expect(t.adapter.drivers.at(-1)!.sent.at(-1)).toBe("next");
+
+    // Returning to a carried chain's original session: the line first, then the handoff note, then the message.
+    const u = setup({ now: () => now, sendNotes });
+    u.adapter.capabilities = { ...u.adapter.capabilities, sourceCarry: true };
+    u.prefs.set("claude:one", { model: "haiku" });
+    await u.live.setFallbackChain("claude:one", true, [{ harness: "claude", source: "subscription", model: "haiku" }, ...steps]);
+    u.live.carrier = async (_from, source) => {
+      u.adapter.addStored("paid", []);
+      u.prefs.set("claude:paid", { carrying: true, projectPath: u.dir, source });
+      return "claude:paid";
+    };
+    u.live.fallbackArchive = async () => "/private/fallback/history.md";
+    const reset2 = now + 60_000;
+    u.adapter.script = (text) => text === "hit" && u.adapter.drivers.at(-1)?.opts.credential?.source === "subscription"
+      ? [(s) => at(s), limit({ resetsAt: reset2 })]
+      : [reply];
+    await u.live.send("claude:one", "hit");
+    for (let i = 0; i < 200 && !u.prefs.get("claude:one").movedTo; i++) await Bun.sleep(5);
+    note = line;
+    now = reset2 + 1;
+    await u.live.send("claude:paid", "keep working");
+    expect(u.prefs.get("claude:paid").movedTo).toBe("claude:one");
+    expect(u.adapter.drivers.at(-1)!.sent[0]).toBe(`${line}\n\nAnother agent worked on this; read /private/fallback/history.md and continue.\n\nkeep working`);
+    expect(taken).toEqual([line, line]);
   });
 
   test("returns to a carried chain's original session with a handoff file", async () => {

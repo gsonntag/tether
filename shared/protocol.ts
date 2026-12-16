@@ -30,7 +30,7 @@ import type { RunnerGrant } from "./access";
 import type { HarnessCommand } from "./commands";
 import type { DirList, FileChanges, FileRead, FindResult } from "./files";
 import type { DiffScope, GitDiff } from "./gitDiff";
-import type { CheckpointList, RestoreResult } from "./checkpoints";
+import type { CheckpointList, CheckpointSteps, RestoreResult, ToolCheckpoint } from "./checkpoints";
 import type { GitActionResult, GitDraft, GitStatus, PrLookup } from "./gitActions";
 import type { MoveOptions } from "./move";
 import type { WorkspaceInfo, WorktreeJoined, WorktreeList, WorktreeMade } from "./worktree";
@@ -116,6 +116,8 @@ export interface RunnerInfo {
   gitActions?: boolean;
   /** gitDiff answers the agent scope (This agent). Absent: an older runner */
   agentDiff?: boolean;
+  /** checkpoints have steps (a point before each file-changing call): `checkpointSteps`, `toolCheckpoint`, and `step` on gitDiff and restoreCheckpoint. Absent: an older runner, turns only */
+  checkpointSteps?: boolean;
   /** it has the files module (listDir, readFile, findFiles, fileChanges: the Changes pane's Files tab). Absent: an older runner */
   files?: boolean;
   /** it takes `pinSession` (SPEC §10 Pinning). Absent: a runner from before it, and no pin buttons */
@@ -139,6 +141,8 @@ export interface RunnerInfo {
   access?: "drive" | "view";
   /** it takes `stopAll` and `resumeAll`. Absent: an older runner */
   stopAll?: boolean;
+  /** it takes `listFolderCommands` (a draft's "/" menu) and openTerminal's `type`. Absent: an older runner, and a draft has no menu */
+  folderCommands?: boolean;
   /** "stopped": stopAll paused it, so nothing is sent until resumeAll. Absent: not paused */
   paused?: "stopped";
 }
@@ -281,6 +285,12 @@ export interface Ops {
    * (shared/limits.ts `partChunk`).
    */
   fullPart: { args: { sessionId: string; msgId: string; part: number; offset?: number }; result: PartChunk };
+  /**
+   * `/export` (SPEC §9 Commands): the session's transcript as Markdown (shared/export.ts), in slices
+   * of at most about 1 MB: ask again with the `exportId` from `offset + chunk.length` until `done`.
+   * A file is kept a minute for its slices.
+   */
+  exportTranscript: { args: { sessionId: string; exportId?: string; offset?: number }; result: { exportId: string; name: string; chunk: string; done: boolean } };
   /** an older page of a transcript: up to `limit` messages before the message `before` */
   history: { args: { sessionId: string; before: string; limit?: number }; result: { messages: Msg[]; hasOlder: boolean } };
   /** stop receiving a session's events (answered by the server) */
@@ -305,14 +315,24 @@ export interface Ops {
   listModels: { args: { harness: HarnessId; sessionId?: string }; result: ModelList };
   /** the commands and skills a session has, from its harness (capabilities.commands) */
   listCommands: { args: { sessionId: string }; result: { commands: HarnessCommand[] } };
+  /**
+   * A draft's commands and skills (RunnerInfo.folderCommands): what `harness` has in a folder with no
+   * session, asked without making anything that stays (a missing folder: none). `source`: the one
+   * picked (a Claude account has its own plugins).
+   */
+  listFolderCommands: { args: { harness: HarnessId; projectPath: string; source?: BillingSource }; result: { commands: HarnessCommand[] } };
   /** where a session can move, and whether it can now (SPEC §15) */
   moveOptions: { args: { sessionId: string }; result: MoveOptions };
   /** the session folder's git changes in a scope (the git module, SPEC §10 Changes). Read-only. The turn scope names a checkpoint (`checkpoints`) */
-  gitDiff: { args: { sessionId: string; scope: DiffScope; checkpoint?: string }; result: GitDiff };
+  gitDiff: { args: { sessionId: string; scope: DiffScope; checkpoint?: string; step?: string }; result: GitDiff };
   /** a session's turn checkpoints, newest first, and whether a restore could run now (SPEC §10 Checkpoints) */
   checkpoints: { args: { sessionId: string }; result: CheckpointList };
-  /** puts the folder's files back to before a checkpoint, after checkpointing them as they are (so it can be undone). Refused while the session works */
-  restoreCheckpoint: { args: { sessionId: string; checkpointId: string }; result: RestoreResult };
+  /** a turn's steps, in order (capabilities.checkpointSteps) */
+  checkpointSteps: { args: { sessionId: string; checkpointId: string }; result: CheckpointSteps };
+  /** the step a tool card's call has, if any (capabilities.checkpointSteps); `sessionId` is the session whose transcript has the card */
+  toolCheckpoint: { args: { sessionId: string; toolId: string }; result: ToolCheckpoint | null };
+  /** puts the folder's files back to before a checkpoint (or one of its steps), after checkpointing them as they are (so it can be undone). Refused while the session works */
+  restoreCheckpoint: { args: { sessionId: string; checkpointId: string; step?: string }; result: RestoreResult };
   /** the folder's branch, its upstream and ahead/behind, the default branch, git's identity (SPEC §10 Git actions). Local git only */
   gitStatus: { args: { sessionId: string }; result: GitStatus };
   /** the session's PR (recorded, else by branch) through gh, cached; `fresh` asks again unless it was asked moments ago */
@@ -420,17 +440,23 @@ export interface Ops {
   searchTranscripts: { args: { query: string; limit?: number }; result: { hits: TranscriptHit[]; partial?: boolean } };
   send: { args: { sessionId: string; text: string; attachments?: Attachment[]; stop?: boolean; clientId?: string }; result: null };
   /**
+   * Run or Cancel on a command Tether asked about first (SPEC §9 Commands, a notice with a
+   * `confirm` action): Run sends it to the harness as typed (as a send would: queued while a turn
+   * runs). Answered once; the notice says which.
+   */
+  answerCommand: { args: { sessionId: string; msgId: string; run: boolean; clientId?: string }; result: null };
+  /**
    * A message into the running turn (capabilities.canSteer); on a subagent, into its own turn
    * (subagents.steer "direct"), or passed on by the main agent (subagents.steer "via-parent", SPEC
    * §6a). It can't be taken back once the harness has it.
    */
-  steer: { args: { sessionId: string; text: string; attachments?: Attachment[] }; result: null };
+  steer: { args: { sessionId: string; text: string; attachments?: Attachment[]; clientId?: string }; result: null };
   /**
    * Queues a message to go out after the running turn, one per turn (SPEC §9). On an idle session
    * whose queue isn't held, it goes out now. `at` (ms, UTC): scheduled, it goes at that time
    * instead (SPEC §9 Scheduled sends).
    */
-  queue: { args: { sessionId: string; text: string; attachments?: Attachment[]; at?: number }; result: { id: string } };
+  queue: { args: { sessionId: string; text: string; attachments?: Attachment[]; at?: number; clientId?: string }; result: { id: string } };
   /**
    * A waiting message's time: `at` (ms, UTC) schedules it (or gives a scheduled one a new time);
    * null sends it now (as soon as the session is free, ahead of the rest of the queue; `asap`).
@@ -502,10 +528,17 @@ export interface Ops {
    * driver closes and the mode becomes terminal). While a turn runs that fails with TERMINAL_BUSY
    * unless `stop` is set: then the turn is stopped first. `shellId`: one of the project's shells.
    * `reattach`: only attach to a TUI that still runs (a browser coming back after a reconnect must
-   * never start one again).
+   * never start one again). `type`: a TUI-only command of the harness's (`/name`, one its
+   * terminalCommands opens), typed at the TUI's prompt once it's up (SPEC §9 Commands; with
+   * RunnerInfo.folderCommands).
    */
   openTerminal: {
-    args: { sessionId?: string; shellId?: string; attachId?: string; cols: number; rows: number; stop?: boolean; reattach?: boolean };
+    /**
+     * `type`: a TUI-only command (HarnessCommand `typed`) typed into the TUI's box once it's up,
+     * never with Enter; a first attach's only. `typeId`: that request's id, so a page showing the
+     * terminal again never gets it typed twice.
+     */
+    args: { sessionId?: string; shellId?: string; attachId?: string; cols: number; rows: number; stop?: boolean; reattach?: boolean; type?: string; typeId?: string };
     result: { attachId: string; target: string };
   };
   /**

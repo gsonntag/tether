@@ -1,6 +1,6 @@
 // The Changes pane (SPEC §10 Changes): the session folder's git changes beside the transcript (over
 // it on a phone), from the runner's git module. Scopes: Uncommitted, All on branch, This agent and Turn (a turn's
-// checkpoints, with Restore: TurnBar.tsx). It loads on opening, on a scope change, when a turn ends
+// checkpoints, with Restore: TurnBar.tsx; a turn's steps too, on runners with them). It loads on opening, on a scope change, when a turn ends
 // (and, in the Turn scope, starts; later, if a comment is being written), and on Refresh. Lines take
 // comments (DiffFile.tsx), which collect in the tray at the bottom and stay in this browser per
 // session; Send to agent puts them in the composer as one message, to edit and send, and they stay
@@ -16,7 +16,7 @@ import { IconButton } from "@astryxdesign/core/IconButton";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Spinner } from "@astryxdesign/core/Spinner";
 import { ArrowPathIcon, CheckCircleIcon } from "@heroicons/react/24/outline";
-import type { CheckpointList } from "../../../shared/checkpoints";
+import type { CheckpointList, CheckpointStep } from "../../../shared/checkpoints";
 import type { GitStatus, PrLookup } from "../../../shared/gitActions";
 import { DIFF_SCOPES, isDiffScope, numberLines, type DiffScope, type GitDiff } from "../../../shared/gitDiff";
 import type { RunStatus } from "../../../shared/transcript";
@@ -75,6 +75,10 @@ export function ChangesPane({
   tabs,
   want,
   onTab,
+  stepsOn,
+  wantStep,
+  reload,
+  onRestored,
 }: {
   runnerId: string;
   sessionId: string;
@@ -94,9 +98,17 @@ export function ChangesPane({
   /** the side panel's tabs (PanelStrip.tsx): the terminals go back to SessionView */
   tabs?: PanelTabs;
   /** a tab the session's header asked for (its Files button, or Changes while Files shows), each ask once; none: the tab used last */
-  want?: { tab: Tab; n: number };
+  want?: { tab: Tab; scope?: DiffScope; n: number };
   /** the tab in front, for the header's buttons */
   onTab?: (tab: Tab) => void;
+  /** the runner has checkpoint steps: the Turn scope lists a turn's steps */
+  stepsOn?: boolean;
+  /** a step to show (a tool card's Show changes), each ask once */
+  wantStep?: { checkpointId: string; step: string; n: number };
+  /** bumped when files were restored elsewhere (a tool card): what shows is read again */
+  reload?: number;
+  /** files were restored here (a tool card's Undo goes) */
+  onRestored?: () => void;
 }) {
   const [scopePicked, setScope] = useState<DiffScope>(storedScope);
   // An older runner doesn't have This agent.
@@ -122,6 +134,8 @@ export function ChangesPane({
   };
   useEffect(() => {
     if (want && filesTab) pickTab(want.tab);
+    // /rewind: the Turn scope (SPEC §9 Commands).
+    if (want?.scope) pickScope(want.scope);
   }, [want?.n]);
   useEffect(() => onTab?.(tab), [tab]);
   const [diff, setDiff] = useState<GitDiff>();
@@ -146,6 +160,12 @@ export function ChangesPane({
   const [cp, setCp] = useState<string>();
   const picked = useRef<{ id?: string; newest: boolean }>({ newest: true });
   const [restoring, setRestoring] = useState(false);
+  /** the picked turn's steps (undefined: none, or a runner without them), and the step picked */
+  const [steps, setSteps] = useState<CheckpointStep[]>();
+  const [step, setStep] = useState<string>();
+  const stepPicked = useRef<string | undefined>(undefined);
+  /** which step the diff shown is (with its checkpoint) */
+  const [diffStep, setDiffStep] = useState<string>();
 
   const seq = useRef(0);
   /** loads so far: the git bar reads the branch again with each */
@@ -157,12 +177,24 @@ export function ChangesPane({
       setTick((t) => t + 1);
       try {
         let checkpoint: string | undefined;
+        let stepArg: string | undefined;
         if (s === "turn") {
           const l = await rpc(runnerId, "checkpoints", { sessionId });
           if (n !== seq.current) return;
           const want = picked.current.newest ? undefined : l.checkpoints.find((c) => c.id === picked.current.id)?.id;
           checkpoint = want ?? l.checkpoints[0]?.id;
           picked.current = { id: checkpoint, newest: !want || checkpoint === l.checkpoints[0]?.id };
+          // The turn's steps, when it has them: listed under the picker, and one may be picked.
+          const c = l.checkpoints.find((x) => x.id === checkpoint);
+          let list: CheckpointStep[] | undefined;
+          if (stepsOn && checkpoint && c?.kind === "turn" && c.steps) {
+            list = await rpc(runnerId, "checkpointSteps", { sessionId, checkpointId: checkpoint }).then((r) => r.steps, () => undefined);
+            if (n !== seq.current) return;
+          }
+          stepArg = list?.some((x) => x.id === stepPicked.current) ? stepPicked.current : undefined;
+          stepPicked.current = stepArg;
+          setSteps(list);
+          setStep(stepArg);
           setCps(l);
           setCp(checkpoint);
           if (!checkpoint) {
@@ -171,9 +203,10 @@ export function ChangesPane({
             return;
           }
         }
-        const d = await rpc(runnerId, "gitDiff", { sessionId, scope: s, ...(checkpoint ? { checkpoint } : {}) });
+        const d = await rpc(runnerId, "gitDiff", { sessionId, scope: s, ...(checkpoint ? { checkpoint } : {}), ...(stepArg ? { step: stepArg } : {}) });
         if (n !== seq.current) return;
         setDiff(d);
+        setDiffStep(stepArg);
         setError(undefined);
       } catch (e) {
         if (n === seq.current) setError((e as Error).message);
@@ -181,7 +214,7 @@ export function ChangesPane({
         if (n === seq.current) setLoading(false);
       }
     },
-    [runnerId, sessionId],
+    [runnerId, sessionId, stepsOn],
   );
   // Comments said to be in the message box that it doesn't hold (a reload emptied it) are back in the tray.
   useEffect(() => updateComments(key, (l) => unhandMissing(l, draftOf(viewKey(runnerId, sessionId)))), [key]);
@@ -210,20 +243,53 @@ export function ChangesPane({
     void load(scope);
   }, [owed, sel, tab]);
 
+  // A tool card's Show changes: the Turn scope, on that turn and step.
+  useEffect(() => {
+    if (!wantStep) return;
+    picked.current = { id: wantStep.checkpointId, newest: false };
+    stepPicked.current = wantStep.step;
+    setCp(wantStep.checkpointId);
+    setStep(wantStep.step);
+    setSel(null);
+    setFolds(new Map());
+    setOpenFirst(undefined);
+    if (scope !== "turn") setScope("turn");
+    else if (tab === "changes") void load("turn");
+  }, [wantStep?.n]);
+  // Files restored from a tool card: read again (after a comment being written, as a turn's end).
+  const reloaded = useRef(reload);
+  useEffect(() => {
+    if (reload === reloaded.current) return;
+    reloaded.current = reload;
+    setOwed(true);
+  }, [reload]);
+
+  const pickStep = (id: string | undefined) => {
+    stepPicked.current = id;
+    setStep(id);
+    setSel(null);
+    setFolds(new Map());
+    setOpenFirst(undefined);
+    void load("turn");
+  };
   const pickTurn = (id: string) => {
     picked.current = { id, newest: id === cps?.checkpoints[0]?.id };
+    stepPicked.current = undefined;
+    setStep(undefined);
     setCp(id);
     setSel(null);
     setFolds(new Map());
     setOpenFirst(undefined);
     void load("turn");
   };
-  const restore = async (id: string) => {
+  const restore = async (id: string, stepId?: string) => {
     setRestoring(true);
     try {
-      await rpc(runnerId, "restoreCheckpoint", { sessionId, checkpointId: id });
+      await rpc(runnerId, "restoreCheckpoint", { sessionId, checkpointId: id, ...(stepId ? { step: stepId } : {}) });
+      onRestored?.();
       // The restore is the newest checkpoint now: it shows, with Undo restore.
       picked.current = { newest: true };
+      stepPicked.current = undefined;
       setError(undefined);
     } catch (e) {
       setError((e as Error).message);
@@ -246,7 +312,7 @@ export function ChangesPane({
     } catch {}
   };
 
-  const shown = diff?.scope === scope && (scope !== "turn" || !diff.checkpoint || diff.checkpoint === cp) ? diff : undefined;
+  const shown = diff?.scope === scope && (scope !== "turn" || !diff.checkpoint || (diff.checkpoint === cp && diffStep === step)) ? diff : undefined;
   const files = shown?.files ?? [];
   useEffect(() => {
     if (shown?.state === "ok" && scope !== "turn") setCounts((c) => ({ ...c, [scope]: shown.files.length + (shown.more ?? 0) }));
@@ -369,7 +435,18 @@ export function ChangesPane({
             </button>
           ))}
         </div>
-          {scope === "turn" && cps && <TurnBar list={cps} picked={cps.checkpoints.find((c) => c.id === cp)} onPick={pickTurn} onRestore={(id) => void restore(id)} restoring={restoring} />}
+          {scope === "turn" && cps && (
+            <TurnBar
+              list={cps}
+              picked={cps.checkpoints.find((c) => c.id === cp)}
+              onPick={pickTurn}
+              onRestore={(id, stepId) => void restore(id, stepId)}
+              restoring={restoring}
+              steps={steps}
+              step={step}
+              onStep={pickStep}
+            />
+          )}
           {shown?.state === "ok" && (
             <div className="t-changes-sub">
               <span>

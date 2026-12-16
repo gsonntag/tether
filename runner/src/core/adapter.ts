@@ -6,6 +6,7 @@ import type { Attachment } from "../../../shared/attachments";
 import type { CommandRoute, HarnessCommand } from "../../../shared/commands";
 import type { BillingSource, CredentialSource } from "../../../shared/credentials";
 import type { CredentialSnapshot } from "../credentials";
+import type { ToolGate } from "./toolGates";
 import type { SessionCost } from "../../../shared/costs";
 import type { Level, PortableItem } from "../../../shared/move";
 import type { Billing, ContextUse, PlanUsage, HarnessCapabilities, HarnessId, LiveState, ModelList, Msg, ProjectInfo, Request, SessionEvent, SessionSummary, ToolPart } from "../../../shared/transcript";
@@ -137,6 +138,14 @@ export interface Sink {
   mainFree?(): void;
   /** Driver.onlyBackground changed */
   mainChanged?(): void;
+  /**
+   * A tool call is about to run (core/toolGates.ts): the harness holds it until this settles. Never
+   * rejects, and settles within STEP_WAIT_MS whatever listeners do. Call it for every call the
+   * hook sees; listeners pick the ones they want.
+   */
+  beforeTool?(t: ToolGate): Promise<void>;
+  /** A tool call ended. `afterOnly`: the harness has no `before` for it (Codex, decision 9). Not awaited */
+  afterTool?(t: ToolGate & { ok: boolean; afterOnly?: boolean }): void;
 }
 
 export interface Driver {
@@ -185,6 +194,13 @@ export interface Driver {
   beforeTerminal?(): Promise<void>;
   /** whether this text is one of the session's commands (capabilities.commands): it waits for the turn, never steers */
   isCommand?(text: string): Promise<boolean>;
+  /**
+   * This name in the harness's last list of commands (a custom command, a skill): a TUI-only name's
+   * terminal route doesn't hide it, nor does a Tether stand-in hide a custom command or skill (theirs).
+   */
+  lists?(name: string): HarnessCommand | undefined;
+  /** a command route's own call in the harness (CommandRoute `harness`: OpenCode's /undo, /redo), no turn; what it did, in a line */
+  command?(name: "undo" | "redo", args: string): Promise<string>;
   /** a turn is running in the harness right now (one another client started, found on joining) */
   turnRunning?(): boolean;
   /** work still running after the turn (background subagents, shells): the session isn't idle-closed */
@@ -364,8 +380,19 @@ export interface Adapter {
   start(projectPath: string, nativeId: string, opts: StartOpts, sink: Sink): Promise<Driver>;
   resume(nativeId: string, projectPath: string, opts: StartOpts, sink: Sink): Promise<Driver>;
   listModels(driver?: Driver, credential?: CredentialSnapshot): Promise<ModelList>;
-  /** capabilities.commands: what the session has now, from its process when live, else for the folder */
-  listCommands?(projectPath: string, driver?: Driver): Promise<HarnessCommand[]>;
+  /**
+   * capabilities.commands: what the session has now, from its process when live, else for the
+   * folder (a stored session, or a draft's listFolderCommands with no session at all; that must
+   * create nothing, no conversation either). `credential`: the source picked for it, a Claude
+   * account's (its own config folder), when it's one.
+   */
+  listCommands?(projectPath: string, driver?: Driver, credential?: CredentialSnapshot): Promise<HarnessCommand[]>;
+  /**
+   * capabilities.commands: the harness's TUI-only commands the menu shows (SPEC §9 Commands, classes
+   * C and D), each `terminal`: "opens" (picked, it's typed in the harness's terminal) or "needs".
+   * Hardcoded: no harness reports which of its commands only its TUI can do.
+   */
+  terminalCommands?: HarnessCommand[];
   /** capabilities.commands: a typed command the core answers itself; undefined: it goes to the harness */
   commandRoute?(name: string, args: string): CommandRoute | undefined;
   /**
@@ -388,6 +415,13 @@ export interface Adapter {
   renew?(projectPath: string, opts: StartOpts): Promise<{ nativeId: string; opts: StartOpts }>;
   /** The harness knows the id but has stored nothing under it (Codex: a thread without a rollout). */
   noStore?(nativeId: string): Promise<boolean>;
+  /**
+   * Whether the harness has stored anything under a new session's id, so it can only resume it, even
+   * a store `sessionInfo` doesn't list (Claude: a TUI where only local commands were typed, /hooks,
+   * whose store no list shows, yet `--session-id` refuses the id: "already in use"). Absent:
+   * `sessionInfo` says.
+   */
+  idTaken?(nativeId: string, projectPath: string): Promise<boolean>;
   // terminal mode (SPEC §8): how to run the harness's own TUI on a session, in tmux
   terminalCommand(nativeId: string, projectPath: string, opts: TerminalOpts): TerminalLaunch;
   /**

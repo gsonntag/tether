@@ -6,6 +6,7 @@
 import type { SessionCost } from "../../../shared/costs";
 import type { LiveState, Msg, PlanUsage } from "../../../shared/transcript";
 import type { Decision, PlanIdentity, RequestAsk, Sink, SubagentStart, TranscriptEvent } from "./adapter";
+import type { ToolGate } from "./toolGates";
 import { Transcript } from "./transcript";
 
 type BufferedCall =
@@ -153,6 +154,16 @@ export class BufferedSink implements Sink {
     if (this.discarded) return;
     if (this.live) return this.live.mainChanged?.();
     this.queue.push({ type: "mainChanged" });
+  }
+
+  /** A provisional start has no turn of the session's yet: no point to take until it's committed. */
+  beforeTool(t: ToolGate): Promise<void> {
+    if (this.live) return this.live.beforeTool?.(t) ?? Promise.resolve();
+    return Promise.resolve();
+  }
+
+  afterTool(t: ToolGate & { ok: boolean; afterOnly?: boolean }) {
+    if (this.live) this.live.afterTool?.(t);
   }
 
   /** Replays buffered events into `liveSink` in order, then forwards all future calls directly. */
