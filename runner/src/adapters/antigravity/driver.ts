@@ -23,6 +23,9 @@ import { acpTool, AcpTranscript } from "../acp/transcript";
 import { ToolServerSlot } from "../toolServer";
 import { billingOf, BYPASS } from "./models";
 import { hookArgs } from "./hooks";
+import { agyPaths, agyToolKind, gateArgs, registerAgyGate, type AgyGate } from "./toolGate";
+import type { ToolGate } from "../../core/toolGates";
+import { stepWanted } from "../../../../shared/checkpoints";
 import { keptPlan, refreshAntigravityQuota } from "./quota";
 import { acpArgv, agyHome, noteCommands, noteOpened, reader, seenContext, seenSettings, seenTitles, settingsOf, stampOf, storeStamp } from "./store";
 import { childrenOf, matchCalls } from "./subagents";
@@ -119,6 +122,8 @@ export class AgyDriver implements Driver {
   private mcpServers: unknown[] = [];
   private children = new Map<string, RunningChild>();
   private poll?: ReturnType<typeof setInterval>;
+  /** stops this session's tool gates (toolGate.ts) */
+  private ungate?: () => void;
   onExit?: (error?: string) => void;
 
   private constructor(
@@ -166,9 +171,12 @@ export class AgyDriver implements Driver {
     this.toolServer = server?.name;
     this.mcpServers = mcpServers;
     const append = this.readOnly ? READ_ONLY_PROMPT : server?.instructions?.();
+    // Checkpoints' steps (SPEC §10): Antigravity's hooks ask before each file-changing call (none in a side chat).
+    const gates = this.readOnly ? [] : await gateArgs();
+    if (gates.length) this.ungate = registerAgyGate({ owns: (conv, root) => !this.closed && (conv === this.nativeId || root === this.nativeId || this.children.has(conv)), gate: (g) => this.toolGate(g) });
     this.client = new AcpClient({
       // A side chat starts no subagents: it gets no hook.
-      argv: [...acpArgv(), ...(this.readOnly ? [] : hookArgs())],
+      argv: [...acpArgv(), ...(this.readOnly ? [] : hookArgs()), ...gates],
       cwd: this.projectPath,
       name: "Antigravity",
       onUpdate: (sid, u) => (sid === this.nativeId ? this.update(u) : this.childUpdate(sid, u)),
@@ -191,6 +199,7 @@ export class AgyDriver implements Driver {
       if (mode && mode !== this.settings.permissionMode) await this.setPermissionMode(mode);
     } catch (e: any) {
       this.closed = true;
+      this.ungate?.();
       await this.client.close();
       throw new Error(this.client.why(`Antigravity didn't start: ${e?.message ?? e}`));
     }
@@ -440,6 +449,28 @@ export class AgyDriver implements Driver {
     void this.sink.request({ kind: "approval", tool: "plan", input: { path: plan.path }, toolId: plan.toolId, title: "Antigravity's plan is ready", plan: text, approveMode: "default", planFollowUp: true }).catch(() => {});
   }
 
+  // ---------- tool gates (SPEC §10 Checkpoints) ----------
+
+  /**
+   * A call a hook reported (toolGate.ts): to the sink of the conversation it's in (this session's, or
+   * a subagent's; one not known yet goes on this session's), under ACP's id for it.
+   */
+  private async toolGate(g: AgyGate) {
+    const kind = agyToolKind(g.tool);
+    // Tether's own tools change no files.
+    if (this.toolServer && (g.tool.startsWith(`mcp_${this.toolServer}_`) || (g.tool === "call_mcp_tool" && [g.args.ServerName, g.args.serverName, g.args.server].includes(this.toolServer)))) return;
+    if (!stepWanted({ name: g.tool, kind })) return;
+    const sink = (g.conversationId !== this.nativeId ? this.children.get(g.conversationId)?.sink : undefined) ?? this.sink;
+    const input: Record<string, unknown> = { ...g.args };
+    if (kind === "shell" && typeof g.args.CommandLine === "string") input.command = g.args.CommandLine;
+    // A command that went on running (Antigravity's async commands): its writes come after its call ends.
+    if (g.phase === "after" && kind === "shell" && (g.args.IsDaemon === true || /^Background command ID:/m.test(g.result ?? ""))) input.run_in_background = true;
+    const paths = kind === "edit" || kind === "write" ? agyPaths(g.args) : undefined;
+    const gate: ToolGate = { ...(g.toolId ? { toolId: g.toolId } : {}), name: g.tool, kind, input, ...(paths ? { paths } : {}) };
+    if (g.phase === "before") await sink.beforeTool?.(gate);
+    else sink.afterTool?.({ ...gate, ok: !g.error });
+  }
+
   // ---------- subagents (SPEC §6a) ----------
 
   private subagentCalled(from: string, toolId: string, raw: Record<string, any>) {
@@ -632,6 +663,7 @@ export class AgyDriver implements Driver {
   private exited(error?: string) {
     const was = !this.closed;
     this.closed = true;
+    this.ungate?.();
     clearTimeout(this.unprompted);
     this.abortAsks();
     this.stopChildren();
@@ -644,6 +676,7 @@ export class AgyDriver implements Driver {
   async close() {
     if (this.closed) return;
     this.closed = true;
+    this.ungate?.();
     clearTimeout(this.unprompted);
     this.unprompted = undefined;
     this.abortAsks();

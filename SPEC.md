@@ -1870,15 +1870,15 @@ it offers no step restore: the runner refuses it, the turn's restore still works
 couldn't even start within the 3 s (queued behind others) isn't taken at all, and its late step
 reuses the point before. A turn's points may take 30 s in all (`STEP_BUDGET_MS`; a big repo whose
 whole snapshots are slow): past that its later calls have no point of their own and the turn says so
-(`stepsBudget`), and its own before and after stay. Calls that run at the same time **overlap** (Claude
-and OpenCode: a call's before came while another's had come and its after hadn't, or its card hadn't
+(`stepsBudget`), and its own before and after stay. Calls that run at the same time **overlap** (Claude,
+OpenCode and Antigravity: a call's before came while another's had come and its after hadn't, or its card hadn't
 ended: parallel calls, subagents' calls at once; any call after a command Claude Code left running in
-the background, and that command): their steps are marked `overlap` and offer no step restore, as
+the background, or Antigravity left running, and that command): their steps are marked `overlap` and offer no step restore, as
 Codex's below. A gate never denies or changes a call, and any failure lets it run. Points
 chain under the turn's one ref, no new refs: each point is a commit whose parent is the point before
 (the turn's before for the first), and the turn's after is a child of the last; an unchanged tree
 adds no commit (the step reuses the point before). A call that names its files (Edit, Write,
-MultiEdit, NotebookEdit, OpenCode's edit and write, apply_patch's headers, Codex's patch paths) takes
+MultiEdit, NotebookEdit, OpenCode's edit and write, Antigravity's edits and writes, apply_patch's headers, Codex's patch paths) takes
 a **targeted** point: the point before, with just those files taken afresh, as `add -A` would take
 them (an ignored new file, an untracked one over 32 MB, a folder or a path under a symlink are left
 as they were; an untracked file over 32 MB or unreadable that it couldn't take is added to the
@@ -1900,7 +1900,7 @@ Per harness: Claude through the SDK's in-process PreToolUse (awaited by Claude C
 PostToolUse / PostToolUseFailure, whose `tool_use_id` is the tool card's id and whose `agent_id`
 names a subagent's session (none in a read-only side chat). OpenCode through Tether's plugin:
 `tool.execute.before` (awaited by OpenCode) POSTs the call to a Unix socket in the runner's data
-folder with a token (`TETHER_OC_GATE`, `TETHER_OC_GATE_TOKEN`, given to the servers Tether starts and
+folder with a token (`opencode-gate.sock`; `TETHER_OC_GATE`, `TETHER_OC_GATE_TOKEN`, given to the servers Tether starts and
 blanked in the agent's shells; the same across runner restarts) and waits up to 5 s; the session's
 driver maps OpenCode's callID to the transcript's part, waiting briefly for a part reported late
 (only for a call that may change files: a read is answered at once). The plugin sends only the
@@ -1916,7 +1916,24 @@ either overlapped another call (calls in parallel, a background command, any cal
 subagent's turn ran between them (a subagent's own calls always count as overlapping), or N had
 started before the point was done (`late`), or its start wasn't seen, the step is marked `overlap`
 and offers no step restore (the runner refuses it; the turn's restore still works); a declined call
-gets no point and doesn't end the window it's in. Antigravity: turns only for now.
+gets no point and doesn't end the window it's in. Antigravity (1.5.30 or later) through its own
+hooks: a `PreToolUse` hook (awaited by Antigravity) and a `PostToolUse` one, matched on its tools
+that may change files (`run_command`, `send_command_input`, `edit_file`, `replace_file_content`,
+`multi_replace_file_content`, `sed_file`, `write_to_file`, `write_file`, `create_file`,
+`delete_file`, `notebook_edit`, `notebook_execution`, `apply_patch`, `call_mcp_tool`, `mcp_*`), POST
+their input with curl (`-m 5`; the runner's own Bun when there's no curl) to the runner's
+`agy-gate.sock` in its data folder, with a token, and print `{}` whatever happens: an allow with
+Antigravity's own permission checks, so a runner that's gone or slow never stops a call. Their
+hooks.json is in a sealed folder of its own (`antigravity-gates`, made as the subagent hook's),
+given with `--add-dir` only to the ACP processes Tether drives (not a side chat's, not the
+terminal's) and only to Antigravity 1.5.30 or later: before 1.5.30 a hook answering `{}` denied the
+call, and before 1.5.25 one that failed blocked it. The hook's input names the conversation
+(`conversationId`, `rootConversationId` for a subagent's) and the call by ACP's own id for it
+(`toolCall.id`, the tool card's id; checked on 1.5.32), so the driver owning the conversation routes
+it to its session or its subagent's (one not known yet: the session's); a conversation no live
+driver owns is answered at once. Only the arguments' paths and command reach the gate (a value over
+4 KB goes empty); a command Antigravity left running (its result says "Background command ID")
+counts as one in the background. Nothing shows in the transcript.
 
 `checkpointSteps { sessionId, checkpointId }` lists a turn's steps (`CheckpointStep`: the tool card's
 id, the subagent's session, name, kind, a label — the command or the paths — when, the files it

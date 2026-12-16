@@ -49,3 +49,26 @@ export async function detectHarnesses(bins = HARNESS_BINS, timeoutMs = 30_000): 
   );
   return found.filter((h): h is HarnessInfo => !!h);
 }
+
+/** When a harness last gave no version to versionNow: not asked again for a minute. */
+const unknownAt = new Map<HarnessId, number>();
+
+/** A harness's version: as detected last, else asked now (null: not installed, or it didn't answer). */
+export async function versionNow(id: HarnessId, timeoutMs = 5_000): Promise<string | null> {
+  const known = lastSeen.get(id);
+  if (known) return known;
+  if (Date.now() - (unknownAt.get(id) ?? -Infinity) < 60_000) return null;
+  const v = await versionOf(HARNESS_BINS[id], timeoutMs);
+  if (typeof v !== "string") {
+    unknownAt.set(id, Date.now());
+    return null;
+  }
+  lastSeen.set(id, v);
+  return v;
+}
+
+/** Tests: forget the versions seen. */
+export function forgetVersionsForTests() {
+  lastSeen.clear();
+  unknownAt.clear();
+}

@@ -11,11 +11,7 @@
 // session's driver finds the part with that callID in its stream (a part OpenCode reports a moment
 // later is waited for, briefly).
 
-import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { DATA_DIR } from "../../credentials";
-import { hookSocketPath } from "../../terminal/hooks";
+import { GateSocket, tokenIs } from "../gateSocket";
 
 /** A live session that may own a call: the driver of an OpenCode session (and its subagents). */
 export interface GateTarget {
@@ -45,39 +41,6 @@ export function registerGate(t: GateTarget): () => void {
   return () => void targets.delete(t);
 }
 
-let server: { stop(force?: boolean): void } | undefined;
-let env: Record<string, string> | undefined;
-/** Tests: where the socket goes. Under `bun test` with none set, no server starts (never in the real data folder). */
-let testDir: string | undefined;
-
-/** The token: kept private beside the socket, the same across restarts. */
-function tokenOf(dir: string): string {
-  const file = join(dir, "opencode-gate.key");
-  const read = () => {
-    try {
-      const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-      try {
-        const st = fstatSync(fd);
-        if (!st.isFile() || st.mode & 0o077 || st.uid !== process.getuid?.()) return undefined;
-        const t = readFileSync(fd, "utf8").trim();
-        return /^[0-9a-f]{64}$/.test(t) ? t : undefined;
-      } finally {
-        closeSync(fd);
-      }
-    } catch {
-      return undefined;
-    }
-  };
-  const known = read();
-  if (known) return known;
-  const t = randomBytes(32).toString("hex");
-  const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
-  writeFileSync(tmp, t, { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
-  return t;
-}
-
 async function handle(req: Request, token: string): Promise<Response> {
   const ok = () => Response.json({});
   if (req.method !== "POST" || new URL(req.url).pathname !== "/tool-gate") return new Response("not found", { status: 404 });
@@ -87,9 +50,7 @@ async function handle(req: Request, token: string): Promise<Response> {
   } catch {
     return ok();
   }
-  const given = Buffer.from(typeof body?.token === "string" ? body.token : "");
-  const want = Buffer.from(token);
-  if (given.length !== want.length || !timingSafeEqual(given, want)) return new Response("forbidden", { status: 403 });
+  if (!tokenIs(body?.token, token)) return new Response("forbidden", { status: 403 });
   if ((body.phase !== "before" && body.phase !== "after") || typeof body.sessionID !== "string" || typeof body.tool !== "string") return ok();
   const g: GateRequest = { phase: body.phase, sessionID: body.sessionID, ...(typeof body.callID === "string" ? { callID: body.callID } : {}), tool: body.tool, args: body.args, ...(body.error ? { error: true } : {}), ...(typeof body.at === "number" && Number.isFinite(body.at) ? { at: body.at } : {}) };
   const t = [...targets].find((x) => x.owns(g.sessionID));
@@ -100,34 +61,18 @@ async function handle(req: Request, token: string): Promise<Response> {
   return ok();
 }
 
+const socket = new GateSocket("opencode-gate", "OpenCode", handle);
+
 /**
  * What a server Tether starts needs to reach the gates (the server starts with it). Empty when it
  * can't listen: the plugin then does nothing and calls run unwatched.
  */
 export function gateEnv(): Record<string, string> {
-  if (env) return env;
-  const dir = testDir ?? (process.env.NODE_ENV === "test" ? undefined : DATA_DIR);
-  if (!dir) return {};
-  try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const path = hookSocketPath(join(dir, "opencode-gate.sock"), () => {});
-    const token = tokenOf(dir);
-    // A socket a previous runner left: ours to take over.
-    if (existsSync(path)) unlinkSync(path);
-    server = Bun.serve({ unix: path, fetch: (req) => handle(req, token) });
-    chmodSync(path, 0o600);
-    env = { TETHER_OC_GATE: path, TETHER_OC_GATE_TOKEN: token };
-  } catch (e) {
-    console.error(`OpenCode tool gates are off: ${(e as Error).message}`);
-    env = {};
-  }
-  return env;
+  const a = socket.open();
+  return a ? { TETHER_OC_GATE: a.path, TETHER_OC_GATE_TOKEN: a.token } : {};
 }
 
 /** Tests: the server in `dir` from the next gateEnv (none: off), the running one stopped. */
 export function setGateDirForTests(dir: string | undefined) {
-  server?.stop(true);
-  server = undefined;
-  env = undefined;
-  testDir = dir;
+  socket.setDirForTests(dir);
 }
