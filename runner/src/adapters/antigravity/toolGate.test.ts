@@ -213,6 +213,8 @@ test("the binary is asked again when it changed: a downgrade after the last chec
   const bin = HARNESS_BINS.antigravity;
   writeFileSync(bin, readFileSync(bin, "utf8") + "# replaced\n");
   expect(await gateArgs()).toEqual([]);
+  // And the folder conversations kept from before holds no hooks any more (agy re-reads it on a resume).
+  expect(JSON.parse(readFileSync(join(gateHookDir(), ".agents", "hooks.json"), "utf8"))).toEqual({});
 });
 
 test("an Antigravity before 1.5.30 gets no gate hooks: its calls run as before", async () => {

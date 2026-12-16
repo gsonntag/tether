@@ -16,6 +16,8 @@
 // failed or timed out blocked it. The folder is shared by every such process: a conversation no
 // live driver owns is answered at once.
 
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { compareVersions } from "../../../../shared/harnessUpdates";
 import type { ToolKind } from "../../../../shared/transcript";
 import { versionFresh } from "../detect";
@@ -136,7 +138,8 @@ async function handle(req: Request, token: string): Promise<Response> {
     g = gateOf(await req.json());
   } catch {}
   if (!g) return ok();
-  const t = [...targets].find((x) => x.owns(g.conversationId, g.rootConversationId));
+  // The newest first: a driver that failed to start and never let go can't take a newer one's calls.
+  const t = [...targets].reverse().find((x) => x.owns(g.conversationId, g.rootConversationId));
   if (!t) return ok();
   // Before: answered once the point is taken (the core caps the wait). After: at once.
   if (g.phase === "before") await t.gate(g).catch(() => {});
@@ -177,10 +180,10 @@ export const gatesFit = (version: string | null | undefined) => !!version && (co
  */
 export async function gateArgs(version?: string | null): Promise<string[]> {
   const a = socket.open();
-  if (!a) return [];
+  if (!a) return noGates();
   // The binary this process will run, asked now if it changed since: a downgrade below 1.5.30 gets no gates.
   const v = version === undefined ? await versionFresh("antigravity") : version;
-  if (!gatesFit(v)) return [];
+  if (!gatesFit(v)) return noGates();
   try {
     installHook(gateHookDir(), gatesJson(a));
     return ["--add-dir", gateHookDir()];
@@ -188,6 +191,20 @@ export async function gateArgs(version?: string | null): Promise<string[]> {
     console.error(`antigravity: no tool gates: ${(e as Error)?.message ?? e}`);
     return [];
   }
+}
+
+/**
+ * No gates for this process, and none for any conversation that had them: agy keeps a
+ * conversation's added folders, so a resume (its terminal, a later load) would read the folder's
+ * hooks.json again. Emptied, it has no hooks (on an agy before 1.5.30 they'd deny every call).
+ */
+function noGates(): string[] {
+  try {
+    if (existsSync(join(gateHookDir(), ".agents", "hooks.json"))) installHook(gateHookDir(), "{}\n");
+  } catch (e) {
+    console.error(`antigravity: couldn't empty the gates' hooks: ${(e as Error)?.message ?? e}`);
+  }
+  return [];
 }
 
 /** Tests: the socket in `dir` from the next gateArgs (none: off), the running one stopped. */

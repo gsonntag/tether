@@ -101,7 +101,10 @@ they wouldn't show, but a driver should drop them explicitly.
 
 ## Recommendation
 
-Codex can get true `before` points, the same way Antigravity now does (#R3's PR): a per-thread
+The hook command must always exit 0 (end it with `; exit 0`, as the agy hook ends with `; echo '{}'`): Codex follows Claude Code's hook contract, where a non-zero exit (2 in particular) blocks the tool call, and curl itself exits 2 when it fails to start.
+
+
+Codex can get true `before` points, the same way Antigravity now does (#240): a per-thread
 `PreToolUse` + `PostToolUse` command hook (matcher `^(Bash|apply_patch)$` and MCP tools) whose command
 POSTs its stdin with `curl -m 5` to a runner gate socket (`codex-gate.sock`, gateSocket.ts) and
 prints nothing, `timeout` ~15 s, injected in `thread/start`'s `config` **together with its own trust

@@ -174,15 +174,22 @@ export class AgyDriver implements Driver {
     // Checkpoints' steps (SPEC §10): Antigravity's hooks ask before each file-changing call (none in a side chat).
     const gates = this.readOnly ? [] : await gateArgs();
     if (gates.length) this.ungate = registerAgyGate({ owns: (conv, root) => !this.closed && (conv === this.nativeId || root === this.nativeId || this.children.has(conv)), gate: (g) => this.toolGate(g) });
-    this.client = new AcpClient({
-      // A side chat starts no subagents: it gets no hook.
-      argv: [...acpArgv(), ...(this.readOnly ? [] : hookArgs()), ...gates],
-      cwd: this.projectPath,
-      name: "Antigravity",
-      onUpdate: (sid, u) => (sid === this.nativeId ? this.update(u) : this.childUpdate(sid, u)),
-      onRequest: (method, params) => this.request(method, params),
-      onExit: (error) => this.exited(error),
-    });
+    try {
+      this.client = new AcpClient({
+        // A side chat starts no subagents: it gets no hook.
+        argv: [...acpArgv(), ...(this.readOnly ? [] : hookArgs()), ...gates],
+        cwd: this.projectPath,
+        name: "Antigravity",
+        onUpdate: (sid, u) => (sid === this.nativeId ? this.update(u) : this.childUpdate(sid, u)),
+        onRequest: (method, params) => this.request(method, params),
+        onExit: (error) => this.exited(error),
+      });
+    } catch (e) {
+      // The process didn't start (its folder or binary gone, no file handles): its gates go with it.
+      this.ungate?.();
+      this.ungate = undefined;
+      throw e;
+    }
     try {
       await this.client.initialize();
       // Its history comes as updates, already in the transcript: they only number what follows.

@@ -59,13 +59,16 @@ function binStamp(id: HarnessId): string | undefined {
   try {
     const real = realpathSync(path);
     const st = statSync(real);
-    return `${real}\0${st.size}\0${st.mtimeMs}`;
+    // ctime and the inode change with any replacement, even one that keeps the time it was made.
+    return `${real}\0${st.ino}\0${st.size}\0${st.mtimeMs}\0${st.ctimeMs}`;
   } catch {
     return undefined;
   }
 }
 
 const freshSeen = new Map<HarnessId, { stamp: string; version: string }>();
+/** A binary that gave no version: not asked again for a minute (each start would wait for it). */
+const freshFailed = new Map<HarnessId, { stamp: string; at: number }>();
 
 /**
  * A harness's version as the binary that will run says it now: asked again whenever the binary
@@ -78,8 +81,14 @@ export async function versionFresh(id: HarnessId, timeoutMs = 5_000): Promise<st
   if (!stamp) return null;
   const had = freshSeen.get(id);
   if (had?.stamp === stamp) return had.version;
+  const failed = freshFailed.get(id);
+  if (failed?.stamp === stamp && Date.now() - failed.at < 60_000) return null;
   const v = await versionOf(HARNESS_BINS[id], timeoutMs);
-  if (typeof v !== "string") return null;
+  if (typeof v !== "string") {
+    if (failed?.stamp !== stamp) console.log(`${HARNESS_BINS[id]} --version gave no version${v === TIMED_OUT ? ` in ${Math.round(timeoutMs / 1000)} s` : ""}: what needs its version is off for now`);
+    freshFailed.set(id, { stamp, at: Date.now() });
+    return null;
+  }
   // Changed while it answered: not kept, so the next asks again.
   if (binStamp(id) === stamp) freshSeen.set(id, { stamp, version: v });
   return v;
@@ -89,4 +98,5 @@ export async function versionFresh(id: HarnessId, timeoutMs = 5_000): Promise<st
 export function forgetVersionsForTests() {
   lastSeen.clear();
   freshSeen.clear();
+  freshFailed.clear();
 }
