@@ -388,6 +388,13 @@ export interface Adapter {
   renew?(projectPath: string, opts: StartOpts): Promise<{ nativeId: string; opts: StartOpts }>;
   /** The harness knows the id but has stored nothing under it (Codex: a thread without a rollout). */
   noStore?(nativeId: string): Promise<boolean>;
+  /**
+   * Whether the harness has stored anything under a new session's id, so it can only resume it, even
+   * a store `sessionInfo` doesn't list (Claude: a TUI where only local commands were typed, /hooks,
+   * whose store no list shows, yet `--session-id` refuses the id: "already in use"). Absent:
+   * `sessionInfo` says.
+   */
+  idTaken?(nativeId: string, projectPath: string): Promise<boolean>;
   // terminal mode (SPEC §8): how to run the harness's own TUI on a session, in tmux
   terminalCommand(nativeId: string, projectPath: string, opts: TerminalOpts): TerminalLaunch;
   /**

@@ -425,7 +425,9 @@ relay directly.
   `auto` where the SDK offers it). `canUseTool` goes to the request broker.
 - **History:** `~/.claude/projects/<slug>/<id>.jsonl`. The parser and fixtures come from v1.
 - **Terminal:** `terminal: "handoff"`. `claude --resume <id>` in the project folder. A new session
-  started in the terminal gets `claude --session-id <uuid>` so Tether picks its id.
+  started in the terminal gets `claude --session-id <uuid>` so Tether picks its id. Once its store
+  file exists, it only resumes (`--session-id` is refused: "already in use"), even when the store holds
+  only local commands (`/hooks` typed in that TUI), which no list shows.
 - **Context:** the last main-thread assistant message's input + cache read + cache creation tokens
   (`<synthetic>` replies and subagents don't count). That matches `/context`. The window is
   `modelUsage[<the message's model>].contextWindow` in the `result` (a result lists every model used,

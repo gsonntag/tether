@@ -464,8 +464,9 @@ export class TerminalControl {
     this.o.core.o.prefs.flush();
   }
 
-  private async stored(s: Session) {
-    return !!(await this.o.core.adapter(s.summary.harness).sessionInfo(s.summary.nativeId, s.summary.projectPath).catch(() => undefined));
+  /** Its id is taken in the harness's store, listed or not (only local commands: /hooks). */
+  private stored(s: Session) {
+    return this.o.core.idTaken(s);
   }
 
   /** Its store holds no conversation, only local commands (a TUI nobody used, then /exit or /clear). */
