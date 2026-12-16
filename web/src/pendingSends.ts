@@ -3,9 +3,11 @@
 // place. A send that fails leaves the copy, marked, with Retry and Edit. Pure rules here; the store
 // keeps the copies (store.ts sendPending).
 
+import { sentHere } from "./noticeActions";
 import type { Attachment } from "../../shared/attachments";
 import type { Ops } from "../../shared/protocol";
 import type { LiveState, Msg } from "../../shared/transcript";
+import { splitRestoreNote } from "../../shared/restoreNote";
 
 export interface PendingSend {
   clientId: string;
@@ -20,11 +22,13 @@ export interface PendingSend {
   after?: string;
 }
 
+// Without a restore's line for the agent (shared/restoreNote.ts): the runner put it in front.
 const textOf = (m: Msg) =>
-  m.parts
-    .flatMap((p) => (p.type === "text" ? [p.text] : []))
-    .join("")
-    .trim();
+  splitRestoreNote(
+    m.parts
+      .flatMap((p) => (p.type === "text" ? [p.text] : []))
+      .join(""),
+  ).text.trim();
 
 /**
  * The copies still to show: those whose message hasn't come. A message is theirs by its clientId;
@@ -89,11 +93,24 @@ export interface PendingIO {
 /** How long a sent copy waits for its message before it goes anyway (a reply Tether gave itself, a late report). */
 export const SENT_GRACE_MS = 8000;
 
+/** clientIds of this page's sends, newest last, kept a while (LiveState.continuedBy: a /clear sent from here). */
+const ownSends: string[] = [];
+const SENT_KEEP = 50;
+/** A send from this page (sendPending's, and SessionView's steer and queue): returns the id. */
+export const noteSent = (clientId: string) => {
+  if (!ownSends.includes(clientId)) ownSends.push(clientId);
+  if (ownSends.length > SENT_KEEP) ownSends.splice(0, ownSends.length - SENT_KEEP);
+  return clientId;
+};
+/** Whether this page made the send with this clientId. */
+export const wasSentHere = (clientId: string | undefined) => !!clientId && ownSends.includes(clientId);
+
 /** Sends a message optimistically: its copy shows at once, `sending`; the answer marks it sent or failed. Returns its clientId. */
 export function pendingSender(io: PendingIO) {
   return (runnerId: string, sessionId: string, text: string, attachments: Attachment[] = [], o: { stop?: boolean; clientId?: string; /** called once the runner took it */ sent?: () => void } = {}): string => {
     const k = io.key(runnerId, sessionId);
-    const clientId = o.clientId ?? crypto.randomUUID();
+    // A notice answering it (a command's action) is done on this page, and a /clear it sends is followed here.
+    const clientId = noteSent(sentHere(o.clientId ?? crypto.randomUUID()));
     const after = io.newest(k);
     const copy: PendingSend = { clientId, text, attachments, status: "sending", ...(o.stop ? { stop: true } : {}), ...(after ? { after } : {}) };
     // A retry takes its copy's place (same clientId): never a second bubble.

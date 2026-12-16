@@ -3,9 +3,11 @@
 // made on first use and made again after it drops. If the daemon isn't running, Tether starts it
 // (`codex app-server daemon start`) once and tries again; it never stops or restarts it.
 
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve, sep } from "node:path";
 import { HARNESS_BINS } from "../detect";
-import { CodexRpc, DAEMON_SOCKET } from "./rpc";
+import { CODEX_HOME, CodexRpc, DAEMON_SOCKET } from "./rpc";
 import { childEnv } from "../../childEnv";
 import { survivorStart } from "../../procStart";
 
@@ -25,10 +27,49 @@ export function daemonStartArgv(env: Record<string, string | undefined> = proces
   return ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=tether-codex-daemon-${Date.now()}`, ...argv];
 }
 
+/**
+ * A CODEX_HOME whose daemon state reaches into ~/.codex through a link below it: `packages` (or its
+ * `app-server-daemon` or `releases`), `app-server-control` or `app-server-daemon` linked there. A
+ * daemon started in it installs releases and points `packages/app-server-daemon/current` (and its
+ * control socket link) at paths under this home, so ~/.codex's own daemon breaks when that home goes.
+ * A check's throwaway home with `packages` linked into ~/.codex did this. The linked path, or
+ * undefined. ~/.codex itself, by any name (its own, its real path, or an alias that resolves to it),
+ * is fine: Codex resolves CODEX_HOME to its real path, so a daemon started through an alias pins
+ * ~/.codex's real paths.
+ */
+/** The daemon state below a Codex home that must never be a link into ~/.codex. */
+const LINKABLE = ["packages", "packages/app-server-daemon", "packages/app-server-daemon/releases", "app-server-control", "app-server-daemon"];
+
+export function linkedIntoRealHome(codexHome: string, realHome = join(homedir(), ".codex")): string | undefined {
+  const real = (p: string) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return undefined;
+    }
+  };
+  const home = real(realHome);
+  if (!home) return undefined;
+  if (real(codexHome) === home) return undefined;
+  const inHome = (p: string | undefined) => !!p && (p === home || p.startsWith(home + sep));
+  return LINKABLE.map((rel) => join(codexHome, ...rel.split("/"))).find((p) => inHome(real(p)));
+}
+
+/**
+ * Refuses a Codex home whose daemon state links into ~/.codex: neither starting a daemon there nor
+ * using one already running (it would keep installing releases through the link). `home` and
+ * `realHome` are for tests.
+ */
+export function refuseLinkedHome(home = CODEX_HOME, realHome?: string) {
+  const leak = linkedIntoRealHome(home, realHome);
+  if (leak) throw new Error(`Not using a Codex daemon in ${home}: ${leak} is a link into ~/.codex, and the daemon would repoint ~/.codex's own daemon there. Copy what it needs instead of linking it.`);
+}
+
 /** Starts the daemon when its socket isn't there (at most one start at a time). */
 async function startDaemon(): Promise<void> {
   starting ??= (async () => {
     try {
+      refuseLinkedHome();
       // Not under systemd (macOS: launchd kills the runner job's process group), started in a
       // session of its own, so what it leaves running isn't in the runner's group.
       const p = Bun.spawn(daemonStartArgv(), { env: childEnv(), stdout: "ignore", stderr: "pipe", stdin: "ignore", detached: survivorStart() === "detached" });
@@ -53,6 +94,7 @@ export function setConnector(f: ((name: string) => Promise<CodexRpc>) | undefine
 /** A new connection to the daemon, starting it first if it isn't running. */
 export async function connect(name = "tether"): Promise<CodexRpc> {
   if (connector) return connector(name);
+  refuseLinkedHome();
   try {
     return await CodexRpc.connect(name);
   } catch (e: any) {

@@ -37,6 +37,8 @@ export function hooksIn(dir: string) {
   known = undefined;
 }
 const hookDir = () => join(base, "antigravity-hooks");
+/** The tool gates' hooks (toolGate.ts): a folder of their own, given only to the processes that may use them. */
+export const gateHookDir = () => join(base, "antigravity-gates");
 const eventDir = () => join(base, "antigravity-events");
 const recordFile = () => join(base, "antigravity-subagents.jsonl");
 
@@ -54,8 +56,7 @@ export function hooksJson(events: string) {
  * workspace without asking, and a plugin or hook added here would run in every other session (checked
  * on 1.5.23: Antigravity refuses to change hooks.json, but not to add files beside it).
  */
-function installHook(want: string) {
-  const dir = hookDir();
+export function installHook(dir: string, want: string) {
   const agents = join(dir, ".agents");
   const file = join(agents, "hooks.json");
   const sealed = () => {
@@ -85,7 +86,7 @@ function installHook(want: string) {
 export function hookArgs(): string[] {
   try {
     mkdirSync(eventDir(), { recursive: true, mode: 0o700 });
-    installHook(hooksJson(eventDir()));
+    installHook(hookDir(), hooksJson(eventDir()));
     return ["--add-dir", hookDir()];
   } catch (e) {
     console.error(`antigravity: no subagent hook: ${(e as Error)?.message ?? e}`);

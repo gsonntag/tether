@@ -34,7 +34,9 @@ stored after 5 idle minutes. Subagents appear as child sessions. See SPEC §4–
 
 - **Composer** (SPEC §9): Enter sends, or steers a running turn. Tab queues the message and
   ⌘/Ctrl+Enter stops the turn and sends now. Esc stops. The queue is kept on the runner, and any device can edit, reorder or cancel it. Typing `/` opens the
-  harness's own commands and skills. Text starting with `!` runs a shell command in the session's
+  harness's own commands and skills. Some are Tether's own on every harness: `/model`, `/effort`,
+  `/rename`, `/mode`, `/plan` (Claude, Codex), and `/clear` or `/new`, which open a new session
+  with the same settings. Text starting with `!` runs a shell command in the session's
   folder right away, and its card has a Stop button. You can attach images and files by pasting,
   dropping, the file picker or the camera.
 - **Send later** (SPEC §9): schedule a message from the send menu (in 1 hour, tonight, tomorrow
@@ -59,7 +61,12 @@ stored after 5 idle minutes. Subagents appear as child sessions. See SPEC §4–
   get a dot, and a toggle lists only the changed files. **Mention** puts `@path` in the composer. It reads only inside the session's folder.
 - **Turn checkpoints** (SPEC §10): each turn's files are snapshotted under hidden git refs, so the
   Diff pane's **Turn** scope shows what a turn changed, and **Restore files to before this turn**
-  puts them back (undoable). Your index, `HEAD` and stash are never touched.
+  puts them back (undoable). Your index, `HEAD` and stash are never touched. Inside a turn, a point
+  before each file-changing call (a step): the Turn scope lists them ("Edit src/a.ts", "Bash npm
+  test"), shows each one's diff and restores files to before one (only the files the agent changed from
+  there on; your other edits stay); a tool card's ⋯ does the same (Show changes, Restore files to
+  before this step). The next message you send tells the agent, in
+  one line shown over your message, which files went back.
 - **Git actions** (SPEC §10): the Diff pane shows the branch and how far it is ahead of or behind
   its upstream, with **Commit** (a generated message you can edit; the default branch needs a
   tick), **Push** (never forced) and **Open PR** through `gh`. The session's PR shows as a chip in

@@ -19,6 +19,7 @@ import { HARNESS_BINS } from "../detect";
 import { OcClient } from "./client";
 import { ANTHROPIC_BASE, isOcSource, OPENAI_BASE, type OcSource } from "./gateway";
 import { HOST_CONFIG_VERSION, HOST_ID, hostConfigDir, hostHome, hostProvider, keysDir, sourceBilling } from "./hostConfig";
+import { gateEnv } from "./toolGate";
 export { hostDbs, hostHome, keysDir } from "./hostConfig";
 
 export interface HostRef {
@@ -208,6 +209,9 @@ async function start(host: HostRef, credential: CredentialSnapshot, asked?: stri
     TETHER_OC_MODELS: JSON.stringify(models),
     TETHER_OC_REVISION: credential.revision,
     ...(extraConfig() ? { TETHER_OC_EXTRA: JSON.stringify(extraConfig()) } : {}),
+    // The runner's tool gates (toolGate.ts): the host only passes them on to its OpenCode server; it
+    // never listens itself (the socket is the runner's).
+    ...gateEnv(),
   };
   const p = spawn(command[0]!, command.slice(1), { env, detached: true, stdio: "ignore", cwd: home });
   let failed = false;

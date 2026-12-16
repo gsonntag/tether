@@ -83,6 +83,8 @@ export class Session {
   rootId?: string;
   /** a new session that hasn't had a message yet: nothing of it is in any store */
   fresh = false;
+  /** fresh was cleared because its id turned out taken (a store with only local commands): whether it ever started is still to be read when its TUI goes */
+  freshTaken = false;
   /** a fresh session opened again after it left memory, or whose start failed: its id may need settling first (live.ts current) */
   rebuilt = false;
   /** a rebuilt session that got a new id: what's sent here goes there (Adapter.renew) */
@@ -163,7 +165,7 @@ export class Session {
     // The same error again, right after itself: one row is enough (a send's failure says so elsewhere).
     if (e.type === "msg" && !this.transcript.get(e.msg.id) && repeatsError(this.transcript.messages.at(-1), e.msg)) return null;
     // The person's message for a send from a browser: tagged so its optimistic copy gives way.
-    if (this.clientId && e.type === "msg" && e.msg.role === "user" && !e.msg.origin && !e.msg.shell && !e.msg.relay && !this.transcript.get(e.msg.id)) {
+    if (this.clientId && e.type === "msg" && e.msg.role === "user" && !e.msg.clientId && !e.msg.origin && !e.msg.shell && !e.msg.relay && !e.msg.tetherCommand && !this.transcript.get(e.msg.id)) {
       e = { ...e, msg: { ...e.msg, clientId: this.clientId } };
       this.clientId = undefined;
     }
@@ -172,7 +174,11 @@ export class Session {
     const last = this.transcript.messages.findLast((m) => !isTetherNotice(m))?.id;
     const out = this.transcript.apply(e);
     if (out?.type === "msg" && out.isNew && isTetherNotice(out.msg)) {
-      const n = { msg: out.msg, after: last };
+      // A command Tether answered, and its answer, before anything the store has: at the top, in order.
+      const top = !last && (!!out.msg.tetherCommand || !!out.msg.answers);
+      // (A browser's clientId only means something while the runner holds the message in memory.)
+      const { clientId: _c, ...kept } = out.msg;
+      const n: OverlayNotice = { msg: kept, ...(top ? { first: true } : { after: last }) };
       this.overlay.push(n);
       this.noticeAdded?.(n);
     }
@@ -182,6 +188,8 @@ export class Session {
 
   /** Patches live state; only real changes go out. */
   setState(patch: Partial<LiveState>): Partial<LiveState> | null {
+    // Who asked for continuedIn goes with it: one set without it (the TUI's /clear) is for every view.
+    if ("continuedIn" in patch && !("continuedBy" in patch)) patch = { ...patch, continuedBy: undefined };
     patch = redactValue(patch);
     const changed: Partial<LiveState> = {};
     for (const [k, v] of Object.entries(patch) as [keyof LiveState, unknown][]) {
@@ -203,6 +211,6 @@ export class Session {
   }
 }
 
-/** A message only Tether has (not in the harness's store): its notices, and `!` command cards. */
-export const isTetherNotice = (m: Msg) => m.id.startsWith("n-") && (m.role === "notice" || !!m.shell);
+/** A message only Tether has (not in the harness's store): its notices, `!` command cards, and the commands it answered itself. */
+export const isTetherNotice = (m: Msg) => m.id.startsWith("n-") && (m.role === "notice" || !!m.shell || !!m.tetherCommand);
 

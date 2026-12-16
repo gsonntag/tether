@@ -6,17 +6,19 @@
 // joins that turn at its next step (OpenCode queues it into the running loop): that's steering.
 // The server outlives the runner: a runner that starts again joins a running turn and watches it.
 
+import { isCompact, isTuiCommand } from "./commands";
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { MODES_PLUGIN, PLUGIN } from "./paths";
 import type { Attachment } from "../../../../shared/attachments";
-import type { HarnessCommand } from "../../../../shared/commands";
+import { needsTerminal, type HarnessCommand } from "../../../../shared/commands";
 import { tetherOrigin } from "../../../../shared/fromTether";
 import type { Billing, Part, RequestQuestion } from "../../../../shared/transcript";
 import { nativeImages } from "../../core/attachments";
 import { movedDir } from "../../core/moved";
 import { RESOLVED_ELSEWHERE, SendCancelled, type Decision, type Driver, type RequestAsk, type SendHooks, type Sink, type StartOpts } from "../../core/adapter";
 import { classifyTool } from "../toolKind";
+import { stepWanted } from "../../../../shared/checkpoints";
 import { ocId, type OcClient, type OcEvent } from "./client";
 import { daemon, dropDaemon, liveFolders } from "./daemon";
 import { ensureHost, existingHost, hostCost, hostOf, hostRevision, providerOf, retireHost, type HostRef } from "./sources";
@@ -27,6 +29,7 @@ import { fetchModels, type OcProvider } from "./models";
 import { modelKey, splitModel, usedTokens, type OcMessage, type OcPart } from "./parts";
 import { OcStream } from "./stream";
 import { OcChildren } from "./subagents";
+import { registerGate, type GateRequest } from "./toolGate";
 import { isTetherTool, toolServer } from "./tools";
 import { savedAllows } from "./db";
 
@@ -92,10 +95,18 @@ export function parseCommand(text: string): { name: string; args: string } | und
   return m ? { name: m[1]!, args: (m[2] ?? "").trim() } : undefined;
 }
 
-/** OpenCode's commands (and skills) for a folder, for the message box's menu. */
+/** OpenCode's own server commands (1.19.6); the rest of its "command" source is the config's. */
+const OC_OWN = new Set(["init", "review"]);
+
+/**
+ * OpenCode's commands (and skills) for a folder, for the message box's menu: its own, skills
+ * (`source` "skill"), and custom commands (the config's commands, MCP prompts).
+ */
 export async function listCommands(c: OcClient, directory: string): Promise<HarnessCommand[]> {
-  const list = await c.req<{ name?: string; description?: string }[]>("GET", "/command", { directory });
-  return (Array.isArray(list) ? list : []).filter((x) => typeof x?.name === "string" && x.name).map((x) => ({ name: x.name!, description: x.description ?? "" }));
+  const list = await c.req<{ name?: string; description?: string; source?: string }[]>("GET", "/command", { directory });
+  return (Array.isArray(list) ? list : [])
+    .filter((x) => typeof x?.name === "string" && x.name)
+    .map((x) => ({ name: x.name!, description: x.description ?? "", ...(x.source === "skill" ? { skill: true } : x.source === "mcp" || (x.source === "command" && !OC_OWN.has(x.name!)) ? { custom: true } : {}) }));
 }
 
 interface Settings {
@@ -103,6 +114,9 @@ interface Settings {
   effort?: string;
   permissionMode?: string;
 }
+
+/** How many times (25 ms apart) a tool gate looks for its call's part before going on without it. */
+const PART_WAITS = 12;
 
 export class OcDriver implements Driver {
   readonly pinsSettings = true;
@@ -122,6 +136,8 @@ export class OcDriver implements Driver {
   private confirmedModels?: OcProvider["models"];
   private readOnly = false;
   private asks = new Map<string, AbortController>();
+  /** what the server last listed (commands, skills, MCP prompts), by name */
+  private listed = new Map<string, HarnessCommand>();
   /** the session each open ask is from */
   private askFrom = new Map<string, string>();
   /** this session's subagents (child sessions) */
@@ -137,6 +153,8 @@ export class OcDriver implements Driver {
   private resyncAgain = false;
   /** this session's subagents and theirs, by id: their requests ask here */
   readonly children = new Set<string>();
+  /** stops this session's tool gates (toolGate.ts) */
+  private ungate?: () => void;
   onExit?: (error?: string) => void;
   /** The credential revision its private host runs with (a source session's): the core restarts it when it changes. */
   readonly credentialRevision?: string;
@@ -162,8 +180,11 @@ export class OcDriver implements Driver {
       await d.start(opts);
     } catch (e) {
       d.unsubscribe?.();
+      d.ungate?.();
       throw e;
     }
+    // Its list known early: a TUI name it lists (a custom command, a skill) stays its (lists).
+    void d.commands().catch(() => {});
     return d;
   }
 
@@ -191,6 +212,8 @@ export class OcDriver implements Driver {
     // Listening first: nothing the session does from here on is missed.
     this.unsubscribe = this.c.subscribe({ event: (e) => this.event(e), resync: () => void this.resync(), lost: (why) => this.lost(why) });
     if (!await this.c.ready()) throw new Error("OpenCode's event stream didn't connect. Try again.");
+    // Checkpoints' steps (SPEC §10): Tether's plugin asks before each call (none in a read-only side chat).
+    if (!this.readOnly) this.ungate = registerGate({ owns: (sid) => !this.closed && (sid === this.nativeId || this.children.has(sid)), gate: (g) => this.toolGate(g) });
     const info: any = await this.c.req("GET", `/session/${this.nativeId}`, this.dir).catch((e) => {
       throw new Error(`OpenCode has no session ${this.nativeId}: ${(e as Error).message}`);
     });
@@ -341,8 +364,33 @@ export class OcDriver implements Driver {
     return this.resyncing;
   }
 
+  /**
+   * A call the plugin reported (toolGate.ts): to the sink of the session it's in, under its tool
+   * part's id. OpenCode may report the part a moment after the plugin asks: waited for, briefly.
+   */
+  private async toolGate(g: GateRequest) {
+    const args = g.args && typeof g.args === "object" ? g.args : {};
+    const kind = classifyTool(g.tool, args).kind;
+    // A call that changes no files (a read, a search) gets no point: answered at once, no part waited for.
+    if (!stepWanted({ name: g.tool, kind })) return;
+    const main = g.sessionID === this.nativeId;
+    const sink = main ? this.sink : (this.kids.sinkOf(g.sessionID) ?? this.sink);
+    const stream = main ? this.stream : this.kids.get(g.sessionID)?.stream;
+    let part = stream && g.callID ? stream.toolByCall(g.callID) : undefined;
+    for (let i = 0; !part && stream && g.callID && g.phase === "before" && i < PART_WAITS; i++) {
+      await Bun.sleep(25);
+      part = stream.toolByCall(g.callID);
+    }
+    // When the plugin asked (before the part wait and the trip here): a point done later than the wait from then is late.
+    // callID keys the call among the running ones even when its part never showed (two calls of one tool at once).
+    const gate = { ...(part ? { toolId: part.id } : {}), ...(g.callID ? { callId: g.callID } : {}), name: g.tool, kind, input: args, ...(g.phase === "before" && g.at !== undefined ? { startedAt: g.at } : {}) };
+    if (g.phase === "before") await sink.beforeTool?.(gate);
+    else sink.afterTool?.({ ...gate, ok: !g.error });
+  }
+
   private lost(why: string) {
     if (this.closed) return;
+    this.ungate?.();
     this.closed = true;
     this.abortAsks();
     this.unsubscribe?.();
@@ -628,11 +676,17 @@ export class OcDriver implements Driver {
     if (!this.readOnly && pin.mode && (pin.mode !== this.settings.permissionMode || (pin.mode !== CONFIG_MODE && this.marked !== pin.mode))) await this.setPermissionMode(pin.mode);
     if (this.host && pin.model) this.assertHostModel(pin.model.modelID, pin.variant);
     const command = this.readOnly ? undefined : parseCommand(text);
-    const isCmd = command ? await this.isCommand(text) : false;
+    const isCmd = command ? await this.serverCommand(text) : false;
+    // /compact (/summarize): the server's summarize, a turn of its own (SPEC §9 Commands).
+    const compact = !!command && !isCmd && isCompact(command.name);
+    // One of the TUI's own (the core answers these): never prompt text for the model.
+    if (command && !isCmd && !compact && isTuiCommand(text)) throw new Error(needsTerminal(command.name));
+    const compactWith = compact ? await this.compactModel(pin.model) : undefined;
+    if (compact && !compactWith) throw new Error("OpenCode has no model to compact with. Pick a model first.");
     if (hooks?.beforeEnqueue && !hooks.beforeEnqueue()) throw new SendCancelled();
     const messageID = ocId("msg");
     const { send, shown: parts, origin } = this.parts(text, attachments);
-    this.stream.prompt(messageID, parts, origin, isCmd);
+    this.stream.prompt(messageID, parts, origin, isCmd || compact);
     this.flush();
     this.sentAt = Date.now();
     this.stopping = false;
@@ -640,7 +694,10 @@ export class OcDriver implements Driver {
     this.sink.state({ status: "running", error: undefined });
     const { mode: _m, ...pins } = pin;
     try {
-      if (isCmd && command) {
+      if (compactWith) {
+        // It answers once the summary is written: the turn's events show it meanwhile.
+        void this.c.req("POST", `/session/${this.nativeId}/summarize`, { ...this.dir, body: { providerID: compactWith.providerID, modelID: compactWith.modelID }, timeoutMs: 0 }).catch((e) => this.failed(e));
+      } else if (isCmd && command) {
         // A command runs as OpenCode's own (its template, its agent); its model as "<provider>/<model>".
         void this.c
           .req("POST", `/session/${this.nativeId}/command`, { ...this.dir, body: { messageID, command: command.name, arguments: command.args, agent: pins.agent, ...(pins.model ? { model: `${pins.model.providerID}/${pins.model.modelID}` } : {}), ...(pins.variant ? { variant: pins.variant } : {}), ...(send.length > 1 ? { parts: send.slice(1) } : {}) }, timeoutMs: 0 })
@@ -655,6 +712,49 @@ export class OcDriver implements Driver {
     }
     hooks?.onEnqueued?.();
     this.watchStart(messageID);
+  }
+
+  /** The model /compact summarizes with: the one pinned, else the session's last, else OpenCode's default. */
+  private async compactModel(pinned?: { providerID: string; modelID: string }): Promise<{ providerID: string; modelID: string } | undefined> {
+    if (pinned) return pinned;
+    const info = await this.c.req<any>("GET", `/session/${this.nativeId}`, this.dir).catch(() => undefined);
+    if (typeof info?.model?.providerID === "string" && typeof info.model.id === "string") return { providerID: info.model.providerID, modelID: info.model.id };
+    const def = (await fetchModels(this.c, this.projectPath).catch(() => undefined))?.defaultModel;
+    return def ? splitModel(def) : undefined;
+  }
+
+  /**
+   * /undo and /redo (SPEC §9 Commands), as OpenCode's TUI does them: undo reverts to before the last
+   * prompt not yet undone (its files, through OpenCode's snapshots, and the conversation after it);
+   * redo moves that point forward a prompt, and past the last one takes the revert back. The
+   * messages undone stay until the next prompt, which drops them for good.
+   */
+  async command(name: "undo" | "redo"): Promise<string> {
+    if (this.busyNow) throw new Error("OpenCode is working. Wait for the turn to end.");
+    const sid = this.nativeId;
+    const info = await this.c.req<any>("GET", `/session/${sid}`, this.dir);
+    const list = await this.c.req<{ info: { id: string; role: string }; parts?: OcPart[] }[]>("GET", `/session/${sid}/message`, this.dir);
+    // Your prompts, not a compaction's own marker.
+    const prompts = (Array.isArray(list) ? list : []).filter((m) => m?.info?.role === "user" && typeof m.info.id === "string" && !(m.parts ?? []).some((p) => p?.type === "compaction"));
+    const at: string | undefined = info?.revert?.messageID;
+    const quote = (m: (typeof prompts)[number]) => {
+      const t = (m.parts ?? []).flatMap((p) => (p?.type === "text" && !(p as any).synthetic && typeof (p as any).text === "string" ? [(p as any).text as string] : [])).join(" ").replace(/\s+/g, " ").trim();
+      return t ? `“${t.length > 60 ? `${t.slice(0, 59).trimEnd()}…` : t}”` : "that message";
+    };
+    if (name === "undo") {
+      const m = prompts.findLast((x) => !at || x.info.id < at);
+      if (!m) return "Nothing to undo.";
+      await this.c.req("POST", `/session/${sid}/revert`, { ...this.dir, body: { messageID: m.info.id } });
+      return `Undid back to before ${quote(m)}: its file changes and the conversation from there. /redo brings them back; your next message makes it final.`;
+    }
+    if (!at) return "Nothing to redo.";
+    const next = prompts.find((x) => x.info.id > at);
+    if (!next) {
+      await this.c.req("POST", `/session/${sid}/unrevert`, this.dir);
+      return "Redid everything that was undone.";
+    }
+    await this.c.req("POST", `/session/${sid}/revert`, { ...this.dir, body: { messageID: next.info.id } });
+    return `Redid up to before ${quote(next)}. /redo again for the rest.`;
   }
 
   /** A key's host offers only its provider's models: another is refused before anything goes out. */
@@ -744,10 +844,23 @@ export class OcDriver implements Driver {
   }
 
   async commands() {
-    return listCommands(this.c, this.projectPath);
+    const list = await listCommands(this.c, this.projectPath);
+    this.listed = new Map(list.map((c) => [c.name, c]));
+    return list;
   }
 
+  /** The server's last list has this name: its own command, never "needs the terminal" (Commands.route). */
+  lists(name: string) {
+    return this.listed.get(name);
+  }
+
+  /** A command typed while a turn runs waits for it: the server's, or one of the TUI's (which then goes as text). */
   async isCommand(text: string) {
+    return isTuiCommand(text) || this.serverCommand(text);
+  }
+
+  /** One of the server's commands, which runs through POST /session/:id/command. */
+  async serverCommand(text: string) {
     const c = parseCommand(text);
     if (!c) return false;
     return (await this.commands().catch(() => [])).some((x) => x.name === c.name);
@@ -789,6 +902,7 @@ export class OcDriver implements Driver {
 
   async close() {
     this.closed = true;
+    this.ungate?.();
     this.abortAsks();
     this.unsubscribe?.();
   }

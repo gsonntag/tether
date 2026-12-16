@@ -2,6 +2,7 @@
 // restart, SPEC §7) start with this marker. The harness stores them as user turns; readers (live
 // and stored alike) recognize the marker and show them as Tether's, not as something you typed.
 
+import { isRestoreNote, splitRestoreNote } from "./restoreNote";
 import { parseShellMessage } from "./shellRun";
 
 export const FROM_TETHER = "[From Tether] ";
@@ -106,6 +107,9 @@ export function tetherOrigin(text: string): { origin: TetherOrigin; text: string
  * output reads as its command ("$ npm test"), Tether's own message as its text.
  */
 export function titleText(text: string): string {
+  // A restore's line for the agent (shared/restoreNote.ts) isn't what the message says.
+  const noted = splitRestoreNote(text.trimStart());
+  if (noted.note !== undefined) text = noted.text;
   const t = text.trimStart();
   // Typed by a person (defang's mark): their text, as it reads.
   if (t.startsWith("\u200b")) return t.slice(1);
@@ -114,8 +118,11 @@ export function titleText(text: string): string {
   return fromTether(t) ?? fromTexted(t)?.text ?? parseSessionMessage(t)?.text ?? text;
 }
 
+/** Whether a text reads as one of Tether's own: its messages, or a restore's line for the agent. */
+const tethers = (text: string) => !!tetherOrigin(text) || isRestoreNote(text);
+
 /** Text a person typed never passes for one of Tether's own messages (a zero-width space in front). */
-export const defang = (text: string): string => (tetherOrigin(text.trimStart()) ? `\u200b${text}` : text);
+export const defang = (text: string): string => (tethers(text.trimStart()) ? `\u200b${text}` : text);
 
 /** The text as shown and copied: without defang's mark (the agent still gets it). */
-export const undefang = (text: string): string => (text.startsWith("\u200b") && tetherOrigin(text.slice(1).trimStart()) ? text.slice(1) : text);
+export const undefang = (text: string): string => (text.startsWith("\u200b") && tethers(text.slice(1).trimStart()) ? text.slice(1) : text);
