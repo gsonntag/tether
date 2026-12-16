@@ -4,22 +4,32 @@
 // token in runner-tokens.json. The window sees every host through the preload bridge (views only:
 // no token, no raw ssh output) and asks for changes there; main.cjs validates every call.
 //
+// A host that already runs a Tether runner taking more than one app can be joined instead (guest
+// mode, docs/notes/desktop-plan.md, "Guest mode", `use: 'guest'`): nothing is installed there, the app adopts
+// that runner's id (its token in runner-tokens.json is named after it), writes its own file in the
+// runner's upstreams folder and tunnels to its own socket, ~/.tether/run/<instance>.sock. It never
+// updates, starts, restarts or removes that runner; Remove deletes only the app's own file and socket.
+//
 // Quitting the app ends the tunnels only: the runners on hosts keep working and back off. When the
 // app opens again, only the hosts set to Always connect connect by themselves; the others wait for
 // Connect (on the host's page, or its row's menu in the sidebar).
 
 const { randomBytes } = require('node:crypto');
 const { EventEmitter } = require('node:events');
-const { dirname } = require('node:path');
+const { readFileSync } = require('node:fs');
+const os = require('node:os');
+const { dirname, join } = require('node:path');
 const { HostError, PRODUCT_NAME, validateAlias } = require('./host-common.cjs');
 const { SshHost } = require('./ssh-host.cjs');
 const { HostTunnel } = require('./host-tunnel.cjs');
-const { runSetup } = require('./host-setup.cjs');
+const { runSetup, existingRunner } = require('./host-setup.cjs');
 const scripts = require('./host-scripts.cjs');
 const { bunRelease, pinnedBun } = require('./host-bun.cjs');
-const { dropToken, ensureToken, readJson, writePrivateJson } = require('./secrets.cjs');
+const { dropToken, ensureToken, hostTokenName, readJson, writePrivateJson } = require('./secrets.cjs');
 
 const HOST_ID = /^h_[a-f0-9]{8,32}$/u;
+/** A join the host's script refused before writing anything (ssh-host.cjs guestError). */
+const JOIN_REFUSALS = new Set(['guest_no_discovery', 'guest_moved', 'guest_unsafe_folder', 'guest_folder_changed']);
 
 /**
  * This app's instance id: random, made once and kept in the app's data folder (instance.json,
@@ -63,6 +73,15 @@ function runnerIdFor(hostname, taken) {
   return id;
 }
 
+/** What the window may see of the runner found on a host (no paths it doesn't need). */
+function existingView(f) {
+  if (!f || f.state === 'none') return null;
+  return { state: f.state, runnerId: f.runnerId ?? null, name: f.name ?? f.runnerId ?? null, service: f.service ?? null, upstreamsDir: f.upstreamsDir ?? null };
+}
+
+/** This computer as a guest's label on the host ("Tether on <its name>"): printable, no quotes. */
+const guestLabel = () => `Tether on ${String(os.hostname() || 'this computer').replace(/\.local$/u, '').replace(/[^A-Za-z0-9 ._()-]/gu, '').slice(0, 60) || 'this computer'}`;
+
 class HostManager extends EventEmitter {
   /**
    * @param {{ file: string, tokensFile: string, localSocket: string, client: any, runtime: any,
@@ -97,11 +116,12 @@ class HostManager extends EventEmitter {
   /** The token names hosts.json keeps (prepareTokens keeps these). */
   static tokenNames(file) {
     const saved = readJson(file);
-    return (Array.isArray(saved?.hosts) ? saved.hosts : []).map((h) => h?.runnerId).filter((id) => typeof id === 'string' && scripts.RUNNER_ID_PATTERN.test(id));
+    return (Array.isArray(saved?.hosts) ? saved.hosts : []).map((h) => h?.runnerId).filter((id) => hostTokenName(id));
   }
 
   save() {
-    writePrivateJson(this.o.file, { hosts: this.hosts });
+    // A host in a Switch's trial (switchToExisting) is saved as it was until the switch is verified.
+    writePrivateJson(this.o.file, { hosts: this.hosts.map((h) => (this.live.get(h.id)?.switchSaved ? { ...h, ...this.live.get(h.id).switchSaved } : h)) });
   }
 
   host(id) {
@@ -139,6 +159,29 @@ class HostManager extends EventEmitter {
     return this.runtimeCache;
   }
 
+  /** The protocol this app's runner and server speak (shared/protocol.ts PROTOCOL_VERSION), or undefined. */
+  appProtocol() {
+    if (this.protocol === undefined) {
+      try {
+        this.protocol = Number(/export const PROTOCOL_VERSION = (\d+)/u.exec(readFileSync(join(this.o.runtime.root, 'shared', 'protocol.ts'), 'utf8'))?.[1]) || null;
+      } catch {
+        this.protocol = null;
+      }
+    }
+    return this.protocol ?? undefined;
+  }
+
+  /** Which host of this app's (or This computer) already uses a runner id, other than `h`. */
+  runnerIdTaken(id, h) {
+    if (id === 'runner-local') return 'This computer';
+    return this.hosts.find((x) => x !== h && x.runnerId === id)?.name;
+  }
+
+  /** Where this app's tunnel puts the local server's socket on the host: a guest's own, else ~/.tether/run/app.sock. */
+  remoteSocket(h) {
+    return h.use === 'guest' ? scripts.guestSocket(h.home, this.instance) : `${h.home}/.tether/run/app.sock`;
+  }
+
   bunVersion() {
     this.release ??= bunRelease();
     return this.release.version;
@@ -161,11 +204,18 @@ class HostManager extends EventEmitter {
     try {
       appRuntime = this.runtimeCache?.id;
     } catch {}
+    const guest = h.use === 'guest';
     return {
       id: h.id,
       alias: h.alias,
       name: h.name,
       runnerId: h.runnerId ?? null,
+      /** guest: uses the runner already there; own: this app installed its own; null: not asked yet */
+      use: h.use === 'guest' || h.use === 'own' ? h.use : h.setupDone ? 'own' : null,
+      /** a guest's runner: its name and the service that runs it */
+      guest: guest && h.guest ? { name: h.guest.name ?? h.runnerId, service: h.guest.service ?? null, upstreamsDir: h.guest.upstreamsDir ?? null } : null,
+      /** the runner already on the host, as the last check found it (own hosts may switch to it) */
+      existing: existingView(l.existing),
       /** connects when the app opens; else only on Connect */
       always: !!h.always,
       setupDone: !!h.setupDone,
@@ -178,10 +228,10 @@ class HostManager extends EventEmitter {
       os: h.os ?? null,
       osVersion: h.osVersion ?? null,
       arch: h.arch ?? null,
-      mode: h.mode ?? null,
-      runtimeId: h.runtimeId ?? null,
+      mode: guest ? null : (h.mode ?? null),
+      runtimeId: guest ? null : (h.runtimeId ?? null),
       appRuntimeId: appRuntime ?? null,
-      updateAvailable: !!(h.setupDone && h.runtimeId && appRuntime && h.runtimeId !== appRuntime),
+      updateAvailable: !guest && !!(h.setupDone && h.runtimeId && appRuntime && h.runtimeId !== appRuntime),
       hostKey: l.scan ? { hostname: l.scan.hostname, port: l.scan.port, keys: l.scan.keys.map((k) => ({ name: k.name, type: k.type, fingerprint: k.fingerprint })) } : null,
       error: l.error ?? null,
     };
@@ -244,6 +294,7 @@ class HostManager extends EventEmitter {
    */
   setup(id, { update = false, takeOver = false } = {}) {
     const h = this.host(id);
+    if (h.use === 'guest' && (update || takeOver)) return Promise.reject(new HostError(`Tether on this computer doesn't update or replace the runner on ${h.alias}: it is run by its own service. Update it there.`, 'guest_no_update'));
     return this.withLock(id, async () => {
       if (this.closed) return;
       const l = this.liveOf(id);
@@ -273,6 +324,13 @@ class HostManager extends EventEmitter {
           this.patch(h, values);
         },
         endpoint: () => ({ socket: `${h.home}/.tether/run/app.sock`, token: ensureToken(this.o.tokensFile, h.runnerId) }),
+        appProtocol: this.appProtocol(),
+        found: (f) => {
+          l.existing = f;
+        },
+        runnerIdTaken: (rid) => this.runnerIdTaken(rid, h),
+        // A guest's file in the runner's folder: its own socket, and the token named after the runner's id.
+        guestEndpoint: () => this.guestEndpoint(h),
         runnerEnv: (v) =>
           scripts.runnerEnvFor({
             home: h.home,
@@ -305,7 +363,7 @@ class HostManager extends EventEmitter {
         l.ssh = undefined;
       }
       if (result.ok) {
-        this.patch(h, { setupDone: true, connect: true });
+        this.patch(h, { setupDone: true, connect: true, ...(h.use ? {} : { use: 'own' }) });
         l.lingerCommand = undefined;
         this.log(`host ${h.alias}: ready`);
       } else if (!this.runnerOf(h) && h.connect === false) {
@@ -314,6 +372,172 @@ class HostManager extends EventEmitter {
       this.changed();
       return result;
     });
+  }
+
+  /**
+   * The answer to the existing step's question (a host not set up yet): 'guest' uses the runner
+   * already there (the one the last check found: its id becomes the host's), 'own' installs a
+   * separate one. Kept, so Check again never asks or switches again; then the setup goes on.
+   */
+  chooseRunner(id, choice) {
+    const h = this.host(id);
+    if (choice !== 'guest' && choice !== 'own') throw new Error('Invalid choice.');
+    if (h.use || h.setupDone) throw new HostError(`${h.alias} is set up already.`, 'chosen');
+    if (choice === 'guest') {
+      const f = this.liveOf(id).existing;
+      if (f?.state !== 'capable' || !scripts.hostRunnerId(f.runnerId)) throw new HostError(`${PRODUCT_NAME} hasn't found a runner it can use on ${h.alias}. Check again.`, 'stale');
+      const taken = this.runnerIdTaken(f.runnerId, h);
+      if (taken) throw new HostError(`Tether on this computer already uses that runner as ${taken}.`, 'existing_taken');
+      this.adopt(h, f);
+    } else {
+      this.patch(h, { use: 'own' });
+    }
+    this.log(`host ${h.alias}: ${choice === 'guest' ? `uses the runner already there (${h.runnerId})` : 'gets a separate runner'}`);
+    return this.setup(id);
+  }
+
+  /** What makes a host a guest of runner `f`: its id, and what Remove and the checks need. */
+  guestFields(f) {
+    return { use: 'guest', runnerId: f.runnerId, guest: { name: f.name, service: f.service ?? null, upstreamsDir: f.upstreamsDir, configDir: f.configDir ?? null, version: f.version ?? null }, runtimeId: undefined, mode: undefined, bun: undefined };
+  }
+
+  /** A host becomes a guest of runner `f`. Its old token goes. */
+  adopt(h, f) {
+    const old = h.runnerId;
+    this.patch(h, this.guestFields(f));
+    if (old && old !== f.runnerId) dropToken(this.o.tokensFile, old);
+  }
+
+  /** A guest's endpoint file: its own socket, and the token named after the runner's id. */
+  guestEndpoint(h) {
+    return { socket: scripts.guestSocket(h.home, this.instance), token: ensureToken(this.o.tokensFile, h.runnerId), kind: 'desktop', label: guestLabel(), instance: this.instance };
+  }
+
+  /**
+   * "Switch to the runner already on this host", for a host this app set up itself. Nothing of this
+   * app's own runner there is touched until the runner the check found is verified as this host's:
+   * this computer's file written in its folder, the tunnel to it up, and that runner connected here
+   * under its own id. Only then is this app's runner stopped and its service removed (its files in
+   * ~/.tether stay), and the host saved as a guest. Any failure on the way rolls back: this
+   * computer's file there goes, the host stays as it was (its own runner, running again if it had
+   * been stopped, and connected again if it was), and the error is thrown and shown on its page.
+   * Another computer's install there is left as it is. Resolves once switched and the guest's
+   * checklist (Check again) has run.
+   */
+  async switchToExisting(id) {
+    const h = this.host(id);
+    let reinstall = false;
+    await this.withLock(id, async () => {
+      if (h.use === 'guest') throw new HostError(`${h.alias} already uses the runner there.`, 'chosen');
+      const l = this.liveOf(id);
+      l.busy = 'setup';
+      l.error = undefined;
+      this.changed();
+      const ssh = this.ssh(h);
+      l.ssh = ssh;
+      const saved = { use: h.use, runnerId: h.runnerId, guest: h.guest, runtimeId: h.runtimeId, mode: h.mode, bun: h.bun };
+      let f;
+      let trial = false;
+      let joining = false;
+      let retiring = false;
+      try {
+        f = existingRunner(await ssh.probe(), this.appProtocol());
+        l.existing = f;
+        if (f.state !== 'capable') throw new HostError(`${PRODUCT_NAME} hasn't found a runner it can use on ${h.alias} any more. Check again.`, 'stale');
+        const taken = this.runnerIdTaken(f.runnerId, h);
+        if (taken) throw new HostError(`Tether on this computer already uses that runner as ${taken}.`, 'existing_taken');
+        // The trial: the host as a guest in memory only; hosts.json keeps its own setup until verified.
+        trial = true;
+        l.switchSaved = saved;
+        Object.assign(h, this.guestFields(f));
+        await ssh.prepareGuestFolder();
+        joining = true;
+        try {
+          await ssh.joinRunner(f, this.guestEndpoint(h), this.instance);
+        } catch (e) {
+          // Refused before writing anything: there is nothing to take away there.
+          if (JOIN_REFUSALS.has(e?.code)) joining = false;
+          throw e;
+        }
+        // The tunnel to this computer's socket there (the own runner's tunnel ends: it runs on), then
+        // the runner connected here under its id (the server takes that id only with its token).
+        await this.connectNow(h);
+        if (!this.runnerOf(h)) throw new HostError(`${f.runnerId} on ${h.alias} didn't connect to this computer.`, 'runner_not_connected');
+        retiring = true;
+        try {
+          await ssh.retireOwnRunner(this.instance);
+        } catch (e) {
+          // Another computer's install: nothing of this one's runs there, and theirs is left alone.
+          if (e?.code !== 'other_instance') throw e;
+        }
+        l.switchSaved = undefined;
+        this.save();
+        if (saved.runnerId && saved.runnerId !== f.runnerId && !this.runnerIdTaken(saved.runnerId, h)) dropToken(this.o.tokensFile, saved.runnerId);
+        this.log(`host ${h.alias}: switched to the runner already there (${h.runnerId})`);
+      } catch (e) {
+        const notes = trial ? await this.rollBackSwitch(h, ssh, { saved, f, joining, retiring }) : [];
+        reinstall = notes.includes('reinstall');
+        const said = notes.filter((n) => n !== 'reinstall');
+        l.error = [e?.message ?? String(e), ...said].join(' ');
+        this.log(`host ${h.alias}: switch failed, rolled back: ${e?.message ?? e}${said.length ? ` (${said.join(' ')})` : ''}`);
+        if (said.length && e instanceof Error) e.message = l.error;
+        throw e;
+      } finally {
+        l.busy = undefined;
+        l.ssh = undefined;
+        this.changed();
+      }
+    }).catch(async (e) => {
+      // Its own runner couldn't be started again as it was (its service went): today's setup puts it back.
+      if (reinstall) {
+        await this.setup(id).catch(() => {});
+        // The setup cleared the page's error: the switch's is what the person asked about.
+        this.liveOf(id).error = e?.message ?? String(e);
+        this.changed();
+      }
+      throw e;
+    });
+    // Switched and verified: the checklist as a guest (join, connect, harnesses), shown on its page.
+    return this.setup(id);
+  }
+
+  /**
+   * Undoes a switch that failed part way (switchToExisting): this computer's file in the runner's
+   * folder goes, the host's own fields come back, the adopted runner's token goes, and its own
+   * runner runs (started again if the retire had stopped it) and connects again when it was wanted.
+   * Returns what the person should know beyond the error ('reinstall': its service must be set up
+   * again, which the caller does once the lock is free).
+   */
+  async rollBackSwitch(h, ssh, { saved, f, joining, retiring }) {
+    const l = this.liveOf(h.id);
+    const notes = [`Nothing was switched: ${h.alias} keeps this computer's own runner.`];
+    // The tunnel to the guest's socket, if it was started (the own one is left as it is otherwise).
+    if (l.tunnel && l.tunnelFor !== `${this.remoteSocket({ ...h, ...saved })}\0${h.alias}`) {
+      l.tunnel.stop();
+      l.tunnel = undefined;
+      l.tunnelFor = undefined;
+    }
+    if (joining && f?.upstreamsDir && !this.closed) {
+      try {
+        await ssh.leaveRunner(f.upstreamsDir, this.instance);
+      } catch {
+        notes.push(`This computer's file may still be in ${f.upstreamsDir} on ${h.alias} (desktop-${this.instance}.json): remove it there.`);
+      }
+    }
+    Object.assign(h, saved);
+    l.switchSaved = undefined;
+    l.guestError = false;
+    this.save();
+    if (f?.runnerId && f.runnerId !== saved.runnerId && !this.runnerIdTaken(f.runnerId, h)) dropToken(this.o.tokensFile, f.runnerId);
+    if (retiring && !this.closed) {
+      let running = false;
+      try {
+        running = (await ssh.ensureRunning(this.instance)).running;
+      } catch {}
+      if (!running) notes.push('reinstall');
+    }
+    if (h.setupDone && h.connect !== false && !this.closed) this.tunnelFor(h).start();
+    return notes;
   }
 
   /** Checks again (after a fix, or Check again): the whole setup, fixing what it can. */
@@ -365,7 +589,8 @@ class HostManager extends EventEmitter {
 
   /** Take over: this computer's Tether installs its runner on a host another computer's set up. */
   takeOver(id) {
-    this.host(id);
+    const h = this.host(id);
+    if (h.use === 'guest') return Promise.reject(new HostError(`${h.alias} uses the runner already there: there's nothing to take over.`, 'guest_no_update'));
     return this.setup(id, { takeOver: true });
   }
 
@@ -401,12 +626,13 @@ class HostManager extends EventEmitter {
 
   tunnelFor(h) {
     const l = this.liveOf(h.id);
-    if (l.tunnel && l.tunnelFor === `${h.home}\0${h.alias}`) return l.tunnel;
+    const remoteSocket = this.remoteSocket(h);
+    if (l.tunnel && l.tunnelFor === `${remoteSocket}\0${h.alias}`) return l.tunnel;
     l.tunnel?.stop();
     const ssh = this.ssh(h);
     const tunnel = new HostTunnel({
       alias: h.alias,
-      remoteSocket: `${h.home}/.tether/run/app.sock`,
+      remoteSocket,
       localSocket: this.o.localSocket,
       env: this.env,
       configFile: this.env.TETHER_DESKTOP_SSH_CONFIG || undefined,
@@ -419,6 +645,7 @@ class HostManager extends EventEmitter {
       // Another computer's install stops the tunnel: nothing of its is touched.
       beforeStart: async () => {
         const ensure = async () => {
+          if (h.use === 'guest') return this.guestEnsure(h, ssh, tunnel);
           try {
             return await ssh.ensureRunning(this.instance, { clearSocket: true });
           } catch (e) {
@@ -444,8 +671,40 @@ class HostManager extends EventEmitter {
       this.changed();
     });
     l.tunnel = tunnel;
-    l.tunnelFor = `${h.home}\0${h.alias}`;
+    l.tunnelFor = `${remoteSocket}\0${h.alias}`;
     return tunnel;
+  }
+
+  /**
+   * A guest's check before each connect, CHECK ONLY: its runner must run and its file be in the
+   * runner's folder. Neither is fixed from here: the runner is started by its own service (or the
+   * person), and a file someone removed there is put back only by Check again.
+   */
+  async guestEnsure(h, ssh, tunnel) {
+    const l = this.liveOf(h.id);
+    const g = { runnerId: h.runnerId, upstreamsDir: h.guest?.upstreamsDir, service: h.guest?.service };
+    const r = await ssh.guestCheck(g, this.instance, { clearSocket: true });
+    let e;
+    const name = h.guest?.name && h.guest.name !== h.runnerId ? `${h.guest.name} (${h.runnerId})` : h.runnerId;
+    if (!r.running) {
+      e = r.serviceActive
+        ? new HostError(`${name} on ${h.alias} runs, but doesn't take another app any more (it was restarted without TETHER_UPSTREAMS_DIR?). On ${h.alias}, add TETHER_UPSTREAMS_DIR=1 to its runner.env and restart it. Tether on this computer never changes or restarts it for you.`, 'guest_not_joinable')
+        : new HostError(`${name} on ${h.alias} isn't running. On ${h.alias}, start it (systemctl --user start ${h.guest?.service || 'tether-runner'}); Tether on this computer never starts it for you. It connects again once it runs.`, 'guest_runner_down');
+    } else if (!r.joined) {
+      e = new HostError(`This computer's file in ${h.guest?.upstreamsDir ?? "the runner's folder"} on ${h.alias} is gone, so its runner doesn't connect here. Check again to put it back.`, 'guest_not_joined');
+    }
+    if (e) {
+      l.error = e.message;
+      l.guestError = true;
+      this.changed();
+      throw e;
+    }
+    if (l.guestError) {
+      l.error = undefined;
+      l.guestError = false;
+      this.changed();
+    }
+    return { running: true, started: false };
   }
 
   stopTunnel(h) {
@@ -468,11 +727,18 @@ class HostManager extends EventEmitter {
         if (this.runnerOf(h)) done(resolve);
       };
       const timer = setTimeout(async () => {
+        const secs = Math.round((this.o.runnerWaitMs ?? RUNNER_WAIT_MS) / 1000);
+        if (h.use === 'guest') {
+          // Not this app's runner: its log is its service's (journalctl), not in ~/.tether.
+          const svc = h.guest?.service || 'tether-runner';
+          done(reject, new HostError(`${h.guest?.name ?? h.runnerId} on ${h.alias} didn't connect to this computer within ${secs} seconds.${tunnel.detail ? ` ${tunnel.detail}` : ''} It reads its folder every 5 seconds; on ${h.alias}, "journalctl --user -u ${svc}" shows why it didn't.`, 'runner_not_connected'));
+          return;
+        }
         let log = [];
         try {
           log = await this.ssh(h).runnerLog();
         } catch {}
-        const e = new HostError(`The runner on ${h.alias} didn't connect within ${Math.round((this.o.runnerWaitMs ?? RUNNER_WAIT_MS) / 1000)} seconds.${tunnel.detail ? ` ${tunnel.detail}` : ''} The end of its log is below.`, 'runner_not_connected');
+        const e = new HostError(`The runner on ${h.alias} didn't connect within ${secs} seconds.${tunnel.detail ? ` ${tunnel.detail}` : ''} The end of its log is below.`, 'runner_not_connected');
         e.log = log;
         done(reject, e);
       }, this.o.runnerWaitMs ?? RUNNER_WAIT_MS);
@@ -566,14 +832,17 @@ class HostManager extends EventEmitter {
       this.changed();
       try {
         this.stopTunnel(h);
-        if (!forget && h.home) await this.ssh(h).removeAll(this.instance);
+        // A guest takes away only its own file and socket: the runner there stays as it is.
+        if (!forget && h.home && h.use === 'guest') {
+          if (h.guest?.upstreamsDir) await this.ssh(h).leaveRunner(h.guest.upstreamsDir, this.instance);
+        } else if (!forget && h.home) await this.ssh(h).removeAll(this.instance);
       } catch (e) {
         l.busy = undefined;
         l.error = e?.message ?? String(e);
         this.changed();
         throw e;
       }
-      if (h.runnerId) dropToken(this.o.tokensFile, h.runnerId);
+      if (h.runnerId && !this.runnerIdTaken(h.runnerId, h)) dropToken(this.o.tokensFile, h.runnerId);
       this.hosts = this.hosts.filter((x) => x.id !== id);
       this.live.delete(id);
       this.save();
@@ -583,4 +852,4 @@ class HostManager extends EventEmitter {
   }
 }
 
-module.exports = { appInstance, HostManager, validateHostId, runnerIdFor, cleanName, HOST_ID };
+module.exports = { appInstance, existingView, guestLabel, HostManager, validateHostId, runnerIdFor, cleanName, HOST_ID };

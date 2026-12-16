@@ -11,7 +11,10 @@
 // ssh -G for an alias starting with "forwards" lists a LocalForward and a DynamicForward.
 //   anything else runs the command. With -N (a tunnel) it waits until killed; drop* exits at once.
 // Service managers are shims that fail (systemctl, loginctl, launchctl, busctl), so a host here is
-// always "detached": nothing is ever started under this machine's real user manager.
+// always "detached": nothing is ever started under this machine's real user manager. Each call is
+// logged to $TETHER_FAKE_SSH_ROOT/shims.log ("<alias> <command> <args>"), so a test can check what
+// was asked of them. One exception, for a stand-in cloud runner: `systemctl --user is-active … <unit>`
+// answers "active" for a unit listed in the host home's .fake-active-units (one per line).
 // Every call's arguments are appended to $TETHER_FAKE_SSH_ROOT/calls.log.
 
 const { spawn } = require('node:child_process');
@@ -70,10 +73,11 @@ const shims = join(root, 'shims');
 mkdirSync(home, { recursive: true });
 mkdirSync(shims, { recursive: true });
 for (const name of ['systemctl', 'loginctl', 'launchctl', 'busctl']) {
-  writeFileSync(join(shims, name), '#!/bin/sh\nexit 1\n');
+  const active = name === 'systemctl' ? 'if [ "$1" = --user ] && [ "$2" = is-active ]; then for u in "$@"; do :; done; [ -f "$HOME/.fake-active-units" ] && grep -qx "$u" "$HOME/.fake-active-units" && exit 0; fi\n' : '';
+  writeFileSync(join(shims, name), `#!/bin/sh\necho "$FAKE_SSH_ALIAS ${name} $*" >> "$FAKE_SSH_ROOT/shims.log"\n${active}exit 1\n`);
   chmodSync(join(shims, name), 0o755);
 }
-const env = { HOME: home, PATH: `${shims}:${process.env.PATH}`, SHELL: '/bin/sh', LANG: 'C.UTF-8', USER: 'tester' };
+const env = { HOME: home, PATH: `${shims}:${process.env.PATH}`, SHELL: '/bin/sh', LANG: 'C.UTF-8', USER: 'tester', FAKE_SSH_ROOT: root, FAKE_SSH_ALIAS: alias };
 const child = spawn('sh', ['-c', command ?? 'true'], { cwd: home, env, stdio: ['pipe', 'inherit', 'inherit'] });
 process.stdin.pipe(child.stdin);
 child.stdin.on('error', () => {});
