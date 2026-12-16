@@ -311,12 +311,13 @@ export class TerminalControl {
   private async typeAtPrompt(s: Session, name: string, text: string, t: { sent: boolean }) {
     // Over: back to Tether took it (quit), the TUI is gone, or another one runs under its name.
     const over = () => this.typing.get(s.id) !== t || this.returning.has(s.id) || this.tuis.get(s.id) !== name;
+    const stopped = () => this.log(`${s.id}: stopped typing ${text}${t.sent ? " (typed already)" : ""}: its terminal closed or went back to Tether`);
     const until = Date.now() + (this.o.typeTimeoutMs ?? 60_000);
     let read: ScreenRead | undefined;
     while (Date.now() < until) {
-      if (over() || !(await this.o.tmux.has(name))) return;
+      if (over() || !(await this.o.tmux.has(name))) return stopped();
       const seen = await this.readScreen(s, name, 1);
-      if (over()) return;
+      if (over()) return stopped();
       read = seen ?? read;
       // A screen it couldn't read this time, a question (trust), one still drawing: looked at again.
       if (seen) {
@@ -329,7 +330,7 @@ export class TerminalControl {
           let after: ScreenRead | undefined;
           for (let i = 0; i < TYPE_CHECKS; i++) {
             await Bun.sleep(this.o.typePollMs ?? 250);
-            if (over()) return;
+            if (over()) return stopped();
             after = await this.readScreen(s, name, 1);
             if (after?.state === "idle" && (after.prompt ?? "normal") === "normal" && after.input?.trim() === text) return this.log(`${s.id}: typed ${text} in its terminal, for the person to run`);
           }

@@ -25,14 +25,14 @@ export interface TypeRequest {
 /** A new request to type `text`. */
 export const typeRequest = (text: string): TypeRequest => ({ text, id: crypto.randomUUID() });
 
-/** What the agent terminal's state (TerminalPanel TuiState) keeps for its first attach only. */
-type FirstAttach = { shown: boolean; stop?: boolean; type?: TypeRequest };
+/** What the agent terminal's state (TerminalPanel TuiState) keeps for its first attach only, and the picked command's note while it first shows. */
+type FirstAttach = { shown: boolean; stop?: boolean; type?: TypeRequest; note?: string };
 /** Attached: Stop and the command were that first attach's, spent now. */
 export const tuiAttached = <T extends FirstAttach>(t: T | null): T | null => (t && (t.stop || t.type) ? { ...t, stop: false, type: undefined } : t);
-/** Hidden (the chat shown instead): its view unmounts, and one mounted again neither stops nor types. */
-export const tuiHidden = <T extends FirstAttach>(t: T | null): T | null => t && { ...t, shown: false, stop: false, type: undefined };
+/** Hidden (the chat shown instead): its view unmounts, and one mounted again neither stops nor types (nor says the note again). */
+export const tuiHidden = <T extends FirstAttach>(t: T | null): T | null => t && { ...t, shown: false, stop: false, type: undefined, note: undefined };
 /** Shown again, as it was: nothing stopped or typed again. */
-export const tuiShown = <T extends FirstAttach>(t: T): T => ({ ...t, shown: true, stop: false, type: undefined });
+export const tuiShown = <T extends FirstAttach>(t: T): T => ({ ...t, shown: true, stop: false, type: undefined, note: undefined });
 
 export interface TermDeps {
   rpc: <K extends OpName>(runnerId: string, op: K, args: OpArgs<K>) => Promise<OpResult<K>>;

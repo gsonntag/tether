@@ -364,6 +364,16 @@ test("a picked command is typed on the terminal's first attach only: attached, h
   expect(tuiShown(asked).type).toBeUndefined();
 });
 
+test("the picked command's note shows over the terminal through its first attach, and goes once it's hidden or shown again", () => {
+  type Tui = { shown: boolean; wantTui: boolean; nonce: number; stop?: boolean; type?: { text: string; id: string }; note?: string };
+  const picked: Tui = { shown: true, wantTui: true, nonce: 1, note: "Type /doctor in Claude Code's terminal." };
+  // No type: attached, it's left as it is, note and all.
+  expect(tuiAttached(picked)).toBe(picked);
+  expect(tuiAttached({ ...picked, type: { text: "/hooks", id: "t1" } })?.note).toBe(picked.note);
+  expect(tuiHidden(picked)?.note).toBeUndefined();
+  expect(tuiShown(picked).note).toBeUndefined();
+});
+
 test("a new type request each time: its id is the runner's guard against typing it twice", () => {
   const a = typeRequest("/skills");
   const b = typeRequest("/skills");

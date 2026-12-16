@@ -41,6 +41,8 @@ export interface TuiState {
   stop?: boolean;
   /** a TUI-only command picked from the "/" menu: typed there once it's up (that first attach only; cleared once it attached) */
   type?: TypeRequest;
+  /** what picking it says ("Type /doctor in Claude Code's terminal."), over the terminal until it's hidden: the chat's box is covered */
+  note?: string;
   /** bumped to mount a fresh TUI view */
   nonce: number;
 }
@@ -305,6 +307,7 @@ export function TerminalPanel(props: ShellsProps | AgentProps) {
       />
       {metered && <div className="t-term-api-badge"><strong>{state!.billing!.label}</strong><span title={cost.detail}>{cost.text}</span></div>}
       {agentView && (!state?.billing || state?.billing.kind === "unknown") && <div className="t-inline-status">Billing unknown</div>}
+      {props.variant === "agent" && props.tui.note && <div className="t-inline-status t-term-note" role="status">{props.tui.note}</div>}
       {askBack && (
         <div className="t-term-ask" role="group" aria-label="Back to Tether">
           <span>{backQuestion(harness, state?.terminal?.background)}</span>

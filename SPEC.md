@@ -1118,7 +1118,9 @@ typed is what Enter picks. Keys and taps are as above.
   and lets what it typed land before it reads the screen; it quits with `/exit` only at an empty,
   plain prompt, and presses Enter only once the box holds exactly `/exit` (else Esc and Ctrl-C).
   The page forgets the request once the first attach is up, and when the terminal is hidden or
-  shown again. Claude and agy hand the session over; Codex and OpenCode join beside Tether. A
+  shown again. What picking it says ("/hooks is typed in Claude Code's terminal: press Enter there
+  to run it.", "Type /doctor in Claude Code's terminal.") shows over the terminal too, since the
+  terminal covers the chat's box, until the terminal is hidden. Claude and agy hand the session over; Codex and OpenCode join beside Tether. A
   terminal-only command the harness's own list has too (Claude's `/doctor`) carries the terminal
   list's marks, `terminal` and `typed`.
 - "needs the terminal" (class D: login-like, config, plugins, install, upgrade, billing; and the

@@ -3442,6 +3442,8 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 .t-paid-badge > span:first-child { flex: none; }
 .t-term-api-badge { display: flex; flex: none; flex-wrap: wrap; gap: 8px; padding: 7px 12px; background: var(--t-api); color: var(--t-api-ink); font-size: 12px; }
 .t-term-api-badge > span { border-left: 1px solid currentColor; padding-left: 8px; }
+/* What picking a terminal command says, over the terminal (it covers the chat's box). */
+.t-term-note { flex: none; padding: 7px 12px; color: var(--t-text); border-bottom: 1px solid var(--t-border); }
 .t-row-title.t-api-title { color: var(--t-api); }
 .t-billing-unknown { color: var(--t-muted); margin-right: 6px; }
 /* Settings: Railyard's page head, then the pages' list beside the one shown. */
