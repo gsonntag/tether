@@ -219,6 +219,11 @@ function registerHostHandlers() {
   handle('hosts:reject-key', ['string'], (h) => hosts.rejectHostKey(id(h)));
   handle('hosts:enable-linger', ['string'], (h) => hosts.enableLinger(id(h)));
   handle('hosts:take-over', ['string'], (h) => void hosts.takeOver(id(h)).catch(() => {}));
+  handle('hosts:choose-runner', ['string', 'string'], (h, choice) => {
+    if (choice !== 'guest' && choice !== 'own') throw new Error('Invalid choice.');
+    void hosts.chooseRunner(id(h), choice).catch(() => {});
+  });
+  handle('hosts:switch-to-existing', ['string'], (h) => hosts.switchToExisting(id(h)));
   handle('hosts:connect', ['string'], (h) => void hosts.connect(id(h)));
   handle('hosts:disconnect', ['string'], (h) => hosts.disconnect(id(h)));
   handle('hosts:set-always', ['string', 'boolean'], (h, on) => hosts.setAlways(id(h), on));

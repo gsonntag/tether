@@ -8,6 +8,10 @@
 // NO_STEPS=1 one from before checkpoint steps (turns only, no ⋯ on tool cards).
 // TETHER_TOKEN (default "dev") and RUNNER_HOME (default /home/me): for a local-mode server (the Mac
 // app's), whose tokens are per runner, with a second fake as the Local runner.
+// CONTEXT_USED=164000: every session's context in use (of 200k; from 70% the ring shows, and pressing
+// it sends /compact, which compacts here: a notice, and the context drops).
+// FAKE_UPSTREAMS='[{"kind":"cloud","label":"…","connected":true}]' puts hello's `upstreams` (the other
+// servers a runner also serves), FAKE_BUILD='{"commit":"…","date":"…","dirty":false,"behind":3}' its build.
 //
 // Checkpoint steps (claude:steps-1, codex:steps-2): a turn's steps in Diff → Turn, a diff per step,
 // the tool cards' ⋯ (toolCheckpoint), a restore to a step with its undo, and the line for the agent
@@ -83,7 +87,7 @@ function add(summary: Partial<SessionSummary> & { id: string; title: string; pro
   const s: Sess = {
     summary: { harness, nativeId: summary.id.slice(summary.id.indexOf(":") + 1), mode: "stored", status: "idle", updatedAt: now, billing, ...summary, title: `${prefix}${summary.title}` },
     messages,
-    state: { mode: "stored", status: "idle", model: "haiku", modelResolved: "claude-haiku-5-5", effort: "high", permissionMode: "acceptEdits", billing, ...(harness === "claude" ? { plan: PLAN } : {}), requests: [], queue: [], ...state },
+    state: { mode: "stored", status: "idle", model: "haiku", modelResolved: "claude-haiku-5-5", effort: "high", permissionMode: "acceptEdits", billing, ...(harness === "claude" ? { plan: PLAN } : {}), requests: [], queue: [], ...(process.env.CONTEXT_USED ? { context: { used: Number(process.env.CONTEXT_USED), total: 200_000 } } : {}), ...state },
     seq: 0,
     timers: [],
   };
@@ -308,7 +312,7 @@ add({ id: "claude:empty-1", title: "A session with a very long title that must b
 
 // ---------- canned screens (scripts/redesign-shots.mjs) ----------
 
-const LIVE = { mode: "live" as const, model: "opus", modelResolved: "claude-opus-5-5", effort: "high", context: { used: 61_400, total: 200_000 } };
+const LIVE = { mode: "live" as const, model: "opus", modelResolved: "claude-opus-5-5", effort: "high", context: { used: Number(process.env.CONTEXT_USED ?? 61_400), total: 200_000 } };
 
 // A busy session: finished tool cards, a running command, a running subagent, todos, thinking, markdown.
 const busyId = "claude:busy-1";
@@ -995,6 +999,8 @@ const conn = new Connection({
     // So Settings → Azure offers Copy (a well-formed key; nothing is ever sealed with it here).
     azureCopyKey: "MCowBQYDK2VuAyEAq7Zf3mPkV0x9cT2hN4sWbY1dRu8eJlGoXa6iKvLwMzQ",
     shared: [{ email: "sam@example.com", access: "drive" }, { email: "lee@example.com", access: "view" }],
+    ...(process.env.FAKE_UPSTREAMS ? { upstreams: JSON.parse(process.env.FAKE_UPSTREAMS) } : {}),
+    ...(process.env.FAKE_BUILD ? { build: JSON.parse(process.env.FAKE_BUILD) } : {}),
     ...(process.env.NO_PIN ? {} : { pinning: true }),
     ...(process.env.NO_SPAWNED ? {} : { spawnedFamily: true }),
     ...(process.env.NO_STEPS ? {} : { checkpointSteps: true }),
@@ -1636,6 +1642,16 @@ function send(s: Sess, text: string, sent?: string) {
     throw new Error(FAILS);
   }
   const at = (ms: number, f: () => void) => s.timers.push(setTimeout(f, ms));
+  if (text.trim() === "/compact") {
+    emit(s, { type: "msg", isNew: true, msg: { ...user(text, Date.now()), localCommand: true } });
+    emit(s, { type: "state", state: { status: "running", mode: "live" } });
+    at(1500, () => {
+      emit(s, { type: "msg", isNew: true, msg: { id: id("n"), role: "notice", level: "info", ts: Date.now(), parts: [{ type: "text", text: "Context compacted." }] } });
+      emit(s, { type: "state", state: { status: "idle", context: { used: 18_200, total: s.state.context?.total ?? 200_000 } } });
+      upsert(s);
+    });
+    return null;
+  }
   if (s.summary.title === "New session") s.summary.title = text.slice(0, 80);
   emit(s, { type: "msg", isNew: true, msg: user(sent ?? text, Date.now()) });
   emit(s, { type: "state", state: { status: "running", mode: "live" } });
