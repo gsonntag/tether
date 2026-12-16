@@ -7,7 +7,8 @@
 // Everything is apart from anything real: a temporary HOME, a throwaway SSH key, known_hosts and
 // ssh config under the temporary folder (passed to the app as TETHER_DESKTOP_SSH_CONFIG; ~/.ssh is
 // never read or written), the container's sshd on 127.0.0.1 only, test ports from 18950 (18955 with
-// --guest; E2E_SSH_PORT, E2E_APP_PORT, E2E_REGISTRY_PORT, E2E_CLOUD_PORT move them), the fake
+// --guest; E2E_SSH_PORT, E2E_APP_PORT, E2E_REGISTRY_PORT move them; the stand-in cloud server's is
+// a free one, or E2E_CLOUD_PORT checked free, and only the server this run started may answer it), the fake
 // harness on every runner. The container has no internet: its `bun install` reaches the npm
 // registry through a read-only pass-through (helpers/registry-proxy.mjs) over an `ssh -R` of the
 // test's own.
@@ -51,6 +52,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from '@playwright/test';
@@ -68,8 +70,22 @@ const PORT_BASE = GUEST ? 18955 : 18950;
 const SSH_PORT = Number(process.env.E2E_SSH_PORT || PORT_BASE);
 const APP_PORT = Number(process.env.E2E_APP_PORT || PORT_BASE + 1);
 const REGISTRY_PORT = Number(process.env.E2E_REGISTRY_PORT || PORT_BASE + 2);
-/** --guest: the stand-in cloud server's port, here and (over the test's ssh -R) on the host */
-const CLOUD_PORT = Number(process.env.E2E_CLOUD_PORT || PORT_BASE + 3);
+/**
+ * A port nothing listens on: the one asked for (checked free, the test fails when it's taken) or
+ * one the system picks. Free now; whether our server got it is checked by its pid (cloudServerIsOurs).
+ */
+function freePort(asked) {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', (e) => reject(new Error(`port ${asked} is taken (${e.code}): pick another with E2E_CLOUD_PORT`)));
+    probe.listen(asked ? Number(asked) : 0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+/** --guest: the stand-in cloud server's port, here and (over the test's ssh -R) on the host: free, never a fixed guess */
+const CLOUD_PORT = GUEST ? await freePort(process.env.E2E_CLOUD_PORT) : 0;
 const ORIGIN = `http://127.0.0.1:${APP_PORT}`;
 const SLOW_MS = 15_000;
 const tmpBase = process.env.E2E_TMP || '/tmp/claude-1001';
@@ -375,14 +391,36 @@ const CLOUD_ORIGIN = `http://127.0.0.1:${CLOUD_PORT}`;
 const bunBin = () => realpathSync(execFileSync('sh', ['-c', 'command -v bun'], { encoding: 'utf8', env: { PATH: process.env.PATH } }).trim());
 
 let cloudServer;
+/** Set when the stand-in cloud server ends: how (it must not, until cleanup). */
+let cloudServerEnded;
 /** The web app's client of the stand-in cloud server: dev mode makes a browser without a token the owner. */
 let cloud;
+
+/** The pids listening on 127.0.0.1:<port> (ss shows our own processes' pids). */
+const listeners = (port) => [...execFileSync('ss', ['-Hltnp', `sport = :${port}`], { encoding: 'utf8' }).matchAll(/pid=(\d+)/g)].map((m) => Number(m[1]));
+
+/**
+ * The server answering on CLOUD_PORT is the one this run spawned: it's still running and its pid is
+ * the port's only listener. Any other answer (a server left from another run, something else on the
+ * port while ours failed to bind) fails the test.
+ */
+function assertCloudServerIsOurs() {
+  const log = () => readFileSync(join(root, 'cloud-server.log'), 'utf8').split('\n').slice(-15).join('\n');
+  assert.ok(cloudServer && !cloudServerEnded, `the stand-in cloud server this run started has ended (${cloudServerEnded}):\n${log()}`);
+  const pids = [...new Set(listeners(CLOUD_PORT))];
+  assert.deepEqual(pids, [cloudServer.pid], `port ${CLOUD_PORT} is answered by pid ${pids.join(', ') || 'none'}, not by the stand-in cloud server this run started (pid ${cloudServer.pid}):\n${log()}`);
+}
 
 /** The stand-in "cloud": server/ in dev mode (no Foliation; runners present the token "dev"), loopback only. */
 async function startCloudServer() {
   const out = openSync(join(root, 'cloud-server.log'), 'a');
   cloudServer = spawn(bunBin(), [join(repo, 'server', 'src', 'index.ts')], { stdio: ['ignore', out, out], env: { PATH: process.env.PATH, HOME: home, LANG: 'C.UTF-8', PORT: String(CLOUD_PORT) } });
-  await until('the stand-in cloud server', () => fetch(`${CLOUD_ORIGIN}/api/health`, { signal: AbortSignal.timeout(1000) }).then((r) => r.ok, () => false), 30_000, 300);
+  cloudServer.on('exit', (code, signal) => (cloudServerEnded = signal ? `signal ${signal}` : `exit code ${code}`));
+  await until('the stand-in cloud server', async () => {
+    if (cloudServerEnded) return true; // said by the check below
+    return fetch(`${CLOUD_ORIGIN}/api/health`, { signal: AbortSignal.timeout(1000) }).then((r) => r.ok && listeners(CLOUD_PORT).includes(cloudServer.pid), () => false);
+  }, 30_000, 300);
+  assertCloudServerIsOurs();
   // A browser's socket: no Authorization header (with one, dev mode takes it for a runner's).
   class BrowserSocket extends WebSocket {
     constructor(url) {
@@ -587,6 +625,7 @@ async function guestScenario() {
   assert.deepEqual(cloudInstall(), install, "the cloud runner's install is byte-identical to before the join");
   assert.equal(cloudState(mineRe), state, "its state is byte-identical to before Remove");
   assert.equal(runnerCount(), 1);
+  assertCloudServerIsOurs();
   step("Remove host: only the app's file and socket went; the cloud runner runs on and its files are byte-identical");
   await quit();
 }
