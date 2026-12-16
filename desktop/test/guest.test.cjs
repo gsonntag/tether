@@ -327,6 +327,16 @@ test('the guest scripts only read the runner\'s things: no systemctl change, lau
   const retire = scripts.retireOwnScript(INSTANCE);
   assert.ok(!/\btether-runner\.service/.test(retire) && retire.includes('tether-desktop-runner.service'));
   assert.ok(!/rm -rf/.test(retire), 'its files stay');
+  // Its own tmux server goes with it (only the app's private socket), so no terminal or agent TUI is left unmanaged.
+  assert.match(retire, /TMUX_TMPDIR="\$T\/tmux" tmux -L tether-desktop kill-server/);
+  assert.ok(!/tmux -L tether kill-server|tmux kill-server/.test(retire), "never the default or the cloud runner's tmux");
+});
+
+test('join replaces a link at the guest file name instead of writing through it', () => {
+  const text = scripts.joinScript({ instance: INSTANCE, endpoint: { socket: '/s', token: 't' } });
+  const link = text.indexOf('if [ -L "./');
+  const mv = text.indexOf('mv -f "$tmp"');
+  assert.ok(link > 0 && link < mv, 'the link check comes right before the move');
 });
 
 test('join over the fake ssh: its file, mode 600 through mktemp and mv, in the folder the runner names; and leave takes only it', async (t) => {

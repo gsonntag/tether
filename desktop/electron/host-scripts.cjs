@@ -653,6 +653,8 @@ tmp=$(mktemp "./${name.replace(/\.json$/u, '')}.tmp.XXXXXX") || { echo "result=f
 cleanup='rm -f "$tmp"'
 printf '%s\\n' '${json}' > "$tmp" && chmod 600 "$tmp" || { rm -f "$tmp"; echo "result=failed"; exit 0; }
 here
+# A link at the name (to a folder, say) would take the file elsewhere: it goes first.
+if [ -L "./${name}" ]; then rm -f "./${name}"; fi
 mv -f "$tmp" "./${name}" || { rm -f "$tmp"; echo "result=failed"; exit 0; }
 echo "result=ok"
 `;
@@ -727,6 +729,9 @@ function retireOwnScript(instance) {
   return `${ownerCheck(instance)}
 [ -f "$T/state" ] || { echo "none=yes"; echo "result=ok"; exit 0; }
 ${stopScript()}
+# Its own tmux server (the private socket) and the terminals and agent TUIs in it: they outlive the
+# runner by design, so after a Switch nothing would manage them.
+[ -d "$T/tmux" ] && [ ! -L "$T/tmux" ] && command -v tmux >/dev/null 2>&1 && TMUX_TMPDIR="$T/tmux" tmux -L ${TMUX_SOCKET} kill-server >/dev/null 2>&1
 u="$HOME/.config/systemd/user/${UNIT}"
 w="$HOME/.config/systemd/user/default.target.wants/${UNIT}"
 a="$HOME/Library/LaunchAgents/${LABEL}.plist"
