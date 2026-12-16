@@ -5,6 +5,8 @@
 // ASK=1 adds a session that needs you; NO_ARCHIVE=1 answers setSessionArchived as a runner from before it;
 // NO_PIN=1 is a runner from before pinSession (no pin buttons);
 // NO_SPAWNED=1 one from before spawnedFamily (sessions an agent started don't show under it).
+// FAKE_UPSTREAMS='[{"kind":"cloud","label":"…","connected":true}]' puts hello's `upstreams` (the other
+// servers a runner also serves), FAKE_BUILD='{"commit":"…","date":"…","dirty":false,"behind":3}' its build.
 //
 // Canned screens for the redesign screenshots (scripts/redesign-shots.mjs): a busy session with tool
 // cards (claude:busy-1), requests (claude:request-1: a command to approve and a subagent's question),
@@ -908,6 +910,8 @@ const conn = new Connection({
     // So Settings → Azure offers Copy (a well-formed key; nothing is ever sealed with it here).
     azureCopyKey: "MCowBQYDK2VuAyEAq7Zf3mPkV0x9cT2hN4sWbY1dRu8eJlGoXa6iKvLwMzQ",
     shared: [{ email: "sam@example.com", access: "drive" }, { email: "lee@example.com", access: "view" }],
+    ...(process.env.FAKE_UPSTREAMS ? { upstreams: JSON.parse(process.env.FAKE_UPSTREAMS) } : {}),
+    ...(process.env.FAKE_BUILD ? { build: JSON.parse(process.env.FAKE_BUILD) } : {}),
     ...(process.env.NO_PIN ? {} : { pinning: true }),
     ...(process.env.NO_SPAWNED ? {} : { spawnedFamily: true }),
   }),

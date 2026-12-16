@@ -67,7 +67,7 @@ export function HostPage({ hostId }: { hostId: string }) {
       <div className="t-host-split">
         <div className="t-page-body">
           <div className="t-page-column">
-            <StatusSection host={host} />
+            <StatusSection host={host} runner={runner} />
             <HarnessesSection host={host} online={!!runner} harnesses={runner?.harnesses ?? []} />
             <SessionsSection host={host} />
             <ToolsSection host={host} runner={runner} />
@@ -79,7 +79,7 @@ export function HostPage({ hostId }: { hostId: string }) {
   );
 }
 
-function StatusSection({ host }: { host: HostView }) {
+function StatusSection({ host, runner }: { host: HostView; runner?: RunnerInfo }) {
   const { passed, current, later } = splitSteps(host.steps);
   const [showPassed, setShowPassed] = useState(false);
   const links = host.steps.flatMap((s) => s.links ?? []);
@@ -94,6 +94,7 @@ function StatusSection({ host }: { host: HostView }) {
         {/* Why the connection is down; a failed step says it itself below. */}
         {host.detail && host.state !== "connected" && !(current && current.status !== "running") ? <span className="t-host-detail"> · {host.detail}</span> : null}
       </div>
+      {host.use === "guest" && host.setupDone && <GuestRunnerNote host={host} runner={runner} />}
       {host.steps.length > 0 && (
         <div className="t-checklist" aria-label="Setup checklist">
           {passed.length > 0 && (
@@ -404,7 +405,7 @@ function SessionsSection({ host }: { host: HostView }) {
   );
 }
 
-/** The runner a guest uses: who runs it, its build, and which other apps use it too. */
+/** The runner a guest uses (under its status): who runs it, its build, and which other apps use it too. */
 function GuestRunnerNote({ host, runner }: { host: HostView; runner?: RunnerInfo }) {
   const name = host.guest?.name && host.guest.name !== host.runnerId ? `${host.guest.name} (${host.runnerId})` : (host.runnerId ?? "");
   const build = runner?.build;
@@ -414,7 +415,6 @@ function GuestRunnerNote({ host, runner }: { host: HostView; runner?: RunnerInfo
       <div className="t-host-quiet">
         Uses {name}, the runner already on {host.alias}, run by its own service{host.guest?.service ? ` (${host.guest.service})` : ""}.
         {build ? ` Runner build ${build.commit}${build.behind ? `, ${build.behind} behind` : ""}.` : ""} Tether on this computer never updates, restarts or removes it: update it on {host.alias}.
-        {host.osVersion ? ` · ${host.osVersion}` : ""}
       </div>
       {others.length > 0 && (
         <div className="t-host-quiet t-host-also" aria-label="Also used by">
@@ -433,6 +433,7 @@ function SwitchToExisting({ host }: { host: HostView }) {
   const [error, setError] = useState<string>();
   const e = host.existing!;
   const name = e.name && e.name !== e.runnerId ? `${e.name} (${e.runnerId})` : (e.runnerId ?? "the runner there");
+  const short = e.name ?? e.runnerId ?? "it";
   return (
     <div className="t-fix t-switch-runner" role="group" aria-label="Switch to the runner already on this host">
       <p className="t-fix-text">
@@ -445,11 +446,11 @@ function SwitchToExisting({ host }: { host: HostView }) {
       ) : (
         <>
           <p className="t-fix-text">
-            Tether stops this computer's own runner on {host.alias} (tether-desktop-runner) and removes its service; its files stay in <code>~/.tether</code> (its settings, keys and data). Sessions running in it stop; their transcripts stay and show under {name}. Then this computer connects to {name}. Every app connected to a runner gets full owner rights on it, this computer and your web app alike. Tether on this computer never updates, restarts or removes {name}.
+            Tether stops this computer's own runner on {host.alias} (tether-desktop-runner) and removes its service; its files stay in <code>~/.tether</code> (its settings, keys and data). Sessions running in it stop; their transcripts stay and show under {short}. Then this computer connects to {short}. Every app connected to a runner gets full owner rights on it, this computer and your web app alike. Tether on this computer never updates, restarts or removes {short}.
           </p>
           <div className="t-fix-actions">
             <Button
-              label={busy ? "Switching…" : `Switch to ${e.name ?? e.runnerId ?? "it"}`}
+              label={busy ? "Switching…" : `Switch to ${short}`}
               size="sm"
               variant="primary"
               isDisabled={busy || !!host.busy}
@@ -510,7 +511,7 @@ function ToolsSection({ host, runner }: { host: HostView; runner?: RunnerInfo })
         <Button label="Remove host" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => setConfirm(true)} />
       </div>
       {guest ? (
-        <GuestRunnerNote host={host} runner={runner} />
+        host.osVersion ? <div className="t-host-quiet">{host.osVersion}</div> : null
       ) : (
         <div className="t-host-quiet">
           {host.runtimeId ? `Runner ${host.runtimeId}${host.updateAvailable ? `; this app has ${host.appRuntimeId}` : ""}` : "The runner isn't installed yet."}
