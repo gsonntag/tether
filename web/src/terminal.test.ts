@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ServerToBrowser } from "../../shared/protocol";
 import { decodeChunk, encodeChunk } from "../../shared/wire";
-import { handoffPrompt, shellOpened, TermConn, type TermDeps } from "./terminal";
+import { handoffPrompt, shellOpened, TermConn, tuiAttached, tuiHidden, tuiShown, typeRequest, type TermDeps } from "./terminal";
 
 /** A relay and runner in miniature: records rpcs, answers openTerminal with fresh attach ids. */
 function fake() {
@@ -329,8 +329,8 @@ test("a shell that finishes opening never takes you off the agent's entry", () =
 test("a TUI-only command picked from the menu goes with the first attach only (the runner types it), never a reattach's", async () => {
   const f = fake();
   const c = new TermConn("r1", { sessionId: "claude:s" }, view().cb, f.deps);
-  await c.open(80, 24, false, "/skills");
-  expect(f.calls[0]).toEqual({ op: "openTerminal", args: { sessionId: "claude:s", cols: 80, rows: 24, type: "/skills" } });
+  await c.open(80, 24, false, { text: "/skills", id: "t1" });
+  expect(f.calls[0]).toEqual({ op: "openTerminal", args: { sessionId: "claude:s", cols: 80, rows: 24, type: "/skills", typeId: "t1" } });
   f.setLink(false);
   f.setLink(true);
   await tick();
@@ -338,8 +338,35 @@ test("a TUI-only command picked from the menu goes with the first attach only (t
   // Opened while the runner is away: it keeps the command for when it's back.
   f.setRunner(false);
   const d = new TermConn("r1", { sessionId: "claude:t" }, view().cb, f.deps);
-  await d.open(80, 24, true, "/hooks");
+  await d.open(80, 24, true, { text: "/hooks", id: "t2" });
   f.setRunner(true);
   await tick();
-  expect(f.calls.at(-1)).toEqual({ op: "openTerminal", args: { sessionId: "claude:t", cols: 80, rows: 24, stop: true, type: "/hooks" } });
+  expect(f.calls.at(-1)).toEqual({ op: "openTerminal", args: { sessionId: "claude:t", cols: 80, rows: 24, stop: true, type: "/hooks", typeId: "t2" } });
+});
+
+test("a picked command is typed on the terminal's first attach only: attached, hidden or shown again, it's spent", () => {
+  type Tui = { shown: boolean; wantTui: boolean; nonce: number; stop?: boolean; type?: { text: string; id: string } };
+  const asked: Tui = { shown: true, wantTui: true, nonce: 2, stop: true, type: { text: "/skills", id: "t1" } };
+  // Attached: nothing left to stop or type.
+  expect(tuiAttached(asked)).toEqual({ shown: true, wantTui: true, nonce: 2, stop: false, type: undefined });
+  const plain: Tui = { shown: true, wantTui: true, nonce: 2 };
+  expect(tuiAttached(plain)).toBe(plain);
+  expect(tuiAttached(null)).toBeNull();
+  // Show the chat, then the terminal again (its view mounts afresh): no second type, nor a Stop.
+  const hidden = tuiHidden(asked)!;
+  expect(hidden).toMatchObject({ shown: false, wantTui: true, nonce: 2 });
+  expect(hidden.type).toBeUndefined();
+  expect(hidden.stop).toBe(false);
+  const again = tuiShown(hidden);
+  expect(again).toMatchObject({ shown: true, nonce: 2 });
+  expect(again.type).toBeUndefined();
+  // Even shown again before it ever attached.
+  expect(tuiShown(asked).type).toBeUndefined();
+});
+
+test("a new type request each time: its id is the runner's guard against typing it twice", () => {
+  const a = typeRequest("/skills");
+  const b = typeRequest("/skills");
+  expect(a.text).toBe("/skills");
+  expect(a.id).not.toBe(b.id);
 });

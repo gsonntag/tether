@@ -42,6 +42,9 @@ import { HookServer, type HookReport } from "./hooks";
 import { tailBytes } from "../../../shared/shellRun";
 import { cleanEnv, forProgram, LEAVE_KEY, projectKey, shellName, swipeKeys, Tmux, tuiName } from "./tmux";
 
+/** How many times the box is read after typing (typePollMs apart) for it to hold just the command. */
+const TYPE_CHECKS = 8;
+
 export interface TerminalOptions {
   core: SessionCore;
   live: LiveControl;
@@ -63,10 +66,9 @@ export interface TerminalOptions {
   screenRetryMs?: number;
   /** how long the TUI's screen must show its prompt (no dialog) before Needs you clears */
   clearAfterMs?: number;
-  /** openTerminal's `type`: how long to wait for the TUI's prompt, how often to look, and how long a screen with no reader must stay unchanged */
+  /** openTerminal's `type`: how long to wait for the TUI's prompt, and how often to look */
   typeTimeoutMs?: number;
   typePollMs?: number;
-  typeSettleMs?: number;
   log?: (line: string) => void;
 }
 
@@ -203,7 +205,7 @@ export class TerminalControl {
 
   // ---------------- ops ----------------
 
-  async open(a: { sessionId?: string; shellId?: string; attachId: string; cols: number; rows: number; stop?: boolean; reattach?: boolean; type?: string }): Promise<{ attachId: string; target: string }> {
+  async open(a: { sessionId?: string; shellId?: string; attachId: string; cols: number; rows: number; stop?: boolean; reattach?: boolean; type?: string; typeId?: string }): Promise<{ attachId: string; target: string }> {
     let target: string;
     let typing: { s: Session; text: string } | undefined;
     if (a.shellId) {
@@ -220,9 +222,16 @@ export class TerminalControl {
       if (held) throw new Error(held);
       // Its TUI would take no read-only gate (SPEC §16a).
       if (s.summary.sideOf) throw new Error("A side chat is read-only: it has no terminal. Open the session's.");
+      // A command is typed on a terminal's first attach only: a reattach (the link back) never types.
+      if (a.reattach && a.type !== undefined) throw new Error("Tether types a command on a terminal's first attach only.");
       if (a.reattach && (!this.tuis.has(s.id) || this.returning.has(s.id))) throw new Error(TERMINAL_CLOSED);
-      // Checked before anything is handed over: a command it may not type opens nothing.
-      if (a.type !== undefined) typing = { s, text: this.typable(s, a.type) };
+      // Checked before anything is handed over: a command it may not type opens nothing. A request
+      // seen before (the same `typeId`: a page showing the terminal again) opens it, types nothing.
+      if (a.type !== undefined) {
+        const text = this.typable(s, a.type);
+        if (!a.typeId || !this.typeIds.has(a.typeId)) typing = { s, text };
+        if (a.typeId) this.noteTypeId(a.typeId);
+      }
       if (s.retry?.phase === "waiting") await this.o.live.cancelRetry(s.id);
       await this.enter(s, { stop: a.stop, cols: a.cols, rows: a.rows });
       target = this.nameOf(s.id);
@@ -234,22 +243,37 @@ export class TerminalControl {
     return { attachId: a.attachId, target };
   }
 
+  /** openTerminal `type` requests taken (their `typeId`s, the newest few hundred): one is typed once at most. */
+  private typeIds = new Set<string>();
+  private noteTypeId(id: string) {
+    this.typeIds.add(id.slice(0, 100));
+    for (const old of this.typeIds) {
+      if (this.typeIds.size <= 500) break;
+      this.typeIds.delete(old);
+    }
+  }
+  /** each session's pending type (one at a time: a newer one replaces it) */
+  private typing = new Map<string, symbol>();
+
   /**
    * openTerminal's `type` (SPEC §9 Commands): only a bare `/name` the harness's terminalCommands
-   * open (class C). Never an account or global one (class D), never anything with arguments.
+   * open and Tether types (class C, `typed`). Never an account or global one (class D), never
+   * anything with arguments.
    */
   private typable(s: Session, text: string): string {
     const c = parseCommand(text);
-    const own = c && !c.args ? this.o.core.adapter(s.summary.harness).terminalCommands?.find((t) => t.name === c.name && t.terminal === "opens") : undefined;
+    const own = c && !c.args ? this.o.core.adapter(s.summary.harness).terminalCommands?.find((t) => t.name === c.name && t.terminal === "opens" && t.typed) : undefined;
     if (!own) throw new Error(`Tether doesn't type ${text.trim().split(/\s/)[0] || "that"} in the terminal.`);
     return `/${own.name}`;
   }
 
   /**
-   * Types a command at the TUI's prompt once it's up: its screen read as idle at an empty, plain
-   * prompt, then Enter. A TUI that doesn't get there in time, or quits, gets nothing. A harness
-   * whose screen Tether can't read (Codex, OpenCode) never gets it typed: a steady screen may be a
-   * trust or startup question, and the command and Enter would answer it. Its terminal just opens.
+   * Types a command into the TUI's box once it's up: its screen read as idle at an empty, plain
+   * prompt. Never Enter: the person runs it there (SPEC §9 Commands). Then the box is read again: it
+   * must hold exactly that, else what was typed is cleared (C-u) at a plain prompt, and left alone
+   * under a question. A TUI that doesn't get there in time, quits, goes back to Tether, or gets a
+   * newer command to type gets nothing. A harness whose screen Tether can't read (Codex, OpenCode)
+   * never gets it typed: a steady screen may be a trust or startup question.
    */
   private async typeWhenUp(s: Session, text: string) {
     const name = this.nameOf(s.id);
@@ -259,25 +283,47 @@ export class TerminalControl {
       this.log(`${s.id}: ${text} wasn't typed: Tether can't read this harness's screen, so it can't tell its prompt from a question`);
       return;
     }
-    // Long enough for a question first (the folder trust one), which the person answers there.
-    const until = Date.now() + (this.o.typeTimeoutMs ?? 60_000);
-    let read: ScreenRead | undefined;
-    while (Date.now() < until) {
-      if (!(await this.o.tmux.has(name))) return;
-      const seen = await this.readScreen(s, name, 1);
-      read = seen;
-      // A screen it couldn't read this time: not ready (never typed into what it can't see).
-      const ready = !!seen && seen.state === "idle" && (seen.prompt ?? "normal") === "normal" && !seen.input;
-      if (ready) {
-        await this.o.tmux.type(name, text);
-        await Bun.sleep(300);
-        await this.o.tmux.keys(name, "Enter");
-        this.log(`${s.id}: typed ${text} in its terminal`);
-        return;
+    const me = Symbol(text);
+    this.typing.set(s.id, me);
+    // Over: a newer one took its place, or the TUI isn't the session's any more (back to Tether, quit).
+    const over = () => this.typing.get(s.id) !== me || this.returning.has(s.id) || this.tuis.get(s.id) !== name;
+    try {
+      // Long enough for a question first (the folder trust one), which the person answers there.
+      const until = Date.now() + (this.o.typeTimeoutMs ?? 60_000);
+      let read: ScreenRead | undefined;
+      while (Date.now() < until) {
+        if (over() || !(await this.o.tmux.has(name))) return;
+        const seen = await this.readScreen(s, name, 1);
+        read = seen;
+        // A screen it couldn't read this time: not ready (never typed into what it can't see).
+        const ready = !!seen && seen.state === "idle" && (seen.prompt ?? "normal") === "normal" && !seen.input;
+        if (ready) {
+          if (over()) return;
+          await this.o.tmux.type(name, text);
+          // The box redraws as the text lands (and its list of commands opens under it): read again
+          // for a couple of seconds until it holds just that.
+          let after: ScreenRead | undefined;
+          let plain = false;
+          for (let i = 0; i < TYPE_CHECKS; i++) {
+            await Bun.sleep(this.o.typePollMs ?? 250);
+            if (over()) return;
+            after = await this.readScreen(s, name, 1);
+            plain = !!after && after.state === "idle" && (after.prompt ?? "normal") === "normal";
+            if (plain && after!.input?.trim() === text) return this.log(`${s.id}: typed ${text} in its terminal, for the person to run`);
+          }
+          // Something else in the box (keys typed meanwhile, a redraw): cleared, not left half-typed.
+          if (plain) {
+            await this.o.tmux.keys(name, "C-u");
+            return this.log(`${s.id}: ${text} was typed but the box held ${JSON.stringify((after!.input ?? "").slice(0, 80))}; cleared`);
+          }
+          return this.log(`${s.id}: ${text} was typed, then the screen wasn't at its prompt (${after?.state ?? "unread"}); left as it is`);
+        }
+        await Bun.sleep(this.o.typePollMs ?? 500);
       }
-      await Bun.sleep(this.o.typePollMs ?? 500);
+      this.log(`${s.id}: ${text} wasn't typed: the terminal's prompt didn't come up${read ? ` (last read: ${read.state}, prompt ${read.prompt ?? "?"}${read.input ? ", text in its box" : ""})` : ""}`);
+    } finally {
+      if (this.typing.get(s.id) === me) this.typing.delete(s.id);
     }
-    this.log(`${s.id}: ${text} wasn't typed: the terminal's prompt didn't come up${read ? ` (last read: ${read.state}, prompt ${read.prompt ?? "?"}${read.input ? ", text in its box" : ""})` : ""}`);
   }
 
   /**

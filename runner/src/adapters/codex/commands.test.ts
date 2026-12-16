@@ -44,6 +44,8 @@ test("its TUI-only commands for the menu: each once, never Tether's own; /init (
     const r = codexCommandRoute(c.name, "");
     expect(r === undefined || "terminal" in r).toBe(true);
   }
-  for (const n of ["init", "config", "plugins", "archive", "delete", "worktree", "cd", "rc"]) expect(CODEX_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("needs");
+  for (const n of ["init", "config", "plugins", "archive", "delete", "worktree", "cd", "rc", "approve", "recap", "stop", "presets"]) expect(CODEX_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("needs");
+  // Codex's screen isn't read: nothing is typed for you, the terminal only opens.
+  expect(CODEX_TERMINAL_COMMANDS.some((c) => c.typed)).toBe(false);
   for (const n of ["vim", "theme", "pets", "exit", "logout"]) expect(names).not.toContain(n);
 });

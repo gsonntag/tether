@@ -38,8 +38,8 @@ const needs = (name: string, description: string): HarnessCommand => ({ name, de
 
 /**
  * OpenCode's TUI-only commands for the menu (SPEC §9 Commands, commands.md §4 classes C and D,
- * 1.19.6, its own words): "opens" ones open its terminal beside Tether (shared) and are typed
- * there; "needs" ones are providers, organizations, updates, and moving the session to another
+ * 1.19.6, its own words): "opens" ones open its terminal beside Tether (shared), where you type
+ * them (Tether can't read OpenCode's screen, so it types nothing); "needs" ones are providers, organizations, updates, and moving the session to another
  * folder or workspace, never typed for you. Left out as pointless in Tether: debug, editor, exit,
  * help, themes, thinking, timeline, timestamps.
  */

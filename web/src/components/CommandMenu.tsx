@@ -1,14 +1,15 @@
 // The menu over the message box (SPEC §9 Commands): a session's commands and skills, as "/" and the
 // name so far filter them, in sections (Tether's own, the harness's, skills, custom commands) under
-// small headers. The harness's terminal-only commands are greyed: "opens the terminal" (picked, it's
-// typed there) or "needs the terminal" (only said). The keys stay in the box (Composer); a mouse
+// small headers. The harness's terminal-only commands are greyed: "opens the terminal" (picked, it
+// opens there; "typed for you to run" where Tether types it into the box, never pressing Enter) or
+// "needs the terminal" (only said). The keys stay in the box (Composer); a mouse
 // press doesn't take focus.
 
 import { Fragment, useEffect, useRef } from "react";
 import { groupLabel, type CommandGroup, type HarnessCommand } from "../../../shared/commands";
 
 /** What a terminal-only entry says: `canOpen` false (no terminal here) makes every one "needs". */
-export const terminalNote = (c: HarnessCommand, canOpen: boolean) => (c.terminal === "opens" && canOpen ? "opens the terminal" : c.terminal ? "needs the terminal" : undefined);
+export const terminalNote = (c: HarnessCommand, canOpen: boolean) => (c.terminal === "opens" && canOpen ? (c.typed ? "opens the terminal, typed for you to run" : "opens the terminal") : c.terminal ? "needs the terminal" : undefined);
 
 export function CommandMenu({ items, starts = [], active, onPick, harness, canOpen = true }: { items: HarnessCommand[]; starts?: { group: CommandGroup; at: number }[]; active: number; onPick: (c: HarnessCommand) => void; harness?: string; canOpen?: boolean }) {
   const list = useRef<HTMLDivElement>(null);

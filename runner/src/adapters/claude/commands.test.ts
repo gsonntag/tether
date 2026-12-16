@@ -154,6 +154,10 @@ describe("the menu's sections and the terminal's own (C3)", () => {
     }
     for (const n of ["config", "plugin", "install", "upgrade", "bug", "cd"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("needs");
     for (const n of ["doctor", "hooks", "skills", "memory"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("opens");
+    // Typed into its box for you (its screen is read), never with Enter.
+    expect(CLAUDE_TERMINAL_COMMANDS.filter((c) => c.terminal === "opens").every((c) => c.typed)).toBe(true);
+    // A turn writing settings, a cloud agent pushing (spending, unasked), a swapped conversation: never typed.
+    for (const n of ["statusline", "autofix-pr", "teleport"]) expect(CLAUDE_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("needs");
     // Pointless or unsafe in Tether: not in the menu at all.
     for (const n of ["theme", "vim", "color", "buddy", "exit", "remote-control", "login", "logout"]) expect(names).not.toContain(n);
   });

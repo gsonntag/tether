@@ -55,19 +55,21 @@ test("its TUI-only commands for the menu: never Tether's own; settings only say 
   }
   expect(AGY_TERMINAL_COMMANDS.find((c) => c.name === "config")?.terminal).toBe("needs");
   expect(AGY_TERMINAL_COMMANDS.find((c) => c.name === "context")?.terminal).toBe("opens");
+  expect(AGY_TERMINAL_COMMANDS.filter((c) => c.terminal === "opens").every((c) => c.typed)).toBe(true);
 });
 
-test("a folder with no session: what a session there last listed, else the latest from any; kept across restarts; never a new conversation", async () => {
+test("a folder with no session: what a session there last listed, never another folder's; kept across restarts; never a new conversation", async () => {
   const file = join(mkdtempSync(join(tmpdir(), "tether-agy-cmds-")), "antigravity-commands.json");
   commandsIn(file);
   try {
     expect(keptCommands("/a")).toEqual([]);
     keepCommands([{ name: "goal" }, { name: "a-skill", description: "A's" }], "/a");
     keepCommands([{ name: "goal" }, { name: "b-skill" }], "/b");
-    // A reader's list (no folder) is only the latest.
+    // A reader's list (no folder) isn't any folder's.
     keepCommands([{ name: "goal" }, { name: "r" }]);
     expect(keptCommands("/a").map((c) => c.name)).toEqual(["goal", "a-skill"]);
-    expect(keptCommands("/c").map((c) => c.name)).toEqual(["goal", "r"]);
+    // A folder no session listed for: nothing, not the latest from another folder.
+    expect(keptCommands("/c")).toEqual([]);
     // A restart: read back from the file.
     commandsIn(file);
     expect(keptCommands("/b").map((c) => c.name)).toEqual(["goal", "b-skill"]);

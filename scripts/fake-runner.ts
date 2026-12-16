@@ -445,11 +445,11 @@ const HARNESS_COMMANDS: HarnessCommand[] = [
 ];
 /** Its TUI-only commands, as the runner's adapter lists them (CLAUDE_TERMINAL_COMMANDS, a few). */
 const TERMINAL_COMMANDS: HarnessCommand[] = [
-  { name: "doctor", description: "Health-check your setup and fix issues", terminal: "opens" },
-  { name: "hooks", description: "View hook configurations for tool events", terminal: "opens" },
-  { name: "memory", description: "Edit CLAUDE.md files and memory settings", terminal: "opens" },
-  { name: "skills", description: "List available skills", terminal: "opens" },
-  { name: "tasks", description: "View and manage this session's background work", terminal: "opens" },
+  { name: "doctor", description: "Health-check your setup and fix issues", terminal: "opens", typed: true },
+  { name: "hooks", description: "View hook configurations for tool events", terminal: "opens", typed: true },
+  { name: "memory", description: "Edit CLAUDE.md files and memory settings", terminal: "opens", typed: true },
+  { name: "skills", description: "List available skills", terminal: "opens", typed: true },
+  { name: "tasks", description: "View and manage this session's background work", terminal: "opens", typed: true },
   { name: "config", description: "Open settings", terminal: "needs" },
   { name: "plugin", description: "Manage Claude Code plugins", terminal: "needs" },
   { name: "upgrade", description: "Upgrade your plan", terminal: "needs" },

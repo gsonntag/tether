@@ -17,7 +17,8 @@ import { ArrowUpIcon, ChevronDownIcon, StopIcon } from "@heroicons/react/24/soli
 import { ClockIcon, CommandLineIcon, PaperClipIcon, PlusIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { formatSize, isImageType, type Attachment } from "../../../shared/attachments";
 import { ATTACH_MAX } from "../../../shared/limits";
-import { menuGroups, menuPick, menuQuery, needsTerminalHint, type HarnessCommand } from "../../../shared/commands";
+import { menuGroups, menuPick, menuQuery, type HarnessCommand } from "../../../shared/commands";
+import { terminalPick } from "../terminalPick";
 import { CommandMenu } from "./CommandMenu";
 import { composerMode, isShellText, shellWhen, keyAction, primaryAction, shellCommand, toggleShell, type ComposerAction } from "../composerKeys";
 import { prepare, upload } from "../upload";
@@ -102,9 +103,10 @@ export const Composer = forwardRef<
     harnessLabel?: string;
     /**
      * A terminal-only command picked from the menu (class C, `terminal: "opens"`): open the harness's
-     * terminal and type it there. None: no terminal here, and the menu says those need it.
+     * terminal, and type it into its box where Tether types (`typed`). None: no terminal here, and
+     * the menu says those need it. A string back: what to say under the box instead of the usual.
      */
-    onTerminalCommand?: (c: HarnessCommand) => void;
+    onTerminalCommand?: (c: HarnessCommand) => string | void;
     /** why this can't go as it is (said under the box, which keeps it), else undefined */
     refuse?: (text: string, files: number) => string | undefined;
     /**
@@ -276,11 +278,8 @@ export const Composer = forwardRef<
     if (how === "terminal" || how === "needs") {
       setMenuClosed(true);
       change("");
-      if (how === "terminal" && onTerminalCommand) {
-        setHint(undefined);
-        return onTerminalCommand(c);
-      }
-      return setHint(needsTerminalHint(c.name, harnessLabel ?? agent));
+      // What happened says so under the box: typed there for you to press Enter, for you to type, or needs it.
+      return setHint(terminalPick(c, how, harnessLabel ?? agent, onTerminalCommand));
     }
     if (how === "send") {
       setMenuClosed(true);

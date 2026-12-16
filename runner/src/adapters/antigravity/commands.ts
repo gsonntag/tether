@@ -23,7 +23,8 @@ export function agyCommandRoute(name: string, args: string): CommandRoute | unde
   return tetherRoute(name, args, TETHER_NAMES.antigravity) ?? (TUI_ONLY.has(name) ? { terminal: true } : undefined);
 }
 
-const opens = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "opens" });
+/** Typed into its box for you (its screen is read: never into a question); you press Enter there. */
+const opens = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "opens", typed: true });
 const needs = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "needs" });
 
 /**

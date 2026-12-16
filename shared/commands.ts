@@ -19,10 +19,16 @@ export interface HarnessCommand {
   custom?: boolean;
   /**
    * Only the harness's own terminal UI does it (commands.md classes C and D). "opens": picking it
-   * opens that terminal and types it there (openTerminal's `type`). "needs": an account or global
-   * setting, never typed for you; the menu only says so.
+   * opens that terminal (and, `typed`, types it into its box). "needs": an account or global
+   * setting, or one that would act on its own; never typed for you, the menu only says so.
    */
   terminal?: "opens" | "needs";
+  /**
+   * An "opens" one Tether types into the terminal's box for you once its prompt is up (openTerminal's
+   * `type`), never pressing Enter: you do, there. Absent: the terminal only opens (Tether can't read
+   * that harness's screen, so it can't tell its prompt from a question), and you type it.
+   */
+  typed?: boolean;
 }
 
 /** The menu's sections, in order: Tether's own, the harness's, skills, then custom commands. */
@@ -81,17 +87,21 @@ export function menuGroups(list: HarnessCommand[], query: string): { items: Harn
 /**
  * What picking an entry does: `fill` the box, or `send` it. Enter on a command that takes nothing,
  * or typed in full, sends. A terminal's own command `terminal`: it opens there (class C), or the
- * menu says it needs the terminal (class D, `needs`).
+ * menu says it needs the terminal (class D, `needs`). Tab only ever fills the box.
  */
 export function menuPick(c: HarnessCommand, text: string, key: "Enter" | "Tab" | "tap"): "fill" | "send" | "terminal" | "needs" {
+  if (key === "Tab") return "fill";
   if (c.terminal === "needs") return "needs";
   if (c.terminal === "opens") return "terminal";
-  if (key === "Tab" || key === "tap") return "fill";
+  if (key === "tap") return "fill";
   return !c.args || text.trim() === `/${c.name}` ? "send" : "fill";
 }
 
 /** What the menu says of a terminal's own command that it can't type for you (class D). */
 export const needsTerminalHint = (name: string, harness: string) => `/${name} needs the terminal: open ${harness}'s terminal from ⋯ and type it there.`;
+
+/** What the box says once an "opens" one is picked: typed there for you to run, or for you to type. */
+export const opensTerminalHint = (c: HarnessCommand, harness: string) => (c.typed ? `/${c.name} is typed in ${harness}'s terminal: press Enter there to run it.` : `Type /${c.name} in ${harness}'s terminal.`);
 
 export const needsTerminal = (name: string) => `/${name} needs the terminal.`;
 

@@ -41,6 +41,8 @@ test("the terminal's own are greyed and say what picking does: opens the termina
   expect(render("doc", false)).toContain("needs the terminal");
   expect(render("doc", false)).not.toContain("opens the terminal");
   expect(terminalNote({ name: "x", description: "", terminal: "opens" }, true)).toBe("opens the terminal");
+  // One Tether types into the box (never pressing Enter) says so.
+  expect(terminalNote({ name: "x", description: "", terminal: "opens", typed: true }, true)).toBe("opens the terminal, typed for you to run");
   expect(terminalNote({ name: "x", description: "" }, true)).toBeUndefined();
 });
 

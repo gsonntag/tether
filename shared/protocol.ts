@@ -515,7 +515,12 @@ export interface Ops {
    * RunnerInfo.folderCommands).
    */
   openTerminal: {
-    args: { sessionId?: string; shellId?: string; attachId?: string; cols: number; rows: number; stop?: boolean; reattach?: boolean; type?: string };
+    /**
+     * `type`: a TUI-only command (HarnessCommand `typed`) typed into the TUI's box once it's up,
+     * never with Enter; a first attach's only. `typeId`: that request's id, so a page showing the
+     * terminal again never gets it typed twice.
+     */
+    args: { sessionId?: string; shellId?: string; attachId?: string; cols: number; rows: number; stop?: boolean; reattach?: boolean; type?: string; typeId?: string };
     result: { attachId: string; target: string };
   };
   /**

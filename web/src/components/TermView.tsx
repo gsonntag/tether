@@ -7,7 +7,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { on, rpc } from "../connection";
 import { useStore } from "../store";
-import { Swipe, TermConn, type TermDeps, type TermStatus, type TermTarget } from "../terminal";
+import { Swipe, TermConn, type TermDeps, type TermStatus, type TermTarget, type TypeRequest } from "../terminal";
 import { copyable, plainDragSelects } from "../termSelect";
 import { copyByCommand, copyText } from "../clipboard";
 
@@ -58,7 +58,7 @@ export const TermView = forwardRef<
     /** stop a running turn on the first attach (the person said so) */
     stop?: boolean;
     /** a TUI-only command the runner types once the TUI is up (the first attach only, SPEC §9 Commands) */
-    type?: string;
+    type?: TypeRequest;
     /** the first attach failed (the runner's message) */
     onError?: (message: string) => void;
     onStatus?: (s: TermStatus) => void;

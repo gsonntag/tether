@@ -46,4 +46,5 @@ test("its TUI-only commands for the menu: never Tether's own; providers, updates
   }
   for (const n of ["connect", "update", "move", "org"]) expect(OPENCODE_TERMINAL_COMMANDS.find((c) => c.name === n)?.terminal).toBe("needs");
   expect(OPENCODE_TERMINAL_COMMANDS.find((c) => c.name === "mcps")?.terminal).toBe("opens");
+  expect(OPENCODE_TERMINAL_COMMANDS.some((c) => c.typed)).toBe(false);
 });

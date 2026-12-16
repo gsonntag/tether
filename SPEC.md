@@ -1091,18 +1091,28 @@ typed is what Enter picks. Keys and taps are as above.
 (`terminalCommands`, commands.md classes C and D), shown greyed in the harness's section:
 - "opens the terminal" (class C: Claude's `/doctor`, `/hooks`, `/memory`, `/skills`, …; Codex's
   `/mcp`, `/ps`, …; agy's `/context`, `/mcp`, …; OpenCode's `/mcps`, `/skills`). Picking
-  one (any key, or a tap) opens the harness's own terminal as the ⋯ menu's "Open … in terminal"
-  does, asking first when a turn runs, and the runner types the command at its prompt once the
-  TUI is up (`openTerminal`'s `type`: read from its screen as idle at an empty prompt; given up
-  after a minute, typed once, never on a reattach). A harness whose screen Tether can't read (Codex,
-  OpenCode) never gets it typed, since a steady screen may be a trust or startup question: its
-  terminal just opens, and you type it there. Claude and agy hand the session over; Codex and
-  OpenCode join beside Tether. The runner types only a bare `/name` its adapter lists as "opens".
+  one (Enter, or a tap; Tab only fills the box) opens the harness's own terminal as the ⋯ menu's
+  "Open … in terminal" does, asking first when a turn runs. On Claude and agy, whose screen Tether
+  reads, the menu says "opens the terminal, typed for you to run" (`HarnessCommand.typed`): the
+  runner types the command into the TUI's box once it's up (`openTerminal`'s `type`: read from its
+  screen as idle at an empty prompt; given up after a minute) and **never presses Enter**: you run
+  it there. It reads the box again after typing: anything but exactly the command there, at a plain
+  prompt, is cleared (Ctrl-U); under a question it's left alone. It's typed once: never on a
+  reattach (refused), never for a request it has seen (`typeId`: a page showing the terminal again),
+  one pending per session (a newer one replaces it), dropped when the session goes back to Tether or
+  its TUI quits; the page forgets it once the first attach is up, and when the terminal is hidden or
+  shown again. A harness whose screen Tether can't read (Codex, OpenCode) never gets it typed, since a
+  steady screen may be a trust or startup question: its terminal just opens, and the box says "Type
+  /mcp in Codex's terminal." Claude and agy hand the session over; Codex and OpenCode join beside
+  Tether. The runner types only a bare `/name` its adapter lists as "opens" and `typed`.
 - "needs the terminal" (class D: login-like, config, plugins, install, upgrade, billing; and the
-  ones that would take the session from under Tether, or write files on their own: Codex's `/init`
-  (it writes AGENTS.md), Claude's `/cd`, Codex's `/archive`, `/delete`,
-  `/worktree`, `/cd`, OpenCode's `/move`, `/workspaces`). Never typed for you: picking one only says
-  "/name needs the terminal: open <harness>'s terminal from ⋯ and type it there." under the box.
+  ones that would take the session from under Tether, act on their own, or write files on their own:
+  Codex's `/init` (it writes AGENTS.md), Claude's `/cd`, `/statusline` (a turn that writes
+  `~/.claude/settings.json`), `/autofix-pr` (a cloud agent pushing to the PR, spending unasked),
+  `/teleport` (swaps the conversation under Tether), Codex's `/archive`, `/delete`, `/worktree`,
+  `/cd`, `/approve`, `/recap`, `/stop`, `/presets`, OpenCode's `/move`, `/workspaces`). Never typed
+  for you: picking one only says "/name needs the terminal: open <harness>'s terminal from ⋯ and type
+  it there." under the box.
 - Pointless in Tether (themes, vim, color, buddy, exit, voice, keybindings, …) and the unsafe
   remote-control stay out of the menu. Where there's no terminal (a side chat, a subagent, a runner
   without `folderCommands`), every one of them only "needs the terminal".
@@ -1112,15 +1122,20 @@ typed is what Enter picks. Keys and taps are as above.
 runner: no menu in a draft). It's the adapter's list for the folder with nothing started that
 stays: Claude's throwaway process (on the picked Claude account's config folder, for its plugins);
 Codex's `skills/list`; OpenCode's server list; Antigravity's from what its sessions last listed
-there (else anywhere), kept across restarts in `antigravity-commands.json`, since asking agy for a
-folder would make a saved conversation. A folder that isn't there has none. Tether's commands for a
+there (a folder none listed for has none: another folder's skills aren't this one's), kept across
+restarts in `antigravity-commands.json`, since asking agy for a folder would make a saved
+conversation. A folder that isn't there has none. Claude's throwaway process runs in the folder with
+its settings: the project's settings and its SessionStart hooks run when "/" is typed in a draft,
+before anything else was started there. Tether's commands for a
 session that isn't there yet (`/fork`, `/status`, `/diff`, `/clear`, …) are left out. `/model`,
 `/effort`, `/mode` (and the harness's names for them) and `/plan` set the draft's chips instead
 of starting a session, and say so under the box ("Mode: Plan"; an unknown name says so and the box
 keeps it); `/plan <text>` starts the session in Plan mode with the text. Anything else (`/rename`,
 the harness's commands, skills) goes with the first message as typed. Picking an "opens the
-terminal" one starts the session in the harness's terminal (as ⋯ "Start in … terminal") with the
-command typed there.
+terminal" one Tether types starts the session in the harness's terminal (as ⋯ "Start in …
+terminal") with the command typed into its box, for you to press Enter; one it doesn't type
+(Codex, OpenCode) starts nothing, and the box says to start the session in its terminal and type it
+there.
 
 What a typed command does (Claude Code 2.1.316, Codex 0.164; checked on real runs):
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { commandMenu, findMode, groupLabel, groupOf, instantRoute, menuGroups, TETHER_NAMES, theirs, withTetherCommands, menuMatches, menuPick, menuQuery, parseCommand, tetherRoute, type HarnessCommand } from "./commands";
+import { commandMenu, findMode, groupLabel, groupOf, instantRoute, menuGroups, opensTerminalHint, TETHER_NAMES, theirs, withTetherCommands, menuMatches, menuPick, menuQuery, parseCommand, tetherRoute, type HarnessCommand } from "./commands";
 
 const list: HarnessCommand[] = [
   { name: "posthog:compact-thing", description: "" },
@@ -243,11 +243,18 @@ describe("the menu in sections, and the terminal's own (C3)", () => {
     expect(e).toEqual({ items: [], starts: [], active: 0 });
   });
 
-  test("picking a terminal's own: it opens there (C), or only says it needs the terminal (D), whatever the key", () => {
-    for (const k of ["Enter", "Tab", "tap"] as const) {
+  test("picking a terminal's own: it opens there (C), or only says it needs the terminal (D); Tab only fills the box", () => {
+    for (const k of ["Enter", "tap"] as const) {
       expect(menuPick({ name: "hooks", description: "", terminal: "opens" }, "/ho", k)).toBe("terminal");
       expect(menuPick({ name: "config", description: "", terminal: "needs" }, "/config", k)).toBe("needs");
     }
+    expect(menuPick({ name: "hooks", description: "", terminal: "opens" }, "/ho", "Tab")).toBe("fill");
+    expect(menuPick({ name: "config", description: "", terminal: "needs" }, "/co", "Tab")).toBe("fill");
+  });
+
+  test("what the box says after an \"opens\" pick: typed there for you to run (never Enter), or for you to type", () => {
+    expect(opensTerminalHint({ name: "hooks", description: "", terminal: "opens", typed: true }, "Claude Code")).toBe("/hooks is typed in Claude Code's terminal: press Enter there to run it.");
+    expect(opensTerminalHint({ name: "mcp", description: "", terminal: "opens" }, "Codex")).toBe("Type /mcp in Codex's terminal.");
   });
 });
 

@@ -62,6 +62,15 @@ export function draftCommand(harness: HarnessId, text: string, chips: DraftChips
 }
 
 /**
+ * What a draft's Send starts the session with: the text as typed, or `/plan <text>`'s text in Plan
+ * mode (`over`: the chips it sets, which start() uses at once, before a render has them).
+ */
+export function draftSend(harness: HarnessId, text: string, chips: DraftChips): { text: string; over?: Partial<Picks> } {
+  const r = draftCommand(harness, text, chips);
+  return r?.then ? { text: r.then, ...(r.pick ? { over: r.pick } : {}) } : { text };
+}
+
+/**
  * Whether a draft has a "/" menu: its runner is up and takes listFolderCommands (an older runner
  * doesn't say folderCommands: no menu, and a typed command goes with the first message as before),
  * and the folder is there (No folder: the home folder).

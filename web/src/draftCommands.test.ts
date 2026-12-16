@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { draftCommand, draftHasMenu, draftMenu, type DraftChips } from "./draftCommands";
+import { draftCommand, draftHasMenu, draftMenu, draftSend, type DraftChips } from "./draftCommands";
 
 const chips: DraftChips = {
   modelChoices: [{ id: "default", label: "Default" }, { id: "haiku", label: "Haiku 5.5" }, { id: "opus", label: "Opus 5" }],
@@ -60,4 +60,16 @@ test("a draft's menu leaves out Tether's commands for a session that isn't there
   const list = ["model", "effort", "mode", "plan", "rename", "clear", "new", "fork", "status", "diff", "copy", "export", "resume", "usage", "login"].map((name) => ({ name, description: "", tether: true }));
   const harness = [{ name: "compact", description: "" }, { name: "grill-me", description: "", skill: true }, { name: "hooks", description: "", terminal: "opens" as const }];
   expect(draftMenu([...list, ...harness]).map((c) => c.name)).toEqual(["model", "effort", "mode", "plan", "rename", "compact", "grill-me", "hooks"]);
+});
+
+test("a draft's Send: /plan <text> starts with its text in Plan mode (over.mode, before a render has the chip); else as typed", () => {
+  expect(draftSend("claude", "/plan look at the parser", chips)).toEqual({ text: "look at the parser", over: { mode: "plan" } });
+  expect(draftSend("claude", "hello", chips)).toEqual({ text: "hello" });
+  // agy's /plan is its own: as typed, in the mode picked.
+  expect(draftSend("antigravity", "/plan the refactor", chips)).toEqual({ text: "/plan the refactor" });
+  // start() takes the mode from `over` first (DraftSession.tsx).
+  const { readFileSync } = require("node:fs");
+  const draft = readFileSync(require("node:path").join(import.meta.dir, "components/DraftSession.tsx"), "utf8") as string;
+  expect(draft).toContain("permissionMode: o.over?.mode ?? s.mode");
+  expect(draft).toContain("await start(go.text, staged, false, go.over ? { over: go.over } : {});");
 });

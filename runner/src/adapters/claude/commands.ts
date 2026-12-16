@@ -52,21 +52,23 @@ export function claudeCommandRoute(name: string, args: string): CommandRoute | u
 
 export { needsTerminal };
 
-const opens = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "opens" });
+/** Typed into its box for you (its screen is read: never into a question); you press Enter there. */
+const opens = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "opens", typed: true });
 const needs = (name: string, description: string): HarnessCommand => ({ name, description, terminal: "needs" });
 
 /**
  * Claude Code's TUI-only commands for the menu (SPEC §9 Commands, commands.md §1 classes C and D,
- * 2.1.346, its own words): "opens" ones open its terminal and are typed there; "needs" ones are
- * account, install or global settings, never typed for you (and /cd, which would move the session
- * out of its folder under Tether). Claude Code can't report these as such. Left out as pointless in
+ * 2.1.346, its own words): "opens" ones open its terminal and are typed into its box, for you to
+ * run with Enter there; "needs" ones are account, install or global settings, never typed for you
+ * (and /cd, which would move the session out of its folder under Tether; /statusline, a turn that
+ * writes ~/.claude/settings.json; /autofix-pr, a cloud agent pushing to the PR, spending without a
+ * question; /teleport, which swaps the conversation under Tether). Claude Code can't report these as such. Left out as pointless in
  * Tether: background, buddy, color, exit, focus, help, ide, keybindings, mobile, powerup, radio,
  * restart, stickers, terminal-setup, theme, tui, voice; and remote-control, which hands the session
  * to claude.ai.
  */
 export const CLAUDE_TERMINAL_COMMANDS: HarnessCommand[] = [
   opens("add-dir", "Add a working directory"),
-  opens("autofix-pr", "Monitor and autofix any issues with the current PR"),
   opens("chrome", "Open Claude in Chrome settings"),
   opens("claude-in-chrome", "Let Claude browse and interact with pages in your Chrome"),
   opens("doctor", "Health-check your setup and fix issues"),
@@ -76,11 +78,9 @@ export const CLAUDE_TERMINAL_COMMANDS: HarnessCommand[] = [
   opens("send-to-project", "Send this session's work to a Claude Project"),
   opens("ship", "Open a pull request if there is none, review your change, then watch it"),
   opens("skills", "List available skills"),
-  opens("statusline", "Set up the status line"),
   opens("steward", "Watch your open pull request in this session and fix what comes up"),
   opens("subtask", "Send a subagent off with your full context; its result comes back here"),
   opens("tasks", "View and manage this session's background work"),
-  opens("teleport", "Resume a cloud session here"),
   opens("workflows", "Browse running and completed workflows"),
   needs("access", "View the verification programs your account is in"),
   needs("bug", "Report a bug or share your session"),
@@ -99,6 +99,9 @@ export const CLAUDE_TERMINAL_COMMANDS: HarnessCommand[] = [
   needs("sandbox", "Configure the sandbox"),
   needs("upgrade", "Upgrade your plan"),
   needs("web-setup", "Set up cloud sessions with your GitHub account"),
+  needs("teleport", "Resume a cloud session here"),
+  needs("statusline", "Set up the status line"),
+  needs("autofix-pr", "Monitor and autofix any issues with the current PR"),
 ];
 
 /**

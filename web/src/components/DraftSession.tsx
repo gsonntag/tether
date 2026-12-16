@@ -19,7 +19,7 @@ import type { WorkspaceInfo } from "../../../shared/worktree";
 import { AGENT_NAMES, HARNESS_LABELS, type HarnessId, type ProjectInfo } from "../../../shared/transcript";
 import { useAccountLabel } from "../accountLabel";
 import { rpc } from "../connection";
-import { draftCommand, draftHasMenu, draftMenu } from "../draftCommands";
+import { draftCommand, draftHasMenu, draftMenu, draftSend } from "../draftCommands";
 import { CHECK_DELAY_MS, folderBlocked } from "../folderCheck";
 import { agentChoices, draftSettings, HARNESS_KEY, isNoFolder, NO_FOLDER, pickHarness, remembered, rememberStart, runnerFolder, startableHarnesses, startSession, tildePath, type Picks, type StartChoice, type StartDeps, type Staged } from "../newSession";
 import { navigate, openDraft, openSession, replaceSession } from "../route";
@@ -338,8 +338,16 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
       loadCommands={commandsUp ? () => rpc(runnerId, "listFolderCommands", { harness, projectPath: path, ...(source && sources ? { source } : {}) }).then((r) => draftMenu(r.commands)) : undefined}
       commandsFor={`${runnerId}\u0000${harness}\u0000${path}\u0000${source ?? ""}`}
       harnessLabel={HARNESS_LABELS[harness]}
-      // A TUI-only command: the session starts in the harness's terminal, which gets it typed.
-      onTerminalCommand={commandsUp && !noTerminal && !busy && !disabled ? (c) => void start("", [], true, { type: `/${c.name}` }).catch((e) => setError((e as Error).message)) : undefined}
+      // A TUI-only command Tether types: the session starts in the harness's terminal, which gets it
+      // typed into its box. One it doesn't (Codex, OpenCode): nothing starts; the box says how.
+      onTerminalCommand={
+        commandsUp && !noTerminal && !busy && !disabled
+          ? (c) => {
+              if (!c.typed) return `Type /${c.name} in ${HARNESS_LABELS[harness]}'s terminal: start the session there (Start in ${HARNESS_LABELS[harness]}'s terminal), then type it.`;
+              void start("", [], true, { type: `/${c.name}` }).catch((e) => setError((e as Error).message));
+            }
+          : undefined
+      }
       answer={(t) => {
         const r = draftCommand(harness, t, s);
         // `/plan <text>` starts the session with its text (onSend).
@@ -348,12 +356,10 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
         return { say: r.say, keep: r.warn };
       }}
       onSend={async (_kind, text, _attachments, staged) => {
-        const r = draftCommand(harness, text, s);
-        if (r?.then) {
-          if (r.pick) setPick(r.pick);
-          return start(r.then, staged, false, { over: r.pick });
-        }
-        await start(text, staged);
+        // `/plan <text>`: its text, in Plan mode (the chip set now, and the session started so).
+        const go = draftSend(harness, text, s);
+        if (go.over) setPick(go.over);
+        await start(go.text, staged, false, go.over ? { over: go.over } : {});
       }}
       onStop={async () => {}}
       onFailed={setError}
