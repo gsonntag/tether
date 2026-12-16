@@ -33,7 +33,7 @@ async function runHooks(event: "PreToolUse" | "PostToolUse", input: Record<strin
         const m = group.matcher ?? "";
         if (m !== "*" && m !== "" && !new RegExp(`^(?:${m})$`).test(tool)) continue;
         for (const h of group.hooks ?? []) {
-          const proc = Bun.spawn(["sh", "-c", h.command], { cwd: dir, stdin: new Blob([JSON.stringify({ ...input, hookEventName: event })]), stdout: "pipe", stderr: "ignore" });
+          const proc = Bun.spawn(["sh", "-c", h.command], { cwd: dir, env: process.env, stdin: new Blob([JSON.stringify({ ...input, hookEventName: event })]), stdout: "pipe", stderr: "ignore" });
           const timer = setTimeout(() => proc.kill(), (h.timeout ?? 30) * 1000);
           const out = await new Response(proc.stdout).text();
           await proc.exited;
@@ -124,7 +124,7 @@ async function prompt(id: number, p: any) {
       return `Made 1 replacement in ${a}`;
     });
     await call(sid, "call_r1", "run_command", "execute", { CommandLine: "echo made > made.txt", WaitMsBeforeAsync: 5000 }, async () => {
-      await Bun.spawn(["sh", "-c", "echo made > made.txt"], { cwd: loadedCwd }).exited;
+      await Bun.spawn(["sh", "-c", "echo made > made.txt"], { cwd: loadedCwd, env: process.env }).exited;
       return "Command exited with code 0.\n\nNo output from the command.";
     });
     // Read calls match no hook.
