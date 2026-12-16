@@ -223,8 +223,14 @@ const MERGED_CONFIG = ["runner.json", "notices.json", "shell-cards", "attachment
 const MERGED_DATA = ["costs.json", "credentials.json", "claude-accounts"];
 /** Named Azure keys a credentials file may hold: the runner refuses the whole file at AZURE_MAX_KEYS. */
 export const AZURE_NAMED_MAX = AZURE_MAX_KEYS - 1;
-/** A runner's atomic writes leave `<name>.<pid>.tmp` or `<name>.tmp` after a crash. */
-const isTemp = (name: string) => /\.(\d+\.)?tmp$/.test(name);
+/**
+ * A runner's atomic writes leave `<name>.<pid>.tmp` or `<name>.tmp` after a crash: only for a file
+ * the runner keeps there (`names`). Any other `*.tmp` is someone else's and is never removed.
+ */
+const isTemp = (name: string, names: Set<string>) => {
+  const m = /^(.+?)\.(\d+\.)?tmp$/.exec(name);
+  return !!m && names.has(m[1]!);
+};
 
 // ---------------------------------------------------------------------------------------------------
 // Reading
@@ -1447,7 +1453,7 @@ export function sourceSnapshot(o: Options): Record<string, string> {
  * The commands that put folders back as the backup has them (`unit` stopped first and started after;
  * null: none); a folder the merge created (`created`) is moved aside when it is there.
  */
-export function restoreCommands(backup: string, sources: [string, string][], unit: string | null = "tether-runner", created: string[] = []): string[] {
+export function restoreCommands(backup: string, sources: [string, string][], unit: string | null = null, created: string[] = []): string[] {
   const q = (p: string) => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
   return [
     ...(unit ? [`systemctl --user stop ${unit}`] : []),
@@ -1479,7 +1485,8 @@ export function applyMerge(o: Options, plan: Plan, deps: Deps): { backup: string
   if (bad.length) throw new Error(bad.join("; "));
   const sources = backupSources(o);
   const created = createdFolders(o, plan.writes);
-  const restore = restoreCommands(backup, sources, "tether-runner", created);
+  // No service named here: the person stops and starts their runner however it runs (README).
+  const restore = restoreCommands(backup, sources, null, created);
   const snapshot = plan.snapshot ?? sourceSnapshot(o);
   makeBackup(backup, Object.fromEntries(sources), now);
   deps.log(`Backup of the joined runner's folders: ${backup} (verified)`);
@@ -1563,7 +1570,7 @@ export function planRemoveOld(o: Options, deps: Deps): RemovePlan {
     if (!isDir(dir)) continue;
     for (const name of readdirSync(dir).sort()) {
       const p = join(dir, name);
-      if (!known(dir).has(name) && !isTemp(name)) {
+      if (!known(dir).has(name) && !isTemp(name, known(dir))) {
         refusals.push(`${p} isn't the runner's: this folder holds something else, so nothing is removed`);
         continue;
       }
@@ -1791,9 +1798,9 @@ export function main(argv: string[], deps: Deps = realDeps, home = homedir()): n
       return 0;
     }
     const { backup, restore } = applyMerge(o, plan, deps);
-    deps.log(`\nMerged (${plan.writes.length} change${plan.writes.length === 1 ? "" : "s"}). The old runner's folders are unchanged; the joined runner's were backed up to ${backup}. Start the runner again (systemctl --user start tether-runner).`);
+    deps.log(`\nMerged (${plan.writes.length} change${plan.writes.length === 1 ? "" : "s"}). The old runner's folders are unchanged; the joined runner's were backed up to ${backup}. Start the joined runner again, however it runs (README "Moving a host to one runner").`);
     deps.log(
-      `\nOnly if this merge went wrong, and before you use the joined runner, put the backup back. That reverts its folders to just before this merge: whatever the runner saved since (sessions' settings, queues, API costs, keys entered, refreshed Claude sign-ins) is lost.\n${chained(restore).map((l) => `  ${l}`).join("\n")}`,
+      `\nOnly if this merge went wrong, and before you use the joined runner, put the backup back, with the runner stopped. That reverts its folders to just before this merge: whatever the runner saved since (sessions' settings, queues, API costs, keys entered, refreshed Claude sign-ins) is lost.\n${chained(restore).map((l) => `  ${l}`).join("\n")}`,
     );
     return 0;
   } catch (e) {

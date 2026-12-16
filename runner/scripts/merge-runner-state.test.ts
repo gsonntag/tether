@@ -260,7 +260,10 @@ describe("--apply", () => {
     expect(said()).not.toContain("SECRET");
     expect(said()).toContain(`backed up to ${backup}`);
     // How to undo it, with the real paths: only right after a merge that went wrong, one chain of commands.
-    expect(said()).toContain(`Only if this merge went wrong, and before you use the joined runner, put the backup back. That reverts its folders to just before this merge: whatever the runner saved since (sessions' settings, queues, API costs, keys entered, refreshed Claude sign-ins) is lost.\n  systemctl --user stop tether-runner &&\n  mv ${f.into} ${f.into}.after-merge &&\n  cp -a ${backup}/config ${f.into} &&\n  systemctl --user start tether-runner`);
+    expect(said()).toContain(`Only if this merge went wrong, and before you use the joined runner, put the backup back, with the runner stopped. That reverts its folders to just before this merge: whatever the runner saved since (sessions' settings, queues, API costs, keys entered, refreshed Claude sign-ins) is lost.\n  mv ${f.into} ${f.into}.after-merge &&\n  cp -a ${backup}/config ${f.into}`);
+    // No service is named unless the person names it: nothing to stop or start a runner by mistake.
+    expect(said()).not.toContain("systemctl --user stop");
+    expect(said()).not.toContain("systemctl --user start");
     expect(said()).not.toContain("later");
   });
 
@@ -633,6 +636,17 @@ describe("--remove-old", () => {
     expect([tree(f.from), tree(f.fromData)]).toEqual(before);
   });
 
+  test("--remove-old: only a runner file's own leftover temp counts as the runner's; any other *.tmp stops it", () => {
+    const f = merged();
+    writeFileSync(join(f.from, "runner.json.4242.tmp"), "{}");
+    writeFileSync(join(f.from, "notes.tmp"), "mine");
+    expect(main(args(f, "--remove-old", "--apply"), deps(), home)).toBe(1);
+    expect(said()).toContain(`${join(f.from, "notes.tmp")} isn't the runner's`);
+    expect(said()).not.toContain(`${join(f.from, "runner.json.4242.tmp")} isn't the runner's`);
+    expect(read(join(f.from, "runner.json"))).toBeDefined();
+    expect(existsSync(join(f.from, "notes.tmp"))).toBe(true);
+  });
+
   test("--apply: a verified backup of both folders first; the runner's files go, keys and accounts stay", () => {
     const f = merged();
     const before = [tree(f.from), tree(f.fromData)];
@@ -873,7 +887,7 @@ describe("process-only fields, apply-time checks, failures (review round 2)", ()
     expect(s).toMatch(/^Failed: .*EACCES/m);
     const backup = join(home, ".config", backups()[0]!);
     expect(s).toContain(`The backup ${backup} has the folders as they were before this run (verified).`);
-    expect(s).toContain(`To put it back:\n  systemctl --user stop tether-runner &&\n  mv ${f.into} ${f.into}.after-merge &&\n  cp -a ${backup}/config ${f.into} &&\n  systemctl --user start tether-runner`);
+    expect(s).toContain(`To put it back:\n  mv ${f.into} ${f.into}.after-merge &&\n  cp -a ${backup}/config ${f.into}`);
     // No half account under its real name, no temporary copy, no record.
     expect(existsSync(join(f.into, "claude-accounts", "acc1"))).toBe(false);
     expect(readdirSync(join(f.into, "claude-accounts"))).toEqual([]);
@@ -1349,11 +1363,9 @@ describe("--remove-old keeps what the merge doesn't carry; codex-threads.json me
     expect(readdirSync(backup).sort()).toEqual(["config", "manifest.json"]);
     const printed = s.split("is lost.\n")[1]!.split("\n").map((l) => l.trim());
     expect(printed).toEqual([
-      "systemctl --user stop tether-runner &&",
       `mv ${f.into} ${f.into}.after-merge &&`,
       `cp -a ${backup}/config ${f.into} &&`,
-      `if [ -e ${intoData} ]; then mv ${intoData} ${intoData}.after-merge; fi &&`,
-      "systemctl --user start tether-runner",
+      `if [ -e ${intoData} ]; then mv ${intoData} ${intoData}.after-merge; fi`,
     ]);
     // Run as printed (systemctl stood in for by true): both folders as before the merge.
     const r = Bun.spawnSync(["sh", "-c", printed.join("\n").replaceAll("systemctl --user", "true")]);
