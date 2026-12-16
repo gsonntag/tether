@@ -124,7 +124,7 @@ export async function buildRuntime(target) {
   // node_modules for the target (the host's Bun installs; --os/--cpu pick the target's optional packages).
   for (const pkg of ['server', 'runner']) {
     console.log(`bun install for ${pkg} (${platform}-${arch})`);
-    execFileSync('bun', ['install', '--production', '--frozen-lockfile', `--os=${platform}`, `--cpu=${arch}`], { cwd: join(out, pkg), stdio: 'inherit' });
+    execFileSync('bun', ['install', '--production', '--frozen-lockfile', '--omit=optional', `--os=${platform}`, `--cpu=${arch}`], { cwd: join(out, pkg), stdio: 'inherit' });
   }
   for (const pkg of ['server', 'runner']) prune(join(out, pkg, 'node_modules'));
   writeFileSync(join(out, 'runtime.json'), `${JSON.stringify({ id, runnerId, version, bun: bun.version, target: `${platform}-${arch}` }, null, 2)}\n`);

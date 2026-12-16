@@ -354,7 +354,7 @@ test('a host over the fake ssh: probe, Bun, upload, endpoint, service (detached)
   await ssh.installRuntime('0.1.0-test', archive, bun, INSTANCE);
   assert.ok(existsSync(join(home, '.tether', 'runtime', '0.1.0-test', '.complete')));
   assert.ok(existsSync(join(home, '.tether', 'runtime', '0.1.0-test', 'shared', 'protocol.ts')), 'shared/ beside runner/');
-  assert.match(readFileSync(join(home, '.tether', 'logs', 'install.log'), 'utf8'), /fake install install --frozen-lockfile --production/);
+  assert.match(readFileSync(join(home, '.tether', 'logs', 'install.log'), 'utf8'), /fake install install --frozen-lockfile --production --omit=optional/);
   const v2 = await ssh.probe();
   assert.deepEqual(v2.runtimesReady, ['0.1.0-test']);
   assert.ok(SshHost.pickBun(v2, '1.4.2').path.endsWith('/.tether/bun/1.4.2/bun'));
