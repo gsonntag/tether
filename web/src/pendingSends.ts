@@ -89,11 +89,22 @@ export interface PendingIO {
 /** How long a sent copy waits for its message before it goes anyway (a reply Tether gave itself, a late report). */
 export const SENT_GRACE_MS = 8000;
 
+/** clientIds of this page's sends, newest last, kept a while (LiveState.continuedBy: a /clear sent from here). */
+const sentHere: string[] = [];
+const SENT_KEEP = 50;
+const noteSent = (clientId: string) => {
+  if (!sentHere.includes(clientId)) sentHere.push(clientId);
+  if (sentHere.length > SENT_KEEP) sentHere.splice(0, sentHere.length - SENT_KEEP);
+};
+/** Whether this page made the send with this clientId. */
+export const wasSentHere = (clientId: string | undefined) => !!clientId && sentHere.includes(clientId);
+
 /** Sends a message optimistically: its copy shows at once, `sending`; the answer marks it sent or failed. Returns its clientId. */
 export function pendingSender(io: PendingIO) {
   return (runnerId: string, sessionId: string, text: string, attachments: Attachment[] = [], o: { stop?: boolean; clientId?: string; /** called once the runner took it */ sent?: () => void } = {}): string => {
     const k = io.key(runnerId, sessionId);
     const clientId = o.clientId ?? crypto.randomUUID();
+    noteSent(clientId);
     const after = io.newest(k);
     const copy: PendingSend = { clientId, text, attachments, status: "sending", ...(o.stop ? { stop: true } : {}), ...(after ? { after } : {}) };
     // A retry takes its copy's place (same clientId): never a second bubble.

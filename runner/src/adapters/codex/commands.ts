@@ -2,7 +2,7 @@
 // Its commands are the TUI's own: the app-server has no list of them, and a "/word" in a turn is
 // only text to the model, so each is a call of its own (driver.ts).
 
-import { settingRoute, type CommandRoute, type HarnessCommand } from "../../../../shared/commands";
+import { TETHER_NAMES, tetherRoute, type CommandRoute, type HarnessCommand } from "../../../../shared/commands";
 
 /** The TUI commands with an app-server call. Codex can't report these. */
 export const CODEX_BUILTINS: HarnessCommand[] = [
@@ -11,11 +11,20 @@ export const CODEX_BUILTINS: HarnessCommand[] = [
   { name: "review", description: "Review your current changes", args: "[<instructions>]" },
 ];
 
-/** TUI commands with no call in the app-server. Codex can't report these either; typed, they'd go to the model as text. */
-const TERMINAL_ONLY = new Set(["apps", "approvals", "agent", "clear", "copy", "diff", "exit", "experimental", "fork", "keymap", "logout", "mcp", "mention", "new", "permissions", "plan", "plugins", "prompts", "ps", "quit", "resume", "skills", "statusline", "status", "stop", "theme", "title", "usage"]);
+/**
+ * TUI commands with no call in the app-server (0.177.4, and names older ones had). Codex can't
+ * report these either; typed, they'd go to the model as text, so Tether answers "needs the terminal".
+ * `/init` too: the TUI sends a built-in AGENTS.md prompt that Tether doesn't copy.
+ */
+const TERMINAL_ONLY = new Set([
+  "agent", "agents", "apps", "approvals", "approve", "archive", "cd", "config", "copy", "daemon", "daybreak", "delete", "diff", "exit", "experimental",
+  "export", "feedback", "fork", "hooks", "ide", "import", "init", "keymap", "logout", "mcp", "memories", "mention", "pets", "plugins", "presets",
+  "prompts", "ps", "pwd", "quit", "raw", "rc", "recap", "resume", "side", "skills", "statusline", "status", "stop", "subagents", "theme", "title",
+  "tui", "usage", "vim", "voice", "warnings", "worktree",
+]);
 
 export function codexCommandRoute(name: string, args: string): CommandRoute | undefined {
-  return TERMINAL_ONLY.has(name) ? { terminal: true } : settingRoute(name, args);
+  return TERMINAL_ONLY.has(name) ? { terminal: true } : tetherRoute(name, args, TETHER_NAMES.codex);
 }
 
 export interface CodexSkill {

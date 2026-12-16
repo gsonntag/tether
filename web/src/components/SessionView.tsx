@@ -16,7 +16,7 @@ import { rpc } from "../connection";
 import { setSessionCovered } from "../presence";
 import { openSession, replaceSession } from "../route";
 import { failedSend, loadModels, loadOlder, modelListKey, openView, sendPending, setArchived, useStore, viewKey } from "../store";
-import { startRow } from "../pendingSends";
+import { startRow, wasSentHere } from "../pendingSends";
 import { PendingSends, StartStatus, usePending } from "./PendingSends";
 import { handoffPrompt } from "../terminal";
 import { Composer, putDraft, type ComposerHandle } from "./Composer";
@@ -146,6 +146,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
   // unless the session is empty (a new one that went on under a new id): nothing to stay for.
   const loaded = !!view?.state;
   const continuedIn = view?.state?.continuedIn;
+  const continuedBy = view?.state?.continuedBy;
   const carried = !!view?.state?.carried;
   const seenContinued = useRef<string | undefined | null>(null);
   useEffect(() => {
@@ -159,6 +160,9 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
     }
     if (!continuedIn || continuedIn === seenContinued.current) return;
     seenContinued.current = continuedIn;
+    // Tether's /clear: only the page that sent it goes there, never into a terminal; other views
+    // keep the notice's "Open it".
+    if (continuedBy !== undefined) return void (wasSentHere(continuedBy) && openSession(runnerId, continuedIn));
     if (tui?.shown) openTerminalOf(runnerId, continuedIn);
     openSession(runnerId, continuedIn);
   }, [loaded, continuedIn]);

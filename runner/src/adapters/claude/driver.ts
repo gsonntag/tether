@@ -17,7 +17,7 @@ import { movedDir } from "../../core/moved";
 import { runnerSettings } from "../../core/runnerSettings";
 import { parseCommand } from "../../../../shared/commands";
 import { CLAUDE_BIN } from "./bin";
-import { commandList, lastGoalStatus } from "./commands";
+import { commandList, isTuiCommand, lastGoalStatus } from "./commands";
 import { sessionFile } from "./paths";
 import { movedReadRule } from "./move";
 import { canonicalCommand } from "./content";
@@ -447,6 +447,7 @@ export class ClaudeDriver implements Driver {
   async isCommand(text: string) {
     const c = parseCommand(text);
     if (!c) return false;
+    if (isTuiCommand(text, this.stream.terminalCommands)) return true;
     const list = await this.q.supportedCommands().catch(() => []);
     return list.some((x) => x.name === c.name || x.aliases?.includes(c.name));
   }

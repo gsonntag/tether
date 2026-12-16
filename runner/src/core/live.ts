@@ -217,7 +217,7 @@ export class LiveControl {
       handoffWait: (id) => this.handoffWaits.get(id)?.promise,
     });
     this.read = new ReadState(core);
-    this.commands = new Commands({ core, models: (s) => this.listModels(s.summary.harness, s.id), setModel: (id, m) => this.setModel(id, m), setEffort: (id, e) => this.setEffort(id, e), status: (s, st) => this.status(s, st) });
+    this.commands = new Commands({ core, models: (s) => this.listModels(s.summary.harness, s.id), setModel: (id, m) => this.setModel(id, m), setEffort: (id, e) => this.setEffort(id, e), setPermissionMode: (id, m) => this.setPermissionMode(id, m), fresh: (s, title) => this.freshSession(s, title), status: (s, st) => this.status(s, st) });
     this.attachments = new AttachmentStore(opts.attachmentsDir ?? "/nonexistent-tether-attachments");
     AttachmentStore.current = this.attachments;
     const bus = core.o.bus;
@@ -515,16 +515,25 @@ export class LiveControl {
       const until = this.core.now() + 15_000;
       while ((s.state.status !== "idle" || s.sending) && !s.driver?.onlyBackground?.() && this.core.now() < until) await Bun.sleep(100);
     }
-    // A command Tether answers itself (the model, the terminal's): no turn.
-    if (s.state.status === "idle" && !s.sending && !o.tether && !o.continued && this.commands.routed(s, text)) {
+    // A command Tether answers itself (the model, the terminal's): no turn. Also while only
+    // background work runs: the main agent is free, and the command must never be steered to the
+    // harness as text below.
+    if ((s.state.status === "idle" || s.driver?.onlyBackground?.()) && !s.sending && !o.tether && !o.continued && this.commands.routed(s, text)) {
       const me = {};
       s.sending = me;
       s.clientId = o.clientId;
+      let then: string | undefined;
       try {
-        return await this.commands.run(s, text);
+        then = (await this.commands.run(s, text))?.then;
       } finally {
         s.sending = undefined;
       }
+      // "/plan <text>": Plan mode is on; the text goes as a message of its own, as the command went
+      // (from the queue: as the queue's).
+      if (then) await this.sendNow(id, then, attachments, { clientId: o.clientId, ...(o.queued ? { queued: o.queued } : {}) });
+      // With background work the session stays running, so no turn's end moves the queue on.
+      else if (s.state.status !== "idle" && s.state.queue.length) this.queue.later(id);
+      return;
     }
     if (!o.fallback && !o.continuedFallback && !o.retryId && s.state.status === "idle" && !s.sending && !s.starting &&
       !s.retrySuppressed && s.state.fallbackChain?.active !== undefined && !this.core.o.prefs.get(id).nextSource) {
@@ -942,7 +951,11 @@ export class LiveControl {
       if (!out) throw new Error(PAUSED_TEXT);
       return out;
     }
-    if (!s.capabilities.canSteer) throw new Error(`${AGENT_NAMES[s.summary.harness]} can't take a message while it works. Wait for it to finish.`);
+    if (!s.capabilities.canSteer) {
+      // A command waits for the turn, as in the queue (SPEC §9 Commands), steering or not.
+      if (s.state.status !== "idle" && (await this.commands.isCommand(s, text))) return void (await this.queue.add(id, text, attachments));
+      throw new Error(`${AGENT_NAMES[s.summary.harness]} can't take a message while it works. Wait for it to finish.`);
+    }
     // A send still on its way (Claude Code starting): this follows that message, into its turn.
     while (s.sending && s.sentOut !== s.sending) await Bun.sleep(20);
     if (s.state.mode === "terminal") return void (await this.queue.add(id, text, attachments));
@@ -1200,6 +1213,30 @@ export class LiveControl {
 
   async setEffort(id: string, effort: string) {
     await this.setting(id, { effort }, (d) => d.setEffort?.(effort) ?? Promise.resolve());
+  }
+
+  /**
+   * /clear, /new (SPEC §9 Commands): a new session in the same folder, with the same harness,
+   * source, model, effort and mode, started now; the old one stays. In a worktree it's one more of
+   * its users, as a fork is. `title`: its name.
+   */
+  async freshSession(s: Session, title?: string): Promise<string> {
+    const prefs = this.core.o.prefs.get(s.id);
+    if (prefs.sideOf || s.summary.sideOf) throw new Error("A side chat can't start a new session. Use /clear in the main session.");
+    const { effort, permissionMode } = s.state;
+    // What its next send would run on: a source change waiting (and its model), a deployment picked mid-turn.
+    const source = prefs.nextSource ?? this.sourceOf(s);
+    const model = prefs.nextDeployment && hasSourceModels(source) ? prefs.nextDeployment : prefs.nextSource && prefs.nextModel ? prefs.nextModel : s.state.model;
+    const { sessionId } = await this.newSession({ harness: s.summary.harness, projectPath: s.summary.projectPath, source, ...(model && model !== "default" ? { model } : {}), ...(effort ? { effort } : {}), ...(permissionMode ? { permissionMode } : {}) }, true);
+    const n = await this.core.open(sessionId);
+    const rec = prefs.worktree;
+    if (rec) this.core.setWorktree(n, { path: rec.path, branch: rec.branch, repo: rec.repo, joined: true, ...(rec.handMade ? { handMade: true } : {}) });
+    if (title) {
+      this.core.o.prefs.set(sessionId, { title });
+      this.core.o.prefs.flush();
+      this.core.touch(n, { title });
+    }
+    return sessionId;
   }
 
   async setPermissionMode(id: string, mode: string) {

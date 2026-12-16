@@ -182,6 +182,8 @@ export class Session {
 
   /** Patches live state; only real changes go out. */
   setState(patch: Partial<LiveState>): Partial<LiveState> | null {
+    // Who asked for continuedIn goes with it: one set without it (the TUI's /clear) is for every view.
+    if ("continuedIn" in patch && !("continuedBy" in patch)) patch = { ...patch, continuedBy: undefined };
     patch = redactValue(patch);
     const changed: Partial<LiveState> = {};
     for (const [k, v] of Object.entries(patch) as [keyof LiveState, unknown][]) {

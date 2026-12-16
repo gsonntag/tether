@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Sink } from "../../core/adapter";
 import { Transcript } from "../../core/transcript";
-import { claudeCommandRoute, commandList, lastGoalStatus } from "./commands";
+import { claudeCommandRoute, commandList, isTuiCommand, lastGoalStatus } from "./commands";
 import { ClaudeStream } from "./stream";
 import { userMessage } from "./content";
 
@@ -42,6 +42,22 @@ test("what stays out of the chat's reach", () => {
   for (const n of ["config", "login", "logout", "install", "plugin"]) expect(claudeCommandRoute(n, "")).toEqual({ terminal: true });
   expect(claudeCommandRoute("model", "haiku")).toEqual({ setting: "model", value: "haiku" });
   expect(claudeCommandRoute("compact", "")).toBeUndefined();
+});
+
+test("Tether's own: /plan is Plan mode, /mode and /permissions the mode, /clear /new /reset a fresh session", () => {
+  expect(claudeCommandRoute("plan", "")).toEqual({ plan: true });
+  expect(claudeCommandRoute("plan", "say hi")).toEqual({ plan: true, then: "say hi" });
+  expect(claudeCommandRoute("mode", "default")).toEqual({ setting: "mode", value: "default" });
+  expect(claudeCommandRoute("permissions", "")).toEqual({ setting: "mode" });
+  for (const n of ["clear", "new", "reset"]) expect(claudeCommandRoute(n, "")).toEqual({ fresh: true });
+  expect(claudeCommandRoute("clear", "Part two")).toEqual({ fresh: true, title: "Part two" });
+  expect(claudeCommandRoute("effort", "high")).toEqual({ setting: "effort", value: "high" });
+  expect(claudeCommandRoute("rename", "x")).toEqual({ setting: "title", value: "x" });
+});
+
+test("a TUI-only command is a command (it waits for a running turn), whatever Claude Code's own list says", () => {
+  for (const t of ["/diff", "/resume", "/status", "/export out.md", "/config", "/doctor"]) expect(isTuiCommand(t, new Set(["doctor"]))).toBe(true);
+  for (const t of ["/compact", "/nosuch", "/tmp/x", "plain words"]) expect(isTuiCommand(t, new Set(["doctor"]))).toBe(false);
 });
 
 describe("what commands say", () => {

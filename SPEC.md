@@ -1092,13 +1092,44 @@ What a typed command does (Claude Code 2.1.316, Codex 0.164; checked on real run
 | `/review` | a skill (`/code-review` alias) | `review/start`: your changes, or the given instructions |
 | Unknown "/word" | the model reads it | the model reads it |
 
-Tether answers some itself, the same on each harness (`Adapter.commandRoute`): `/model` and
-`/effort` are the header's controls (bare, they say what's set; a name that isn't offered says so),
-and `/rename <title>` is the session's title. Commands that change the account or global config,
-and TUI screens, say "/name needs the terminal." in one line: Claude's `/config`, `/login`,
-`/logout`, `/install`, `/plugin`, which never reach it from the chat, and whatever Claude Code
-itself refuses ("isn't available in this environment", worded the same), and on Codex those of the
-TUI's commands the app-server has no call for. Without this Codex's would reach the model as text.
+Tether answers some itself, the same on each harness (`Adapter.commandRoute`, `tetherRoute` in
+`shared/commands.ts`); nothing of these reaches the harness:
+
+| Command | What Tether does |
+|---|---|
+| `/model [name]`, `/effort [level]` | the header's controls: bare, they say what's set; a name that isn't offered says so |
+| `/rename <title>` | the session's title |
+| `/mode [name]` | the permission mode, by its id or its name (`/mode accept edits`, `/mode acceptEdits`); bare, it says the mode; a name that isn't offered says so and lists the modes |
+| `/plan [text]` | Plan mode on; bare when already in it, says so. With text: Plan mode on, then the text goes as a message of its own. A harness with no Plan mode says so and sends nothing |
+| `/clear [name]`, `/new [name]` | a new session in the same folder with the same harness, source, model, effort and mode (a source change or deployment still waiting for the next send: that one), started at once, named by the argument's first line if given; the page that sent it opens it (the old session's `continuedIn`, with `continuedBy` naming that send), every other view keeps the notice's **Open it** link. The old one stays as it was. In a worktree the new session is one more of its users |
+
+Each harness's own names for them, from its TUI:
+
+| | Claude Code | Codex | Antigravity | OpenCode |
+|---|---|---|---|---|
+| `/mode` | `/permissions` | `/permissions` | `/permissions` | `/agents` (Tether's modes are agents) |
+| `/plan` | Plan mode | Plan mode (collaboration mode plan, read-only) | not Tether's: agy's own planning workflow, sent to agy | Plan mode (its plan agent) |
+| `/clear` `/new` | also `/reset` | | | |
+| `/model` `/effort` | | | | also `/models` `/mo`, `/variants` |
+
+`/clear` never reaches Claude Code: through the SDK it reset the conversation in the same process
+under a new id, which the Tether session didn't follow, so later turns went to a store file the
+session didn't name. A TUI's own `/clear` is the terminal's (§8: the session follows it there).
+
+Commands that change the account or global config, and TUI screens, say "/name needs the
+terminal." in one line: Claude's `/config`, `/login`, `/logout`, `/install`, `/plugin`, which
+never reach it from the chat, and whatever Claude Code itself refuses ("isn't available in this
+environment", worded the same); on Codex the TUI's commands the app-server has no call for
+(`/init` too: Tether doesn't copy the TUI's AGENTS.md prompt); on Antigravity its TUI commands that
+ACP doesn't advertise (`/diff`, `/resume`, `/rewind`, …); on OpenCode its TUI's own commands that
+aren't the server's (`/undo`, `/compact`, …). Without this they would reach the model as text. A
+name the harness itself lists wins over this (an OpenCode custom command or skill called `/status`,
+an agy workflow called `/context`): it goes to the harness. The menu's Tether rows carry the
+harness's own names for them as aliases (`/permissions`, `/models`, `/reset`), so typing those finds them.
+
+While only background work runs (a background subagent or task keeps the session running), the main
+agent is free: Tether's own commands are answered then too, sent or from the queue, and never
+steered to the harness as text.
 
 **`/goal` on Claude.** "Goal set: …" shows, and Claude works. Each time it would stop, Claude Code
 evaluates the condition: not met, "Not done yet: <reason>" shows and Claude goes on. Met, "Goal
@@ -1107,7 +1138,11 @@ turn while a goal is open. After 9 refusals in a row Claude Code ends the turn i
 says so.
 
 **While a turn runs** a command follows the queue, whichever way it was sent (`steer` queues it):
-it can't be part of a running turn.
+it can't be part of a running turn. That includes the TUI's own commands a harness doesn't list
+(Claude Code's built-ins its SDK leaves out, such as `/diff` or `/resume`, and the init message's
+`terminal_slash_commands`; OpenCode's TUI commands, such as `/undo`): they wait for the turn too,
+instead of reaching the model as text. On a harness that can't steer (Antigravity) a command typed
+mid-turn waits in the queue too, where plain words are refused.
 
 **Freshness.** Claude Code's list is fixed at start: a command file added since shows after the
 next `reloadSkills()`, which runs at most every 30 seconds and only between turns.

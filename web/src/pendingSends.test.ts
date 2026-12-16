@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { LiveState, Msg } from "../../shared/transcript";
-import { pendingSender, reconcile, startRow, type PendingIO, type PendingSend } from "./pendingSends";
+import { pendingSender, reconcile, startRow, wasSentHere, type PendingIO, type PendingSend } from "./pendingSends";
 
 const user = (id: string, text: string, extra: Partial<Msg> = {}): Msg => ({ id, role: "user", ts: 0, parts: [{ type: "text", text }], ...extra });
 const said = (id: string): Msg => ({ id, role: "assistant", ts: 0, parts: [{ type: "text", text: "ok" }] });
@@ -83,6 +83,15 @@ describe("pendingSender", () => {
     };
     return { send: pendingSender(io), calls, list: () => lists.get("r/s") ?? [], failed, io, arrive: (m: Msg) => (messages = [...messages, m]) };
   };
+
+  test("this page knows its own sends (a /clear it sent is followed only here, LiveState.continuedBy)", () => {
+    const t = setup();
+    const id = t.send("r", "s", "/clear");
+    expect(wasSentHere(id)).toBe(true);
+    expect(wasSentHere("another-page")).toBe(false);
+    expect(wasSentHere("")).toBe(false);
+    expect(wasSentHere(undefined)).toBe(false);
+  });
 
   test("shows at once and gives way to its own message: one bubble", async () => {
     const t = setup();

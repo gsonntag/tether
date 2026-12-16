@@ -6,11 +6,12 @@
 // joins that turn at its next step (OpenCode queues it into the running loop): that's steering.
 // The server outlives the runner: a runner that starts again joins a running turn and watches it.
 
+import { isTuiCommand } from "./commands";
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { MODES_PLUGIN, PLUGIN } from "./paths";
 import type { Attachment } from "../../../../shared/attachments";
-import type { HarnessCommand } from "../../../../shared/commands";
+import { needsTerminal, type HarnessCommand } from "../../../../shared/commands";
 import { tetherOrigin } from "../../../../shared/fromTether";
 import type { Billing, Part, RequestQuestion } from "../../../../shared/transcript";
 import { nativeImages } from "../../core/attachments";
@@ -122,6 +123,8 @@ export class OcDriver implements Driver {
   private confirmedModels?: OcProvider["models"];
   private readOnly = false;
   private asks = new Map<string, AbortController>();
+  /** the names the server last listed (commands, skills, MCP prompts) */
+  private listed = new Set<string>();
   /** the session each open ask is from */
   private askFrom = new Map<string, string>();
   /** this session's subagents (child sessions) */
@@ -164,6 +167,8 @@ export class OcDriver implements Driver {
       d.unsubscribe?.();
       throw e;
     }
+    // Its list known early: a TUI name it lists (a custom command, a skill) stays its (lists).
+    void d.commands().catch(() => {});
     return d;
   }
 
@@ -628,7 +633,9 @@ export class OcDriver implements Driver {
     if (!this.readOnly && pin.mode && (pin.mode !== this.settings.permissionMode || (pin.mode !== CONFIG_MODE && this.marked !== pin.mode))) await this.setPermissionMode(pin.mode);
     if (this.host && pin.model) this.assertHostModel(pin.model.modelID, pin.variant);
     const command = this.readOnly ? undefined : parseCommand(text);
-    const isCmd = command ? await this.isCommand(text) : false;
+    const isCmd = command ? await this.serverCommand(text) : false;
+    // One of the TUI's own (the core answers these): never prompt text for the model.
+    if (command && !isCmd && isTuiCommand(text)) throw new Error(needsTerminal(command.name));
     if (hooks?.beforeEnqueue && !hooks.beforeEnqueue()) throw new SendCancelled();
     const messageID = ocId("msg");
     const { send, shown: parts, origin } = this.parts(text, attachments);
@@ -744,10 +751,23 @@ export class OcDriver implements Driver {
   }
 
   async commands() {
-    return listCommands(this.c, this.projectPath);
+    const list = await listCommands(this.c, this.projectPath);
+    this.listed = new Set(list.map((c) => c.name));
+    return list;
   }
 
+  /** The server's last list has this name: its own command, never "needs the terminal" (Commands.route). */
+  lists(name: string) {
+    return this.listed.has(name);
+  }
+
+  /** A command typed while a turn runs waits for it: the server's, or one of the TUI's (which then goes as text). */
   async isCommand(text: string) {
+    return isTuiCommand(text) || this.serverCommand(text);
+  }
+
+  /** One of the server's commands, which runs through POST /session/:id/command. */
+  async serverCommand(text: string) {
     const c = parseCommand(text);
     if (!c) return false;
     return (await this.commands().catch(() => [])).some((x) => x.name === c.name);

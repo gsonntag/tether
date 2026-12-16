@@ -3,7 +3,7 @@
 
 import { query, type SlashCommand } from "@anthropic-ai/claude-agent-sdk";
 import { open } from "node:fs/promises";
-import { needsTerminal, settingRoute, type CommandRoute, type HarnessCommand } from "../../../../shared/commands";
+import { needsTerminal, parseCommand, TETHER_NAMES, tetherRoute, type CommandRoute, type HarnessCommand } from "../../../../shared/commands";
 import { CLAUDE_BIN } from "./bin";
 import { claudeAuthSettings, claudeEnv } from "./credentials";
 
@@ -20,8 +20,28 @@ const ARG_HINTS: Record<string, string> = { goal: "[<condition> | clear]" };
  */
 const TERMINAL_ONLY = new Set(["config", "settings", "login", "logout", "install", "plugin", "plugins"]);
 
+/**
+ * Claude Code's TUI commands its SDK doesn't list (2.1.346): sent from the chat, Claude Code refuses
+ * them ("isn't available in this environment"). Typed while a turn runs they wait for it like any
+ * command (isTuiCommand), instead of reaching the model as text.
+ */
+const TUI_ONLY = new Set([
+  "access", "add-dir", "autofix-pr", "background", "branch", "btw", "buddy", "bug", "cd", "changelog", "chrome", "claude-in-chrome", "copy",
+  "design-login", "diff", "exit", "export", "feedback", "fork", "help", "hooks", "ide", "install-github-app", "install-slack-app", "keybindings",
+  "memory", "mobile", "passes", "permissions", "plan", "powerup", "privacy-settings", "quit", "radio", "rate-limit-options", "release-notes",
+  "remote-control", "remote-env", "restart", "resume", "rewind", "sandbox", "send-to-project", "ship", "skills", "status", "statusline",
+  "steward", "stickers", "subtask", "tasks", "teleport", "terminal-setup", "theme", "tui", "upgrade", "voice", "web-setup", "workflows",
+]);
+
+/** A TUI command typed in the chat: Claude Code's own list doesn't have it, but it's a command all the same. */
+export function isTuiCommand(text: string, terminal: ReadonlySet<string> = new Set()): boolean {
+  const c = parseCommand(text);
+  return !!c && (TUI_ONLY.has(c.name) || TERMINAL_ONLY.has(c.name) || terminal.has(c.name));
+}
+
+/** Tether's own commands; /clear (and Claude Code's /new, /reset) never reach Claude Code, so its conversation never changes under Tether. */
 export function claudeCommandRoute(name: string, args: string): CommandRoute | undefined {
-  return TERMINAL_ONLY.has(name) ? { terminal: true } : settingRoute(name, args);
+  return TERMINAL_ONLY.has(name) ? { terminal: true } : tetherRoute(name, args, TETHER_NAMES.claude);
 }
 
 export { needsTerminal };

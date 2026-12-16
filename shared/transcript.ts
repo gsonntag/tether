@@ -417,6 +417,12 @@ export interface LiveState {
    * The terminal's TUI moved on to this session (/clear, /resume): the view follows it there.
    */
   continuedIn?: string;
+  /**
+   * Tether's /clear made continuedIn: the clientId of the send that asked ("" when no page did, a
+   * queued one say). Only that page follows; others have the notice's link. Absent: every view
+   * follows (the TUI's /clear).
+   */
+  continuedBy?: string;
   /** continuedIn replaced this session (a source change): there is nothing here to stay for */
   carried?: boolean;
   /**

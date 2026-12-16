@@ -185,6 +185,8 @@ export interface Driver {
   beforeTerminal?(): Promise<void>;
   /** whether this text is one of the session's commands (capabilities.commands): it waits for the turn, never steers */
   isCommand?(text: string): Promise<boolean>;
+  /** the harness's last list of commands has this name (a custom command, a skill): a TUI-only name's terminal route doesn't hide it */
+  lists?(name: string): boolean;
   /** a turn is running in the harness right now (one another client started, found on joining) */
   turnRunning?(): boolean;
   /** work still running after the turn (background subagents, shells): the session isn't idle-closed */
