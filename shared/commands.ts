@@ -218,14 +218,20 @@ export function withTetherCommands(list: HarnessCommand[], route: (name: string,
     const r = route(name, "x");
     return !!r && !("terminal" in r) && !("confirm" in r);
   };
-  const rows = new Set(TETHER_COMMANDS.map((c) => c.name));
+  // A row for what its name does here: /undo and /redo are rows only where they're the harness's
+  // own undo (OpenCode's); agy's /undo is Diff's Turn scope, an alias of /rewind.
+  const fits = (name: string) => {
+    if (!own(name)) return false;
+    return name === "undo" || name === "redo" ? "harness" in route(name, "x")! : true;
+  };
+  const rows = new Set(TETHER_COMMANDS.filter((c) => fits(c.name)).map((c) => c.name));
   // The harness's own names for them (/permissions, /models, /reset), as the menu searches aliases.
   const aliases = (name: string) => {
     const [key, base] = ALIASES_OF[name] ?? [undefined, []];
     const more = [...base, ...((key ? (names[key] as string[] | undefined) : undefined) ?? [])].filter((n) => !rows.has(n) && own(n));
     return more.length ? { aliases: more } : {};
   };
-  const ours = TETHER_COMMANDS.filter((c) => own(c.name)).map((c) => ({ ...c, ...aliases(c.name) }));
+  const ours = TETHER_COMMANDS.filter((c) => rows.has(c.name)).map((c) => ({ ...c, ...aliases(c.name) }));
   const taken = new Set(ours.map((c) => c.name));
   return [...ours, ...list.filter((c) => !taken.has(c.name) && !own(c.name)).map((c) => (c.aliases?.some(own) ? { ...c, aliases: c.aliases.filter((n) => !own(n)) } : c))];
 }

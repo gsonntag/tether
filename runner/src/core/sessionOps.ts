@@ -170,7 +170,7 @@ export function registerSessionOps(ops: OpRegistry, core: SessionCore, live: Liv
       }
     }
     const list = await files(id, a.attachments);
-    const r = await live.queue.add(id, typed(a.text), list, a.at === undefined || a.at === null ? {} : { at: a.at as number });
+    const r = await live.queue.add(id, typed(a.text), list, { ...(a.at === undefined || a.at === null ? {} : { at: a.at as number }), ...clientIdOf(a) });
     live.attachments.markUsed(list);
     return r;
   });

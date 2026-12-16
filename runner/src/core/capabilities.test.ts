@@ -1111,6 +1111,38 @@ describe("Tether's equivalents of the harnesses' commands (SPEC §9 Commands)", 
     expect(adapter.drivers[0]!.sent).toEqual(["start", "/ultrareview"]);
   });
 
+  test("an agent (tether_send) can't run /ultrareview or /usage-credits: only the person can, through Run", async () => {
+    const { adapter, live, id } = routed();
+    adapter.script = () => [idle];
+    for (const t of ["/ultrareview 123", "/usage-credits", "/extra-usage"]) await expect(live.send(id, t, [], { tether: true })).rejects.toThrow(/Only the person can run \/(ultrareview|usage-credits|extra-usage)/);
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual([]);
+    // Nothing waits either, nor is a question left for anyone to Run.
+    expect((live["core"].sessions.get(id)!.transcript?.messages ?? []).filter((m) => m.action?.kind === "confirm")).toEqual([]);
+    // Its other commands still go as before.
+    await live.send(id, "/compact", [], { tether: true });
+    await until(() => adapter.drivers.flatMap((d) => d.sent).length === 1);
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual(["/compact"]);
+  });
+
+  test("a command queued from one page is acted on by that page when it goes (its clientId kept through the queue)", async () => {
+    const { adapter, live, core, id } = routed();
+    const ops = new OpRegistry();
+    registerSessionOps(ops, core, live);
+    live.forker = async () => "claude:f2";
+    const h = held();
+    adapter.script = (t) => (t === "start" ? [h.step, idle] : [idle]);
+    void live.send(id, "start");
+    await Bun.sleep(5);
+    // Page A queues /fork (and steers /fork, which waits too); page B only views.
+    await ops.call("queue", { sessionId: id, text: "/fork", clientId: "page-a" });
+    await live.steer(id, "/branch", [], { clientId: "page-a2" });
+    const s = await core.open(id);
+    expect(s.state.queue?.map((q) => [q.text, q.clientId])).toEqual([["/fork", "page-a"], ["/branch", "page-a2"]]);
+    h.release();
+    await until(() => (s.state.queue ?? []).length === 0 && s.transcript!.messages.filter((m) => m.action?.kind === "open").length === 2);
+    expect(s.transcript!.messages.filter((m) => m.action?.kind === "open").map((m) => m.actionFor)).toEqual(["page-a", "page-a2"]);
+  });
+
   test("exportTranscript: the transcript as Markdown, in slices that join up; an unknown export is refused", async () => {
     const { adapter, live, core, id } = routed();
     const ops = new OpRegistry();

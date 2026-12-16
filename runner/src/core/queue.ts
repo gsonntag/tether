@@ -37,7 +37,7 @@ export type HeldBy = NonNullable<LiveState["queueHeldBy"]>;
 
 export interface QueueHost {
   /** sends a waiting message as the person would */
-  send(sessionId: string, text: string, attachments: Attachment[], o?: { confirmed?: boolean }): Promise<void>;
+  send(sessionId: string, text: string, attachments: Attachment[], o?: { confirmed?: boolean; clientId?: string }): Promise<void>;
   /** the session is in the quiet wait after a restart: nothing may go out yet */
   waiting(sessionId: string): boolean;
   /** a module holds the session for a moment (live.ts `hold`): nothing goes out until it lets go */
@@ -115,7 +115,7 @@ export class MessageQueue {
 
   // ---------------- ops ----------------
 
-  async add(id: string, text: string, attachments: Attachment[], o: { shell?: QueuedMessage["shell"]; at?: number; confirmed?: boolean } = {}): Promise<{ id: string }> {
+  async add(id: string, text: string, attachments: Attachment[], o: { shell?: QueuedMessage["shell"]; at?: number; confirmed?: boolean; clientId?: string } = {}): Promise<{ id: string }> {
     const wait = this.host.handoffWait?.(id);
     if (wait) await wait;
     const s = await this.root(id);
@@ -134,7 +134,7 @@ export class MessageQueue {
     const all = this.withGoing(s);
     if (all.length >= QUEUE_MAX) throw new Error(`At most ${QUEUE_MAX} messages can wait. Send or cancel some first.`);
     this.roomFor(all, text, o.shell ? jsonBytes(o.shell.command) : 0);
-    const m: QueuedMessage = { id: randomUUID(), text, ...(attachments.length ? { attachments } : {}), ...(o.shell ? { shell: o.shell } : {}), ...(o.confirmed ? { confirmed: true as const } : {}), queuedAt: this.core.now(), ...(later ? { at: Math.round(o.at!) } : {}) };
+    const m: QueuedMessage = { id: randomUUID(), text, ...(attachments.length ? { attachments } : {}), ...(o.shell ? { shell: o.shell } : {}), ...(o.confirmed ? { confirmed: true as const } : {}), ...(o.clientId ? { clientId: o.clientId.slice(0, 100) } : {}), queuedAt: this.core.now(), ...(later ? { at: Math.round(o.at!) } : {}) };
     if (later) this.uptime.seen(true);
     // Queued while the TUI drives: it waits for Back to Tether. During the quiet wait: for its end.
     // (A scheduled message holds nothing: it waits for its time.)
@@ -433,7 +433,7 @@ export class MessageQueue {
     const released = this.releases.get(id) ?? 0;
     this.save(s, rest, undefined, { persist: false });
     try {
-      await this.host.send(id, next!.text, next!.attachments ?? [], next!.confirmed ? { confirmed: true } : {});
+      await this.host.send(id, next!.text, next!.attachments ?? [], { ...(next!.confirmed ? { confirmed: true } : {}), ...(next!.clientId ? { clientId: next!.clientId } : {}) });
       this.going.delete(id);
       this.cancelledGoing.delete(next!.id);
       this.persist(s);

@@ -209,7 +209,7 @@ export class LiveControl {
       beforePlan: (id) => core.o.prefs.get(id).beforePlan,
     });
     this.queue = new MessageQueue(core, {
-      send: (id, text, attachments, q) => this.send(id, text, attachments, { queued: true, ...(q?.confirmed ? { confirmed: true } : {}) }),
+      send: (id, text, attachments, q) => this.send(id, text, attachments, { queued: true, ...(q?.confirmed ? { confirmed: true } : {}), ...(q?.clientId ? { clientId: q.clientId } : {}) }),
       waiting: (id) => this.restartWaits.has(id),
       paused: (id) => {
         const s = core.sessions.get(id);
@@ -428,7 +428,7 @@ export class LiveControl {
       }
       return this.sendNow(to.id, text, attachments, o);
     }
-    await this.queue.add(id, text, attachments);
+    await this.queue.add(id, text, attachments, o.clientId ? { clientId: o.clientId } : {});
   }
 
   /** The runner-wide pause (stopAll): kept in runner.json until resumeAll. */
@@ -467,7 +467,7 @@ export class LiveControl {
   private async whilePaused(id: string, text: string, attachments: Attachment[], o: SendOpts): Promise<void> {
     if (o.queued) throw new QueueDeferred();
     if (o.retryId || o.fallback || o.hopId || o.continuedFallback || o.provisional || o.continued) throw new SendCancelled();
-    await this.queue.add(id, text, attachments);
+    await this.queue.add(id, text, attachments, o.clientId ? { clientId: o.clientId } : {});
   }
 
   private async sendNow(id: string, text: string, attachments: Attachment[] = [], o: SendOpts = {}) {
@@ -475,6 +475,10 @@ export class LiveControl {
     if (text.length > MESSAGE_TEXT_MAX) throw new Error("That message is too long.");
     this.sideCommand(id, text);
     const s = await this.core.open(id);
+    // A command that costs money is asked about first (decision 4); an agent can't answer that, so
+    // it can't run one: only the person can.
+    const costly = o.tether ? this.commands.costly(s, text) : undefined;
+    if (costly) throw new Error(`Only the person can run /${costly}: it costs money on their account, so Tether asks them first. Ask them to run it.`);
     if (!o.fallback && !o.continuedFallback && !o.retryId) this.cancelFallbackTimer(id);
     const ownHop = (!!o.fallback && this.fallingBack.get(s) === o.fallback) || (!!o.hopId && this.ownsHopLock(s, o.hopId));
     if (!ownHop && (this.fallingBack.has(s) || s.provisional || s.handoffGate)) return this.deferForHop(s, id, text, attachments, o);
@@ -502,19 +506,19 @@ export class LiveControl {
     // (A message of the queue going out as a handoff took over goes back to the front, as it was.)
     if (s.state.mode === "terminal") {
       if (o.queued) throw new Error("It's open in the terminal.");
-      return void (await this.queue.add(id, text, attachments));
+      return void (await this.queue.add(id, text, attachments, o.clientId ? { clientId: o.clientId } : {}));
     }
     // Claude Code from before the restart may be running: nothing starts beside it. Held, whatever
     // the queue held before; it goes on once the wait ends.
     if (!o.continued && this.restartWaits.has(id)) {
       if (o.queued) throw new Error(waitingText(s.summary.harness));
-      return void (await this.queue.add(id, text, attachments));
+      return void (await this.queue.add(id, text, attachments, o.clientId ? { clientId: o.clientId } : {}));
     }
     // Held by a module (a checkpoint restore changing the files): it waits in the queue till the release.
     const held = this.heldWhy(id);
     if (held) {
       if (o.queued) throw new Error(held);
-      return void (await this.queue.add(id, text, attachments));
+      return void (await this.queue.add(id, text, attachments, o.clientId ? { clientId: o.clientId } : {}));
     }
     // The whole runner is paused (stopAll): nothing starts a turn. What is sent waits in the queue
     // (the queue's own message stays where it was); nothing is thrown away and it isn't an error.
@@ -523,7 +527,7 @@ export class LiveControl {
     // Send anyway (Resume); what you send waits, held.
     if (!o.continued && s.state.setup) {
       if (o.queued) throw new Error(s.state.setup === "running" ? SETUP_TEXT : SETUP_FAILED_TEXT);
-      return void (await this.queue.add(id, text, attachments));
+      return void (await this.queue.add(id, text, attachments, o.clientId ? { clientId: o.clientId } : {}));
     }
     if (o.stop && (s.state.status !== "idle" || s.sending)) {
       // Background work isn't in the way: the message starts the main agent's next turn beside it.
@@ -951,7 +955,7 @@ export class LiveControl {
     // harness gets it (steerOut), since a pause may land during the awaits in between.
     if (this.pausedAll()) {
       if (parentId) throw new Error(PAUSED_TEXT);
-      return void (await this.queue.add(id, text, attachments));
+      return void (await this.queue.add(id, text, attachments, clientId ? { clientId } : {}));
     }
     if (parentId) {
       const how = s.capabilities.subagents.steer;
@@ -970,19 +974,19 @@ export class LiveControl {
     if (!parentId && s.state.status !== "idle" && this.commands.instant(s, text)) return void (await this.commands.run(s, text, { clientId }));
     if (!s.capabilities.canSteer) {
       // A command waits for the turn, as in the queue (SPEC §9 Commands), steering or not.
-      if (s.state.status !== "idle" && (await this.commands.isCommand(s, text))) return void (await this.queue.add(id, text, attachments));
+      if (s.state.status !== "idle" && (await this.commands.isCommand(s, text))) return void (await this.queue.add(id, text, attachments, clientId ? { clientId } : {}));
       throw new Error(`${AGENT_NAMES[s.summary.harness]} can't take a message while it works. Wait for it to finish.`);
     }
     // A send still on its way (Claude Code starting): this follows that message, into its turn.
     while (s.sending && s.sentOut !== s.sending) await Bun.sleep(20);
-    if (s.state.mode === "terminal") return void (await this.queue.add(id, text, attachments));
+    if (s.state.mode === "terminal") return void (await this.queue.add(id, text, attachments, clientId ? { clientId } : {}));
     if (s.state.status === "idle" || !s.driver?.steer) throw new Error("Nothing is running to steer. Send it as a new message instead.");
     // A command waits for the turn, as in the queue (SPEC §9 Commands).
-    if (await this.commands.isCommand(s, text)) return void (await this.queue.add(id, text, attachments));
+    if (await this.commands.isCommand(s, text)) return void (await this.queue.add(id, text, attachments, clientId ? { clientId } : {}));
     const d = s.driver;
     const out = this.steerOut(() => d.steer!(withAttachments(text, attachments), attachments));
     // Paused during the awaits above: it waits in the queue instead.
-    if (!out) return void (await this.queue.add(id, text, attachments));
+    if (!out) return void (await this.queue.add(id, text, attachments, clientId ? { clientId } : {}));
     s.turnActed = true;
     await out;
   }

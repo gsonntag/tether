@@ -179,6 +179,8 @@ export interface Msg {
   origin?: { kind: string; name?: string; sessionId?: string; all?: boolean };
   /** user: a slash command as the harness stored it, not a prompt (which may start with "/" too) */
   localCommand?: boolean;
+  /** user: a command Tether answered itself (SPEC §9 Commands, with localCommand): no turn, nor part of one */
+  tetherCommand?: boolean;
   /** user: the browser's id for the send that made it (protocol send `clientId`); only while the runner holds it in memory */
   clientId?: string;
   /**
@@ -291,6 +293,8 @@ export interface QueuedMessage {
   shell?: { command: string; cardId: string };
   /** a command Tether asked about first and you ran (answerCommand): it goes to the harness as typed */
   confirmed?: true;
+  /** the page that queued it (protocol `clientId`): a command's answer is acted on there when it goes (Msg.actionFor) */
+  clientId?: string;
   /**
    * Scheduled (SPEC §9 Scheduled sends): it goes at this time (ms, UTC), apart from the rest of the
    * queue: it neither waits for the other messages nor holds them. Kept once due, until it goes.

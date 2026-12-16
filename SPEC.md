@@ -1118,11 +1118,14 @@ and `/fork` answer with a notice that carries an action (`Msg.action`) and a but
 Diff, Copy, Download, …). The page that sent the command does it at once: the notice names that
 send's `clientId` (`Msg.actionFor`, as `/clear` opens the new session through `continuedIn`), and
 only that page knows it, so another device viewing the session sees the button and nothing opens
-there. A button says how it went (Copied, Couldn't copy, Downloaded). The clipboard and a download
-may need a tap where the browser wants one; the button is there for that.
+there. One that waited in the queue keeps the page that queued it (`QueuedMessage.clientId`), so
+that page acts when it goes. A button says how it went (Copied, Couldn't copy, Downloaded). The
+clipboard and a download may need a tap where the browser wants one; the button is there for that.
 
 **No turn.** A command Tether answers runs no turn: the session's status doesn't change, nothing
-is counted in Diff's Turn scope, and the queue behind it moves on.
+is counted in Diff's Turn scope, and the queue behind it moves on. In the chat it shows as yours
+(`Msg.tetherCommand`), but it and its answer don't start or end a turn: answered mid-turn, the
+running turn keeps its head and working line, and `/copy` doesn't take the reply so far as a finished one.
 
 **Answered at once, even mid-turn.** `/diff`, `/rewind`, `/copy`, `/export`, `/resume`, `/usage`,
 `/login`, `/btw`, `/status` and the questions below change nothing and reach no harness: sent while a
@@ -1132,7 +1135,8 @@ turn runs (Steer, or Queue), they're answered now and the turn goes on. The rest
 (`/extra-usage`, billed) answer with a notice saying what it costs, "Run it?", with **Run** and
 **Cancel** (`answerCommand`). Run sends the command to Claude Code as typed (queued if a turn runs,
 and not asked again); Cancel sends nothing. Either is answered once, for every device: the notice
-then says Ran. or Cancelled. A command sent by an agent (`tether_send`) isn't asked about.
+then says Ran. or Cancelled. An agent (`tether_send`) can't run either: it can't answer the question,
+so its send is refused ("Only the person can run /ultrareview…") and nothing is sent or queued.
 
 Each harness's own names for them, from its TUI:
 

@@ -65,3 +65,16 @@ test("the working line says which tool the newest turn runs, and nothing once no
   expect(runningStatus([user("u1"), reply("a1", [done])])).toBeUndefined();
   expect(runningStatus([user("u1"), reply("a1", [running]), user("u2")])).toBeUndefined();
 });
+
+test("a command Tether answers mid-turn (/diff and its notice) is no turn boundary: the running turn keeps its head", () => {
+  const running: Part = { type: "tool", id: "t", name: "Bash", kind: "shell", input: {}, status: "running" };
+  const cmd: Msg = { id: "c1", role: "user", ts: 0, localCommand: true, tetherCommand: true, parts: [{ type: "text", text: "/diff" }] };
+  const msgs = [user("u1"), reply("a1", [{ type: "text", text: "looking" }]), cmd, notice("n1", "Opening Diff."), reply("a2", [running], { streaming: true })];
+  const { heads } = turnHeads(msgs, true);
+  expect([...heads.keys()]).toEqual(["a1"]);
+  expect(heads.get("a1")).toMatchObject({ state: "working", tool: "Bash" });
+  expect(runningStatus(msgs)).toBe("Using Bash");
+  // A harness's own stored command (localCommand only) still starts its turn as before.
+  const own: Msg = { ...cmd, id: "c2", tetherCommand: undefined, parts: [{ type: "text", text: "/review" }] };
+  expect([...turnHeads([user("u1"), reply("a1"), own, reply("a2")], false).heads.keys()]).toEqual(["a1", "a2"]);
+});

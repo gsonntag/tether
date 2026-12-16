@@ -70,6 +70,12 @@ export class Commands {
     return !!this.route(s, text);
   }
 
+  /** A command asked about first (it costs money): its name. */
+  costly(s: Session, text: string): string | undefined {
+    const r = this.route(s, text);
+    return r && "confirm" in r.route ? r.name : undefined;
+  }
+
   /** Answered at once, even while a turn runs (instantRoute): it changes nothing and reaches no harness. */
   instant(s: Session, text: string) {
     const r = this.route(s, text);
@@ -92,7 +98,7 @@ export class Commands {
     await this.h.core.load(s);
     // The page that sent it: the one that follows /clear (continuedBy).
     const by = sender ?? "";
-    s.apply({ type: "msg", msg: { id: randomUUID(), role: "user", ts: Date.now(), localCommand: true, parts: [{ type: "text", text: text.trim() }], ...(o.clientId && instant ? { clientId: o.clientId } : {}) } });
+    s.apply({ type: "msg", msg: { id: randomUUID(), role: "user", ts: Date.now(), localCommand: true, tetherCommand: true, parts: [{ type: "text", text: text.trim() }], ...(o.clientId && instant ? { clientId: o.clientId } : {}) } });
     let then: string | undefined;
     try {
       const out = await this.answer(s, name, route, text.trim());

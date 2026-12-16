@@ -2,10 +2,32 @@
 import type { Msg, Part } from "./transcript";
 
 /**
+ * The transcript without the commands Tether answered (SPEC §9 Commands): a `tetherCommand` message
+ * of yours and the notices right after it (its answer). They aren't turns, and one answered mid-turn
+ * (/diff, /copy) sits inside the running turn without ending it.
+ */
+export function withoutCommands(msgs: Msg[]): Msg[] {
+  if (!msgs.some((m) => m.tetherCommand)) return msgs;
+  const out: Msg[] = [];
+  let answering = false;
+  for (const m of msgs) {
+    if (m.role === "user" && m.tetherCommand) {
+      answering = true;
+      continue;
+    }
+    if (answering && m.role === "notice") continue;
+    answering = false;
+    out.push(m);
+  }
+  return out;
+}
+
+/**
  * The replies that end a finished turn: an assistant message followed (past notices) by your next
  * message, or the last one when no turn runs. Not one still streaming, and not one with no text.
  */
-export function turnEnds(msgs: Msg[], running: boolean): Set<string> {
+export function turnEnds(all: Msg[], running: boolean): Set<string> {
+  const msgs = withoutCommands(all);
   const out = new Set<string>();
   let next: Msg["role"] | undefined;
   for (let i = msgs.length - 1; i >= 0; i--) {
