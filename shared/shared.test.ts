@@ -52,6 +52,11 @@ describe("wire", () => {
     const runner = { id: "u1", name: "box", hostname: "box.local", version: "0.2.0", protocol: 1, harnesses: [{ id: "claude", version: "2.1" }, { id: "pi", version: "1" }, { id: "toString", version: "1" }] };
     expect(parseRunnerMessage(JSON.stringify({ t: "hello", runner }))).toEqual({ t: "hello", runner: { ...runner, harnesses: [{ id: "claude", version: "2.1" }] } });
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, name: undefined } })) as any).runner.name).toBe("box.local");
+    // The other servers a runner also serves: well-formed entries pass, rebuilt; the rest are left out.
+    const upstreams = [{ kind: "desktop", label: "Tether on mac", connected: true, extra: 1 }, { kind: "cloud", label: " a\nb ", connected: false }, { kind: "other", label: "x", connected: true }, { kind: "cloud", label: 5, connected: true }, "x"];
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, upstreams } })) as any).runner.upstreams).toEqual([{ kind: "desktop", label: "Tether on mac", connected: true }, { kind: "cloud", label: "a b", connected: false }]);
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, upstreams: "no" } })) as any).runner.upstreams).toBeUndefined();
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, upstreams: Array(40).fill({ kind: "cloud", label: "x", connected: true }) } })) as any).runner.upstreams).toHaveLength(16);
     // stopAll's flags (the desktop app): only their one shape passes.
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, stopAll: true, paused: "stopped" } })) as any).runner).toMatchObject({ stopAll: true, paused: "stopped" });
     const odd = (parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, stopAll: "yes", paused: "maybe" } })) as any).runner;
