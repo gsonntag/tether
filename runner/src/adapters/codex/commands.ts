@@ -2,7 +2,7 @@
 // Its commands are the TUI's own: the app-server has no list of them, and a "/word" in a turn is
 // only text to the model, so each is a call of its own (driver.ts).
 
-import { settingRoute, type CommandRoute, type HarnessCommand } from "../../../../shared/commands";
+import { tetherRoute, type CommandRoute, type HarnessCommand } from "../../../../shared/commands";
 
 /** The TUI commands with an app-server call. Codex can't report these. */
 export const CODEX_BUILTINS: HarnessCommand[] = [
@@ -12,10 +12,11 @@ export const CODEX_BUILTINS: HarnessCommand[] = [
 ];
 
 /** TUI commands with no call in the app-server. Codex can't report these either; typed, they'd go to the model as text. */
-const TERMINAL_ONLY = new Set(["apps", "approvals", "agent", "clear", "copy", "diff", "exit", "experimental", "fork", "keymap", "logout", "mcp", "mention", "new", "permissions", "plan", "plugins", "prompts", "ps", "quit", "resume", "skills", "statusline", "status", "stop", "theme", "title", "usage"]);
+const TERMINAL_ONLY = new Set(["apps", "approvals", "agent", "copy", "diff", "exit", "experimental", "fork", "keymap", "logout", "mcp", "mention", "plugins", "prompts", "ps", "quit", "resume", "skills", "statusline", "status", "stop", "theme", "title", "usage"]);
 
+/** Tether's own commands: /plan is Tether's Plan mode (collaboration mode plan, modes.ts), /permissions the mode, /new and /clear a fresh session. */
 export function codexCommandRoute(name: string, args: string): CommandRoute | undefined {
-  return TERMINAL_ONLY.has(name) ? { terminal: true } : settingRoute(name, args);
+  return TERMINAL_ONLY.has(name) ? { terminal: true } : tetherRoute(name, args, { mode: ["permissions"], plan: true });
 }
 
 export interface CodexSkill {

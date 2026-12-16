@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { menuMatches, menuPick, menuQuery, parseCommand, settingRoute, type HarnessCommand } from "./commands";
+import { findMode, withTetherCommands, menuMatches, menuPick, menuQuery, parseCommand, tetherRoute, type HarnessCommand } from "./commands";
 
 const list: HarnessCommand[] = [
   { name: "posthog:compact-thing", description: "" },
@@ -44,9 +44,40 @@ describe("the menu", () => {
     expect(menuPick(list[2]!, "/re", "tap")).toBe("fill");
   });
   test("/model and /effort are the header's; a bare /rename isn't", () => {
-    expect(settingRoute("model", "haiku")).toEqual({ setting: "model", value: "haiku" });
-    expect(settingRoute("effort", "")).toEqual({ setting: "effort" });
-    expect(settingRoute("rename", "")).toBeUndefined();
+    expect(tetherRoute("model", "haiku")).toEqual({ setting: "model", value: "haiku" });
+    expect(tetherRoute("effort", "")).toEqual({ setting: "effort" });
+    expect(tetherRoute("rename", "")).toBeUndefined();
+  });
+  test("/mode takes the rest as the mode's name; bare, it says the mode", () => {
+    expect(tetherRoute("mode", "accept edits")).toEqual({ setting: "mode", value: "accept edits" });
+    expect(tetherRoute("mode", "")).toEqual({ setting: "mode" });
+    expect(tetherRoute("permissions", "")).toBeUndefined();
+    expect(tetherRoute("permissions", "", { mode: ["permissions"] })).toEqual({ setting: "mode" });
+  });
+  test("/plan is Plan mode only where the harness says so, and carries its text", () => {
+    expect(tetherRoute("plan", "say hi")).toBeUndefined();
+    expect(tetherRoute("plan", "", { plan: true })).toEqual({ plan: true });
+    expect(tetherRoute("plan", "say hi\nand bye", { plan: true })).toEqual({ plan: true, then: "say hi\nand bye" });
+  });
+  test("/clear and /new start a fresh session everywhere; a harness adds its other names", () => {
+    expect(tetherRoute("clear", "")).toEqual({ fresh: true });
+    expect(tetherRoute("new", "Next step")).toEqual({ fresh: true, title: "Next step" });
+    expect(tetherRoute("reset", "")).toBeUndefined();
+    expect(tetherRoute("reset", "", { fresh: ["reset"] })).toEqual({ fresh: true });
+  });
+  test("a harness's other names for /model and /effort", () => {
+    expect(tetherRoute("models", "x", { model: ["models"] })).toEqual({ setting: "model", value: "x" });
+    expect(tetherRoute("variants", "", { effort: ["variants"] })).toEqual({ setting: "effort" });
+  });
+  test("a mode by its id or its name, case, spaces and dashes aside", () => {
+    const modes = [{ id: "default", label: "Ask first" }, { id: "acceptEdits", label: "Accept edits" }, { id: "full-access", label: "Full access" }];
+    expect(findMode(modes, "accept edits")?.id).toBe("acceptEdits");
+    expect(findMode(modes, "ACCEPTEDITS")?.id).toBe("acceptEdits");
+    expect(findMode(modes, "full access")?.id).toBe("full-access");
+    expect(findMode(modes, "ask-first")?.id).toBe("default");
+    expect(findMode(modes, "default")?.id).toBe("default");
+    expect(findMode(modes, "nosuch")).toBeUndefined();
+    expect(findMode(modes, "  ")).toBeUndefined();
   });
 });
 
@@ -59,5 +90,31 @@ describe("a short command list", () => {
     expect(menuMatches(COMMANDS, "").map((c) => c.name)).toEqual(["new", "clear"]);
     expect(menuMatches(COMMANDS, "cl").map((c) => c.name)).toEqual(["clear"]);
     expect(menuPick(COMMANDS[0]!, "/new", "Enter")).toBe("send");
+  });
+});
+
+describe("Tether's own commands in the menu", () => {
+  const claude: HarnessCommand[] = [
+    { name: "clear", description: "Clear conversation history", aliases: ["reset", "new"] },
+    { name: "model", description: "Set the AI model", args: "[model]" },
+    { name: "compact", description: "Compact" },
+    { name: "permissions", description: "x" },
+  ];
+  const route = (n: string, a: string) => tetherRoute(n, a, { mode: ["permissions"], plan: true, fresh: ["reset"] });
+  test("first, where the harness's route makes them Tether's; the rows they replace go", () => {
+    const menu = withTetherCommands(claude, route);
+    expect(menu.map((c) => c.name)).toEqual(["model", "effort", "mode", "plan", "rename", "clear", "new", "compact"]);
+    expect(menu.find((c) => c.name === "clear")!.description).toContain("new session");
+  });
+  test("not /plan where it isn't Tether's, nor what needs the terminal", () => {
+    const menu = withTetherCommands([{ name: "plan", description: "agy's workflow" }], (n, a) => (n === "config" ? { terminal: true } : tetherRoute(n, a)));
+    expect(menu.filter((c) => c.name === "plan")).toEqual([{ name: "plan", description: "agy's workflow" }]);
+    expect(withTetherCommands([{ name: "config", description: "c" }], (n) => (n === "config" ? { terminal: true } : undefined))).toEqual([{ name: "config", description: "c" }]);
+  });
+  test("a bare /mode finds /mode before /model, and sends on Enter", () => {
+    const menu = withTetherCommands(claude, route);
+    const hit = menuMatches(menu, "mode")[0]!;
+    expect(hit.name).toBe("mode");
+    expect(menuPick(hit, "/mode", "Enter")).toBe("send");
   });
 });

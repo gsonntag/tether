@@ -159,6 +159,9 @@ test("settings: model and mode changes, a steer while busy, commands", async () 
   fake.commands = [{ name: "review", description: "review changes" }];
   expect(await d.isCommand("/review HEAD")).toBe(true);
   expect(await d.isCommand("/nope")).toBe(false);
+  // A TUI command waits for a running turn, but isn't the server's: it goes as text.
+  expect(await d.isCommand("/undo")).toBe(true);
+  expect(await d.serverCommand("/undo")).toBe(false);
   expect(parseCommand("/review  HEAD~1 ")).toEqual({ name: "review", args: "HEAD~1" });
   fake.push({ type: "session.idle", properties: { sessionID: "ses_t5" } });
   await until(() => sink.status === "idle");

@@ -47,13 +47,67 @@ export const needsTerminal = (name: string) => `/${name} needs the terminal.`;
 /** What the core does itself with a typed command, instead of passing it on (Adapter.commandRoute). */
 export type CommandRoute =
   /** one of Tether's own controls; no value: says what it's set to */
-  | { setting: "model" | "effort" | "title"; value?: string }
+  | { setting: "model" | "effort" | "title" | "mode"; value?: string }
+  /** Plan mode on (said when it already is); `then`: a message sent once it is */
+  | { plan: true; then?: string }
+  /** a new session in the same folder with the same settings, opened; the old one stays (`title`: its name) */
+  | { fresh: true; title?: string }
   /** only the harness's TUI can do it */
   | { terminal: true };
 
-/** The settings every harness shares with Tether's header. */
-export function settingRoute(name: string, args: string): CommandRoute | undefined {
-  if (name === "model" || name === "effort") return { setting: name, ...(args ? { value: args.split(/\s+/)[0] } : {}) };
+/** The names a harness gives Tether's own commands beside the shared ones (OpenCode's /models is /model). */
+export interface TetherNames {
+  model?: string[];
+  effort?: string[];
+  /** the permission mode: /mode, and /permissions where the harness has it */
+  mode?: string[];
+  /** a fresh session: /clear and /new, and the harness's other names for them */
+  fresh?: string[];
+  /** /plan is Plan mode. Not where /plan is the harness's own (Antigravity's planning workflow). */
+  plan?: boolean;
+}
+
+/** Tether's own commands, the same on every harness (SPEC §9 Commands): /model, /effort, /rename, /mode, /plan, /clear, /new. */
+export function tetherRoute(name: string, args: string, names: TetherNames = {}): CommandRoute | undefined {
+  const is = (base: string[], more: string[] = []) => base.includes(name) || more.includes(name);
+  const word = args ? { value: args.split(/\s+/)[0] } : {};
+  if (is(["model"], names.model)) return { setting: "model", ...word };
+  if (is(["effort"], names.effort)) return { setting: "effort", ...word };
   if (name === "rename" && args) return { setting: "title", value: args };
+  if (is(["mode"], names.mode)) return { setting: "mode", ...(args ? { value: args } : {}) };
+  if (names.plan && name === "plan") return { plan: true, ...(args ? { then: args } : {}) };
+  if (is(["clear", "new"], names.fresh)) return { fresh: true, ...(args ? { title: args } : {}) };
   return undefined;
+}
+
+/** Tether's own commands as the menu shows them, where the harness's route makes them Tether's. */
+const TETHER_COMMANDS: HarnessCommand[] = [
+  { name: "model", description: "Switch the model; bare, say which it is", args: "[model]" },
+  { name: "effort", description: "Switch the effort; bare, say which it is", args: "[level]" },
+  { name: "mode", description: "Switch the permission mode; bare, say which it is", args: "[mode]" },
+  { name: "plan", description: "Plan mode; with a message, sent in Plan mode", args: "[message]" },
+  { name: "rename", description: "Rename the session", args: "<title>" },
+  { name: "clear", description: "A new session here with the same settings (this one stays)", args: "[name]" },
+  { name: "new", description: "A new session here with the same settings (this one stays)", args: "[name]" },
+];
+
+/**
+ * The menu: Tether's own commands first (those `route` makes Tether's), then the harness's list
+ * without the rows they replace (Claude Code's own /clear, say, which Tether no longer sends).
+ */
+export function withTetherCommands(list: HarnessCommand[], route: (name: string, args: string) => CommandRoute | undefined): HarnessCommand[] {
+  const own = (name: string) => {
+    const r = route(name, "x");
+    return !!r && !("terminal" in r);
+  };
+  const ours = TETHER_COMMANDS.filter((c) => own(c.name));
+  const taken = new Set(ours.map((c) => c.name));
+  return [...ours, ...list.filter((c) => !taken.has(c.name) && !own(c.name)).map((c) => (c.aliases?.some(own) ? { ...c, aliases: c.aliases.filter((n) => !own(n)) } : c))];
+}
+
+/** A mode as typed (`/mode accept edits`, `/mode acceptEdits`): its id or its name, case, spaces and dashes aside. */
+export function findMode<T extends { id: string; label: string }>(modes: T[], typed: string): T | undefined {
+  const key = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const k = key(typed);
+  return k ? (modes.find((m) => key(m.id) === k) ?? modes.find((m) => key(m.label) === k)) : undefined;
 }

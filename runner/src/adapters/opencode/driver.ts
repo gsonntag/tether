@@ -6,6 +6,7 @@
 // joins that turn at its next step (OpenCode queues it into the running loop): that's steering.
 // The server outlives the runner: a runner that starts again joins a running turn and watches it.
 
+import { isTuiCommand } from "./commands";
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { MODES_PLUGIN, PLUGIN } from "./paths";
@@ -628,7 +629,7 @@ export class OcDriver implements Driver {
     if (!this.readOnly && pin.mode && (pin.mode !== this.settings.permissionMode || (pin.mode !== CONFIG_MODE && this.marked !== pin.mode))) await this.setPermissionMode(pin.mode);
     if (this.host && pin.model) this.assertHostModel(pin.model.modelID, pin.variant);
     const command = this.readOnly ? undefined : parseCommand(text);
-    const isCmd = command ? await this.isCommand(text) : false;
+    const isCmd = command ? await this.serverCommand(text) : false;
     if (hooks?.beforeEnqueue && !hooks.beforeEnqueue()) throw new SendCancelled();
     const messageID = ocId("msg");
     const { send, shown: parts, origin } = this.parts(text, attachments);
@@ -747,7 +748,13 @@ export class OcDriver implements Driver {
     return listCommands(this.c, this.projectPath);
   }
 
+  /** A command typed while a turn runs waits for it: the server's, or one of the TUI's (which then goes as text). */
   async isCommand(text: string) {
+    return isTuiCommand(text) || this.serverCommand(text);
+  }
+
+  /** One of the server's commands, which runs through POST /session/:id/command. */
+  async serverCommand(text: string) {
     const c = parseCommand(text);
     if (!c) return false;
     return (await this.commands().catch(() => [])).some((x) => x.name === c.name);

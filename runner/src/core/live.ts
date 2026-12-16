@@ -217,7 +217,7 @@ export class LiveControl {
       handoffWait: (id) => this.handoffWaits.get(id)?.promise,
     });
     this.read = new ReadState(core);
-    this.commands = new Commands({ core, models: (s) => this.listModels(s.summary.harness, s.id), setModel: (id, m) => this.setModel(id, m), setEffort: (id, e) => this.setEffort(id, e), status: (s, st) => this.status(s, st) });
+    this.commands = new Commands({ core, models: (s) => this.listModels(s.summary.harness, s.id), setModel: (id, m) => this.setModel(id, m), setEffort: (id, e) => this.setEffort(id, e), setPermissionMode: (id, m) => this.setPermissionMode(id, m), fresh: (s, title) => this.freshSession(s, title), status: (s, st) => this.status(s, st) });
     this.attachments = new AttachmentStore(opts.attachmentsDir ?? "/nonexistent-tether-attachments");
     AttachmentStore.current = this.attachments;
     const bus = core.o.bus;
@@ -520,11 +520,15 @@ export class LiveControl {
       const me = {};
       s.sending = me;
       s.clientId = o.clientId;
+      let then: string | undefined;
       try {
-        return await this.commands.run(s, text);
+        then = (await this.commands.run(s, text))?.then;
       } finally {
         s.sending = undefined;
       }
+      // "/plan <text>": Plan mode is on; the text goes as a message of its own.
+      if (then) await this.sendNow(id, then, attachments, { clientId: o.clientId });
+      return;
     }
     if (!o.fallback && !o.continuedFallback && !o.retryId && s.state.status === "idle" && !s.sending && !s.starting &&
       !s.retrySuppressed && s.state.fallbackChain?.active !== undefined && !this.core.o.prefs.get(id).nextSource) {
@@ -1200,6 +1204,27 @@ export class LiveControl {
 
   async setEffort(id: string, effort: string) {
     await this.setting(id, { effort }, (d) => d.setEffort?.(effort) ?? Promise.resolve());
+  }
+
+  /**
+   * /clear, /new (SPEC §9 Commands): a new session in the same folder, with the same harness,
+   * source, model, effort and mode, started now; the old one stays. In a worktree it's one more of
+   * its users, as a fork is. `title`: its name.
+   */
+  async freshSession(s: Session, title?: string): Promise<string> {
+    const prefs = this.core.o.prefs.get(s.id);
+    if (prefs.sideOf || s.summary.sideOf) throw new Error("A side chat can't start a new session. Use /clear in the main session.");
+    const { model, effort, permissionMode } = s.state;
+    const { sessionId } = await this.newSession({ harness: s.summary.harness, projectPath: s.summary.projectPath, source: this.sourceOf(s), ...(model && model !== "default" ? { model } : {}), ...(effort ? { effort } : {}), ...(permissionMode ? { permissionMode } : {}) }, true);
+    const n = await this.core.open(sessionId);
+    const rec = prefs.worktree;
+    if (rec) this.core.setWorktree(n, { path: rec.path, branch: rec.branch, repo: rec.repo, joined: true, ...(rec.handMade ? { handMade: true } : {}) });
+    if (title) {
+      this.core.o.prefs.set(sessionId, { title });
+      this.core.o.prefs.flush();
+      this.core.touch(n, { title });
+    }
+    return sessionId;
   }
 
   async setPermissionMode(id: string, mode: string) {

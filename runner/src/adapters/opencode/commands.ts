@@ -1,0 +1,22 @@
+// OpenCode's commands (SPEC §9 Commands): the list is the server's (GET /command: init, review,
+// custom commands, MCP prompts and skills), which run through POST /session/:id/command. Its TUI's
+// own commands aren't on the server, and Tether answers the ones it has itself.
+
+import { parseCommand, tetherRoute, type CommandRoute } from "../../../../shared/commands";
+
+/**
+ * OpenCode's TUI commands and their aliases (1.19.6), which its server doesn't list. Typed while a
+ * turn runs they wait for it like any command (isCommand), instead of reaching the model as text.
+ */
+const TUI_ONLY = new Set([
+  "agents", "clear", "compact", "connect", "continue", "copy", "debug", "diff", "editor", "exit", "export", "fork", "help", "mcps", "mo", "models",
+  "move", "new", "org", "orgs", "q", "quit", "redo", "rename", "resume", "sessions", "skills", "status", "summarize", "switch-org", "themes",
+  "thinking", "timeline", "timestamps", "toggle-thinking", "toggle-timestamps", "undo", "update", "variants", "warp", "workspaces",
+]);
+
+export const isTuiCommand = (text: string) => TUI_ONLY.has(parseCommand(text)?.name ?? "");
+
+/** /model (OpenCode's /models, /mo), /effort (its /variants: a model's variant is Tether's effort), /rename, /mode (its /agents: Tether's modes are agents), /clear and /new. */
+export function opencodeCommandRoute(name: string, args: string): CommandRoute | undefined {
+  return tetherRoute(name, args, { model: ["models", "mo"], effort: ["variants"], mode: ["agents"] });
+}

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunnerToServer } from "../../../shared/protocol";
 import type { HarnessCapabilities } from "../../../shared/transcript";
+import { tetherRoute } from "../../../shared/commands";
 import { saveConfig } from "../config";
 import { RequestBroker } from "./broker";
 import { EventBus } from "./bus";
@@ -571,7 +572,8 @@ describe("commands (capabilities.commands)", () => {
   }
 
   test("the list comes from the harness; a harness without the capability has none", async () => {
-    expect(await commands().live.commands.list("claude:s1")).toEqual([{ name: "compact", description: "Compact" }]);
+    // Tether's own that the harness's route makes Tether's (here /model) come first.
+    expect((await commands().live.commands.list("claude:s1")).map((c) => c.name)).toEqual(["model", "compact"]);
     expect(await commands({}).live.commands.list("claude:s1")).toEqual([]);
   });
 
@@ -625,6 +627,120 @@ describe("commands (capabilities.commands)", () => {
     expect(d.sent).toEqual(["start", "/compact"]);
     expect(live["core"].sessions.get("claude:s1")!.state.queue ?? []).toEqual([]);
     expect(texts(live, "claude:s1")).toContain("/config needs the terminal.");
+  });
+});
+
+describe("Tether's own commands: /mode, /plan, /clear (SPEC §9 Commands)", () => {
+  const texts = (live: LiveControl, id: string) => live["core"].sessions.get(id)!.transcript!.messages.map((m) => (m.parts[0] as any)?.text);
+  const MODES = [{ id: "default", label: "Ask first" }, { id: "acceptEdits", label: "Accept edits" }, { id: "plan", label: "Plan" }];
+  function routed(modes = MODES) {
+    const c = setup({ commands: true, canSteer: true });
+    const folder = mkdtempSync(join(tmpdir(), "tether-cmd-"));
+    c.adapter.addStored("s1", [], { projectPath: folder });
+    c.adapter.commandRoute = (name, args) => tetherRoute(name, args, { mode: ["permissions"], plan: true, fresh: ["reset"] });
+    c.adapter.listModels = async () => ({ models: [{ id: "default", label: "Default" }, { id: "haiku", label: "Haiku" }], efforts: [{ id: "low", label: "Low" }], permissionModes: modes });
+    return { ...c, folder };
+  }
+
+  test("bare /mode says the mode; a mode by its name or id sets it; an unknown one lists the choices", async () => {
+    const { adapter, live, core } = routed();
+    await live.setPermissionMode("claude:s1", "default");
+    await live.send("claude:s1", "/mode");
+    await live.send("claude:s1", "/mode accept edits");
+    expect((await core.open("claude:s1")).state.permissionMode).toBe("acceptEdits");
+    await live.send("claude:s1", "/permissions");
+    await live.send("claude:s1", "/mode default");
+    await live.send("claude:s1", "/mode yolo");
+    expect((await core.open("claude:s1")).state.permissionMode).toBe("default");
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual([]);
+    expect(texts(live, "claude:s1")).toEqual([
+      "/mode", "Mode: Ask first",
+      "/mode accept edits", "Mode: Accept edits",
+      "/permissions", "Mode: Accept edits",
+      "/mode default", "Mode: Ask first",
+      "/mode yolo", "No mode yolo. The modes: Ask first, Accept edits, Plan.",
+    ]);
+  });
+
+  test("/plan turns Plan mode on; again, it says so; nothing reaches the harness", async () => {
+    const { adapter, live, core } = routed();
+    await live.setPermissionMode("claude:s1", "default");
+    await live.send("claude:s1", "/plan");
+    expect((await core.open("claude:s1")).state.permissionMode).toBe("plan");
+    await live.send("claude:s1", "/plan");
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual([]);
+    expect(texts(live, "claude:s1")).toEqual(["/plan", "Mode: Plan", "/plan", "Already in Plan mode."]);
+  });
+
+  test("/plan <text> turns Plan mode on, then sends the text in Plan mode", async () => {
+    const { adapter, live, core } = routed();
+    adapter.script = () => [idle];
+    await live.setPermissionMode("claude:s1", "acceptEdits");
+    await live.send("claude:s1", "/plan say hi");
+    await Bun.sleep(5);
+    const d = adapter.drivers.at(-1)!;
+    expect(d.sent).toEqual(["say hi"]);
+    expect((await core.open("claude:s1")).state.permissionMode).toBe("plan");
+    expect(texts(live, "claude:s1").slice(0, 2)).toEqual(["/plan say hi", "Mode: Plan"]);
+    // Already in Plan: only the text goes.
+    await live.send("claude:s1", "/plan and bye");
+    await Bun.sleep(5);
+    expect(d.sent).toEqual(["say hi", "and bye"]);
+  });
+
+  test("a harness with no Plan mode says so, and the text after /plan isn't sent", async () => {
+    const { adapter, live } = routed(MODES.filter((m) => m.id !== "plan"));
+    await live.send("claude:s1", "/plan say hi");
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual([]);
+    expect(texts(live, "claude:s1")).toEqual(["/plan say hi", "There's no Plan mode here."]);
+  });
+
+  test("/plan typed while a turn runs waits for it (it isn't steered in as text), then runs", async () => {
+    const { adapter, live, core } = routed();
+    const h = held();
+    adapter.script = (t) => (t === "start" ? [h.step, idle] : [idle]);
+    void live.send("claude:s1", "start");
+    await Bun.sleep(5);
+    await live.steer("claude:s1", "/plan look first");
+    const d = adapter.drivers[0]!;
+    expect(d.steered).toEqual([]);
+    h.release();
+    await Bun.sleep(400);
+    expect(d.sent).toEqual(["start", "look first"]);
+    expect((await core.open("claude:s1")).state.permissionMode).toBe("plan");
+  });
+
+  test("/clear starts a new session in the same folder with the same settings; the old one stays and points at it", async () => {
+    const { adapter, live, core, folder } = routed();
+    await live.setModel("claude:s1", "haiku");
+    await live.setEffort("claude:s1", "low");
+    await live.setPermissionMode("claude:s1", "plan");
+    const before = adapter.drivers.flatMap((d) => d.sent);
+    await live.send("claude:s1", "/clear Next part");
+    const old = await core.open("claude:s1");
+    const fresh = old.state.continuedIn!;
+    expect(fresh).toBeTruthy();
+    expect(fresh).not.toBe("claude:s1");
+    const n = await core.open(fresh);
+    expect(n.summary.projectPath).toBe(folder);
+    expect(n.summary.harness).toBe("claude");
+    expect(n.summary.title).toBe("Next part");
+    expect({ model: n.state.model, effort: n.state.effort, permissionMode: n.state.permissionMode }).toEqual({ model: "haiku", effort: "low", permissionMode: "plan" });
+    expect(adapter.drivers.flatMap((d) => d.sent)).toEqual(before);
+    const notice = old.transcript!.messages.at(-1)!;
+    expect(notice.link).toEqual({ sessionId: fresh, label: "Open it" });
+    expect(texts(live, "claude:s1")).toEqual(["/clear Next part", "Started a new session with the same settings."]);
+    expect(old.summary.archived).toBeFalsy();
+    // /new and the harness's own other names do the same.
+    await live.send("claude:s1", "/reset");
+    expect(old.state.continuedIn).not.toBe(fresh);
+  });
+
+  test("a side chat can't /clear", async () => {
+    const { live, prefs, core } = routed();
+    prefs.set("claude:s1", { sideOf: "claude:main" });
+    await expect(live.send("claude:s1", "/clear")).rejects.toThrow("not / commands");
+    await expect(live.freshSession(await core.open("claude:s1"))).rejects.toThrow("A side chat can't start a new session");
   });
 });
 
