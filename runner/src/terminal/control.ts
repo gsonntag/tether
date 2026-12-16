@@ -252,12 +252,15 @@ export class TerminalControl {
    */
   private async typeWhenUp(s: Session, text: string) {
     const name = this.nameOf(s.id);
-    const until = Date.now() + (this.o.typeTimeoutMs ?? 30_000);
+    // Long enough for a question first (the folder trust one), which the person answers there.
+    const until = Date.now() + (this.o.typeTimeoutMs ?? 60_000);
     const settle = this.o.typeSettleMs ?? 1500;
     let last: { screen: string; since: number } | undefined;
+    let read: ScreenRead | undefined;
     while (Date.now() < until) {
       if (!(await this.o.tmux.has(name))) return;
       const seen = await this.readScreen(s, name, 1);
+      read = seen;
       let ready = false;
       if (seen) ready = seen.state === "idle" && (seen.prompt ?? "normal") === "normal" && !seen.input;
       else {
@@ -274,7 +277,7 @@ export class TerminalControl {
       }
       await Bun.sleep(this.o.typePollMs ?? 500);
     }
-    this.log(`${s.id}: ${text} wasn't typed: the terminal's prompt didn't come up`);
+    this.log(`${s.id}: ${text} wasn't typed: the terminal's prompt didn't come up${read ? ` (last read: ${read.state}, prompt ${read.prompt ?? "?"}${read.input ? ", text in its box" : ""})` : ""}`);
   }
 
   /**

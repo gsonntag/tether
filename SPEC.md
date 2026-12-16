@@ -1094,7 +1094,7 @@ typed is what Enter picks. Keys and taps are as above.
   one (any key, or a tap) opens the harness's own terminal as the ⋯ menu's "Open … in terminal"
   does, asking first when a turn runs, and the runner types the command at its prompt once the
   TUI is up (`openTerminal`'s `type`: read from its screen as idle at an empty prompt, or with no
-  screen reader its screen unchanged a moment; given up after 30 s, typed once, never on a
+  screen reader its screen unchanged a moment; given up after a minute, typed once, never on a
   reattach). Claude and agy hand the session over; Codex and OpenCode join beside Tether. The runner
   types only a bare `/name` its adapter lists as "opens".
 - "needs the terminal" (class D: login-like, config, plugins, install, upgrade, billing; and the

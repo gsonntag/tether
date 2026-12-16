@@ -100,7 +100,7 @@ export function claudeScreen(screen: string): ScreenRead {
     const cur = lines.findLastIndex((l) => CURSOR_OPTION.test(l));
     if (cur >= 0 && !menu && lines.slice(Math.max(0, cur - 25), cur).some((l) => isRule(l))) return { state: "asking" };
     // The trust question ("❯ No, exit / Yes, I trust this folder").
-    if (lines.slice(-14).some((l) => /trust this folder/.test(l)) && foot.some((l) => /Enter to confirm/.test(l))) return { state: "asking" };
+    if (lines.slice(-14).some((l) => /trust this folder/.test(l)) && foot.some((l) => /enter to confirm/i.test(l))) return { state: "asking" };
     if (menu || cur >= 0 || foot.some((l) => DIALOG_FOOTER.test(l))) return { state: "picker" };
     return { state: "unknown" };
   }
