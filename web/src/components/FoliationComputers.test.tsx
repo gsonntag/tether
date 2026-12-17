@@ -37,7 +37,18 @@ function world(hosts: HostView[], runners: object[] = [], hiddenCloud: string[] 
 
 test("each row: a guest the web app lists is ticked (nothing on the host); own-mode hosts and the rest unticked, with why", () => {
   expect(computerRow(host({}), "connected")).toEqual({ movable: true, ticked: true, note: "Its runner is on the web app already: nothing changes on devbox." });
-  expect(computerRow(host({ use: "own" }), "connected")).toEqual({ movable: false, ticked: false, note: "Needs changes on devbox — coming next. It stays on SSH." });
+  // A host Tether set up itself (T6): movable, but unticked, saying what changes there.
+  const own = { use: "own" as const, ownMove: { update: false, restart: true, newId: null } };
+  expect(computerRow(host(own), "connected", true)).toEqual({ movable: true, ticked: false, own: true, note: "Needs changes on devbox: Tether restarts its runner there (only when nothing runs on it) and puts a web app token there. Anyone who owns the web app can then use it." });
+  expect(computerRow(host({ ...own, ownMove: { update: false, restart: false, newId: "runner-host-mac-mini" } }), "connected", true).note).toBe("Needs changes on devbox: Tether puts a web app token there and gives it the id runner-host-mac-mini. Anyone who owns the web app can then use it.");
+  expect(computerRow(host(own), "connected", false)).toMatchObject({ movable: false, note: expect.stringContaining("this version of the app can't make") });
+  expect(computerRow(host({ ...own, ownMove: { update: true, restart: true, newId: null } }), "connected", true)).toMatchObject({ movable: false, note: expect.stringContaining("Update its runner first") });
+  expect(computerRow(host({ ...own, path: null }), "connected", true)).toMatchObject({ movable: false, note: expect.stringContaining("Connect it over SSH first") });
+  expect(computerRow(host(own), "connecting", true)).toMatchObject({ movable: false, note: "Waiting for the web app…" });
+  // Two runners (the web app's tether-runner too): only the guided steps on its page.
+  expect(computerRow(host({ use: "own", twoRunners: true, ownMove: null }), "connected", true)).toMatchObject({ movable: false, ticked: false, note: expect.stringContaining("runs two Tether runners") });
+  // An own host moved before (its token there), back on SSH: like a guest.
+  expect(computerRow(host({ use: "own", web: { name: "runner-devbox", expiresAt: null, label: "x" } }), "connected", true)).toMatchObject({ movable: true, ticked: true });
   // Listed, but its runner over SSH doesn't vouch (another runner may have its id), or it isn't over SSH to ask.
   expect(computerRow(host({ webAppChecked: false }), "connected")).toMatchObject({ movable: false, ticked: false, note: expect.stringContaining("may be another runner") });
   expect(computerRow(host({ webAppChecked: false, path: null }), "connected")).toMatchObject({ movable: false, note: expect.stringContaining("Connect it over SSH first") });
@@ -49,7 +60,7 @@ test("each row: a guest the web app lists is ticked (nothing on the host); own-m
 
 test("Your computers: Move to Foliation for a guest on the web app; own-mode said so; the web app's other runners with Hide, hidden ones with Show", () => {
   world(
-    [host({}), host({ id: "h_0000000000000002", alias: "own", name: "Own box", runnerId: "runner-own", use: "own" }), host({ id: "h_0000000000000003", alias: "moved", name: "Moved", runnerId: "runner-moved", via: "foliation", path: "foliation" })],
+    [host({}), host({ id: "h_0000000000000002", alias: "own", name: "Own box", runnerId: "runner-own", use: "own", ownMove: { update: false, restart: true, newId: null } }), host({ id: "h_0000000000000003", alias: "moved", name: "Moved", runnerId: "runner-moved", via: "foliation", path: "foliation" }), host({ id: "h_0000000000000004", alias: "two", name: "Two", runnerId: "runner-two", use: "own", twoRunners: true })],
     [
       { id: "runner-build", name: "Build box", hostname: "b", version: "0", protocol: 2, harnesses: [], online: true, via: "cloud" },
       { id: "runner-moved", name: "Moved", hostname: "m", version: "0", protocol: 2, harnesses: [], online: true, via: "cloud" },
@@ -58,8 +69,12 @@ test("Your computers: Move to Foliation for a guest on the web app; own-mode sai
   );
   const html = renderToStaticMarkup(<YourComputers status={status} onReview={() => {}} />);
   expect(html).toContain("Your computers");
-  expect(html.match(/Move to Foliation/g)?.length).toBe(1);
-  expect(html).toContain("Needs changes on own — coming next.");
+  // The guest moves here; the own host's button opens its page (what it changes there is said first).
+  expect(html.match(/Move to Foliation</g)?.length).toBe(1);
+  expect(html.match(/Move to Foliation…</g)?.length).toBe(1);
+  expect(html).toContain("Needs changes on own: Tether restarts its runner there");
+  expect(html).toContain("two runs two Tether runners");
+  expect(html).toContain("Steps…");
   expect(html).toContain("Change…");
   // The web app's runners that aren't hosts: Build box (Hide), and the hidden one (Show); never a host's.
   expect(html).toContain("Build box");
@@ -71,14 +86,16 @@ test("Your computers: Move to Foliation for a guest on the web app; own-mode sai
 });
 
 test("the checklist after signing in: This Mac (coming next here), each host ticked or not with why, and the web app's others", () => {
-  world([host({}), host({ id: "h_0000000000000002", alias: "own", name: "Own box", runnerId: "runner-own", use: "own" })], [{ id: "runner-build", name: "Build box", hostname: "b", version: "0", protocol: 2, harnesses: [], online: true, via: "cloud" }]);
+  world([host({}), host({ id: "h_0000000000000002", alias: "own", name: "Own box", runnerId: "runner-own", use: "own", ownMove: { update: false, restart: true, newId: null } }), host({ id: "h_0000000000000004", alias: "two", name: "Two", runnerId: "runner-two", use: "own", twoRunners: true })], [{ id: "runner-build", name: "Build box", hostname: "b", version: "0", protocol: 2, harnesses: [], online: true, via: "cloud" }]);
   const html = renderToStaticMarkup(<ComputersSheet status={status} onClose={() => {}} />);
   expect(html).toContain("Your computers on Foliation");
   expect(html).toContain("This Mac");
   expect(html).toContain("coming next");
   expect(html).toMatch(/<input type="checkbox" checked=""\/?>Dev box/);
-  expect(html).toMatch(/<input type="checkbox" disabled=""\/?>Own box/);
-  expect(html).toContain("Needs changes on own — coming next.");
+  // Own box can be ticked (it starts unticked, saying what changes there); Two only through its page.
+  expect(html).toMatch(/<input type="checkbox"\/?>Own box/);
+  expect(html).toContain("Needs changes on own: Tether restarts its runner there (only when nothing runs on it) and puts a web app token there.");
+  expect(html).toMatch(/<input type="checkbox" disabled=""\/?>Two/);
   expect(html).toContain("Also on acme/tether: Build box.");
   expect(html).toContain("Use Foliation for the ticked");
   expect(calls).toEqual([]);

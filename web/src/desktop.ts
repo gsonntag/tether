@@ -84,7 +84,17 @@ export interface HostView {
   link?: FoliationLink | null;
   setupDone: boolean;
   state: HostState;
-  busy: "setup" | "update" | "remove" | null;
+  busy: "setup" | "update" | "remove" | "move" | null;
+  /** own mode on the web app (moved to Foliation by this Mac): its token's name and expiry, the web app's host */
+  web?: { name: string; expiresAt: number | null; label: string | null } | null;
+  /** own mode, also running the web app's runner (tether-runner): moved only through the guided steps */
+  twoRunners?: boolean;
+  /** own mode, not on the web app: what Move to Foliation would do (update first, restart its runner, a new id) */
+  ownMove?: { update: boolean; restart: boolean; newId: string | null } | null;
+  /** the guided move to one runner: each step's script, how each ended, what still works there */
+  oneRunner?: OneRunnerView | null;
+  /** what a move to Foliation is doing now */
+  moveNote?: string | null;
   /** the tunnel: stopped, connecting, up, or down (trying again) */
   tunnel: "stopped" | "connecting" | "up" | "down";
   detail: string;
@@ -100,6 +110,20 @@ export interface HostView {
   updateAvailable: boolean;
   hostKey: HostKeyScan | null;
   error: string | null;
+}
+
+/** The guided move's steps that run in an assisted terminal, in order (desktop/electron/host-assist.cjs MOVE_SCRIPTS). */
+export type MoveStep = "move_stop" | "move_update" | "move_start" | "move_dry_run" | "move_merge";
+
+export interface OneRunnerView {
+  /** how each step's terminal ended (0: it worked; null: closed or stopped) */
+  done: Partial<Record<MoveStep, number | null>>;
+  /** what still works on Tether's own runner there (the first step), when last looked at */
+  idle: { known: boolean; busy: string[]; why?: string; at: number } | null;
+  /** each step's script on the host, exactly as it runs */
+  commands: Record<MoveStep, string>;
+  /** Tether uses the web app's runner there now (switched) */
+  switched: boolean;
 }
 
 export interface HostsBridge {
@@ -128,6 +152,13 @@ export interface HostsBridge {
   cloudHidden?(): Promise<string[]>;
   setCloudHidden?(runnerId: string, hidden: boolean): Promise<void>;
   onCloudHiddenChanged?(fn: (ids: string[]) => void): () => void;
+  /** Move to Foliation for a host Tether set up itself (absent from an app before own-mode moves). */
+  moveToFoliation?(id: string, via?: HostVia): Promise<void>;
+  /** Takes such a host off the web app: back on SSH, its file removed there, its token revoked. */
+  leaveWebApp?(id: string): Promise<void>;
+  checkIdle?(id: string): Promise<OneRunnerView["idle"]>;
+  /** The confirm for one step of the guided move; its terminal (openFix with the step's id) must follow. */
+  confirmMoveStep?(id: string, step: MoveStep): Promise<void>;
   openFix(id: string, fix: string, cols: number, rows: number): Promise<{ terminalId: string; command: string }>;
   fixInput(terminalId: string, data: string): Promise<void>;
   fixResize(terminalId: string, cols: number, rows: number): Promise<void>;

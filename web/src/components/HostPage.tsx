@@ -5,7 +5,10 @@
 // connected has Connect in its header too.
 // Signed in with Foliation, a guest host has "Connect through" (Foliation, SSH if Foliation is down;
 // Foliation only; SSH only): through Foliation it has no Connect, Disconnect or Always connect (that
-// comes back with SSH). An own-mode host needs changes on the host first (coming next).
+// comes back with SSH). A host Tether set up itself moves with Move to Foliation (its runner restarted
+// when idle, a web app token put there; Take off the web app undoes it). One that also runs the web
+// app's tether-runner gets the guided move to one runner instead: each step's script shown, run in an
+// assisted terminal only after a confirm and Enter.
 // A guest host (it uses the Tether runner already there, docs/notes/desktop-plan.md, "Guest mode") has no
 // Update runner: that runner is run by its own service, and Tether never updates, restarts or
 // removes it; Remove takes away only Tether's own file there. Its page says which other apps use the
@@ -22,7 +25,7 @@ import { TermView } from "./TermView";
 import { harnessLoginHref, type HarnessLoginStatus } from "../../../shared/harnessLogin";
 import { HARNESS_LABELS, type HarnessId } from "../../../shared/transcript";
 import { rpc } from "../connection";
-import { alsoUsedBy, bridgeError, HOST_STATE_LABEL, hostConnection, hostDot, hostPathLabel, hostsBridge, midSentence, splitSteps, useHosts, VIA_LABEL, viaOf, type HostAction, type HostStep, type HostVia, type HostView } from "../desktop";
+import { alsoUsedBy, bridgeError, HOST_STATE_LABEL, hostConnection, hostDot, hostPathLabel, hostsBridge, midSentence, splitSteps, useHosts, VIA_LABEL, viaOf, type HostAction, type HostStep, type HostVia, type HostView, type MoveStep } from "../desktop";
 import type { RunnerInfo } from "../../../shared/protocol";
 import { navigate, openSession } from "../route";
 import { folderName, recentSessions } from "../sessionList";
@@ -73,6 +76,7 @@ export function HostPage({ hostId }: { hostId: string }) {
             <StatusSection host={host} runner={runner} />
             <HarnessesSection host={host} online={!!runner} harnesses={runner?.harnesses ?? []} />
             <SessionsSection host={host} />
+            {host.oneRunner && (host.twoRunners || !(host.oneRunner.done.move_merge === 0 && viaOf(host) !== "ssh")) && <OneRunnerGuide host={host} />}
             <ToolsSection host={host} runner={runner} />
           </div>
         </div>
@@ -612,8 +616,9 @@ const VIA_ORDER: HostVia[] = ["foliation", "foliation-only", "ssh"];
 /**
  * Connect through (signed in with Foliation, or a host moved there): Foliation (SSH if Foliation is
  * down), Foliation only, or SSH only. A guest's runner is the web app's already, so moving it changes
- * nothing on the host; the app checks the web app lists it first. Own-mode hosts need changes on the
- * host (coming next). Nothing shows in an app before Foliation, or never signed in.
+ * nothing on the host; the app checks the web app lists it first. A host Tether set up itself moves
+ * with Move to Foliation (OwnMove), then switches like a guest. Nothing shows in an app before
+ * Foliation, or never signed in.
  */
 function ConnectThrough({ host }: { host: HostView }) {
   const bridge = hostsBridge();
@@ -622,7 +627,8 @@ function ConnectThrough({ host }: { host: HostView }) {
   const [error, setError] = useState<string>();
   const signedIn = !!host.link && host.link !== "off";
   if (!bridge?.setVia || (via === "ssh" && !signedIn)) return null;
-  const guest = host.use === "guest" && host.setupDone;
+  // A guest's runner, or an own host's moved there (its token on the host): on the web app already.
+  const guest = (host.use === "guest" || !!host.web) && host.setupDone;
   // From SSH: only once the web app lists its runner and that runner, over SSH, says it's the one there (the app checks again).
   const canMove = guest && (via !== "ssh" || (!!host.onWebApp && !!host.webAppChecked));
   const pick = async (next: HostVia) => {
@@ -652,9 +658,15 @@ function ConnectThrough({ host }: { host: HostView }) {
         </label>
       ))}
       {!guest ? (
-        <div className="t-host-quiet">
-          {host.setupDone ? `${host.name} needs changes on ${host.alias} to be reached through Foliation: its runner isn't on the web app. Coming next; it stays on SSH.` : `${host.name} isn't set up yet.`}
-        </div>
+        !host.setupDone ? (
+          <div className="t-host-quiet">{host.name} isn't set up yet.</div>
+        ) : host.twoRunners ? (
+          <div className="t-host-quiet">{host.alias} runs two Tether runners: move it to one runner first (the steps below), then it can use Foliation.</div>
+        ) : bridge.moveToFoliation && host.ownMove ? (
+          <OwnMove host={host} signedIn={host.link === "connected"} />
+        ) : (
+          <div className="t-host-quiet">{`${host.name} needs changes on ${host.alias} to be reached through Foliation: its runner isn't on the web app. It stays on SSH.`}</div>
+        )
       ) : via === "ssh" ? (
         <div className="t-host-quiet">
           {host.onWebApp && host.webAppChecked
@@ -668,12 +680,317 @@ function ConnectThrough({ host }: { host: HostView }) {
       ) : (
         <div className="t-host-quiet">Always connect{host.alwaysBefore === true ? " (on)" : host.alwaysBefore === false ? " (off)" : ""} comes back with SSH only, and when you sign out of Foliation.</div>
       )}
+      {host.web && bridge.leaveWebApp && <LeaveWebApp host={host} />}
+      {host.moveNote && (
+        <div className="t-inline-status" role="status">
+          {host.moveNote}
+        </div>
+      )}
       {error && (
         <div className="t-inline-status error" role="alert">
           {error}
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * Move to Foliation for a host Tether set up itself, with no other runner there (hosts.cjs moveOwn):
+ * what it does on the host is said before the person's click.
+ */
+function OwnMove({ host, signedIn }: { host: HostView; signedIn: boolean }) {
+  const bridge = hostsBridge()!;
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const m = host.ownMove!;
+  const id = m.newId ?? host.runnerId;
+  const move = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await bridge.moveToFoliation!(host.id, "foliation");
+      setConfirm(false);
+    } catch (e) {
+      setError(bridgeError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="t-fix t-own-move" role="group" aria-label="Move to Foliation">
+      <p className="t-fix-text">
+        {host.name}'s runner is Tether's own, so the web app doesn't have it yet. Move to Foliation puts it there too: then this Mac reaches it through Foliation, and SSH is the fallback.
+      </p>
+      {m.update && <div className="t-inline-status">Update its runner first (Update runner, below): the one on {host.alias} is older than this app's.</div>}
+      {!confirm ? (
+        <div className="t-fix-actions">
+          <Button label="Move to Foliation…" size="sm" variant="secondary" isDisabled={!signedIn || m.update || !!host.busy} onClick={() => setConfirm(true)} />
+          {!signedIn && <span className="t-host-quiet">This Mac isn't connected to the web app now.</span>}
+        </div>
+      ) : (
+        <>
+          <ul className="t-fix-list">
+            {m.restart && (
+              <li>
+                Tether restarts its runner on {host.alias} with more than one app allowed (<code>TETHER_UPSTREAMS_DIR=1</code> in <code>~/.tether/runner.env</code>), as Update runner does, and only when nothing runs there.
+              </li>
+            )}
+            {m.newId && (
+              <li>
+                Its runner id becomes <code>{m.newId}</code> (it was <code>{host.runnerId}</code>: on the web app, <code>runner-mac-…</code> names are your Mac's). Links to its sessions from before stop working.
+              </li>
+            )}
+            <li>
+              Tether makes a Foliation service token named <code>{id}</code> (one of the web app's 20) and puts it in <code>~/.tether/config/upstreams.d/cloud.json</code> on {host.alias} (mode 600).
+            </li>
+            <li>Anyone who owns the web app on Foliation can then run agents and shell commands on {host.alias} from the web.</li>
+            <li>Once the web app lists it, the SSH connection ends; it comes back by itself when Foliation has been down for 30 seconds. Sessions and settings stay as they are: it's the same runner.</li>
+          </ul>
+          <div className="t-fix-actions">
+            <Button label={busy ? "Moving…" : `Move ${host.name} to Foliation`} size="sm" variant="primary" isDisabled={busy || !!host.busy} onClick={() => void move()} />
+            <Button label="Cancel" size="sm" variant="ghost" isDisabled={busy} onClick={() => setConfirm(false)} />
+          </div>
+        </>
+      )}
+      {error && (
+        <div className="t-inline-status error" role="alert">
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** An own host on the web app: its token, and Take off the web app (the file there goes, the token is revoked, back on SSH). */
+function LeaveWebApp({ host }: { host: HostView }) {
+  const bridge = hostsBridge()!;
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const w = host.web!;
+  return (
+    <div className="t-host-quiet t-leave-web">
+      On the web app as <code>{w.name}</code>
+      {w.expiresAt ? `; its token runs until ${new Date(w.expiresAt).toLocaleDateString()}` : ""}.{" "}
+      {!confirm ? (
+        <button type="button" className="t-link" disabled={!!host.busy} onClick={() => setConfirm(true)}>
+          Take off the web app…
+        </button>
+      ) : (
+        <div className="t-fix" role="group" aria-label="Take off the web app">
+          <p className="t-fix-text">
+            {host.name} goes back to SSH. Tether removes <code>~/.tether/config/upstreams.d/cloud.json</code> from {host.alias} and revokes its token: the web app and your phone lose it. Nothing restarts.
+          </p>
+          <div className="t-fix-actions">
+            <Button
+              label={busy ? "Taking it off…" : "Take off the web app"}
+              size="sm"
+              variant="primary"
+              isDisabled={busy || !!host.busy}
+              onClick={async () => {
+                setBusy(true);
+                setError(undefined);
+                try {
+                  await bridge.leaveWebApp!(host.id);
+                  setConfirm(false);
+                } catch (e) {
+                  setError(bridgeError(e));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            />
+            <Button label="Cancel" size="sm" variant="ghost" isDisabled={busy} onClick={() => setConfirm(false)} />
+          </div>
+        </div>
+      )}
+      {error && (
+        <div className="t-inline-status error" role="alert">
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The guided move's terminal steps (README "Moving a host to one runner"): what each does, and what it touches. */
+const MOVE_STEP_TEXT: Record<MoveStep, { title: string; what: string; confirm: string }> = {
+  move_stop: {
+    title: "Stop tether-runner and back up both runners' folders",
+    what: "So its code and packages never change under a running runner. The web app shows this host offline until tether-runner starts again. Tether's own runner here is not touched.",
+    confirm: "Stop tether-runner on {alias} and copy ~/.tether and ~/.config/tether",
+  },
+  move_update: {
+    title: "Update ~/tether-prod and let it take more than one app",
+    what: "With tether-runner stopped: ~/tether-prod to origin/main, its packages installed, and TETHER_UPSTREAMS_DIR=1 added to its runner.env. Note the commit the step before printed: it's the one to go back to.",
+    confirm: "Change ~/tether-prod and tether-runner's runner.env on {alias}",
+  },
+  move_start: {
+    title: "Start tether-runner and check its log",
+    what: "Look for 'upstreams: cloud (…); more from …/upstreams.d' in its log. If it doesn't start, go back (below) before switching. Tether checks the host again when the terminal ends.",
+    confirm: "Start tether-runner on {alias}",
+  },
+  move_dry_run: {
+    title: "Merge the old runner's state: the dry run",
+    what: "The merge needs tether-runner stopped for a minute, so this stops it. The dry run changes nothing: it prints every decision. Read it before the next step. To leave it as it is, start tether-runner again (the start step).",
+    confirm: "Stop tether-runner on {alias} for the merge's dry run",
+  },
+  move_merge: {
+    title: "Apply the merge and start tether-runner again",
+    what: "It first backs up tether-runner's folders (and prints how to put them back), then merges session names, pins, archive, notices, API costs and short links. API keys and Claude accounts are listed, not copied. tether-runner starts again either way.",
+    confirm: "Merge into tether-runner's folders on {alias} and restart it",
+  },
+};
+
+/** How a step's terminal ended, as the page says it. */
+function stepState(code: number | null | undefined): { done: boolean; text: string } | null {
+  if (code === undefined) return null;
+  if (code === 0) return { done: true, text: "Done." };
+  return { done: false, text: code === null ? "Closed before it finished." : `It ended with exit ${code}: read its output, fix what it says, and run it again.` };
+}
+
+/** One terminal step: its script, the confirm, then its assisted terminal (Enter there runs it). */
+function MoveTerminalStep({ host, step, n, enabled, why }: { host: HostView; step: MoveStep; n: number; enabled: boolean; why?: string }) {
+  const bridge = hostsBridge()!;
+  const [ok, setOk] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const t = MOVE_STEP_TEXT[step];
+  const ended = stepState(host.oneRunner?.done[step]);
+  const start = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await bridge.confirmMoveStep!(host.id, step);
+      setOpen(true);
+      setOk(false);
+    } catch (e) {
+      setError(bridgeError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <li className={`t-move-step${ended?.done ? " is-done" : ""}`} data-step={step}>
+      <div className="t-move-step-head">
+        <span className="t-move-step-n">{ended?.done ? <Icon icon={CheckIcon} size="sm" /> : n}</span>
+        <span className="t-move-step-title">{t.title}</span>
+      </div>
+      <p className="t-fix-text">{t.what}</p>
+      <pre className="t-move-script" aria-label={`What runs on ${host.alias}`}>
+        {host.oneRunner?.commands[step]}
+      </pre>
+      {ended && <div className={`t-inline-status${ended.done ? "" : " error"}`}>{ended.text}</div>}
+      {!enabled && why && <div className="t-host-quiet">{why}</div>}
+      {open ? (
+        <FixTerminal hostId={host.id} fix={step} onClose={() => setOpen(false)} />
+      ) : (
+        <>
+          <label className="t-check-row">
+            <input type="checkbox" checked={ok} disabled={!enabled || busy} onChange={(e) => setOk(e.currentTarget.checked)} />
+            {t.confirm.replace("{alias}", host.alias)}
+          </label>
+          <div className="t-fix-actions">
+            <Button label={busy ? "Opening…" : ended ? "Run it again…" : "Open the terminal…"} size="sm" variant="secondary" isDisabled={!enabled || !ok || busy} onClick={() => void start()} />
+            <span className="t-host-quiet">The terminal shows this script again and runs it only when you press Enter there.</span>
+          </div>
+        </>
+      )}
+      {error && (
+        <div className="t-inline-status error" role="alert">
+          {error}
+        </div>
+      )}
+    </li>
+  );
+}
+
+/**
+ * A host running both the web app's tether-runner and Tether's own runner: the move to one runner, as
+ * README "Moving a host to one runner" has it, step by step. Tether never runs these by itself: each
+ * terminal step needs its confirm here and Enter in its terminal. Then it uses Foliation as a guest.
+ */
+function OneRunnerGuide({ host }: { host: HostView }) {
+  const bridge = hostsBridge()!;
+  const g = host.oneRunner!;
+  const [checking, setChecking] = useState(false);
+  const done = g.done;
+  const idle = g.idle;
+  const idleNow = !!idle?.known && idle.busy.length === 0;
+  const switched = g.switched;
+  const capable = host.existing?.state === "capable";
+  if (!bridge.confirmMoveStep) return null;
+  return (
+    <section className="t-section t-one-runner" aria-labelledby="t-host-one-runner">
+      <div className="t-section-head">
+        <h2 id="t-host-one-runner">Move to one runner, then Foliation</h2>
+      </div>
+      <p className="t-fix-text">
+        {host.alias} runs the web app's runner (tether-runner, from <code>~/tether-prod</code>) and Tether's own. To reach it through Foliation it needs to be one runner: tether-runner, with this Mac's sessions merged in. These are your steps; Tether runs none of them by itself, and shows each one's script before you run it.
+      </p>
+      <ol className="t-move-steps">
+        <li className={`t-move-step${switched || idleNow ? " is-done" : ""}`} data-step="idle">
+          <div className="t-move-step-head">
+            <span className="t-move-step-n">{switched || idleNow ? <Icon icon={CheckIcon} size="sm" /> : 1}</span>
+            <span className="t-move-step-title">Let work finish</span>
+          </div>
+          <p className="t-fix-text">No running turns, nothing queued or scheduled on Tether's runner there. End the agents' TUIs in its terminals: they don't move.</p>
+          {!switched && (
+            <div className="t-fix-actions">
+              <Button
+                label={checking ? "Checking…" : "Check"}
+                size="sm"
+                variant="secondary"
+                isDisabled={checking}
+                onClick={async () => {
+                  setChecking(true);
+                  try {
+                    await bridge.checkIdle?.(host.id);
+                  } finally {
+                    setChecking(false);
+                  }
+                }}
+              />
+              {idle && <span className={`t-host-quiet${idle.known && !idle.busy.length ? "" : " error"}`}>{!idle.known ? (idle.why ?? "Tether couldn't tell.") : idle.busy.length ? `Still working: ${idle.busy.join(", ")}` : "Nothing runs there now."}</span>}
+            </div>
+          )}
+        </li>
+        <MoveTerminalStep host={host} step="move_stop" n={2} enabled={!switched && host.twoRunners === true} why={switched ? "Done: Tether uses tether-runner now." : undefined} />
+        <MoveTerminalStep host={host} step="move_update" n={3} enabled={!switched && done.move_stop === 0} why={switched ? undefined : "After step 2."} />
+        <MoveTerminalStep host={host} step="move_start" n={4} enabled={host.twoRunners === true || switched} why={switched ? "After the switch: it starts tether-runner again (after a dry run you don't want to apply)." : undefined} />
+        <li className={`t-move-step${switched ? " is-done" : ""}`} data-step="switch">
+          <div className="t-move-step-head">
+            <span className="t-move-step-n">{switched ? <Icon icon={CheckIcon} size="sm" /> : 5}</span>
+            <span className="t-move-step-title">Switch Tether on this Mac to tether-runner</span>
+          </div>
+          {switched ? (
+            <p className="t-fix-text">Done: Tether uses tether-runner on {host.alias}.</p>
+          ) : capable ? (
+            <SwitchToExisting host={host} />
+          ) : (
+            <p className="t-fix-text">Once tether-runner runs and takes more than one app (step 4), Check again (below) finds it and the switch is offered here.</p>
+          )}
+        </li>
+        <MoveTerminalStep host={host} step="move_dry_run" n={6} enabled={switched} why={switched ? undefined : "After the switch (step 5)."} />
+        <MoveTerminalStep host={host} step="move_merge" n={7} enabled={switched && done.move_dry_run === 0} why={done.move_dry_run === 0 ? undefined : "After the dry run (step 6) worked."} />
+        <li className="t-move-step" data-step="foliation">
+          <div className="t-move-step-head">
+            <span className="t-move-step-n">8</span>
+            <span className="t-move-step-title">Reach it through Foliation</span>
+          </div>
+          <p className="t-fix-text">With one runner on the web app, Connect through (below) moves it: nothing more changes on {host.alias}.</p>
+        </li>
+      </ol>
+      <details className="t-move-back">
+        <summary>Going back</summary>
+        <p className="t-fix-text">
+          In this order: Remove the host here (only Tether's file and socket go). Stop tether-runner. Only right after a merge that went wrong, put its folders back from the merge's backup (the merge printed how). Take <code>TETHER_UPSTREAMS_DIR=1</code> out of its runner.env, and if you want the old code back, check out the commit step 2 printed in <code>~/tether-prod</code> and run <code>bun install</code> in its runner folder. Start tether-runner, then add the host again with Install a separate runner. The backups from step 2 end in <code>.bak-&lt;time&gt;</code>. README "Moving a host to one runner" has every command.
+        </p>
+      </details>
+    </section>
   );
 }
 

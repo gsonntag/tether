@@ -37,6 +37,7 @@ const { FixTerminals } = require('./fix-terminal.cjs');
 const { validateFix } = require('./host-assist.cjs');
 const { Foliation, computerName } = require('./foliation.cjs');
 const { MacOnWeb } = require('./mac-web.cjs');
+const { HostWebTokens } = require('./host-web.cjs');
 
 const PRODUCT_NAME = 'Tether';
 /** The window's storage partition: persistent, so the page's localStorage outlives a launch. */
@@ -75,6 +76,8 @@ let hosts;
 let fixTerminals;
 let foliation;
 let macWeb;
+/** own-mode hosts' web app tokens (host-web.cjs) */
+let hostWeb;
 
 if (!app.requestSingleInstanceLock()) {
   // Another Tether owns the port and the runner: show its window instead.
@@ -128,6 +131,7 @@ async function launch() {
   runnerService = new RunnerService({ paths, home: app.getPath('home'), log });
   // This Mac on the web app: its runner's upstreams.d/cloud.json, while signed in and switched on.
   macWeb = new MacOnWeb({ foliation, upstreamsDir: paths.runnerUpstreamsDir, computerName: macName, runnerUpstreams: () => runnerService.servesUpstreams(), log });
+  hostWeb = new HostWebTokens({ foliation, log });
   const saved = runnerService.saved();
   const runnerRuntime = installRunnerRuntime(runtime, paths.runtimesDir, { keep: [saved.runtimeId] });
   prepareRunnerHome(paths, RUNNER_NAME);
@@ -196,6 +200,7 @@ async function launch() {
     client,
     runtime,
     cacheDirs: [paths.downloadsDir, join(__dirname, '..', 'build', 'downloads')],
+    web: hostWeb,
     log,
   });
   hosts.on('changed', (list) => send('hosts:changed', list));
@@ -203,9 +208,14 @@ async function launch() {
   fixTerminals = new FixTerminals({ bun: runtime.bun, ptyHost: runtime.ptyHost, home: app.getPath('home'), send });
   registerHostHandlers();
 
+  let hostWebKey;
   foliation.on('changed', (status) => {
     send('foliation:changed', status);
     macWeb.loginChanged();
+    // Hosts' tokens that couldn't be revoked before: at each new sign-in (or web app).
+    const key = foliation.rec?.app ? `${foliation.rec.loginId}|${foliation.rec.app.org}/${foliation.rec.app.slug}|${foliation.state}` : '';
+    if (key && key !== hostWebKey && hostWeb.signedIn()) void hostWeb.retry();
+    hostWebKey = key;
   });
   macWeb.on('changed', () => foliation.changed());
   client.on('cloud', (state) => foliation.linkState(state));
@@ -268,13 +278,18 @@ function registerHostHandlers() {
   handle('hosts:set-always', ['string', 'boolean'], (h, on) => hosts.setAlways(id(h), on));
   handle('hosts:remove', ['string', 'boolean'], (h, forget) => hosts.remove(id(h), { forget }));
   handle('hosts:set-via', ['string', 'string'], (h, via) => hosts.setVia(id(h), via));
+  // Own mode on Foliation (hosts.cjs moveOwn), and the guided move to one runner (confirm, then its terminal).
+  handle('hosts:move-to-foliation', ['string', 'string'], (h, via) => hosts.moveOwn(id(h), via));
+  handle('hosts:leave-web-app', ['string'], (h) => hosts.leaveWebApp(id(h)));
+  handle('hosts:check-idle', ['string'], (h) => hosts.checkIdle(id(h)));
+  handle('hosts:confirm-move-step', ['string', 'string'], (h, step) => hosts.confirmMoveStep(id(h), step));
   handle('hosts:cloud-hidden', [], () => hosts.cloudHidden());
   handle('hosts:set-cloud-hidden', ['string', 'boolean'], (runnerId, hidden) => hosts.setCloudHidden(runnerId, hidden));
   handle('hosts:open-fix', ['string', 'string', 'int', 'int'], async (h, fix, cols, rows) => {
     id(h);
     validateFix(fix);
     const command = await hosts.assistedCommand(h, fix);
-    const terminalId = fixTerminals.open({ command, cols, rows, onExit: () => hosts.afterAssist(h) });
+    const terminalId = fixTerminals.open({ command, cols, rows, onExit: (code) => hosts.afterAssist(h, fix, code) });
     return { terminalId, command: command.display };
   });
   handle('hosts:fix-input', ['string', 'string'], (t, data) => fixTerminals.input(t, data));

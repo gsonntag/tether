@@ -48,6 +48,14 @@ const hosts = Object.freeze({
   cloudHidden: () => invoke('hosts:cloud-hidden'),
   setCloudHidden: (runnerId, hidden) => invoke('hosts:set-cloud-hidden', runnerId, !!hidden),
   onCloudHiddenChanged: (fn) => listen('hosts:cloud-hidden-changed', fn),
+  /** Move to Foliation for a host Tether set up itself (its runner restarts when idle; a token goes there). */
+  moveToFoliation: (id, via) => invoke('hosts:move-to-foliation', id, via ?? 'foliation'),
+  /** Takes such a host off the web app: back on SSH, its file there removed, its token revoked. */
+  leaveWebApp: (id) => invoke('hosts:leave-web-app', id),
+  /** What still works on Tether's runner there: { known, busy: [titles], why? }. */
+  checkIdle: (id) => invoke('hosts:check-idle', id),
+  /** The confirm for one step of the guided move to one runner; its terminal (openFix) must follow. */
+  confirmMoveStep: (id, step) => invoke('hosts:confirm-move-step', id, step),
   /** An assisted fix's terminal: { terminalId, command }. */
   openFix: (id, fix, cols, rows) => invoke('hosts:open-fix', id, fix, cols, rows),
   fixInput: (terminalId, data) => invoke('hosts:fix-input', terminalId, data),

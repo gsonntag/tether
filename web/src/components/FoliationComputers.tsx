@@ -1,9 +1,11 @@
 // Settings → Foliation, "Your computers" (desktop app only), and the checklist after signing in
 // (docs/notes/foliation-signin.md §5, §9): which of this Mac's hosts are reached through the web app.
 // A guest host's runner is the web app's already, so moving it changes nothing on the host
-// (hosts.cjs setVia checks the web app lists it). Own-mode hosts need changes on the host: listed,
-// unticked, "coming next". The web app's other runners show by themselves and can be hidden here.
-// Unpicked hosts stay on SSH; each can be moved later from its page.
+// (hosts.cjs setVia checks the web app lists it). Hosts Tether set up itself need changes on the host
+// (hosts.cjs moveOwn: its runner restarted when idle, a web app token put there): listed unticked, with
+// what it involves, and moved only when ticked. A host that also runs the web app's tether-runner is
+// moved only through the guided steps on its page. The web app's other runners show by themselves and
+// can be hidden here. Unpicked hosts stay on SSH; each can be moved later from its page.
 
 import { useMemo, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
@@ -13,12 +15,30 @@ import { bridgeError, foliationBridge, hostPathLabel, midSentence, hostsBridge, 
 import { navigate } from "../route";
 import { useStore } from "../store";
 
-/** What a host's row says, and whether the checklist may tick it. */
-export function computerRow(h: HostView, link: FoliationStatus["link"]): { movable: boolean; ticked: boolean; note: string } {
+/** What moving an own-mode host changes on it, in a sentence. */
+export function ownMoveNote(h: HostView): string {
+  const m = h.ownMove;
+  const parts = [...(m?.restart ? ["restarts its runner there (only when nothing runs on it)"] : []), "puts a web app token there", ...(m?.newId ? [`gives it the id ${m.newId}`] : [])];
+  const said = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
+  return `Needs changes on ${h.alias}: Tether ${said}. Anyone who owns the web app can then use it.`;
+}
+
+/**
+ * What a host's row says, and whether the checklist may tick it. `own`: moving it changes the host
+ * (moveOwn), so it starts unticked. `canMoveOwn`: this app can (an older one can't).
+ */
+export function computerRow(h: HostView, link: FoliationStatus["link"], canMoveOwn = false): { movable: boolean; ticked: boolean; note: string; own?: true } {
   const via = viaOf(h);
   if (via !== "ssh") return { movable: false, ticked: true, note: `${VIA_LABEL[via]}${hostPathLabel(h) ? ` · now ${midSentence(hostPathLabel(h)!)}` : ""}` };
   if (!h.setupDone) return { movable: false, ticked: false, note: "Not set up yet: it stays on SSH." };
-  if (h.use !== "guest") return { movable: false, ticked: false, note: `Needs changes on ${h.alias} — coming next. It stays on SSH.` };
+  if (h.use !== "guest" && !h.web) {
+    if (h.twoRunners) return { movable: false, ticked: false, note: `${h.alias} runs two Tether runners (the web app's tether-runner too): move it to one runner first, step by step on its page. It stays on SSH.` };
+    if (!canMoveOwn || !h.ownMove) return { movable: false, ticked: false, note: `Needs changes on ${h.alias}, which this version of the app can't make. It stays on SSH.` };
+    if (h.ownMove.update) return { movable: false, ticked: false, note: `Update its runner first (Update runner, on its page). It stays on SSH.` };
+    if (link !== "connected") return { movable: false, ticked: false, note: "Waiting for the web app…" };
+    if (h.path !== "ssh") return { movable: false, ticked: false, note: `Connect it over SSH first: Tether makes the change there. It stays on SSH.` };
+    return { movable: true, ticked: false, own: true, note: ownMoveNote(h) };
+  }
   if (h.onWebApp && h.webAppChecked) return { movable: true, ticked: true, note: `Its runner is on the web app already: nothing changes on ${h.alias}.` };
   if (h.onWebApp && h.path !== "ssh") return { movable: false, ticked: false, note: `Connect it over SSH first: Tether asks its runner there whether it's the one on the web app.` };
   if (h.onWebApp) return { movable: false, ticked: false, note: `Its runner doesn't say it's connected to this web app, so the one there may be another runner. It stays on SSH.` };
@@ -60,7 +80,7 @@ export function YourComputers({ status, onReview }: { status: FoliationStatus; o
       <div className="t-credential-hint">Hosts through Foliation use it and fall back to SSH when it is down. The rest stay on SSH.</div>
       {hosts.length === 0 && <div className="t-credential-hint">No SSH hosts on this Mac.</div>}
       {hosts.map((h) => {
-        const row = computerRow(h, status.link);
+        const row = computerRow(h, status.link, !!bridge.moveToFoliation);
         return (
           <div key={h.id} className="t-share-row t-computer-row">
             <span className="t-share-email">
@@ -70,7 +90,9 @@ export function YourComputers({ status, onReview }: { status: FoliationStatus; o
               <span className="t-credential-hint t-computer-note">{row.note}</span>
               {error?.id === h.id && <span className="t-inline-status error">{error.text}</span>}
             </span>
-            {row.movable && <Button label={busy === h.id ? "Moving…" : "Move to Foliation"} variant="secondary" size="sm" isDisabled={!!busy} onClick={() => void run(h.id, () => bridge.setVia!(h.id, "foliation"))} />}
+            {row.movable && !row.own && <Button label={busy === h.id ? "Moving…" : "Move to Foliation"} variant="secondary" size="sm" isDisabled={!!busy} onClick={() => void run(h.id, () => bridge.setVia!(h.id, "foliation"))} />}
+            {row.movable && row.own && <Button label="Move to Foliation…" variant="secondary" size="sm" isDisabled={!!busy} onClick={() => navigate({ page: "host", hostId: h.id })} />}
+            {h.twoRunners && <Button label="Steps…" variant="ghost" size="sm" onClick={() => navigate({ page: "host", hostId: h.id })} />}
             {viaOf(h) !== "ssh" && <Button label="Change…" variant="ghost" size="sm" onClick={() => navigate({ page: "host", hostId: h.id })} />}
           </div>
         );
@@ -119,7 +141,8 @@ export function ComputersSheet({ status, onClose }: { status: FoliationStatus; o
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const app = status.app ? `${status.app.org}/${status.app.slug}` : "the web app";
-  const rows = useMemo(() => hosts.map((h) => ({ h, ...computerRow(h, status.link) })), [hosts, status.link]);
+  const canMoveOwn = !!bridge?.moveToFoliation;
+  const rows = useMemo(() => hosts.map((h) => ({ h, ...computerRow(h, status.link, canMoveOwn) })), [hosts, status.link, canMoveOwn]);
   const ticked = (r: (typeof rows)[number]) => (r.movable ? (picked[r.h.id] ?? r.ticked) : r.ticked);
   const connecting = status.link !== "connected";
   const apply = async () => {
@@ -135,7 +158,9 @@ export function ComputersSheet({ status, onClose }: { status: FoliationStatus; o
     for (const r of rows) {
       if (!r.movable || !ticked(r)) continue;
       try {
-        await bridge!.setVia!(r.h.id, "foliation");
+        // A host Tether set up itself: its runner restarted when idle, a web app token put there (one at a time).
+        if (r.own) await bridge!.moveToFoliation!(r.h.id, "foliation");
+        else await bridge!.setVia!(r.h.id, "foliation");
       } catch (e) {
         failed[r.h.id] = bridgeError(e);
       }

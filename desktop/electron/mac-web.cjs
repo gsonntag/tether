@@ -727,4 +727,4 @@ class MacOnWeb extends EventEmitter {
   }
 }
 
-module.exports = { MacOnWeb, macSlug, tokenName, localHostName, PREFIX, ROTATE_BEFORE_MS, LIFETIME_DAYS };
+module.exports = { MacOnWeb, macSlug, tokenName, localHostName, PREFIX, ROTATE_BEFORE_MS, LIFETIME_DAYS, Transient, Refused, TOKEN_NAME };

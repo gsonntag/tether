@@ -161,8 +161,30 @@ test("Connect through: only once signed in; a guest the web app lists can move; 
   html = page({ ...base, link: "unreachable", via: "foliation", onWebApp: false, path: "ssh", fallback: true }, {});
   expect(html).toContain("Connected · Over SSH while Foliation is down");
   expect(html).toContain("Foliation is down: over SSH until it has been back for 2 minutes");
-  // An own-mode host: needs changes on the host, coming next.
-  html = page({ ...base, use: "own", guest: null, link: "connected", via: "ssh" }, {});
-  expect(html).toContain("needs changes on devbox to be reached through Foliation");
+  // An own-mode host (T6): Move to Foliation, saying what it does there after the click; the choices stay off until then.
+  html = page({ ...base, use: "own", guest: null, link: "connected", via: "ssh", path: "ssh", ownMove: { update: false, restart: true, newId: null } }, {});
+  expect(html).toContain("the web app doesn&#x27;t have it yet");
+  expect(html).toContain("Move to Foliation…");
   expect(html.match(/<input[^>]*type="radio"[^>]*disabled/g)?.length).toBe(2);
+  // Its runner older than the app's: Update runner first.
+  html = page({ ...base, use: "own", guest: null, link: "connected", via: "ssh", path: "ssh", ownMove: { update: true, restart: true, newId: null } }, {});
+  expect(html).toContain("Update its runner first");
+  // Moved (its token there): like a guest, plus Take off the web app.
+  html = page({ ...base, use: "own", guest: null, link: "connected", via: "foliation", onWebApp: true, path: "foliation", web: { name: "runner-devbox", expiresAt: null, label: "tether--acme.foliation.dev" } }, { via: "cloud" });
+  expect(html).toContain("On the web app as <code>runner-devbox</code>");
+  expect(html).toContain("Take off the web app…");
+  expect(html).not.toMatch(/<input[^>]*type="radio"[^>]*disabled/);
+  // Two runners: the guided steps, never a Move button.
+  html = page({ ...base, use: "own", guest: null, link: "connected", via: "ssh", path: "ssh", twoRunners: true, existing: { state: "legacy", runnerId: "runner-x", name: null, service: "tether-runner", upstreamsDir: null }, oneRunner: { done: {}, idle: null, commands: { move_stop: "systemctl --user stop tether-runner", move_update: "u", move_start: "s", move_dry_run: "d", move_merge: "m" }, switched: false } }, {});
+  expect(html).toContain("runs two Tether runners: move it to one runner first");
+  expect(html).not.toContain("Move to Foliation…");
+  expect(html).toContain("Move to one runner, then Foliation");
+  expect(html).toContain("systemctl --user stop tether-runner");
+  expect(html).toContain("Stop tether-runner on devbox and copy ~/.tether and ~/.config/tether");
+  expect(html).toContain("runs it only when you press Enter there");
+  // Every terminal step's button is off until its confirm is ticked.
+  const buttons = html.match(/<button[^>]*>(?:<span[^>]*>)+Open the terminal…/g) ?? [];
+  expect(buttons.length).toBe(5);
+  expect(buttons.every((b) => b.includes('disabled=""'))).toBe(true);
+  expect(calls.filter((c) => c.startsWith("confirmMoveStep") || c.startsWith("openFix"))).toEqual([]);
 });

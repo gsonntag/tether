@@ -23,6 +23,17 @@
 // 'foliation-only' never tunnels. Its Always connect is kept (`alwaysBefore`) and comes back with SSH,
 // or when the person signs out of Foliation. Runners on the web app that aren't hosts here show by
 // themselves (the cloud bridge); the person can hide them (`hiddenCloud`).
+//
+// A host this app set up itself (own mode) moves too, with the person's click (moveOwn, §5 "Own mode,
+// no other runner"): its runner gets TETHER_UPSTREAMS_DIR=1 (an Update-runner restart, only when nothing
+// runs there), a Foliation service token named exactly after its runner id (host-web.cjs; a host whose
+// id can't be one, `runner-mac-…` above all, gets a new id first), and that token in
+// ~/.tether/config/upstreams.d/cloud.json (on stdin, never an argument). Once the web app lists it and
+// its runner over SSH says it is connected there, the tunnel goes off as for a guest. Any failure
+// rolls back: the file goes, the token is revoked, the tunnel stays. Take off the web app does the same
+// later. A host that also runs the web app's tether-runner (two runners) is never moved by the app: its
+// page guides the person through README "Moving a host to one runner" in assisted terminals
+// (host-assist.cjs MOVE_SCRIPTS), each shown first and run only on Enter, after a confirm.
 
 const { randomBytes } = require('node:crypto');
 const { EventEmitter } = require('node:events');
@@ -36,6 +47,9 @@ const { runSetup, existingRunner } = require('./host-setup.cjs');
 const scripts = require('./host-scripts.cjs');
 const { bunRelease, pinnedBun } = require('./host-bun.cjs');
 const { dropToken, ensureToken, hostTokenName, readJson, writePrivateJson } = require('./secrets.cjs');
+const { MOVE_FIXES, MOVE_SCRIPTS } = require('./host-assist.cjs');
+const { webTokenName } = require('./host-web.cjs');
+const { busySessions } = require('./quit.cjs');
 
 const HOST_ID = /^h_[a-f0-9]{8,32}$/u;
 /** A join the host's script refused before writing anything (ssh-host.cjs guestError). */
@@ -67,6 +81,12 @@ const RECOVER_MS = 120_000;
 const RUNNER_ID = /^[^\0-\x1f\x7f]{1,128}$/u;
 const HIDDEN_MAX = 200;
 const viaOf = (h) => (VIAS.has(h.via) ? h.via : 'ssh');
+/** How long a move to Foliation waits for the web app to list the host's runner (and the runner to say so). */
+const MOVE_WAIT_MS = 60_000;
+/** A confirm for a step of the guided move counts this long (the terminal opens right after it). */
+const CONFIRM_MS = 120_000;
+/** The guided move's steps that need the person's confirm first (all of them touch tether-runner or ~/tether-prod). */
+const MOVE_ORDER = ['move_stop', 'move_update', 'move_start', 'move_dry_run', 'move_merge'];
 
 function validateHostId(id) {
   if (typeof id !== 'string' || !HOST_ID.test(id)) throw new Error('Invalid host.');
@@ -79,18 +99,39 @@ function cleanName(name, alias) {
   return n || alias.replace(/^.*@/u, '');
 }
 
-/** `runner-<hostname-slug>`, unique among `taken`. */
+/**
+ * `runner-<hostname-slug>`, unique among `taken`. Never `runner-mac-…`: through a cloud web app that
+ * prefix is the person's Mac, which starts sessions on hosts without asking (shared/peerLink.ts
+ * isMacPeer), and a host keeps its id when it moves there. A host called mac or mac-… is
+ * `runner-host-mac…`.
+ */
 function runnerIdFor(hostname, taken) {
-  const slug =
+  let slug =
     String(hostname || 'host')
       .toLowerCase()
       .replace(/\..*$/u, '')
       .replace(/[^a-z0-9-]+/gu, '-')
       .replace(/^-+|-+$/gu, '')
       .slice(0, 32) || 'host';
+  if (slug === 'mac' || slug.startsWith('mac-')) slug = `host-${slug}`.slice(0, 32).replace(/-+$/u, '');
   let id = `runner-${slug}`;
   for (let n = 2; taken.has(id) || id === 'runner-local'; n++) id = `runner-${slug}-${n}`;
   return id;
+}
+
+/**
+ * A new id for an own-mode host whose id can't name its web app token (host-web.cjs webTokenName):
+ * `runner-mac-…` (the person's Mac's prefix on the web app; from before runnerIdFor refused it) becomes
+ * `runner-host-mac-…`, and one too long for Foliation's 40 characters is cut. Unique among `taken`.
+ */
+function webRunnerIdFor(old, taken) {
+  let slug = String(old || '').replace(/^runner-/u, '').replace(/[^a-z0-9-]+/gu, '-').replace(/^-+|-+$/gu, '') || 'host';
+  if (slug === 'mac' || slug.startsWith('mac-')) slug = `host-${slug}`;
+  for (let n = 1; ; n++) {
+    const suffix = n > 1 ? `-${n}` : '';
+    const id = `runner-${slug.slice(0, 33 - suffix.length).replace(/-+$/u, '') || 'host'}${suffix}`;
+    if (!taken.has(id) && webTokenName(id)) return id;
+  }
 }
 
 /** What the window may see of the runner found on a host (no paths it doesn't need). */
@@ -278,6 +319,9 @@ class HostManager extends EventEmitter {
       appRuntime = this.runtimeCache?.id;
     } catch {}
     const guest = h.use === 'guest';
+    const updateAvailable = !guest && !!(h.setupDone && h.runtimeId && appRuntime && h.runtimeId !== appRuntime);
+    // Own mode with the web app's tether-runner beside it (the last check found it): the guided move.
+    const twoRunners = !guest && !!h.setupDone && !!l.existing && l.existing.state !== 'none';
     return {
       id: h.id,
       alias: h.alias,
@@ -320,7 +364,20 @@ class HostManager extends EventEmitter {
       mode: guest ? null : (h.mode ?? null),
       runtimeId: guest ? null : (h.runtimeId ?? null),
       appRuntimeId: appRuntime ?? null,
-      updateAvailable: !guest && !!(h.setupDone && h.runtimeId && appRuntime && h.runtimeId !== appRuntime),
+      updateAvailable,
+      /** own mode on the web app (moveOwn): its token's name, expiry and the web app's host; no secret */
+      web: !guest && h.web ? { name: h.web.name, expiresAt: h.web.expiresAt ?? null, label: h.web.label ?? null } : null,
+      /** own mode, also running the web app's runner: moved only through the guided steps */
+      twoRunners,
+      /** own mode, not on the web app: what Move to Foliation would do there (update first, restart, a new id) */
+      ownMove:
+        !guest && h.setupDone && !h.web && !twoRunners
+          ? { update: updateAvailable, restart: !h.upstreams, newId: webTokenName(h.runnerId) ? null : webRunnerIdFor(h.runnerId, new Set(this.hosts.filter((x) => x !== h).map((x) => x.runnerId).filter(Boolean))) }
+          : null,
+      /** the guided move to one runner: each step's script (shown before it runs), how each ended, whether work runs */
+      oneRunner: twoRunners || h.oneRunner ? { done: { ...(h.oneRunner?.done ?? {}) }, idle: l.idle ?? null, commands: MOVE_SCRIPTS, switched: guest } : null,
+      /** what a move to Foliation is doing now */
+      moveNote: l.moveNote ?? null,
       hostKey: l.scan ? { hostname: l.scan.hostname, port: l.scan.port, keys: l.scan.keys.map((k) => ({ name: k.name, type: k.type, fingerprint: k.fingerprint })) } : null,
       error: l.error ?? null,
     };
@@ -420,10 +477,13 @@ class HostManager extends EventEmitter {
         runnerIdTaken: (rid) => this.runnerIdTaken(rid, h),
         // A guest's file in the runner's folder: its own socket, and the token named after the runner's id.
         guestEndpoint: () => this.guestEndpoint(h),
+        // A host moved to Foliation keeps TETHER_UPSTREAMS_DIR (its cloud file); one asked to (moveOwn) gets it.
+        upstreams: (v) => !!h.upstreams || v.installedUpstreams === 'yes',
         runnerEnv: (v) =>
           scripts.runnerEnvFor({
             home: h.home,
             runnerId: h.runnerId,
+            upstreams: ctx.upstreams(v),
             path: scripts.runnerPathFor(v.loginPath, h.home, dirname(ctx.bun)),
             extra: Object.fromEntries(Object.entries(this.env).filter(([k]) => /^TETHER_(FAKE|TEST)_/u.test(k))),
           }),
@@ -528,7 +588,7 @@ class HostManager extends EventEmitter {
       this.changed();
       const ssh = this.ssh(h);
       l.ssh = ssh;
-      const saved = { use: h.use, runnerId: h.runnerId, guest: h.guest, runtimeId: h.runtimeId, mode: h.mode, bun: h.bun };
+      const saved = { use: h.use, runnerId: h.runnerId, guest: h.guest, runtimeId: h.runtimeId, mode: h.mode, bun: h.bun, web: h.web, upstreams: h.upstreams };
       let f;
       let trial = false;
       let joining = false;
@@ -564,7 +624,17 @@ class HostManager extends EventEmitter {
           if (e?.code !== 'other_instance') throw e;
         }
         l.switchSaved = undefined;
+        // The guided move goes on as a guest: the merge's steps are to be done (again) from here.
+        if (h.oneRunner) {
+          const { move_dry_run: _d, move_merge: _m, ...before } = h.oneRunner.done ?? {};
+          h.oneRunner = { ...h.oneRunner, done: before };
+        }
+        // Its own runner was on the web app (moveOwn): that runner is retired, its token goes too.
+        const webToken = h.web;
+        delete h.web;
+        delete h.upstreams;
         this.save();
+        if (webToken) void this.o.web?.revoke(webToken);
         if (saved.runnerId && saved.runnerId !== f.runnerId && !this.runnerIdTaken(saved.runnerId, h)) dropToken(this.o.tokensFile, saved.runnerId);
         this.log(`host ${h.alias}: switched to the runner already there (${h.runnerId})`);
       } catch (e) {
@@ -702,6 +772,13 @@ class HostManager extends EventEmitter {
   async assistedCommand(id, fix) {
     const h = this.host(id);
     const l = this.liveOf(id);
+    if (MOVE_FIXES.has(fix)) {
+      // A step of the guided move: only right after the person's confirm of that very step.
+      const c = l.moveConfirm;
+      l.moveConfirm = undefined;
+      if (!c || c.step !== fix || this.now() - c.at > CONFIRM_MS) throw new HostError('Confirm the step first.', 'not_confirmed');
+      return this.ssh(h).assistedCommand(fix);
+    }
     if (fix === 'sudo_linger') {
       if (!l.lingerCommand) throw new HostError('Check the host again first.', 'stale');
       const user = /enable-linger (\S+)$/u.exec(l.lingerCommand)?.[1];
@@ -710,8 +787,19 @@ class HostManager extends EventEmitter {
     return this.ssh(h).assistedCommand(fix, { os: h.os, osVersion: h.osVersion });
   }
 
-  /** An assisted fix's terminal ended: check the host again. */
-  afterAssist(id) {
+  /**
+   * An assisted fix's terminal ended: check the host again. A step of the guided move records how it
+   * ended; the host is checked again after the steps that start tether-runner (it is meant to be
+   * stopped after the others).
+   */
+  afterAssist(id, fix, code) {
+    if (MOVE_FIXES.has(fix)) {
+      const h = this.hosts.find((x) => x.id === id);
+      if (!h) return;
+      this.movedStep(h, fix, code);
+      this.changed();
+      if (fix !== 'move_start' && fix !== 'move_merge') return;
+    }
     void this.setup(id).catch(() => {});
   }
 
@@ -916,8 +1004,9 @@ class HostManager extends EventEmitter {
         this.backToSsh(h);
         this.log(`host ${h.alias}: connects through SSH again`);
       } else {
-        if (h.use !== 'guest' || !h.setupDone) {
-          throw new HostError(h.setupDone ? `${h.name} needs changes on ${h.alias} to be reached through Foliation (its runner isn't on the web app). Tether does that in a coming version; it stays on SSH.` : `${h.name} isn't set up yet.`, 'needs_host_change');
+        // A guest's runner is the web app's already; an own-mode host's is once moved there (moveOwn: `web`).
+        if ((h.use !== 'guest' && !h.web) || !h.setupDone) {
+          throw new HostError(h.setupDone ? `${h.name} needs changes on ${h.alias} to be reached through Foliation (its runner isn't on the web app): use Move to Foliation on its page. It stays on SSH.` : `${h.name} isn't set up yet.`, 'needs_host_change');
         }
         if (was === 'ssh') {
           // Before anything changes: the web app has its runner now, and that runner (asked over SSH)
@@ -969,6 +1058,218 @@ class HostManager extends EventEmitter {
     }
     this.evaluatePaths();
     this.changed();
+  }
+
+  // ---- own mode on Foliation (moveOwn), and the guided move to one runner -----------------------
+
+  /** The sessions working on the host's runner now (titles), from its own list over SSH; throws when it can't tell. */
+  async busyOn(h) {
+    if (!this.runnerOf(h)) throw new HostError(`Connect ${h.name} over SSH first: Tether checks that nothing runs on its runner before it restarts or stops anything there.`, 'not_connected');
+    const res = await this.o.client.rpc(h.runnerId, 'listSessions', {}, 10_000);
+    const busy = busySessions(Array.isArray(res?.sessions) ? res.sessions : []);
+    return busy.map((x) => x.title || x.projectPath?.split('/').filter(Boolean).pop() || x.id).slice(0, 12);
+  }
+
+  /** "Let work finish": what still works on this app's runner there, for the page (the guided move's first step). */
+  async checkIdle(id) {
+    const h = this.host(id);
+    const l = this.liveOf(id);
+    try {
+      const busy = await this.busyOn(h);
+      l.idle = { known: true, busy, at: this.now() };
+    } catch (e) {
+      l.idle = { known: false, busy: [], why: e?.message ?? String(e), at: this.now() };
+    }
+    this.changed();
+    return l.idle;
+  }
+
+  /** Waits until `ok()` holds (looked at whenever the runner list changes), at most `ms`. */
+  waitFor(ok, ms) {
+    if (ok()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const done = (v) => {
+        clearTimeout(timer);
+        this.o.client?.off('runners', on);
+        resolve(v);
+      };
+      const on = () => ok() && done(true);
+      const timer = setTimeout(() => done(ok()), ms);
+      this.o.client?.on('runners', on);
+    });
+  }
+
+  /**
+   * Move to Foliation for a host this app set up itself, with no other Tether runner there
+   * (foliation-signin.md §5): its runner must be the app's current one (else Update runner first), it
+   * gets TETHER_UPSTREAMS_DIR=1 (restarted, only when nothing runs there; a host whose id can't name a
+   * web app token gets a new id in the same restart), then a service token named after its runner id,
+   * written into its upstreams folder on stdin. Once the web app lists that id and the runner over SSH
+   * says it is connected there, the tunnel goes off (as setVia does for a guest). Any failure after the
+   * token: the file goes, the token is revoked, the tunnel stays as it was. A guest, or a host already on
+   * the web app, just moves (setVia).
+   */
+  async moveOwn(id, via = 'foliation') {
+    if (via !== 'foliation' && via !== 'foliation-only') throw new Error('Invalid choice.');
+    const h = this.host(id);
+    if (h.use === 'guest' || h.web) return this.setVia(id, via);
+    const l = this.liveOf(id);
+    const web = this.o.web;
+    if (!h.setupDone || !h.home || !h.runnerId) throw new HostError(`${h.name} isn't set up yet.`, 'not_set_up');
+    if (l.busy) throw new HostError(`${h.name} is busy (${l.busy}). Try again when it's done.`, 'busy');
+    if (!web?.signedIn()) throw new HostError('Sign in to Foliation first (Settings → Foliation).', 'not_signed_in');
+    if (this.link !== 'connected' || !this.linkHost) throw new HostError(`${h.name} stays on SSH: this Mac isn't connected to the web app now.`, 'not_on_web_app');
+    const where = web.where();
+    if (where.label !== this.linkHost) throw new HostError(`This Mac is connected to ${this.linkHost}, not ${where.label}. Try again in a moment.`, 'not_on_web_app');
+    if (!this.runnerOf(h)) throw new HostError(`Connect ${h.name} over SSH first: Tether checks its runner there before it changes anything.`, 'not_connected');
+    if (this.view(h).updateAvailable) throw new HostError(`Update the runner on ${h.alias} first (Update runner): the one there is older than this app's.`, 'needs_update');
+    const done = (note) => {
+      l.moveNote = note;
+      this.changed();
+    };
+    try {
+      // Another Tether runner there (the web app's tether-runner): two runners, only the guided move.
+      done(`Checking ${h.alias}…`);
+      const values = await this.ssh(h).probe();
+      l.existing = existingRunner(values, this.appProtocol());
+      if (l.existing.state !== 'none') throw new HostError(`${h.alias} also runs another Tether runner${l.existing.runnerId ? ` (${l.existing.runnerId})` : ''}. Tether doesn't move a host with two runners by itself: follow the steps on its page (one runner, then Foliation).`, 'two_runners');
+      const old = h.runnerId;
+      const reId = !webTokenName(old);
+      if (values.installedUpstreams !== 'yes' || reId) {
+        // A restart: only when nothing works there (the person's sessions would stop).
+        const busy = await this.busyOn(h);
+        if (busy.length) throw new HostError(`Still working on ${h.alias}: ${busy.join(', ')}. Tether restarts its runner for this, so move it once they finish.`, 'not_idle');
+        const next = reId ? webRunnerIdFor(old, new Set(this.hosts.filter((x) => x !== h).map((x) => x.runnerId).filter(Boolean))) : old;
+        done(reId ? `Restarting the runner on ${h.alias} as ${next}, taking the web app too…` : `Restarting the runner on ${h.alias}, taking the web app too…`);
+        this.patch(h, { upstreams: true, runnerId: next });
+        if (reId) this.log(`host ${h.alias}: new runner id ${next} (was ${old}, which can't be a web app runner's)`);
+        const r = await this.setup(id, { update: true });
+        if (!r?.ok) throw new HostError(`The runner on ${h.alias} didn't restart with the web app turned on: its checklist says why. Nothing is on the web app.`, 'move_restart');
+        if (reId && !this.runnerIdTaken(old, h)) dropToken(this.o.tokensFile, old);
+      }
+      await this.withLock(id, async () => {
+        if (this.closed) throw new HostError('Cancelled.', 'cancelled');
+        l.busy = 'move';
+        l.error = undefined;
+        done(`Making ${h.runnerId}'s web app token…`);
+        const ssh = this.ssh(h);
+        const dir = scripts.ownUpstreamsDir(h.home);
+        const t = await web.mint(h.runnerId);
+        // Its id first (no secret), so a crash from here leaves a token the app can revoke.
+        this.patch(h, { web: { id: t.id, name: t.name, org: t.org, slug: t.slug, baseUrl: t.baseUrl, expiresAt: t.expiresAt, issuedAt: t.issuedAt, label: where.label } });
+        try {
+          done(`Putting the token on ${h.alias}…`);
+          await ssh.writeCloudUpstream(h.runnerId, dir, { url: where.url, token: t.token, kind: 'cloud', label: where.label }, this.instance);
+          done(`Waiting for ${h.runnerId} on the web app…`);
+          const secs = Math.round((this.o.moveWaitMs ?? MOVE_WAIT_MS) / 1000);
+          if (!(await this.waitFor(() => this.onWebApp(h) && this.vouched(h), this.o.moveWaitMs ?? MOVE_WAIT_MS))) {
+            throw new HostError(`${h.runnerId} didn't show up on the web app within ${secs} seconds (its runner reads its folder every 5 seconds; ~/.tether/logs/runner.log on ${h.alias} says why). It stays on SSH.`, 'move_not_online');
+          }
+          this.patch(h, { via, alwaysBefore: !!h.always, always: false, connect: false });
+          l.fallback = false;
+          l.downSince = undefined;
+          l.upSince = this.now();
+          this.stopTunnel(h);
+          this.log(`host ${h.alias}: moved to Foliation as ${h.runnerId}`);
+        } catch (e) {
+          const notes = await this.takeOffWeb(h, ssh);
+          if (notes.length && e instanceof Error) e.message = [e.message, ...notes].join(' ');
+          throw e;
+        }
+      });
+    } catch (e) {
+      l.error = e?.message ?? String(e);
+      throw e;
+    } finally {
+      if (l.busy === 'move') l.busy = undefined;
+      l.moveNote = undefined;
+      this.evaluatePaths();
+      this.changed();
+    }
+  }
+
+  /** The web app's file off the host, then its token revoked. What the person should know, when something stayed. */
+  async takeOffWeb(h, ssh) {
+    const notes = [];
+    try {
+      await ssh.removeCloudUpstream(scripts.ownUpstreamsDir(h.home), this.instance);
+    } catch (e) {
+      notes.push(`Its web app file may still be in ~/.tether/config/upstreams.d/cloud.json on ${h.alias}: ${e?.message ?? e}`);
+    }
+    const t = h.web;
+    this.patch(h, { web: undefined });
+    if (t && !(await this.o.web?.revoke(t))) notes.push(`Its token ${t.name} couldn't be revoked yet: Tether tries again later (or revoke it in Foliation).`);
+    return notes;
+  }
+
+  /**
+   * Take off the web app, for an own-mode host moved there: back on SSH (its tunnel up now, its Always
+   * connect as it was), the web app's file removed from the host (over SSH), its token revoked. The
+   * runner keeps TETHER_UPSTREAMS_DIR (an empty folder; nothing restarts).
+   */
+  async leaveWebApp(id) {
+    const h = this.host(id);
+    if (h.use === 'guest' || !h.web) throw new HostError(`${h.name} isn't on the web app through this Mac.`, 'not_on_web');
+    return this.withLock(id, async () => {
+      const l = this.liveOf(id);
+      if (viaOf(h) !== 'ssh') this.backToSsh(h);
+      l.busy = 'move';
+      l.moveNote = `Taking ${h.name} off the web app…`;
+      this.changed();
+      try {
+        const notes = await this.takeOffWeb(h, this.ssh(h));
+        this.log(`host ${h.alias}: taken off the web app${notes.length ? ` (${notes.join(' ')})` : ''}`);
+        if (notes.length) {
+          l.error = notes.join(' ');
+          throw new HostError(l.error, 'web_remove');
+        }
+      } finally {
+        l.busy = undefined;
+        l.moveNote = undefined;
+        this.evaluatePaths();
+        this.changed();
+      }
+    });
+  }
+
+  /**
+   * The person's confirm for one step of the guided move (each touches tether-runner or ~/tether-prod):
+   * checked here against what must come first, and good for one terminal within CONFIRM_MS.
+   */
+  async confirmMoveStep(id, step) {
+    const h = this.host(id);
+    if (!MOVE_FIXES.has(step)) throw new Error('Invalid step.');
+    const l = this.liveOf(id);
+    const done = h.oneRunner?.done ?? {};
+    const twoRunners = h.use !== 'guest' && h.setupDone && l.existing && l.existing.state !== 'none';
+    if (l.busy) throw new HostError(`${h.name} is busy (${l.busy}). Try again when it's done.`, 'busy');
+    if (step === 'move_stop' || step === 'move_update') {
+      if (!twoRunners) throw new HostError(`Tether hasn't found the web app's runner on ${h.alias}: Check again first.`, 'stale');
+      if (step === 'move_update' && done.move_stop !== 0) throw new HostError('Stop tether-runner and back it up first (the step before).', 'order');
+      // Nothing may run on this app's runner while the person takes the host apart.
+      const busy = await this.busyOn(h);
+      l.idle = { known: true, busy, at: this.now() };
+      if (busy.length) throw new HostError(`Still working on ${h.alias}: ${busy.join(', ')}. Let it finish first.`, 'not_idle');
+    } else if (step === 'move_start') {
+      if (!twoRunners && !(h.oneRunner && h.use === 'guest')) throw new HostError(`Tether hasn't found the web app's runner on ${h.alias}: Check again first.`, 'stale');
+    } else {
+      // The merge comes after the switch (this app uses tether-runner), its dry run first.
+      if (h.use !== 'guest' || !h.oneRunner) throw new HostError('Switch to the runner already on this host first (the step before).', 'order');
+      if (step === 'move_merge' && done.move_dry_run !== 0) throw new HostError("Run the merge's dry run first, and read what it would do.", 'order');
+    }
+    if (!h.oneRunner) this.patch(h, { oneRunner: { at: this.now(), done: {} } });
+    l.moveConfirm = { step, at: this.now() };
+    this.changed();
+  }
+
+  /** A step's assisted terminal ended: how it ended, kept for the page (and what the next step needs). */
+  movedStep(h, step, code) {
+    const done = { ...(h.oneRunner?.done ?? {}), [step]: Number.isInteger(code) ? code : null };
+    // A new dry run or stop means the steps after it are to be done again.
+    if (step === 'move_dry_run') delete done.move_merge;
+    if (step === 'move_stop') delete done.move_update;
+    this.patch(h, { oneRunner: { ...(h.oneRunner ?? { at: this.now() }), done } });
+    this.log(`host ${h.alias}: guided move, ${step} ended (${code})`);
   }
 
   /**
@@ -1120,6 +1421,9 @@ class HostManager extends EventEmitter {
         throw e;
       }
       if (h.runnerId && !this.runnerIdTaken(h.runnerId, h)) dropToken(this.o.tokensFile, h.runnerId);
+      // On the web app (moveOwn): its token goes too (Remove took its file with ~/.tether; forgotten
+      // only, the host can't be reached, so revoking it is what takes it off the web app).
+      if (h.web && h.use !== 'guest') void this.o.web?.revoke(h.web);
       this.hosts = this.hosts.filter((x) => x.id !== id);
       this.live.delete(id);
       this.save();
@@ -1129,4 +1433,4 @@ class HostManager extends EventEmitter {
   }
 }
 
-module.exports = { appInstance, existingView, guestLabel, HostManager, validateHostId, runnerIdFor, cleanName, HOST_ID, FALLBACK_MS, RECOVER_MS };
+module.exports = { appInstance, existingView, guestLabel, HostManager, validateHostId, runnerIdFor, webRunnerIdFor, cleanName, HOST_ID, FALLBACK_MS, RECOVER_MS, MOVE_ORDER };

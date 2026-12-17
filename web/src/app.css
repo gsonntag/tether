@@ -4567,6 +4567,17 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-computer-off { cursor: default; color: var(--t-muted); }
 .t-connect-through { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
 .t-connect-through-head { font-size: 12.5px; font-weight: 600; color: var(--t-body); }
+/* Own-mode hosts on Foliation (Move to Foliation, Take off the web app) and the guided move to one runner. */
+.t-own-move, .t-leave-web { margin-top: 4px; }
+.t-fix-list { margin: 0 0 4px 18px; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--t-body); }
+.t-one-runner .t-move-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.t-move-step { display: flex; flex-direction: column; gap: 6px; }
+.t-move-step-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; color: var(--t-body); }
+.t-move-step-n { width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--t-line); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; flex: none; }
+.t-move-step.is-done .t-move-step-n { background: var(--t-ok, #2f9e6a); border-color: transparent; color: #fff; }
+.t-move-step .t-fix-text, .t-move-step .t-check-row, .t-move-step .t-fix-actions, .t-move-step .t-host-quiet, .t-move-step .t-inline-status, .t-move-step .t-fix { margin-left: 28px; }
+.t-move-script { margin: 0 0 0 28px; padding: 8px 10px; max-height: 180px; overflow: auto; font-family: var(--t-mono); font-size: 11px; line-height: 1.45; color: var(--t-muted); background: var(--t-rail); border: 1px solid var(--t-line); border-radius: 7px; white-space: pre; }
+.t-move-back summary { cursor: pointer; font-size: 12.5px; color: var(--t-muted); }
 .t-foliation-mac { display: flex; flex-direction: column; gap: 10px; }
 .t-foliation-mac .t-notify { align-items: flex-start; }
 .t-foliation-mac .t-notify input { margin-top: 3px; }
