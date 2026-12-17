@@ -15,12 +15,12 @@ const text = (html: string) => html.replace(/<[^>]+>/g, " ").replaceAll("&#x27;"
 test("the sidebar's and Home's line: connecting with a spinner; a failure says why and offers Retry once it waits", () => {
   const connecting = host({});
   const line = renderToStaticMarkup(<HostWaitLine host={connecting} wait={hostWait(connecting, false)!} />);
-  expect(text(line)).toContain("Connecting to devbox… Its sessions show up once it's connected.");
+  expect(text(line)).toContain("Connecting to devbox via SSH… Its sessions show up once it's connected.");
   expect(line).toContain('role="status"');
   expect(line).not.toContain(">Retry<");
   // The sessions this window had from before, listed grayed under it, and the runner on its way.
   const up = host({ tunnel: "up" });
-  expect(text(renderToStaticMarkup(<HostWaitLine host={up} wait={hostWait(up, false)!} stale />))).toContain("Connecting to devbox… Waiting for its runner. Its sessions below are from before; they update once it's connected.");
+  expect(text(renderToStaticMarkup(<HostWaitLine host={up} wait={hostWait(up, false)!} stale />))).toContain("Connecting to devbox via SSH… Waiting for its runner. Its sessions below are from before; they update once it's connected.");
 
   const down = host({ state: "reconnecting", tunnel: "down", failure: "The host could not be reached." });
   const failed = renderToStaticMarkup(<HostWaitLine host={down} wait={hostWait(down, false)!} />);

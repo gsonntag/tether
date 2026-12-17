@@ -200,7 +200,7 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   instead of saying the runner is offline.
 - **While a host connects** (at launch, after sleep, a dropped connection) its sessions aren't gone,
   and the page says so (`desktop.ts` hostWait, `HostWait.tsx`). Its sidebar group keeps a line
-  under the host: a spinner and "Connecting to <host>…" (with "Waiting for its runner." once the
+  under the host: a spinner and "Connecting to <host> via SSH…" (with "Waiting for its runner." once the
   tunnel is up); the sessions this window still has from before stay listed, grayed, until it's
   back (nothing is kept across launches). A try that failed shows "Couldn't reach <host>" and why
   (the tunnel keeps the last failure while the next try runs, so it doesn't flicker), then

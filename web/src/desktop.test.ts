@@ -52,7 +52,7 @@ test("a host whose runner isn't here yet: connecting, couldn't reach (why; Retry
   expect(hostWait(h({ runnerId: null }), false)).toBeUndefined();
   expect(hostWait(h({ state: "removing", busy: "remove" }), false)).toBeUndefined();
 
-  expect(hostWait(h({}), false)).toEqual({ kind: "connecting", title: "Connecting to Dev box…", trying: true });
+  expect(hostWait(h({}), false)).toEqual({ kind: "connecting", title: "Connecting to Dev box via SSH…", trying: true });
   // The tunnel is up (or the app sees the runner) but this page hasn't yet: its runner is on its way.
   expect(hostWait(h({ tunnel: "up" }), undefined)?.detail).toBe("Waiting for its runner.");
   expect(hostWait(h({ state: "connected", tunnel: "up" }), false)?.kind).toBe("connecting");
