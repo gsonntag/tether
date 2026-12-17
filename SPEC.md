@@ -249,12 +249,17 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
     encryption, no sign-in (test-only `TETHER_TEST_PLAIN_SECRETS=1` allows a marked plain file, never
     read without it). It is a login of its own, never `fol`'s config.
   - Refresh once the access token is a day old (launch, every 6 h, after sleep) and once after a 401,
-    one at a time. "Refreshing" is saved before the request and the new pair (fsync, rename) before
-    anything uses it, so a crash or a lost answer retries the old refresh token inside Foliation's 60 s
-    grace. `refresh_expired` / `refresh_reused` / `refresh_invalid`: signed out with the reason, both
+    one at a time. "Refreshing" (the first try's time) is saved before the request and the new pair
+    (fsync, rename) before anything uses it, so a crash or a lost answer retries the old refresh token
+    inside Foliation's 60 s grace. Past the grace it is never presented blindly: the old access token is
+    tried first (a rotation stops it), and if it was rotated away the login ends (`refresh_lost`)
+    instead of being revoked as reused. A mint or refresh in flight at sign-out never carries over to
+    the next login. `refresh_expired` / `refresh_reused` / `refresh_invalid`: signed out with the reason, both
     files removed, nothing retried.
   - The bridge's token: `POST /orgs/{org}/apps/{app}/user-token` at the app's longest lifetime, into
-    `userData/cloud.json` (mode 600, `TETHER_LOCAL_CLOUD`), minted again at 75 % of its life and once
+    `userData/cloud.json` (mode 600, `TETHER_LOCAL_CLOUD`; its `expiresAt` in this Mac's clock, corrected by Foliation's
+    `Date`; only for the host Foliation minted it for), minted again at 75 % of its life (never sooner
+    than 30 s) and once
     when the bridge's `cloud` frame says `revoked`, `signedOut` or `expired` (twice in a row at most
     before it connects). `user_tokens_disabled`: the page offers **Turn on for owners** (PATCH the app's
     `user_tokens`, after a confirm). Foliation unreachable: tried again from 5 s up to every 10 min.

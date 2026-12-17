@@ -59,7 +59,9 @@ test("signing in: the code in large type, Open Foliation, Cancel, and what the a
   const full = html({ ...base, state: "signingIn", device: { ...device, scoped: false, app: null } });
   expect(full).toContain("Sign in to the Foliation CLI?");
   expect(full).toContain("full Foliation login");
-  expect(html({ ...base, state: "signingIn" })).toContain("Asking console.foliation.dev for a code");
+  const asking = html({ ...base, state: "signingIn" });
+  expect(asking).toContain("Asking console.foliation.dev for a code");
+  expect(asking).toContain("Cancel");
 });
 
 test("signed in: Connected, the account, the web app link, which login it is, Sign out; placeholders for what comes next", () => {

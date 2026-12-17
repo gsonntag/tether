@@ -145,9 +145,14 @@ export function FoliationView({ status: s, actions }: { status: FoliationStatus;
       <div className="t-foliation">
         <section className="t-credential-slot t-foliation-code" aria-label="Sign in with Foliation">
           {!d ? (
-            <div className="t-credential-hint">
-              <Spinner size="sm" /> Asking {s.foliation} for a code…
-            </div>
+            <>
+              <div className="t-credential-hint">
+                <Spinner size="sm" /> Asking {s.foliation} for a code…
+              </div>
+              <div className="t-credential-entry">
+                <Button label="Cancel" variant="secondary" onClick={() => void run(() => actions.cancel())} />
+              </div>
+            </>
           ) : (
             <>
               <div className="t-credential-hint">Enter this code in Foliation:</div>
