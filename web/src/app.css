@@ -4569,7 +4569,7 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-connect-through-head { font-size: 12.5px; font-weight: 600; color: var(--t-body); }
 /* Own-mode hosts on Foliation (Move to Foliation, Take off the web app) and the guided move to one runner. */
 .t-own-move, .t-leave-web { margin-top: 4px; }
-.t-fix-list { margin: 0 0 4px 18px; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--t-body); }
+.t-fix-list { list-style: disc; margin: 0 0 4px 22px; padding: 0 0 0 14px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--t-body); }
 .t-one-runner .t-move-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
 .t-move-step { display: flex; flex-direction: column; gap: 6px; }
 .t-move-step-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; color: var(--t-body); }
