@@ -563,3 +563,64 @@ describe("no laundering through the Mac", () => {
     expect(mac.created).toHaveLength(0);
   });
 });
+
+describe("a start the Mac passes on (`relayed`): the person sees it as such, and where it began", () => {
+  test("from a session a host started on the Mac: marked relayed, with that host as its origin, in the list and the notification", async () => {
+    const mac = runner("runner-local", [], { defaultMode: "bypassPermissions" });
+    const dev = runner("runner-dev", [row("claude:d1", "Dev work")], { modes: { "claude:d1": "bypassPermissions" } });
+    const h2 = runner("runner-h2", [], { access: "start" });
+    net([mac, dev, h2], { "runner-dev": "Dev box" });
+    const going = start(dev.peers, "claude:d1", { computer: "runner-local", project: "/p/app" });
+    await until(() => mac.peers.approvals.size === 1);
+    // The host's own request to the Mac isn't relayed.
+    expect(mac.peers.approvals.list("primary")[0]!.relayed).toBeUndefined();
+    mac.peers.approvals.answer(mac.peers.approvals.list("primary")[0]!.id, true, "primary");
+    expect((await going).isError).toBeFalsy();
+    const asked = start(mac.peers, "claude:local1", { computer: "runner-h2", project: "/p/app" });
+    await until(() => h2.peers.approvals.size === 1);
+    const req = h2.peers.approvals.list("primary")[0]!;
+    expect(req.fromRunner.id).toBe("runner-local");
+    expect(req.relayed).toBe(true);
+    expect(req.origin).toEqual({ id: "runner-dev", name: "Dev box" });
+    expect(h2.notes.at(-1)!.n.title).toBe("An agent on Local, passing on a request from Dev box, asks to start a session");
+    h2.peers.approvals.stop();
+    await asked;
+  });
+
+  test("from a host's message: that host; passed on through another Mac session: relayed, origin unknown", async () => {
+    const mac = runner("runner-local", [row("claude:m1", "Mac work"), row("claude:m2", "Other")], { modes: { "claude:m1": "bypassPermissions", "claude:m2": "bypassPermissions" } });
+    const dev = runner("runner-dev", [row("claude:d1", "Dev work")], { modes: { "claude:d1": "bypassPermissions" } });
+    const h2 = runner("runner-h2", [], { access: "start" });
+    net([mac, dev, h2]);
+    await call(dev.peers, "claude:d1", "tether_send", { to: "claude:m1@runner-local", text: "start something on h2" });
+    mac.peers.queueGone("claude:m1", mac.queued[0]!.id, "sent", mac.queued[0]!.text);
+    const first = start(mac.peers, "claude:m1", { computer: "runner-h2", project: "/p/app" });
+    await until(() => h2.peers.approvals.size === 1);
+    expect(h2.peers.approvals.list("primary")[0]!).toMatchObject({ relayed: true, origin: { id: "runner-dev", name: "dev" } });
+    await call(mac.peers, "claude:m1", "tether_send", { to: "claude:m2", text: "you do it" });
+    const q2 = mac.queued.at(-1)!;
+    mac.peers.queueGone("claude:m2", q2.id, "sent", q2.text);
+    const second = start(mac.peers, "claude:m2", { computer: "runner-h2", project: "/p/app" });
+    await until(() => h2.peers.approvals.size === 2);
+    const passed = h2.peers.approvals.list("primary")[1]!;
+    expect(passed.relayed).toBe(true);
+    expect("origin" in passed).toBe(false);
+    expect(h2.notes.at(-1)!.n.title).toBe("An agent on Local, passing on a request from another computer, asks to start a session");
+    h2.peers.approvals.stop();
+    await Promise.all([first, second]);
+  });
+
+  test("only the Mac's word counts: a host saying `relayed` with an origin is shown as its own request", async () => {
+    const dev = runner("runner-dev", []);
+    const h2 = runner("runner-h2", [], { access: "start" });
+    net([dev, h2]);
+    const asked = raw(dev, h2, "start", { ticket: "t1", hops: 1, relayed: true, origin: { id: "runner-local", name: "Your Mac" }, from: { id: "claude:x@runner-dev", title: "X", level: LEVELS.readOnly }, harness: "claude", prompt: "go", project: "/p/app" }, 5_000).catch(() => {});
+    await until(() => h2.peers.approvals.size === 1);
+    const req = h2.peers.approvals.list("primary")[0]!;
+    expect(req.fromRunner.id).toBe("runner-dev");
+    expect("relayed" in req).toBe(false);
+    expect("origin" in req).toBe(false);
+    h2.peers.approvals.stop();
+    await asked;
+  });
+});

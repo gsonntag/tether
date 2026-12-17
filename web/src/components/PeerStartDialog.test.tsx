@@ -108,3 +108,55 @@ test("a runner's list reaches the page only as checked: shape, sizes, no hidden 
   expect(hasHidden("tabs\tand\nnewlines are fine")).toBe(false);
   for (const bad of ["\u{E0041}", "\u200b", "\u2066", "\uFE0F", "\u0007", "\u00AD"]) expect(hasHidden(`x${bad}y`)).toBe(true);
 });
+
+test("the Mac passing on a chain from another computer (`relayed`) is shown and labelled; its own starts on a host still aren't", () => {
+  const mac = { id: "runner-local", name: "Local" };
+  const list = waitingStarts(
+    [
+      runner("runner-dev", {
+        peerStarts: [
+          req({ id: "relayed", fromRunner: mac, relayed: true, origin: { id: "runner-h2", name: "h2" } }),
+          req({ id: "relayed-unknown", fromRunner: mac, relayed: true }),
+          // Without `relayed`, the Mac starts on its hosts without asking: a request like this is a fake.
+          req({ id: "plain-mac", fromRunner: mac }),
+          req({ id: "not-true", fromRunner: mac, relayed: "yes" as any }),
+          // Nobody asks itself, relayed or not.
+          req({ id: "self", fromRunner: { id: "runner-dev", name: "dev" }, relayed: true }),
+        ],
+      }),
+    ],
+    new Map(),
+    200,
+  );
+  expect(list.map((w) => w.req.id)).toEqual(["relayed", "relayed-unknown"]);
+
+  const known = renderToStaticMarkup(<PeerStartRequestView start={{ runner: { id: "runner-dev", name: "dev" }, req: list[0]!.req }} />);
+  expect(known).toContain("An agent on <strong>your Mac</strong>, passing on a request that started on <strong>h2 (runner-h2)</strong>, asks to start a new session on <strong>dev (runner-dev)</strong>. Not you: nothing runs unless you approve.");
+  expect(known).toContain("<dt>Started on</dt><dd>h2 (runner-h2)");
+  expect(known).toContain("Which computer is your Mac&#x27;s word.");
+  const unknown = renderToStaticMarkup(<PeerStartRequestView start={{ runner: { id: "runner-dev", name: "dev" }, req: list[1]!.req }} />);
+  expect(unknown).toContain("passing on a request that started on another computer, asks to start a new session on");
+  expect(unknown).toContain("<dt>Started on</dt><dd>Another computer");
+  // A plain request reads as before, with no "Started on".
+  const plain = renderToStaticMarkup(<PeerStartRequestView start={{ runner: mac, req: req() }} />);
+  expect(plain).not.toContain("Started on");
+  expect(plain).not.toContain("passing on");
+});
+
+test("`relayed` and its origin survive the server's check, field by field", async () => {
+  const { parsePeerStarts } = await import("../../../shared/peerLink");
+  const base = req({ fromRunner: { id: "runner-local", name: "Local" } });
+  const [a, b, c, d] = parsePeerStarts([
+    { ...base, relayed: true, origin: { id: "runner-h2", name: "h2‮", extra: 1 } },
+    { ...base, relayed: true, origin: { id: "", name: "x" } },
+    { ...base, relayed: "true", origin: { id: "runner-h2", name: "h2" } },
+    { ...base, relayed: true, origin: { id: "runner-h2" } },
+  ]);
+  expect(a!.relayed).toBe(true);
+  expect(a!.origin).toEqual({ id: "runner-h2", name: "h2" });
+  expect(b!.relayed).toBe(true);
+  expect("origin" in b!).toBe(false);
+  expect("relayed" in c!).toBe(false);
+  expect("origin" in c!).toBe(false);
+  expect(d!.origin).toEqual({ id: "runner-h2", name: "runner-h2" });
+});
