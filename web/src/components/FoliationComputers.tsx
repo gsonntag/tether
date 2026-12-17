@@ -56,7 +56,7 @@ function useWebAppRunners(hosts: HostView[]) {
 }
 
 /** "Your computers": each host's path with Move to Foliation (or why not), and the web app's other runners. */
-export function YourComputers({ status, onReview }: { status: FoliationStatus; onReview?: () => void }) {
+export function YourComputers({ status, onReview, macUndecided = false }: { status: FoliationStatus; onReview?: () => void; macUndecided?: boolean }) {
   const hosts = useHosts((s) => s.hosts);
   const bridge = hostsBridge();
   const { shown, hidden } = useWebAppRunners(hosts);
@@ -69,7 +69,17 @@ export function YourComputers({ status, onReview }: { status: FoliationStatus; o
     bridge?.webTokens?.().then((t) => !gone && setTokens(t), () => {});
     return () => void (gone = true);
   }, [bridge, hosts]);
-  if (!bridge?.setVia) return <div className="t-credential-hint">Your computers: this version of the app can't move hosts to Foliation.</div>;
+  if (!bridge?.setVia)
+    return (
+      <>
+        <div className="t-credential-hint">Your computers: this version of the app can't move hosts to Foliation.</div>
+        {onReview && macUndecided && (
+          <div className="t-credential-entry">
+            <Button label="Pick computers for Foliation…" variant="secondary" size="sm" onClick={onReview} />
+          </div>
+        )}
+      </>
+    );
   const run = async (id: string, f: () => Promise<unknown>) => {
     setBusy(id);
     setError(undefined);
@@ -125,7 +135,7 @@ export function YourComputers({ status, onReview }: { status: FoliationStatus; o
       ))}
       {!!tokens?.unrevoked.length && <div className="t-credential-hint">Hosts' web app tokens Tether couldn't revoke yet (it tries again at the next sign-in): {tokens.unrevoked.join(", ")}.</div>}
       {!!tokens?.abandoned.length && <div className="t-credential-hint">Hosts' web app tokens Foliation wouldn't let Tether revoke: {tokens.abandoned.join(", ")}. Revoke them in Foliation (the web app's settings, Service tokens).</div>}
-      {onReview && hosts.length > 0 && (
+      {onReview && (hosts.length > 0 || macUndecided) && (
         <div className="t-credential-entry">
           <Button label="Pick computers for Foliation…" variant="secondary" size="sm" onClick={onReview} />
         </div>
@@ -137,7 +147,8 @@ export function YourComputers({ status, onReview }: { status: FoliationStatus; o
 /**
  * The checklist after signing in: This Mac (once the app has it), each host with what moving it means
  * (ticked: the hosts this Mac joined, which need nothing on the host; unticked, with why: the rest),
- * and the web app's other runners. Nothing changes before "Use Foliation for the ticked".
+ * and the web app's other runners. Nothing changes before "Use Foliation for the ticked": This Mac
+ * joins the web app only then (ticked), and closing the sheet leaves it unpicked (Settings shows the choice).
  */
 export function ComputersSheet({ status, onClose }: { status: FoliationStatus; onClose: () => void }) {
   const hosts = useHosts((s) => s.hosts);
@@ -146,7 +157,8 @@ export function ComputersSheet({ status, onClose }: { status: FoliationStatus; o
   const { shown } = useWebAppRunners(hosts);
   /** what the person ticked or unticked; the rest follow what's possible now */
   const [picked, setPicked] = useState<Record<string, boolean>>({});
-  const [mac, setMac] = useState(true);
+  // Ticked by default when not picked yet; reopened later (Pick computers…), the Mac's current choice.
+  const [mac, setMac] = useState(!status.mac || !!status.mac.undecided || status.mac.want);
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const app = status.app ? `${status.app.org}/${status.app.slug}` : "the web app";

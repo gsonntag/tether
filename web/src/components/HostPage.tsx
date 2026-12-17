@@ -6,7 +6,8 @@
 // Signed in with Foliation, a guest host has "Connect through" (Foliation, SSH if Foliation is down;
 // Foliation only; SSH only): through Foliation it has no Connect, Disconnect or Always connect (that
 // comes back with SSH). A host Tether set up itself moves with Move to Foliation (its runner restarted
-// when idle, a web app token put there; Take off the web app undoes it). One that also runs the web
+// when idle, a web app token put there; Take off the web app undoes it, also signed out: the file goes
+// over SSH, and its token waits for the next sign-in to be revoked). One that also runs the web
 // app's tether-runner gets the guided move to one runner instead: each step's script shown, run in an
 // assisted terminal only after a confirm and Enter.
 // A guest host (it uses the Tether runner already there, docs/notes/desktop-plan.md, "Guest mode") has no
@@ -528,6 +529,7 @@ function ToolsSection({ host, runner }: { host: HostView; runner?: RunnerInfo })
         <h2 id="t-host-tools">Connection and tools</h2>
       </div>
       <ConnectThrough host={host} />
+      <StillOnWebApp host={host} />
       {ssh && (
         <label className="t-check-row">
           <input type="checkbox" checked={host.always} onChange={(e) => void run(() => bridge.setAlways(host.id, e.currentTarget.checked))} />
@@ -627,7 +629,8 @@ function ConnectThrough({ host }: { host: HostView }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const signedIn = !!host.link && host.link !== "off";
-  if (!bridge?.setVia || (via === "ssh" && !signedIn)) return null;
+  // Signed out (the app says so, or no link): nothing to pick; a moved host's StillOnWebApp says the rest.
+  if (!bridge?.setVia || (via === "ssh" && (!signedIn || host.signedIn === false))) return null;
   // A guest's runner, or an own host's moved there (its token on the host): on the web app already.
   const guest = (host.use === "guest" || !!host.web) && host.setupDone;
   // From SSH: only once the web app lists its runner and that runner, over SSH, says it's the one there (the app checks again).
@@ -681,7 +684,7 @@ function ConnectThrough({ host }: { host: HostView }) {
       ) : (
         <div className="t-host-quiet">Always connect{host.alwaysBefore === true ? " (on)" : host.alwaysBefore === false ? " (off)" : ""} comes back with SSH only, and when you sign out of Foliation.</div>
       )}
-      {host.web && bridge.leaveWebApp && <LeaveWebApp host={host} />}
+      {host.web && host.signedIn !== false && bridge.leaveWebApp && <LeaveWebApp host={host} />}
       {host.moveNote && (
         <div className="t-inline-status" role="status">
           {host.moveNote}
@@ -806,6 +809,74 @@ function LeaveWebApp({ host }: { host: HostView }) {
             <Button label="Cancel" size="sm" variant="ghost" isDisabled={busy} onClick={() => setConfirm(false)} />
           </div>
         </div>
+      )}
+      {error && (
+        <div className="t-inline-status error" role="alert">
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Signed out, a host Tether moved to the web app is still there: its token doesn't depend on the
+ * sign-in. Take off the web app removes the web app's file over SSH (the host leaves it); revoking the
+ * token needs a sign-in, so it stays valid until the next one revokes it (or it's revoked in Foliation).
+ * Once taken off, the page says the token still waits.
+ */
+export function StillOnWebApp({ host }: { host: HostView }) {
+  const bridge = hostsBridge();
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  if (host.signedIn !== false || !bridge?.leaveWebApp) return null;
+  const signIn = <Button label="Sign in…" size="sm" variant="ghost" onClick={() => navigate({ page: "foliation" })} />;
+  if (!host.web) {
+    if (!host.webTokenLeft) return null;
+    return (
+      <div className="t-fix t-still-on-web" role="group" aria-label="Its web app token">
+        <p className="t-fix-text">
+          {host.name} is off the web app, but its token <code>{host.webTokenLeft}</code> is still valid: revoking it needs a Foliation sign-in. Tether revokes it the next time you sign in, or revoke it in Foliation now (the web app's settings, Service tokens).
+        </p>
+        <div className="t-fix-actions">{signIn}</div>
+      </div>
+    );
+  }
+  const take = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await bridge.leaveWebApp!(host.id);
+      setConfirm(false);
+    } catch (e) {
+      setError(bridgeError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="t-fix t-still-on-web" role="group" aria-label="Still on the web app">
+      <p className="t-fix-text">
+        <strong>This host is still on the web app</strong> as <code>{host.web.name}</code>
+        {host.web.label ? ` (${host.web.label})` : ""}. Its token doesn&apos;t depend on your Foliation sign-in, so anyone who owns the web app can still use {host.alias} from the web.
+      </p>
+      {!confirm ? (
+        <div className="t-fix-actions">
+          <Button label="Take off the web app…" size="sm" variant="secondary" isDisabled={!!host.busy} onClick={() => setConfirm(true)} />
+          {signIn}
+        </div>
+      ) : (
+        <>
+          <p className="t-fix-text">
+            Tether removes <code>~/.tether/config/upstreams.d/cloud.json</code> from {host.alias} over SSH, so it leaves the web app now. Its token <code>{host.web.name}</code> stays valid until it is revoked, which needs a sign-in: Tether revokes it the next time you sign in, or revoke it in Foliation (the web app's settings, Service tokens). Nothing restarts.
+          </p>
+          <div className="t-fix-actions">
+            <Button label={busy ? "Taking it off…" : "Take off the web app"} size="sm" variant="primary" isDisabled={busy || !!host.busy} onClick={() => void take()} />
+            {signIn}
+            <Button label="Cancel" size="sm" variant="ghost" isDisabled={busy} onClick={() => setConfirm(false)} />
+          </div>
+        </>
       )}
       {error && (
         <div className="t-inline-status error" role="alert">

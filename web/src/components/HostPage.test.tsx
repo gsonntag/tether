@@ -174,6 +174,23 @@ test("Connect through: only once signed in; a guest the web app lists can move; 
   expect(html).toContain("On the web app as <code>runner-devbox</code>");
   expect(html).toContain("Take off the web app…");
   expect(html).not.toMatch(/<input[^>]*type="radio"[^>]*disabled/);
+  // Signed out, still moved: no Connect through; its own section says it's still on the web app, with Take off and Sign in.
+  const moved = { ...base, use: "own" as const, guest: null, via: "ssh" as const, path: "ssh" as const, link: "off" as any, signedIn: false, web: { name: "runner-devbox", expiresAt: null, label: "tether--acme.foliation.dev" } };
+  html = page(moved, {});
+  expect(html).toContain("This host is still on the web app");
+  expect(html).toContain("Its token doesn&#x27;t depend on your Foliation sign-in");
+  expect(html).toContain("Take off the web app…");
+  expect(html).toContain("Sign in…");
+  expect(html).not.toContain("On the web app as <code>runner-devbox</code>");
+  // Taken off while signed out: its token still valid until a sign-in revokes it, said, with Sign in.
+  html = page({ ...moved, web: null, webTokenLeft: "runner-devbox" }, {});
+  expect(html).not.toContain("This host is still on the web app");
+  expect(html).toContain("is off the web app, but its token <code>runner-devbox</code> is still valid: revoking it needs a Foliation sign-in");
+  expect(html).toContain("Sign in…");
+  // Signed in: the usual Take off (in Connect through), not this section.
+  html = page({ ...moved, link: "connected", signedIn: true }, {});
+  expect(html).not.toContain("This host is still on the web app");
+  expect(html).toContain("Take off the web app…");
   // Two runners: the guided steps, never a Move button.
   html = page({ ...base, use: "own", guest: null, link: "connected", via: "ssh", path: "ssh", twoRunners: true, existing: { state: "legacy", runnerId: "runner-x", name: null, service: "tether-runner", upstreamsDir: null }, oneRunner: { done: {}, idle: null, commands: { move_stop: "systemctl --user stop tether-runner", move_update: "u", move_start: "s", move_dry_run: "d", move_merge: "m" }, switched: false } }, {});
   expect(html).toContain("runs two Tether runners: move it to one runner first");

@@ -6,7 +6,7 @@ import type { FoliationStatus } from "../desktop";
 (globalThis as any).document ??= { addEventListener() {}, visibilityState: "visible" };
 (globalThis as any).window ??= { addEventListener() {} };
 
-const { FoliationView, MacOnWebSection, MacStillOnWeb, SignOutConfirm, endedText, macLine, statusLine } = await import("./FoliationSettings");
+const { FoliationView, MacOnWebSection, MacStillOnWeb, SignOutConfirm, endedText, macLine, signOutText, statusLine } = await import("./FoliationSettings");
 
 const noop = async () => undefined as any;
 const actions = { signIn: noop, openVerification: noop, cancel: noop, chooseApp: noop, enableUserTokens: noop, retry: noop, signOut: noop, setMacOnWeb: noop, macRetry: noop, takeMacOff: noop };
@@ -110,7 +110,7 @@ test("app tokens off: Turn on for owners (a confirm comes first); unreachable: T
 const mac = { want: true, onWeb: true, state: "connected" as const, runnerId: "runner-mac-gavins-macbook-pro", name: "Gavin's MacBook Pro", host: "tether--acme.foliation.dev", expiresAt: Date.UTC(2027, 11, 17) };
 const macHtml = (m: any) => renderToStaticMarkup(<MacOnWebSection mac={m} app="acme/tether" actions={actions} />);
 
-test("this Mac on the web app: the toggle (on by default), its consent text, and how it's going", () => {
+test("this Mac on the web app: the toggle (on once picked), its consent text, and how it's going", () => {
   const h = html({ ...signedIn, mac });
   expect(h).toContain("Use this Mac from the web app and your phone");
   expect(h).toContain("Anyone who owns acme/tether on Foliation can run agents and shell commands on this Mac from the web.");
@@ -148,6 +148,28 @@ test("this Mac's states: waiting for a restart, runner off, revoked (Reconnect),
   // Waiting to try again (Foliation unreachable): it can still be turned off; only a request under way holds it.
   expect(macHtml({ ...mac, onWeb: false, state: "working", busy: false, message: "Foliation didn't answer. Trying again." })).not.toMatch(/<input type="checkbox"[^>]*disabled/);
   expect(macHtml({ ...mac, onWeb: false, state: "working", busy: true })).toMatch(/<input type="checkbox"[^>]*disabled/);
+});
+
+test("not picked yet (the checklist closed without confirming): the toggle off, said, and Pick computers offered with no hosts", () => {
+  const undecided = { want: false, onWeb: false, state: "off" as const, undecided: true, name: "Gavin's MacBook Pro" };
+  expect(macLine(undecided)).toMatchObject({ dot: "off", text: "This Mac isn't on the web app: not picked yet" });
+  const h = renderToStaticMarkup(<FoliationView status={{ ...signedIn, mac: undecided }} actions={actions} onReview={() => {}} />);
+  expect(h).not.toMatch(/<input type="checkbox" checked=""/);
+  expect(h).toContain("not picked yet");
+  expect(h).toContain("Nothing joins until you pick it");
+  expect(h).toContain("Pick computers for Foliation…");
+  // Picked (on or off): no such line, and the Pick button only with hosts.
+  expect(html({ ...signedIn, mac: { ...undecided, undecided: undefined } })).not.toContain("not picked yet");
+  expect(renderToStaticMarkup(<FoliationView status={{ ...signedIn, mac: { ...undecided, undecided: undefined } }} actions={actions} onReview={() => {}} />)).not.toContain("Pick computers for Foliation…");
+});
+
+test("sign out's text: hosts go back to SSH, the web app's other runners leave this window; moved hosts named as staying; never \"disappear\"", () => {
+  const plain = renderToStaticMarkup(<SignOutConfirm busy={false} onSignOut={() => {}} onCancel={() => {}} />);
+  expect(plain).toContain("Hosts you moved to Foliation go back to SSH. Runners you only see through the web app leave this window until you sign in again.");
+  expect(plain).not.toContain("disappear");
+  expect(signOutText(["Dev box"])).toContain("Dev box stays on the web app: its token doesn't depend on this sign-in. Take it off from its page.");
+  expect(signOutText(["A", "B"])).toContain("A, B stay on the web app: their tokens don't depend on this sign-in. Take them off from their pages.");
+  expect(signOutText([])).not.toContain("stay");
 });
 
 test("sign out: with this Mac on the web app, \"Also take this Mac off the web app\" (ticked); without, no tick box", () => {

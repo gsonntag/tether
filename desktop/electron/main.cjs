@@ -209,13 +209,20 @@ async function launch() {
   registerHostHandlers();
 
   let hostWebKey;
+  let hostsSignedIn = hostWeb.signedIn();
   foliation.on('changed', (status) => {
     send('foliation:changed', status);
     macWeb.loginChanged();
-    // Hosts' tokens that couldn't be revoked before: at each new sign-in (or web app).
+    // Hosts' tokens that couldn't be revoked before: at each new sign-in (or web app). The host pages
+    // then stop saying a token waits (`webTokenLeft`).
     const key = foliation.rec?.app ? `${foliation.rec.loginId}|${foliation.rec.app.org}/${foliation.rec.app.slug}|${foliation.state}` : '';
-    if (key && key !== hostWebKey && hostWeb.signedIn()) void hostWeb.retry();
+    if (key && key !== hostWebKey && hostWeb.signedIn()) void hostWeb.retry().finally(() => hosts.changed());
     hostWebKey = key;
+    // The host pages say what a moved host's Take off can do signed in or out (`signedIn`).
+    if (hostWeb.signedIn() !== hostsSignedIn) {
+      hostsSignedIn = hostWeb.signedIn();
+      hosts.changed();
+    }
   });
   macWeb.on('changed', () => foliation.changed());
   client.on('cloud', (state) => foliation.linkState(state));

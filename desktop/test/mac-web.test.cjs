@@ -1,6 +1,6 @@
 // This Mac on the web app (electron/mac-web.cjs) against the fake Foliation (helpers/fake-foliation.cjs):
-// the token's name and slug, the runner's file (its fields, mode 600), on by default after sign-in,
-// the toggle, name_taken and the 20-token limit, rotation 30 days before expiry, a revoked token and
+// the token's name and slug, the runner's file (its fields, mode 600), nothing before the person
+// picks This Mac (the checklist after sign-in, or the toggle), the toggle, name_taken and the 20-token limit, rotation 30 days before expiry, a revoked token and
 // Reconnect, the status from This Mac's hello, sign-out's order (the token revoked before the login),
 // staying on the web after sign-out or a login that ended, and no tight loops.
 
@@ -37,8 +37,11 @@ test.afterEach(async () => {
   for (const f of cleanup.splice(0).reverse()) await f();
 });
 
-/** Foliation + MacOnWeb wired as main.cjs wires them; `signIn`: signed in to acme/tether first. */
-async function setup({ fake: fo = {}, signIn = true, mac: mo = {}, upstreams = true } = {}) {
+/**
+ * Foliation + MacOnWeb wired as main.cjs wires them; `signIn`: signed in to acme/tether first;
+ * `picked`: This Mac was picked before (the checklist confirmed with it ticked), so the sign-in puts it on.
+ */
+async function setup({ fake: fo = {}, signIn = true, mac: mo = {}, upstreams = true, picked = true } = {}) {
   const fake = await startFakeFoliation({ interval: 0, apps: [{ org: 'acme', slug: 'tether', url: APP }], ...fo });
   const userData = mkdtempSync(join(tmpdir(), 'tether-macweb-'));
   const upstreamsDir = join(userData, 'runner', 'config', 'upstreams.d');
@@ -55,6 +58,7 @@ async function setup({ fake: fo = {}, signIn = true, mac: mo = {}, upstreams = t
     rmSync(userData, { recursive: true, force: true });
   });
   const s = { fake, f, mac, userData, logs, file: join(upstreamsDir, 'cloud.json'), cloud: join(userData, 'cloud.json'), state: join(userData, 'foliation-state.json') };
+  if (picked) mac.save({ want: true, wantApp: 'acme/tether' });
   f.start();
   mac.start();
   if (signIn) {
@@ -96,7 +100,80 @@ test('the slug and the token name: LocalHostName cleaned, at most 29 characters,
   assert.equal(PREFIX, 'runner-mac-');
 });
 
-test('signed in: on by default; a runner-mac token (editor, 365 days) in the runner\'s file, mode 600, and its id in cloud.json', async () => {
+test('signed in: nothing joins until the person picks This Mac; closing the checklist leaves it so; the checklist ticked puts it on', async () => {
+  const s = await setup({ picked: false });
+  await s.mac.kick();
+  await sleep(50);
+  assert.ok(!existsSync(s.file));
+  assert.equal(reqs(s.fake, 'POST', /\/service-tokens$/).length, 0);
+  let st = s.f.status().mac;
+  assert.equal(st.want, false);
+  assert.equal(st.undecided, true);
+  assert.equal(st.state, 'off');
+  assert.equal(read(s.cloud).macRunnerId, undefined);
+  // The checklist confirmed with This Mac ticked (or the toggle turned on): now it joins.
+  await s.mac.setWant(true);
+  await onWeb(s);
+  assert.equal(reqs(s.fake, 'POST', /\/service-tokens$/).length, 1);
+  st = s.f.status().mac;
+  assert.equal(st.want, true);
+  assert.equal(st.undecided, undefined);
+
+  // Confirmed with This Mac unticked: off, decided, nothing made.
+  const u = await setup({ picked: false });
+  await u.mac.setWant(false);
+  assert.equal(u.f.status().mac.want, false);
+  assert.equal(u.f.status().mac.undecided, undefined);
+  await u.mac.kick();
+  assert.ok(!existsSync(u.file));
+  assert.equal(reqs(u.fake, 'POST', /\/service-tokens$/).length, 0);
+});
+
+test('sign out taking the Mac off asks again at the next sign-in; kept on the web app, it stays picked', async () => {
+  const s = await setup();
+  await onWeb(s);
+  await s.mac.signOut();
+  assert.equal(s.f.status().mac.undecided, true);
+  await s.f.signIn('https://tether--acme.localhost');
+  await until('signed in', () => s.f.state === 'signedIn' && existsSync(s.cloud));
+  await s.mac.kick();
+  assert.ok(!existsSync(s.file), 'nothing joins before the checklist');
+  assert.equal(reqs(s.fake, 'POST', /\/service-tokens$/).length, 1);
+  assert.equal(s.f.status().mac.undecided, true);
+
+  const t = await setup();
+  await onWeb(t);
+  await t.mac.signOut({ takeOff: false });
+  assert.equal(t.f.status().mac.want, true);
+  assert.equal(t.f.status().mac.undecided, undefined);
+
+  // A token held from before the person had to pick (an older build): kept on as it is, not taken off.
+  const o = await setup();
+  await onWeb(o);
+  const saved = read(o.state);
+  delete saved.mac.want;
+  writeFileSync(o.state, JSON.stringify(saved));
+  await o.mac.kick();
+  assert.ok(existsSync(o.file));
+  assert.equal(o.f.status().mac.want, true);
+  assert.equal(o.f.status().mac.undecided, undefined);
+});
+
+test('a lost request left from before (its pending entry) never puts the Mac on at sign-in: its token is found and revoked, nothing made', async () => {
+  const s = await setup({ signIn: false, picked: false });
+  // A create whose answer was lost, still pending after a sign-out that couldn't reach Foliation.
+  s.fake.svc.set('lost', { app: 'acme/tether', name: NAME, role: 'editor', createdAt: s.fake.now(), expiresAt: s.fake.now() + 365 * DAY, token: 'fol_svc_lostlostlostlostlost' });
+  s.mac.save({ pending: { name: NAME, org: 'acme', slug: 'tether', at: s.fake.now() } });
+  assert.equal(s.mac.status().undecided, true);
+  await s.f.signIn('https://tether--acme.localhost');
+  await until('the lost token revoked', () => !s.fake.svc.has('lost') && !read(s.state).mac?.pending && !s.mac.busy);
+  assert.ok(!existsSync(s.file));
+  assert.equal(reqs(s.fake, 'POST', /\/service-tokens$/).length, 0);
+  assert.equal(s.f.status().mac.undecided, true);
+  assert.equal(s.f.status().mac.want, false);
+});
+
+test('picked: a runner-mac token (editor, 365 days) in the runner\'s file, mode 600, and its id in cloud.json', async () => {
   const s = await setup();
   await onWeb(s);
   const created = reqs(s.fake, 'POST', /\/service-tokens$/);
@@ -351,7 +428,7 @@ test('the login ends elsewhere: the Mac stays on the web app; signed in again, t
   assert.equal(reqs(s.fake, 'POST', /\/service-tokens$/).length, 1);
 });
 
-test('a token of another web app (signed in to a new one): revoked there, a new one here', async () => {
+test('a token of another web app (signed in to a new one): revoked there; picked again for this one before a new one here', async () => {
   const s = await setup({ fake: { apps: [{ org: 'acme', slug: 'tether', url: APP }, { org: 'labs', slug: 'tether', url: 'http://127.0.0.1:2' }] } });
   await onWeb(s);
   const old = read(s.state).mac.token;
@@ -359,6 +436,11 @@ test('a token of another web app (signed in to a new one): revoked there, a new 
   // A full login (it may revoke in either app), then the other web app.
   s.fake.options.grants = 'ignore';
   await s.f.signIn('labs/tether');
+  // The pick was for acme/tether: off that one, and asked again here (nothing made before).
+  await until('off the old web app', () => !existsSync(s.file) && !s.fake.svc.has(old.id) && !s.mac.busy);
+  assert.equal(s.f.status().mac.undecided, true);
+  assert.equal(reqs(s.fake, 'POST', /\/service-tokens$/).length, 1);
+  await s.mac.setWant(true);
   await until('on the new web app', () => existsSync(s.file) && read(s.file).url === 'http://127.0.0.1:2' && !s.mac.busy);
   assert.ok(!s.fake.svc.has(old.id), 'the old web app\'s token is revoked');
   assert.deepEqual([...s.fake.svc.values()].map((x) => x.app), ['labs/tether']);

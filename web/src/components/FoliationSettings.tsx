@@ -1,8 +1,9 @@
 // Settings → Foliation (desktop app only: local mode with window.tetherDesktop.foliation). Signing
 // this Mac in to Foliation (desktop/electron/foliation.cjs) lets its server's cloud bridge reach the
 // web app, so computers on the web app show here too (server/src/cloudBridge.ts), and lets this Mac
-// itself be used from the web app (desktop/electron/mac-web.cjs: on by default). The page only ever
-// gets the sign-in's status from the app: never a token.
+// itself be used from the web app (desktop/electron/mac-web.cjs): it joins only once the person picks
+// it, in the checklist after signing in or with the toggle here. The page only ever gets the sign-in's
+// status from the app: never a token.
 
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
@@ -85,7 +86,9 @@ export function macLine(m: MacOnWebStatus): StatusLine | undefined {
     case "problem":
       return { dot: "attention", text: m.onWeb ? "This Mac's web token couldn't be renewed" : "This Mac couldn't be put on the web app", ...(m.message ? { detail: m.message } : {}) };
   }
-  return m.message ? { dot: "off", text: m.message } : undefined;
+  if (m.message) return { dot: "off", text: m.message };
+  if (m.undecided) return { dot: "off", text: "This Mac isn't on the web app: not picked yet", detail: "Nothing joins until you pick it: turn this on, or use Pick computers for Foliation below." };
+  return undefined;
 }
 
 const longDate = (t: number) => new Date(t).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
@@ -105,7 +108,7 @@ export function MacOnWebSection({ mac: m, app, actions }: { mac: MacOnWebStatus;
       setBusy(false);
     }
   };
-  const line = m.want || m.onWeb || m.message ? macLine(m) : undefined;
+  const line = m.want || m.onWeb || m.message || m.undecided ? macLine(m) : undefined;
   // Only while a request is under way: waiting to try again, it can always be turned off.
   const canToggle = !!actions.setMacOnWeb && !busy && !m.busy;
   return (
@@ -212,13 +215,27 @@ export function MacStillOnWeb({ mac: m, actions }: { mac: MacOnWebStatus; action
   );
 }
 
+/**
+ * What Sign out does to the computers here: hosts reached through Foliation go back to SSH; the web
+ * app's other runners leave this window; hosts Tether moved there (`moved`) stay on the web app.
+ */
+export function signOutText(moved: string[] = []): string {
+  const stay = moved.length
+    ? ` ${moved.join(", ")} ${moved.length === 1 ? "stays" : "stay"} on the web app: ${moved.length === 1 ? "its token doesn't" : "their tokens don't"} depend on this sign-in. Take ${moved.length === 1 ? "it" : "them"} off from ${moved.length === 1 ? "its page" : "their pages"}.`
+    : "";
+  return `Sign out of Foliation? Tether ends this login in Foliation and forgets it here. Hosts you moved to Foliation go back to SSH. Runners you only see through the web app leave this window until you sign in again.${stay}`;
+}
+
 /** Sign out's confirm: with this Mac on the web app, "Also take this Mac off the web app" (ticked). */
 export function SignOutConfirm({ mac, busy, onSignOut, onCancel }: { mac?: MacOnWebStatus; busy: boolean; onSignOut: (takeMacOff: boolean) => void; onCancel: () => void }) {
   const [takeOff, setTakeOff] = useState(true);
   const onWeb = !!mac && (mac.onWeb || mac.state === "working");
+  // Hosts Tether moved to the web app keep their own tokens: they stay there after sign out.
+  const hosts = useHosts((h) => h.hosts);
+  const moved = hosts.filter((x) => !!x.web).map((x) => x.name);
   return (
     <div className="t-foliation-confirm" role="group" aria-label="Sign out">
-      <div className="t-credential-hint">Sign out of Foliation? Tether ends this login in Foliation and forgets it here. Computers reached through Foliation disappear from this Mac until you sign in again.</div>
+      <div className="t-credential-hint">{signOutText(moved)}</div>
       {onWeb && (
         <label className="t-notify">
           <input type="checkbox" checked={takeOff} disabled={busy} onChange={(e) => setTakeOff(e.currentTarget.checked)} />
@@ -477,7 +494,7 @@ export function FoliationView({ status: s, actions, onReview }: { status: Foliat
         {errorLine}
       </section>
       {s.mac && s.app && s.state !== "needsApp" && <MacOnWebSection mac={s.mac} app={appName ?? "the web app"} actions={actions} />}
-      {s.state === "signedIn" && <YourComputers status={s} onReview={onReview} />}
+      {s.state === "signedIn" && <YourComputers status={s} onReview={onReview} macUndecided={!!s.mac?.undecided} />}
     </div>
   );
 }
