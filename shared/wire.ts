@@ -70,7 +70,7 @@ function cleanUpstreams(v: unknown): RunnerUpstream[] {
     // whose label is then empty is left out.
     const label = [...u.label.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim()].slice(0, 80).join("").trim();
     if (!label) continue;
-    out.push({ kind: u.kind, label, connected: u.connected });
+    out.push({ kind: u.kind, label, connected: u.connected, ...(u.error === "token_revoked" ? { error: "token_revoked" as const } : {}) });
   }
   return out;
 }

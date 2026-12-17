@@ -121,7 +121,14 @@ links answer through the upstream they came on, and harness sign-in flows are ow
 it (a subscription records its upstream; older ones are the primary's). One upstream disconnecting
 drops only its own. Each server does its own
 access control; the runner trusts every upstream as fully as its primary. Hello's `upstreams` names
-the others (kind, label, connected), for owners only. Such a runner writes a non-secret discovery
+the others (kind, label, connected, and `error: "token_revoked"` for one whose server closed it with
+`4401`), for owners only. A `cloud` upstream with a `url` may carry its own `runnerId`
+(`runner-[a-z0-9-]{1,40}`, never `runner-local`) and `name`: that server knows the runner by them
+(hello, `ping`, and the id and app URL of pushes to devices that subscribed through it), so a Mac's
+runner is `runner-local` at home and `runner-mac-<slug>` on the web app. A name typed in Tether
+still wins everywhere; peers and the runner's own files keep the runner's id. A server that closes
+an upstream with `4401` (Foliation: `service_token_invalid`, a revoked service token) is redialed
+only every 5 minutes, and at once when its file holds a new token. Such a runner writes a non-secret discovery
 file, `~/.local/state/tether/runners/<runnerId>.json`, for desktop apps to find it. Without the
 folder nothing of this happens.
 
