@@ -140,6 +140,8 @@ export interface FoliationStatus {
   account?: { email: string; name: string };
   /** app: an app-scoped grant (this web app only); full: a full Foliation login */
   login?: "app" | "full";
+  /** a full login although an app grant was asked for: this Foliation has no app-scoped sign-in */
+  grantAsked?: boolean;
   app?: { org: string; slug: string; url: string | null };
   link?: FoliationLink | null;
   userTokens?: "off" | "role";

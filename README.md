@@ -17,8 +17,9 @@ Mac app ──► local server (127.0.0.1) ◄── Local runner, and SSH hosts
 
 ## Run the Mac app
 
-The Mac app is its own server: no Foliation account, deploy or sign-in. Build it on the Mac that
-will run it.
+The Mac app is its own server: no Foliation account, deploy or sign-in needed. Build it on the Mac
+that will run it. (Optionally, Settings → Foliation signs it in to your Foliation web app, so its
+computers show in the Mac app too.)
 
 **You need** on the Mac: git, [Node](https://nodejs.org) 22.13 or later with npm, and
 [Bun](https://bun.sh) to build (the app bundles its own pinned Bun to run). For the agents: `tmux`
@@ -219,6 +220,16 @@ keeps working while the app is closed. Every ssh is strict about host keys and i
 - A host's page has its setup steps and tools (Check again, Update runner, Remove), and a
   **Terminal** in the host's home folder on its right half.
 - A host set up by Tether on another computer is left alone until you **Take over**.
+
+**Sign in with Foliation** (Settings → Foliation, optional): enter your web app's address (like
+`https://tether--yourorg.foliation.dev`) and **Sign in with Foliation**, then enter the code shown in
+Foliation (**Open Foliation**). With the address Tether asks for access to that web app only; leave
+it empty for a full Foliation login (needed with a Foliation that has no app-scoped sign-in yet; the
+page says which one Tether holds). The login is kept encrypted with the Keychain in the app's data
+folder, never in `fol`'s config. Once signed in, the web app's computers appear in the sidebar. If
+the web app's app tokens are off, the page offers **Turn on for owners**. **Sign out** revokes the
+login in Foliation and forgets it here. `TETHER_FOLIATION_URL` points the app at another Foliation
+(https, or http to this computer for a fake one).
 
 **A host that already runs Tether's runner** (the web app's `tether-runner`): the app can use that
 runner instead of installing a second one. The runner must take more than one app: set

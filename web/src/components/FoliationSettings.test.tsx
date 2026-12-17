@@ -71,8 +71,10 @@ test("signed in: Connected, the account, the web app link, which login it is, Si
   expect(h).toContain("Keychain");
   expect(h).toContain("Sign out");
   expect(h).toContain("Coming next");
-  const full = html({ ...signedIn, login: "full" });
+  const full = html({ ...signedIn, login: "full", grantAsked: false });
   expect(full).toContain("Full Foliation login: Tether can do anything your account can");
+  expect(full).toContain("sign in with the web app&#x27;s address");
+  expect(html({ ...signedIn, login: "full", grantAsked: true })).toContain("console.foliation.dev doesn&#x27;t offer a sign-in for one web app yet");
   // Never a token.
   expect(h).not.toMatch(/fol_(pat|rt|uat)_/);
 });
@@ -81,7 +83,7 @@ test("the status line follows the bridge and the sign-in", () => {
   expect(statusLine({ ...signedIn, link: "connecting" }).text).toBe("Connecting to Foliation…");
   expect(statusLine({ ...signedIn, link: null }).text).toBe("Connecting to Foliation…");
   expect(statusLine({ ...signedIn, link: "unreachable" }).text).toBe("Foliation unreachable: hosts use SSH");
-  expect(statusLine({ ...signedIn, state: "unreachable", link: "connecting", message: "fetch failed" })).toMatchObject({ text: "Foliation unreachable: hosts use SSH", detail: "fetch failed. Trying again." });
+  expect(statusLine({ ...signedIn, state: "unreachable", link: "connecting", message: "Foliation didn't answer" })).toMatchObject({ text: "Foliation unreachable: hosts use SSH", detail: "Foliation didn't answer. Trying again." });
   // The bridge still connected on its token: that's what counts.
   expect(statusLine({ ...signedIn, state: "unreachable", link: "connected" }).text).toBe("Connected");
   expect(statusLine({ ...signedIn, link: "mismatch" }).text).toContain("different version");

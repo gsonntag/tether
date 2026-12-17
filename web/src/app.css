@@ -4551,5 +4551,6 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-foliation-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; font-size: 13px; }
 .t-foliation-facts dt { color: var(--t-muted); }
 .t-foliation-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.t-foliation-facts a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .t-foliation-confirm, .t-foliation-choose { display: flex; flex-direction: column; gap: 10px; }
 .t-foliation-next { opacity: 0.6; }

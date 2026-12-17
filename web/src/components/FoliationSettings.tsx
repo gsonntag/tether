@@ -154,11 +154,11 @@ export function FoliationView({ status: s, actions }: { status: FoliationStatus;
               </div>
               {d.scoped ? (
                 <div className="t-credential-hint">
-                  Check that the page says <q>Allow {d.clientName} on {appSlug}?</q> An older Foliation asks <q>Sign in to the Foliation CLI?</q> instead: that is a full login, with everything your account can do.
+                  Check that the page says “Allow {d.clientName} on {appSlug}?” An older Foliation asks “Sign in to the Foliation CLI?” instead: that is a full login, with everything your account can do.
                 </div>
               ) : (
                 <div className="t-credential-hint">
-                  The page asks <q>Sign in to the Foliation CLI?</q>: this signs Tether in with your full Foliation login.
+                  The page asks “Sign in to the Foliation CLI?”: this signs Tether in with your full Foliation login.
                 </div>
               )}
               <div className="t-credential-entry">
@@ -190,7 +190,7 @@ export function FoliationView({ status: s, actions }: { status: FoliationStatus;
           confirm === "userTokens" ? (
             <div className="t-foliation-confirm" role="group" aria-label="Turn on app tokens">
               <div className="t-credential-hint">
-                Let owners of {appName} get app tokens? Foliation's App tokens setting for {appName} becomes <q>Owners</q>. Tether needs it to reach the web app.
+                Let owners of {appName} get app tokens? Foliation's App tokens setting for {appName} becomes “Owners”. Tether needs it to reach the web app.
               </div>
               <div className="t-credential-entry">
                 <Button label="Turn On" variant="primary" isDisabled={busy} onClick={() => void run(async () => { await actions.enableUserTokens(); setConfirm(undefined); })} />
@@ -264,7 +264,8 @@ export function FoliationView({ status: s, actions }: { status: FoliationStatus;
               <>This web app only: Tether may get app tokens for it and manage its runner tokens, nothing else.</>
             ) : (
               <>
-                Full Foliation login: Tether can do anything your account can, in every organization. {s.foliation} doesn't offer a sign-in for one web app yet.
+                Full Foliation login: Tether can do anything your account can, in every organization.{" "}
+                {s.grantAsked ? `${s.foliation} doesn't offer a sign-in for one web app yet.` : "Sign out and sign in with the web app's address for access to that web app only."}
               </>
             )}
           </dd>

@@ -139,6 +139,7 @@ test('a Foliation without app grants: a full login, and the page says so', async
   for (const grants of ['ignore', 'reject']) {
     const s = await signedIn({ fake: { grants } });
     assert.equal(s.m.status().login, 'full', grants);
+    assert.equal(s.m.status().grantAsked, true, 'asked for a grant, got a full login');
     assert.equal(s.fake.state().families[0].kind, 'cli');
     const devices = s.fake.requests.filter((r) => r.path === '/api/v1/cli/device');
     assert.equal(devices.length, grants === 'reject' ? 2 : 1);
@@ -151,7 +152,8 @@ test('no address: a full login that finds the web app through /me, or asks when 
   const s = await signedIn({}, '');
   assert.equal(s.m.status().login, 'full');
   assert.ok(count(s.fake, 'GET', '/me') >= 1);
-  assert.equal(s.m.status().lastApp, APP);
+  assert.equal(s.m.status().lastApp, 'acme/tether', 'an address that is not <app>--<org> is kept as org/app');
+  assert.equal(s.m.status().grantAsked, false);
 
   const t = await setup({ fake: { apps: [{ org: 'acme', slug: 'tether', url: APP }, { org: 'beta', slug: 'tether', url: 'http://127.0.0.1:2' }], orgs: [{ slug: 'acme' }, { slug: 'beta' }] } });
   t.m.start();
@@ -213,6 +215,7 @@ test('device flow failures: denied, expired, cancelled; a page on another site i
   const st = await gone.m.signIn('acme/tether');
   assert.equal(st.state, 'signedOut');
   assert.equal(st.reason, 'error');
+  assert.equal(st.message, "Foliation didn't answer");
 });
 
 test('slow_down makes polling slower; an older Foliation refusing device_label is asked again without it', async () => {
@@ -447,7 +450,7 @@ test('sign out: cloud.json first, then DELETE /cli/token, then the login wiped; 
   assert.ok(!s.fake.accessValid(access));
   assert.equal(s.m.state, 'signedOut');
   assert.equal(s.m.status().reason, undefined);
-  assert.equal(s.m.status().lastApp, APP, 'the web app is remembered for the next sign-in');
+  assert.equal(s.m.status().lastApp, 'acme/tether', 'the web app is remembered for the next sign-in');
   assert.equal(s.m.timers.size, 0);
 
   const o = await signedIn();

@@ -134,7 +134,8 @@ The connection's own events (`connected`, `disconnected`, `unwatched`, `viewers`
 
 The same UI as the web app, with the Mac as the server and no Foliation. One repo: `desktop/` holds
 the Electron app; `server/`, `runner/` and `web/` are shared with the web app, which keeps working
-as it was. v1 covers this Mac and SSH hosts; no cloud runners or Foliation sign-in in the app.
+as it was. v1 covers this Mac and SSH hosts. Signing in with Foliation (Settings → Foliation, below)
+adds the web app's computers through the cloud bridge.
 
 ```
 Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1) on 127.0.0.1:<port>
@@ -219,8 +220,8 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   session; clicking one opens it.
 - **The web app's computers in the window (cloud bridge, `server/src/cloudBridge.ts`).** Only while
   `TETHER_LOCAL_CLOUD` names a valid Foliation sign-in file (`{url, token: "fol_uat_…", expiresAt,
-  macRunnerId?}`, mode 600, read again when it changes; the desktop app writes it: no app sign-in UI
-  yet). For each window socket (never the app client's) the local server opens one socket to the web
+  macRunnerId?}`, mode 600, read again when it changes; the desktop app writes it after Settings →
+  Foliation's sign-in, below). For each window socket (never the app client's) the local server opens one socket to the web
   app, `/api/ws?notices=1` with `Authorization: Bearer fol_uat_…`, renewed through the web app's
   `/api/ws-ticket` every 2 minutes. The bridge is a client: who may use the local server is still
   local mode's alone, and the web app's relay does all access control. An rpc or presence for a runner
@@ -235,6 +236,33 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   the file has another token), or a token Foliation refused (tried again after 5 minutes). A token past its `expiresAt` closes the
   link until the app writes a fresh one. Without
   the file nothing changes, not one frame.
+- **Sign in with Foliation (Settings → Foliation, `desktop/electron/foliation.cjs`).** Only in the
+  desktop app (local mode with `window.tetherDesktop.foliation`). Foliation's device flow: the page
+  shows the code in large type and **Open Foliation** (Foliation's own `/cli/verify`; a page on another
+  site is refused). With a web app address it asks for an **app-scoped grant**
+  (`grant: {kind: "app", org, app, client_name: "Tether on <Mac>"}`: app user tokens for that app, its
+  app-token setting and its `runner-*` service tokens, nothing else); without one, or from a Foliation
+  without grants, it is a full `fol`-style login, and the page says which it holds. A full login finds
+  the web app through `/me` (apps named `tether`; several: the person picks; none: an address).
+  - The login (`fol_pat_`, `fol_rt_`, expiries, the account, the web app) lives only in main, in
+    `userData/foliation.bin`, encrypted with Electron's `safeStorage` (key in the macOS Keychain). No
+    encryption, no sign-in (test-only `TETHER_TEST_PLAIN_SECRETS=1` allows a marked plain file, never
+    read without it). It is a login of its own, never `fol`'s config.
+  - Refresh once the access token is a day old (launch, every 6 h, after sleep) and once after a 401,
+    one at a time. "Refreshing" is saved before the request and the new pair (fsync, rename) before
+    anything uses it, so a crash or a lost answer retries the old refresh token inside Foliation's 60 s
+    grace. `refresh_expired` / `refresh_reused` / `refresh_invalid`: signed out with the reason, both
+    files removed, nothing retried.
+  - The bridge's token: `POST /orgs/{org}/apps/{app}/user-token` at the app's longest lifetime, into
+    `userData/cloud.json` (mode 600, `TETHER_LOCAL_CLOUD`), minted again at 75 % of its life and once
+    when the bridge's `cloud` frame says `revoked`, `signedOut` or `expired` (twice in a row at most
+    before it connects). `user_tokens_disabled`: the page offers **Turn on for owners** (PATCH the app's
+    `user_tokens`, after a confirm). Foliation unreachable: tried again from 5 s up to every 10 min.
+  - **Sign out:** `cloud.json` first (the bridge stops), `DELETE /cli/token` (after any refresh in
+    flight, so the newest token is revoked), then `foliation.bin`. Offline, the local copy goes anyway
+    and the page says the login stays in Foliation's CLI sessions until it runs out.
+  - The window gets only a status (state, account, web app, device code, link state), never a token.
+    This Mac on the web app (`macRunnerId`, T4) and moving hosts to Foliation (T5) come next.
 - **Packaging.** `node desktop/scripts/package.mjs [darwin-arm64] [linux-arm64]` builds `web/`, a
   runtime with a pinned Bun (`desktop/scripts/bun-release.json`), then `electron-forge package` into
   `desktop/out/`. A Mac build made on a Mac is signed ad hoc; there's no Developer ID yet.

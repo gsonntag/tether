@@ -59,6 +59,12 @@ const NO_KEYCHAIN = "This Mac's Keychain isn't available to Tether, so it can't 
 
 class Ended extends Error {}
 
+/** What a failed request says on the page: "Foliation didn't answer" for a network error or a timeout. */
+function friendly(e) {
+  if (e?.name === 'TypeError' || e?.name === 'AbortError' || e?.name === 'TimeoutError') return "Foliation didn't answer";
+  return String(e?.message ?? e).slice(0, 300);
+}
+
 /** Foliation's address: TETHER_FOLIATION_URL (https, or http to this computer for a fake Foliation), else console.foliation.dev. */
 function baseUrlFrom(env = process.env) {
   const raw = env.TETHER_FOLIATION_URL;
@@ -298,6 +304,7 @@ class Foliation extends EventEmitter {
     if (rec) {
       out.account = { email: rec.user.email, name: rec.user.name || '' };
       out.login = rec.grant ? 'app' : 'full';
+      if (!rec.grant) out.grantAsked = !!rec.grantAsked;
       if (rec.app) out.app = { org: rec.app.org, slug: rec.app.slug, url: rec.app.url ?? null };
       out.link = this.link ?? null;
       if (this.userTokens) out.userTokens = this.userTokens;
@@ -402,7 +409,7 @@ class Foliation extends EventEmitter {
   transient(what, e) {
     this.retryMs = Math.min(this.retryMs ? this.retryMs * 2 : (this.o.retryMinMs ?? 5000), this.o.retryMaxMs ?? 10 * 60_000);
     this.log(`foliation: ${what} failed (${e?.message ?? e}); trying again in ${Math.round(this.retryMs / 1000)} s`);
-    this.set('unreachable', { message: String(e?.message ?? e).slice(0, 300) });
+    this.set('unreachable', { message: friendly(e) });
     this.after('retry', this.retryMs, () => void this.resume());
   }
 
@@ -605,8 +612,7 @@ class Foliation extends EventEmitter {
       // The page reads what went wrong from the status (a cancelled flow just ends).
       if (this.flow === flow) {
         this.flow = undefined;
-        const message = e?.name === 'AbortError' || e?.name === 'TimeoutError' || e?.name === 'TypeError' ? "Foliation didn't answer." : String(e?.message ?? e).slice(0, 300);
-        this.set('signedOut', { reason: 'error', message });
+        this.set('signedOut', { reason: 'error', message: friendly(e) });
       }
       return this.status();
     }
@@ -702,6 +708,8 @@ class Foliation extends EventEmitter {
       ...t,
       user: { id: String(j.user.id ?? ''), email: j.user.email, name: String(j.user.name ?? '') },
       grant,
+      /** whether an app grant was asked for (a full login then means this Foliation has none) */
+      grantAsked: !!flow.target,
       app: null,
     };
     try {
@@ -779,7 +787,12 @@ class Foliation extends EventEmitter {
     const rec = { ...this.need(), app: { org: target.org, slug: target.slug, ...(url ? { url } : {}) } };
     this.store.write(rec);
     this.rec = rec;
-    this.saveState({ lastApp: url ?? `${target.org}/${target.slug}` });
+    // Kept as something the sign-in field takes again: the app's address, else org/app.
+    let again = `${target.org}/${target.slug}`;
+    try {
+      if (url && parseAppAddress(url).org === target.org) again = url;
+    } catch {}
+    this.saveState({ lastApp: again });
     this.ok();
     this.set('signedIn');
     await this.mint('app chosen');
