@@ -1473,7 +1473,8 @@ event (with the message's text) and the queued message's id from `SessionActions
   session or a starter above it; not known for a message passed on by another Mac session), and the
   request keeps both (`PeerStartRequest.relayed`, `origin`, kept only from the Mac): the dialog says
   "An agent on your Mac, passing on a request that started on <origin>" (or "on another computer")
-  with a **Started on** row, and so does the notification. Otherwise the start waits for the person: the runner keeps it
+  with a **Started on** row (saying it's the host's report: a rogue host could invent one, but
+  approving it only starts a session on that host), and so does the notification. Otherwise the start waits for the person: the runner keeps it
   (`peers/approvals.ts`) and shows it in its hello (`RunnerInfo.peerStarts`) to the server it came
   through only, plus a system notification while the window isn't in front. The Mac app's dialog
   (`PeerStartDialog.tsx`) names the asking computer (its name and runner id) and session, the

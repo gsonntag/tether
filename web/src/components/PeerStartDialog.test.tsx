@@ -133,10 +133,15 @@ test("the Mac passing on a chain from another computer (`relayed`) is shown and 
   const known = renderToStaticMarkup(<PeerStartRequestView start={{ runner: { id: "runner-dev", name: "dev" }, req: list[0]!.req }} />);
   expect(known).toContain("An agent on <strong>your Mac</strong>, passing on a request that started on <strong>h2 (runner-h2)</strong>, asks to start a new session on <strong>dev (runner-dev)</strong>. Not you: nothing runs unless you approve.");
   expect(known).toContain("<dt>Started on</dt><dd>h2 (runner-h2)");
-  expect(known).toContain("Which computer is your Mac&#x27;s word.");
+  expect(known).toContain("As dev reports it: Tether can&#x27;t check where a chain began.");
   const unknown = renderToStaticMarkup(<PeerStartRequestView start={{ runner: { id: "runner-dev", name: "dev" }, req: list[1]!.req }} />);
   expect(unknown).toContain("passing on a request that started on another computer, asks to start a new session on");
   expect(unknown).toContain("<dt>Started on</dt><dd>Another computer");
+  // `relayed` on a request from anyone but the Mac doesn't make it the Mac's.
+  const fake = renderToStaticMarkup(<PeerStartRequestView start={{ runner: mac, req: req({ relayed: true, origin: { id: "runner-x", name: "x" } }) }} />);
+  expect(fake).toContain("An agent on <strong>dev (runner-dev)</strong>, not you,");
+  expect(fake).not.toContain("your Mac");
+  expect(fake).not.toContain("Started on");
   // A plain request reads as before, with no "Started on".
   const plain = renderToStaticMarkup(<PeerStartRequestView start={{ runner: mac, req: req() }} />);
   expect(plain).not.toContain("Started on");
@@ -159,4 +164,8 @@ test("`relayed` and its origin survive the server's check, field by field", asyn
   expect("relayed" in c!).toBe(false);
   expect("origin" in c!).toBe(false);
   expect(d!.origin).toEqual({ id: "runner-h2", name: "runner-h2" });
+  // Only the Mac's requests can be relayed.
+  const [e] = parsePeerStarts([{ ...req(), relayed: true, origin: { id: "runner-h2", name: "h2" } }]);
+  expect("relayed" in e!).toBe(false);
+  expect("origin" in e!).toBe(false);
 });

@@ -135,7 +135,8 @@ export function parsePeerStarts(v: unknown): PeerStartRequest[] {
       id,
       fromRunner: { id: runnerId, name: oneLine(r.fromRunner.name, 200) ?? runnerId },
       fromSession: { id: sessionId, title: oneLine(r.fromSession.title, 200) ?? "" },
-      ...(r.relayed === true ? { relayed: true as const, ...relayedOrigin(r.origin) } : {}),
+      // Only the Mac passes requests on: `relayed` on anyone else's would name the Mac falsely.
+      ...(r.relayed === true && runnerId === MAC_RUNNER_ID ? { relayed: true as const, ...relayedOrigin(r.origin) } : {}),
       folder,
       ...opt("worktree", 4096),
       harness,
