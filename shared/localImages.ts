@@ -80,6 +80,28 @@ const INLINE = /\]\([ \t]*(?:<([^<>\n]*)>|((?:[^\s()\\]|\\.|\((?:[^\s()\\]|\\.)*
 /** A link reference definition's: `[logo]: /a.png` (for `![x][logo]`). */
 const DEFINITION = /^ {0,3}\[[^\]\n]+\]:[ \t]*\n?[ \t]*(?:<([^<>\n]*)>|(\S+))/gm;
 
+/** Escaped: an odd number of backslashes before `i`. */
+function escapedAt(text: string, i: number): boolean {
+  let n = 0;
+  while (i - 1 - n >= 0 && text[i - 1 - n] === "\\") n++;
+  return n % 2 === 1;
+}
+
+/** The `]` at `close` ends link text: not escaped, with its `[` before it in the same paragraph (brackets balanced between). */
+function opened(text: string, close: number): boolean {
+  if (escapedAt(text, close)) return false;
+  let depth = 0;
+  for (let i = close - 1; i >= 0 && close - i <= 4000; i--) {
+    const c = text[i];
+    if (c === "\n" && text[i - 1] === "\n") return false;
+    if ((c !== "[" && c !== "]") || escapedAt(text, i)) continue;
+    if (c === "]") depth++;
+    else if (depth === 0) return true;
+    else depth--;
+  }
+  return false;
+}
+
 /**
  * The destinations of the links and images Markdown `text` has (inline, and reference
  * definitions), as the parser hands them on (escapes undone) and as written. Not a path that's
@@ -92,6 +114,8 @@ export function destinations(text: string): string[] {
   const out: string[] = [];
   for (const re of [INLINE, DEFINITION]) {
     for (const m of text.matchAll(re)) {
+      // An inline one's `]` closes a `[` (neither escaped), as the parser's link text does.
+      if (re === INLINE && !opened(text, m.index)) continue;
       const d = (m[1] ?? m[2] ?? "").trim();
       if (!d) continue;
       out.push(d);
@@ -111,12 +135,24 @@ export function mayNameImages(m: Pick<Msg, "role">): boolean {
   return m.role === "assistant";
 }
 
-/** Every link and image destination in the text of the messages that may name images (mayNameImages). */
-export function namedSources(messages: readonly Msg[]): Set<string> {
+/**
+ * Every link and image destination in the text of the messages that may name images
+ * (mayNameImages). `known`: each text part's, kept (a part is replaced, never changed, when its
+ * text does), so a transcript isn't parsed again for every request.
+ */
+export function namedSources(messages: readonly Msg[], known?: WeakMap<object, string[]>): Set<string> {
   const out = new Set<string>();
   for (const m of messages) {
     if (!mayNameImages(m)) continue;
-    for (const p of m.parts) if (p.type === "text") for (const d of destinations(p.text)) out.add(d);
+    for (const p of m.parts) {
+      if (p.type !== "text") continue;
+      let ds = known?.get(p);
+      if (!ds) {
+        ds = destinations(p.text);
+        known?.set(p, ds);
+      }
+      for (const d of ds) out.add(d);
+    }
   }
   return out;
 }

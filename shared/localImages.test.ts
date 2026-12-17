@@ -26,6 +26,12 @@ test("destinations: images' and links' (inline, reference definitions), not pros
   expect(destinations("[x](/tmp/shot(1).png)")).toEqual(["/tmp/shot(1).png"]);
   expect(destinations("![x][logo]\n\n[logo]: ~/logo.png")).toEqual(["~/logo.png"]);
   expect(destinations("[logo]: <~/my logo.png> \"t\"")).toEqual(["~/my logo.png"]);
+  // A `]` that closes no `[`, or an escaped one, ends no link text.
+  expect(destinations("so ](/home/u/a.png) is it")).toEqual([]);
+  expect(destinations("\\[a](/home/u/a.png)")).toEqual([]);
+  expect(destinations("[a\\](/home/u/a.png)")).toEqual([]);
+  expect(destinations("[a\n\nb](/home/u/a.png)")).toEqual([]);
+  expect(destinations("[a [b] c](/home/u/a.png)")).toEqual(["/home/u/a.png"]);
   // Prose and code name nothing.
   expect(destinations("I saved it at /home/u/a.png.")).toEqual([]);
   expect(destinations("`![a](/home/u/a.png)`")).toEqual([]);

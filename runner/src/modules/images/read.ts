@@ -9,8 +9,8 @@
 //   path resolved again, the same file) must not be /proc, /sys or /dev. Folders on the way may be
 //   links (macOS's /tmp is one);
 // - an image by its bytes (PNG, JPEG, GIF, WebP, or a document whose first element is <svg>),
-//   whatever its name says, framed as one from start to end (sniffImage, framed): anything else
-//   answers `notImage` and none of its bytes;
+//   whatever its name says, well formed from start to end (imageType: the whole file is looked at,
+//   once per version): anything else answers `notImage` and none of its bytes;
 // - at most LOCAL_IMAGE_MAX bytes, LOCAL_IMAGE_CHUNK per answer. Every chunk is checked afresh,
 //   bytes included, and must be of the same file as the first (`version`).
 // Never writes. Opens, stats and readlinks are waited on 5 s at most (the files module's `timed`).
@@ -23,8 +23,6 @@ import type { Msg } from "../../../../shared/transcript";
 import { timed } from "../files/fs";
 
 const PROC_FD = process.platform === "linux" && existsSync("/proc/self/fd");
-/** Bytes looked at to tell what an image is (an SVG's first element may come after a long comment). */
-const SNIFF_BYTES = 64 * 1024;
 /** Where no image is: the kernel's own files. */
 const SYSTEM = ["/proc", "/sys", "/dev"];
 
@@ -33,31 +31,56 @@ export const NOT_A_PATH = "That isn't a path on this computer.";
 
 const inSystem = (p: string) => SYSTEM.some((d) => p === d || p.startsWith(d + "/"));
 
-/** The image type its first bytes say, if they are one this shows (the whole file's framing is checked too: framed). */
-export function sniffImage(b: Buffer): string | undefined {
-  if (b.length >= 16 && b.subarray(0, 8).equals(PNG_SIGNATURE) && b.subarray(12, 16).toString("latin1") === "IHDR") return "image/png";
-  if (b.length >= 4 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff && jpegHead(b)) return "image/jpeg";
-  const head = b.subarray(0, 12).toString("latin1");
-  if (b.length >= 13 && (head.startsWith("GIF87a") || head.startsWith("GIF89a"))) return "image/gif";
-  if (head.startsWith("RIFF") && head.slice(8, 12) === "WEBP" && /^VP8[ LX]$/.test(b.subarray(12, 16).toString("latin1"))) return "image/webp";
+/**
+ * The image type a whole file is, if it's one this shows: not just its first bytes, its structure
+ * from start to end. A PNG's chunks from IHDR to IEND at the end; a JPEG's segments to its image
+ * data, and EOI at the end (padding aside); a GIF's blocks to its trailer at the end; a WebP's RIFF
+ * chunks filling its size; an SVG's text with <svg> its first element and last. (What an image
+ * carries inside, its pixels or metadata, is the image's: a well-formed image is one.)
+ */
+export function imageType(b: Buffer): string | undefined {
+  if (png(b)) return "image/png";
+  if (jpeg(b)) return "image/jpeg";
+  if (gif(b)) return "image/gif";
+  if (webp(b)) return "image/webp";
   if (isSvg(b)) return "image/svg+xml";
   return undefined;
 }
+/** For the tests. */
+export const sniffImage = imageType;
 
 const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
-const PNG_END = Buffer.from("0000000049454e44ae426082", "hex");
+/** More chunks, blocks or segments than any real image has: a file built to make the walk slow. */
+const PIECES_MAX = 100_000;
+const fourCC = (b: Buffer, at: number) => /^[A-Za-z0-9 ]{4}$/.test(b.toString("latin1", at, at + 4));
 
-/** A JPEG's segments, from its start to its image data (SOS), each where its length says. */
-function jpegHead(b: Buffer): boolean {
+function png(b: Buffer): boolean {
+  if (b.length < 8 + 25 + 12 || !b.subarray(0, 8).equals(PNG_SIGNATURE)) return false;
+  let at = 8;
+  for (let n = 0; n < PIECES_MAX && at + 12 <= b.length; n++) {
+    const len = b.readUInt32BE(at);
+    const type = b.toString("latin1", at + 4, at + 8);
+    if (!/^[A-Za-z]{4}$/.test(type) || len > 0x7fffffff) return false;
+    if (n === 0 && (type !== "IHDR" || len !== 13)) return false;
+    const next = at + 12 + len;
+    if (next > b.length) return false;
+    if (type === "IEND") return len === 0 && next === b.length;
+    at = next;
+  }
+  return false;
+}
+
+function jpeg(b: Buffer): boolean {
+  if (b.length < 6 || b[0] !== 0xff || b[1] !== 0xd8) return false;
   let i = 2;
-  while (i + 4 <= b.length) {
+  let sos = false;
+  for (let n = 0; n < PIECES_MAX && i + 4 <= b.length; n++) {
     if (b[i] !== 0xff) return false;
     const marker = b[i + 1]!;
     if (marker === 0xff) {
       i++;
       continue;
     }
-    if (marker === 0xda) return true;
     // Markers without a length: none may come before SOS but these.
     if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
       i += 2;
@@ -65,43 +88,82 @@ function jpegHead(b: Buffer): boolean {
     }
     if (marker < 0xc0 || marker === 0xd8 || marker === 0xd9) return false;
     const len = b.readUInt16BE(i + 2);
-    if (len < 2) return false;
+    if (len < 2 || i + 2 + len > b.length) return false;
+    if (marker === 0xda) {
+      sos = true;
+      break;
+    }
     i += 2 + len;
   }
-  // Only a head cut short (SNIFF_BYTES) may end before SOS: what was there was well formed.
-  return b.length >= SNIFF_BYTES;
+  if (!sos) return false;
+  // EOI at the end, then at most some padding (zeros, 0xFF, white space) that some writers leave.
+  let end = b.length;
+  while (end > i && (b[end - 1] === 0 || b[end - 1] === 0xff || b[end - 1] === 0x0a || b[end - 1] === 0x0d || b[end - 1] === 0x20) && b.length - end < 4096) end--;
+  return end >= 2 && b[end - 2] === 0xff && b[end - 1] === 0xd9;
+}
+
+function gif(b: Buffer): boolean {
+  const sig = b.toString("latin1", 0, 6);
+  if (b.length < 14 || (sig !== "GIF87a" && sig !== "GIF89a")) return false;
+  let i = 13;
+  const table = (packed: number) => (packed & 0x80 ? 3 * 2 ** ((packed & 7) + 1) : 0);
+  i += table(b[10]!);
+  const subBlocks = () => {
+    for (let n = 0; n < PIECES_MAX; n++) {
+      if (i >= b.length) return false;
+      const size = b[i++]!;
+      if (size === 0) return true;
+      i += size;
+    }
+    return false;
+  };
+  for (let n = 0; n < PIECES_MAX; n++) {
+    if (i >= b.length) return false;
+    const kind = b[i]!;
+    if (kind === 0x3b) return i === b.length - 1;
+    if (kind === 0x21) {
+      i += 2;
+      if (!subBlocks()) return false;
+    } else if (kind === 0x2c) {
+      if (i + 10 > b.length) return false;
+      const packed = b[i + 9]!;
+      i += 10 + table(packed) + 1;
+      if (!subBlocks()) return false;
+    } else return false;
+  }
+  return false;
+}
+
+function webp(b: Buffer): boolean {
+  if (b.length < 20 || b.toString("latin1", 0, 4) !== "RIFF" || b.toString("latin1", 8, 12) !== "WEBP") return false;
+  const end = 8 + b.readUInt32LE(4);
+  if (end !== b.length && end + 1 !== b.length) return false;
+  if (!/^VP8[ LX]$/.test(b.toString("latin1", 12, 16))) return false;
+  let at = 12;
+  for (let n = 0; n < PIECES_MAX && at < end; n++) {
+    if (at + 8 > end || !fourCC(b, at)) return false;
+    const len = b.readUInt32LE(at + 4);
+    at += 8 + len + (len & 1);
+  }
+  return at === end || at === end + 1;
 }
 
 /**
- * The file ends as an image of that type does: a PNG with IEND, a GIF with its trailer, a JPEG
- * with EOI (end padding aside), a WebP's RIFF size its own. So a file that merely starts like an
- * image isn't one. (SVG is text: its start says enough.)
- */
-async function framed(fh: FileHandle, mime: string, size: number, head: Buffer): Promise<boolean> {
-  if (mime === "image/svg+xml") return true;
-  if (mime === "image/webp") return head.readUInt32LE(4) + 8 === size || head.readUInt32LE(4) + 9 === size;
-  const tail = await readAt(fh, Math.max(0, size - 64), Math.min(size, 64));
-  if (mime === "image/png") return tail.subarray(-12).equals(PNG_END);
-  if (mime === "image/gif") return tail[tail.length - 1] === 0x3b;
-  // JPEG: EOI, then at most some padding (zeros, 0xFF, white space) that some writers leave.
-  let end = tail.length;
-  while (end > 0 && (tail[end - 1] === 0 || tail[end - 1] === 0xff || tail[end - 1] === 0x0a || tail[end - 1] === 0x0d || tail[end - 1] === 0x20)) end--;
-  return end >= 2 && tail[end - 2] === 0xff && tail[end - 1] === 0xd9;
-}
-
-/**
- * An SVG document: text whose first element is <svg>, after only a BOM, white space, an XML
- * declaration, comments, processing instructions and a doctype. (Text that merely has "<svg" in it
+ * An SVG document: UTF-8 text whose first element is <svg>, after only a BOM, white space, an
+ * XML declaration, comments, processing instructions and a doctype, and that ends with it. (Text that merely has "<svg" in it
  * somewhere, an HTML page say, isn't one.)
  */
 function isSvg(b: Buffer): boolean {
-  if (b.includes(0)) return false;
+  if (!b.length || b.includes(0)) return false;
   let s: string;
   try {
-    s = new TextDecoder("utf-8", { fatal: true }).decode(b.subarray(0, SNIFF_BYTES), { stream: true });
+    s = new TextDecoder("utf-8", { fatal: true }).decode(b);
   } catch {
     return false;
   }
+  // It ends as its <svg> does: `</svg>` (or the root closed on itself), then only white space and comments.
+  const tail = s.replace(/(\s|<!--[\s\S]*?-->)*$/, "");
+  if (!/<\/svg\s*>$/i.test(tail) && !/^[^<]*<svg[^<]*\/>$/i.test(tail.replace(/^\ufeff?(\s|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>[]*(\[[\s\S]*?\])?\s*>)*/i, ""))) return false;
   s = s.replace(/^﻿/, "");
   for (;;) {
     const t = s.replace(/^\s+/, "");
@@ -110,6 +172,10 @@ function isSvg(b: Buffer): boolean {
     s = t.slice(skip[0].length);
   }
 }
+
+/** Files looked at, by version (device, inode, size, mtime): the image type, or null for none. */
+const checked = new Map<string, string | null>();
+const CHECKED_KEEP = 256;
 
 const errno = (e: unknown) => (e as NodeJS.ErrnoException).code;
 
@@ -204,14 +270,23 @@ export async function readLocalImage(a: ReadArgs): Promise<LocalImageRead> {
     if (!st.isFile()) throw new Error("That isn't a file.");
     await placeOf(fh, path, st);
     if (st.size > LOCAL_IMAGE_MAX) return { kind: "tooBig", size: st.size, max: LOCAL_IMAGE_MAX, path };
-    const head = await readAt(fh, 0, Math.min(st.size, SNIFF_BYTES));
-    const mime = sniffImage(head);
-    if (!mime || !(await framed(fh, mime, st.size, head))) return { kind: "notImage", path };
     const version = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`;
     if (offset > 0 && a.version !== version) throw new Error("The image changed while it loaded.");
     if (offset >= st.size && st.size > 0) throw new Error("That's past the image's end.");
-    const data = offset === 0 && st.size <= head.length ? head : await readAt(fh, offset, Math.min(LOCAL_IMAGE_CHUNK, st.size - offset));
-    return { kind: "image", mime, size: st.size, offset, data: data.subarray(0, LOCAL_IMAGE_CHUNK).toString("base64"), version, path };
+    // The whole file is looked at once per version (it's at most LOCAL_IMAGE_MAX), not per chunk.
+    let whole: Buffer | undefined;
+    let mime = checked.get(version);
+    if (mime === undefined) {
+      whole = await readAt(fh, 0, st.size);
+      mime = (whole.length === st.size && imageType(whole)) || null;
+      checked.delete(version);
+      checked.set(version, mime);
+      while (checked.size > CHECKED_KEEP) checked.delete(checked.keys().next().value!);
+    }
+    if (!mime) return { kind: "notImage", path };
+    const n = Math.min(LOCAL_IMAGE_CHUNK, st.size - offset);
+    const data = whole ? whole.subarray(offset, offset + n) : await readAt(fh, offset, n);
+    return { kind: "image", mime, size: st.size, offset, data: data.toString("base64"), version, path };
   } finally {
     await fh.close().catch(() => {});
   }

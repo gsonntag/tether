@@ -6,6 +6,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 import { LOCAL_IMAGE_CHUNK, LOCAL_IMAGE_MAX, type LocalImageRead } from "../../../../shared/localImages";
 import type { Msg } from "../../../../shared/transcript";
 import { EventBus } from "../../core/bus";
@@ -15,7 +16,21 @@ import { NOT_A_PATH, NOT_NAMED, readLocalImage, sniffImage } from "./read";
 
 const dirs: string[] = [];
 afterAll(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
-const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da6364f8cf00000301010018dd8db40000000049454e44ae426082", "hex");
+/** A PNG chunk, its CRC and all. */
+const chunk = (type: string, data: Buffer) => {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, "latin1"), data])) >>> 0);
+  return Buffer.concat([len, Buffer.from(type, "latin1"), data, crc]);
+};
+/** A 1×1 RGBA PNG. */
+const PNG = Buffer.concat([
+  Buffer.from("89504e470d0a1a0a", "hex"),
+  chunk("IHDR", Buffer.from("0000000100000001080600000000", "hex").subarray(0, 13)),
+  chunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0, 255]))),
+  chunk("IEND", Buffer.alloc(0)),
+]);
 
 function world() {
   const base = mkdtempSync(join(tmpdir(), "tether-images-"));
@@ -115,8 +130,8 @@ test("not an image by its bytes: notImage, and none of its bytes", async () => {
   expect(await read(w, "notes.png", said("![](notes.png)"))).toEqual({ kind: "notImage", path: join(w.proj, "notes.png") });
   // Text with an <svg> somewhere in it isn't an SVG.
   expect((await read(w, "page.svg", said("![](page.svg)"))).kind).toBe("notImage");
-  // Asking for a later chunk doesn't skip the check.
-  expect((await read(w, "notes.png", said("![](notes.png)"), { offset: LOCAL_IMAGE_CHUNK, version: "x" })).kind).toBe("notImage");
+  // Asking for a later chunk doesn't skip the check: without the first's version it's refused, with it still notImage.
+  await expect(read(w, "notes.png", said("![](notes.png)"), { offset: LOCAL_IMAGE_CHUNK, version: "x" })).rejects.toThrow("changed");
   const svg = await read(w, "pic.svg", said("![](pic.svg)"));
   expect(svg.kind === "image" && svg.mime).toBe("image/svg+xml");
 });
@@ -145,7 +160,8 @@ test("too big: its size, and none of it", async () => {
 test("chunks: each of the same version, from a chunk's start", async () => {
   const w = world();
   const p = join(w.proj, "large.png");
-  const bytes = Buffer.concat([PNG.subarray(0, PNG.length - 12), Buffer.alloc(LOCAL_IMAGE_CHUNK * 2, 7), PNG.subarray(-12)]);
+  // A PNG with a big chunk of its own (an ancillary `zzZz`) before its end.
+  const bytes = Buffer.concat([PNG.subarray(0, PNG.length - 12), chunk("zzZz", Buffer.alloc(LOCAL_IMAGE_CHUNK * 2, 7)), PNG.subarray(-12)]);
   writeFileSync(p, bytes);
   const first = await read(w, "large.png", said("![](large.png)"));
   if (first.kind !== "image") throw new Error(first.kind);
@@ -166,11 +182,12 @@ test("chunks: each of the same version, from a chunk's start", async () => {
 
 const JPEG = Buffer.concat([Buffer.from("ffd8ffe000104a46494600010100000100010000", "hex"), Buffer.from("ffda000c03010002110311003f00", "hex"), Buffer.alloc(20, 0x55), Buffer.from("ffd9", "hex")]);
 const GIF = Buffer.from("474946383961010001000000002c00000000010001000002024401003b", "hex");
+/** A WebP: RIFF, then one VP8L chunk (odd, so padded), its RIFF size `extra` off. */
 const webp = (extra = 0) => {
-  const body = Buffer.concat([Buffer.from("WEBPVP8 "), Buffer.alloc(14, 1)]);
-  const head = Buffer.from("RIFF\0\0\0\0");
-  head.writeUInt32LE(body.length + extra, 4);
-  return Buffer.concat([head, body]);
+  const chunk = Buffer.concat([Buffer.from("VP8L"), Buffer.from([5, 0, 0, 0]), Buffer.alloc(5, 1), Buffer.alloc(1)]);
+  const head = Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBP")]);
+  head.writeUInt32LE(4 + chunk.length + extra, 4);
+  return Buffer.concat([head, chunk]);
 };
 
 test("sniffImage knows the types it shows, by their headers", () => {
@@ -187,6 +204,14 @@ test("sniffImage knows the types it shows, by their headers", () => {
   expect(sniffImage(Buffer.concat([PNG.subarray(0, 8), Buffer.from("TOKEN=abc secret text")]))).toBeUndefined();
   expect(sniffImage(Buffer.from("\xff\xd8\xffTOKEN=abc secret text", "latin1"))).toBeUndefined();
   expect(sniffImage(Buffer.from("GIF89a"))).toBeUndefined();
+  // Well formed at both ends, not between: a PNG whose chunks don't add up, a GIF with a bad block, a WebP whose chunks overrun.
+  const badPng = Buffer.from(PNG);
+  badPng.writeUInt32BE(9999, 33);
+  expect(sniffImage(badPng)).toBeUndefined();
+  expect(sniffImage(Buffer.concat([GIF.subarray(0, 13), Buffer.from("TOKEN=abc secret"), Buffer.from([0x3b])]))).toBeUndefined();
+  expect(sniffImage(webp(4))).toBeUndefined();
+  expect(sniffImage(Buffer.from("<svg>TOKEN=abc</svg> and then some secret text"))).toBeUndefined();
+  expect(sniffImage(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>\n<!-- end -->\n'))).toBe("image/svg+xml");
 });
 
 test("a file that only starts like an image isn't one: it must end like one too", async () => {
