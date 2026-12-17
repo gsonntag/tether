@@ -328,6 +328,8 @@ const STEPS = [
           return { note: describeMode(mode) };
         }
       }
+      // A move to Foliation asked for this restart: nothing may have started there since its idle check.
+      if (ctx.beforeRestart) await ctx.beforeRestart();
       ctx.note('Starting the runner…');
       await ctx.ssh.installService({ home: ctx.host.home, runtimeId: runtime, bun: ctx.bun, mode, runnerId: ctx.host.runnerId, name: ctx.host.name, env: ctx.runnerEnv(v), instance: ctx.instance, takeOver: !!ctx.takeOver });
       await ctx.ssh.writeEndpoint(ctx.endpoint(), ctx.instance);

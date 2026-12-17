@@ -820,7 +820,7 @@ function LeaveWebApp({ host }: { host: HostView }) {
 const MOVE_STEP_TEXT: Record<MoveStep, { title: string; what: string; confirm: string }> = {
   move_stop: {
     title: "Stop tether-runner and back up both runners' folders",
-    what: "So its code and packages never change under a running runner. The web app shows this host offline until tether-runner starts again. Tether's own runner here is not touched.",
+    what: "So its code and packages never change under a running runner. The web app shows this host offline until tether-runner starts again, and turns running on tether-runner from the web app stop: Tether can't see those, so check the web app first. Tether's own runner here is not touched. These steps are for Linux hosts with systemd.",
     confirm: "Stop tether-runner on {alias} and copy ~/.tether and ~/.config/tether",
   },
   move_update: {
@@ -835,7 +835,7 @@ const MOVE_STEP_TEXT: Record<MoveStep, { title: string; what: string; confirm: s
   },
   move_dry_run: {
     title: "Merge the old runner's state: the dry run",
-    what: "The merge needs tether-runner stopped for a minute, so this stops it. The dry run changes nothing: it prints every decision. Read it before the next step. To leave it as it is, start tether-runner again (the start step).",
+    what: "The merge needs tether-runner stopped for a minute, so this stops it: this Mac and the web app lose the host until it starts again (the next step, or the start step). The dry run changes nothing: it prints every decision. Read it before the next step.",
     confirm: "Stop tether-runner on {alias} for the merge's dry run",
   },
   move_merge: {
@@ -849,6 +849,7 @@ const MOVE_STEP_TEXT: Record<MoveStep, { title: string; what: string; confirm: s
 function stepState(code: number | null | undefined): { done: boolean; text: string } | null {
   if (code === undefined) return null;
   if (code === 0) return { done: true, text: "Done." };
+  if (code === 130) return { done: false, text: "Not run." };
   return { done: false, text: code === null ? "Closed before it finished." : `It ended with exit ${code}: read its output, fix what it says, and run it again.` };
 }
 

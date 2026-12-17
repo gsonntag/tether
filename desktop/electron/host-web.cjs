@@ -97,7 +97,7 @@ class HostWebTokens {
   }
 
   async create(app, name) {
-    const lost = this.pending().find((p) => p && p.name === name && p.org === app.org && p.slug === app.slug && Number.isFinite(p.at));
+    let lost = this.pending().find((p) => p && p.name === name && p.org === app.org && p.slug === app.slug && Number.isFinite(p.at));
     let recovered = false;
     for (;;) {
       this.save({ pending: [...this.pending().filter((p) => p?.name !== name), { name, org: app.org, slug: app.slug, at: lost?.at ?? this.now() }] });
@@ -109,6 +109,7 @@ class HostWebTokens {
         // A token of this name made by a request of this Mac's whose answer was lost: revoked, tried once more.
         if (!recovered && lost && (await this.recover(app, lost))) {
           recovered = true;
+          lost = undefined;
           continue;
         }
         throw new Refused(`${app.org}/${app.slug} already has a runner token named ${name} that this Mac didn't make (another computer's Tether may have moved this host, or it was made by hand). If no computer uses it, revoke it in Foliation (the web app's settings, Service tokens), then try again.`, { code: 'name_taken' });
@@ -141,8 +142,10 @@ class HostWebTokens {
 
   /** A lost request's token (its name, made within 5 minutes of it): revoked; true when one was. */
   async recover(app, lost) {
+    this.listed = false;
     const r = await this.call('GET', `/orgs/${app.org}/apps/${app.slug}/service-tokens`);
     if (r.status !== 200 || !Array.isArray(r.json)) return false;
+    this.listed = true;
     const skew = r.serverNow !== undefined ? r.serverNow - this.now() : 0;
     const mine = r.json.find((x) => x && x.name === lost.name && typeof x.id === 'string' && Math.abs(ms(x.created_at) - skew - lost.at) <= PENDING_WINDOW_MS);
     if (!mine) return false;
@@ -225,9 +228,10 @@ class HostWebTokens {
     for (const p of this.pending()) {
       // A create under way now isn't lost.
       if (this.inflight.has(p.name)) continue;
+      // Dropped only once Foliation's list was read: a lost request's token is never just forgotten.
       try {
-        if (await this.recover({ org: p.org, slug: p.slug }, p).catch(() => false)) this.dropPending(p.name);
-        else if (this.now() - p.at > PENDING_WINDOW_MS) this.dropPending(p.name);
+        const found = await this.recover({ org: p.org, slug: p.slug }, p);
+        if (found || this.listed) this.dropPending(p.name);
       } catch {}
     }
   }

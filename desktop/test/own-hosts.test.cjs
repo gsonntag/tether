@@ -245,7 +245,10 @@ function manager({ host = {}, busy = [], probe = {}, existing } = {}) {
   hm.ssh = () => ssh;
   // An update run: what the restart does there (its runner comes back with the new env and id).
   hm.setup = async (id, o) => {
-    calls.push(['setup', o, hm.host(id).runnerId, hm.host(id).upstreams]);
+    // An update run; the idle hook right before the restart is there and passes (nothing runs).
+    assert.equal(typeof o.beforeRestart, 'function');
+    await o.beforeRestart();
+    calls.push(['setup', { update: o.update }, hm.host(id).runnerId, hm.host(id).upstreams]);
     return { ok: true };
   };
   if (existing) hm.liveOf(OWN).existing = existing;
@@ -292,7 +295,7 @@ test('Move to Foliation (own mode, no other runner): restart only when idle, tok
   assert.equal(ok.tunnel.wanted, false, 'the SSH tunnel ended');
   assert.equal(ok.saved().alwaysBefore, true);
   assert.ok(!readFileSync(ok.file, 'utf8').includes('fol_svc_'), 'no secret in hosts.json');
-  assert.equal(ok.rpcs.filter(([, op]) => op === 'listSessions').length, 1, 'idle checked before the restart');
+  assert.equal(ok.rpcs.filter(([, op]) => op === 'listSessions').length, 2, 'idle checked before the move and again right before the restart');
 
   // A runner already taking more apps: no restart, no idle check needed.
   const ready = manager({ probe: { installedUpstreams: 'yes' }, busy: ['Busy'] });
@@ -626,4 +629,35 @@ test('a runner that takes more apps already: no restart, and its page stops sayi
   await assert.rejects(s.hm.moveOwn(OWN), (e) => e.code === 'move_not_online');
   assert.equal(s.calls.filter((c) => c[0] === 'setup').length, 0);
   assert.equal(s.hm.list()[0].ownMove.restart, false);
+});
+
+test("round 3: the merge's steps refuse while Tether can't see what runs on tether-runner; a declined step isn't recorded; work started during the restart's checklist stops it", async (t) => {
+  const g = manager({ host: { use: 'guest', guest: { name: 'dev', service: 'tether-runner', upstreamsDir: '/home/t/.config/tether/upstreams.d' }, oneRunner: { at: 1, done: { move_dry_run: 0 } } } });
+  t.after(() => g.hm.shutdown());
+  g.client.runners.clear();
+  await assert.rejects(g.hm.confirmMoveStep(OWN, 'move_dry_run'), (e) => e.code === 'not_connected');
+  await assert.rejects(g.hm.confirmMoveStep(OWN, 'move_merge'), (e) => e.code === 'not_connected');
+  g.runner(false);
+  g.hm.setup = async () => ({ ok: true });
+  g.hm.afterAssist(OWN, 'move_dry_run', 130);
+  assert.equal(g.hm.list()[0].oneRunner.done.move_dry_run, 0, 'a declined dry run leaves the earlier one as it was');
+
+  // Busy by the time the restart comes: the setup's hook refuses it.
+  const s = manager({ host: { runnerId: 'runner-mac-mini' } });
+  t.after(() => s.hm.shutdown());
+  let hooked;
+  s.hm.setup = async (id, o) => {
+    s.client.rpc = async () => ({ sessions: [{ id: 'x', title: 'Started meanwhile', status: 'running' }] });
+    try {
+      await o.beforeRestart();
+    } catch (e) {
+      hooked = e;
+      return { ok: false };
+    }
+    return { ok: true };
+  };
+  await assert.rejects(s.hm.moveOwn(OWN), (e) => e.code === 'move_restart');
+  assert.equal(hooked?.code, 'not_idle');
+  assert.equal(s.saved().runnerId, 'runner-mac-mini');
+  assert.equal(s.hm.list()[0].ownMove.restart, true, 'a new id means a restart, said so');
 });

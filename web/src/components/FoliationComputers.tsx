@@ -18,7 +18,7 @@ import { useStore } from "../store";
 /** What moving an own-mode host changes on it, in a sentence. */
 export function ownMoveNote(h: HostView): string {
   const m = h.ownMove;
-  const parts = [...(m?.restart ? ["restarts its runner there (only when nothing runs on it)"] : []), "puts a web app token there", ...(m?.newId ? [`gives it the id ${m.newId}`] : [])];
+  const parts = [...(m?.restart ? ["restarts its runner there (only when nothing runs on it)"] : []), "puts a web app token there", ...(m?.newId ? [`gives it the id ${m.newId} (links to its old sessions stop working)`] : [])];
   const said = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
   return `Needs changes on ${h.alias}: Tether ${said}. Anyone who owns the web app can then use it.`;
 }

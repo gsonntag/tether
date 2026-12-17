@@ -321,7 +321,7 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
     other Tether runner there (a fresh probe). If its `runner.env` lacks `TETHER_UPSTREAMS_DIR` (the
     probe's `installedUpstreams`), it is restarted with it by an Update-runner run (`h.upstreams`; the
     setup's service step reinstalls only for that), and only when its `listSessions` has no busy session
-    (quit.cjs `isBusy`). A runner id that can't name a Foliation token (`runner-mac-…`, the Mac's on the
+    (quit.cjs `isBusy`), checked again right before the restart (setup's `beforeRestart`). A runner id that can't name a Foliation token (`runner-mac-…`, the Mac's on the
     web app; longer than 40) becomes `runner-host-<slug>` in the same restart, and its old local token
     goes. Then a service token named exactly the runner id (editor, 365 days; `409 name_taken` is shown,
     never worked around, unless it is a lost request of this Mac's found by name and time) and its id
@@ -341,8 +341,9 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
     `MOVE_SCRIPTS`) runs in an assisted terminal through a local `/bin/sh` wrapper that prints the exact
     script and runs `ssh -t <alias> sh -c '<script>'` only after Enter; main opens it only right after the
     person's confirm of that step (`confirmMoveStep`, used once, 2 minutes), in order (stop before
-    update, dry run exited 0 before the merge), and stop/update only while nothing runs on the app's own
-    runner there. No other script of the app changes `tether-runner` or touches `~/tether-prod` (a test
+    update, dry run exited 0 before the merge), and every step that stops a runner only while its
+    session list (asked over SSH; refused when it can't be) shows nothing running. Linux hosts with
+    systemd only. Any answer but a bare Enter runs nothing (exit 130, not recorded as the step's result). No other script of the app changes `tether-runner` or touches `~/tether-prod` (a test
     checks every script's text).
   - **Fallback:** a host set to Foliation that the web app hasn't listed for 30 s (Foliation down, or
     its runner's link to it) connects its SSH tunnel; the same runner id comes back here and the bridge

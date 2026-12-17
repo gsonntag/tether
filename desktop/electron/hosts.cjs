@@ -370,7 +370,7 @@ class HostManager extends EventEmitter {
       /** own mode, not on the web app: what Move to Foliation would do there (update first, restart, a new id) */
       ownMove:
         !guest && h.setupDone && !h.web && !twoRunners
-          ? { update: updateAvailable, restart: !h.upstreams, newId: webTokenName(h.runnerId) ? null : webRunnerIdFor(h.runnerId, new Set(this.hosts.filter((x) => x !== h).map((x) => x.runnerId).filter(Boolean))) }
+          ? { update: updateAvailable, restart: !h.upstreams || !webTokenName(h.runnerId), newId: webTokenName(h.runnerId) ? null : webRunnerIdFor(h.runnerId, new Set(this.hosts.filter((x) => x !== h).map((x) => x.runnerId).filter(Boolean))) }
           : null,
       /** the guided move to one runner: each step's script (shown before it runs), how each ended, whether work runs */
       oneRunner: twoRunners || h.oneRunner ? { done: { ...(h.oneRunner?.done ?? {}) }, idle: l.idle ?? null, commands: MOVE_SCRIPTS, switched: guest } : null,
@@ -436,7 +436,7 @@ class HostManager extends EventEmitter {
    * the app's runner even on a host already set up, and restart it there. `takeOver`: this run is
    * the person's Take over (only this run: a later Check again never takes over by itself).
    */
-  setup(id, { update = false, takeOver = false } = {}) {
+  setup(id, { update = false, takeOver = false, beforeRestart } = {}) {
     const h = this.host(id);
     if (h.use === 'guest' && (update || takeOver)) return Promise.reject(new HostError(`Tether on this computer doesn't update or replace the runner on ${h.alias}: it is run by its own service. Update it there.`, 'guest_no_update'));
     return this.withLock(id, async () => {
@@ -487,6 +487,7 @@ class HostManager extends EventEmitter {
           }),
         connect: () => this.connectNow(h),
         harnesses: () => this.harnesses(h),
+        ...(beforeRestart ? { beforeRestart } : {}),
       };
       let result;
       try {
@@ -1156,7 +1157,14 @@ class HostManager extends EventEmitter {
         if (reId) this.log(`host ${h.alias}: new runner id ${next} (was ${old}, which can't be a web app runner's)`);
         let r;
         try {
-          r = await this.setup(id, { update: true });
+          r = await this.setup(id, {
+            update: true,
+            // Right before the restart, again: the checklist before it takes a while.
+            beforeRestart: async () => {
+              const now = await this.busyOn({ ...h, runnerId: old });
+              if (now.length) throw new HostError(`Still working on ${h.alias}: ${now.join(', ')}. Tether restarts its runner for this, so move it once they finish.`, 'not_idle');
+            },
+          });
         } finally {
           if (!r?.ok) await this.undoRestart(h, before, next);
         }
@@ -1169,6 +1177,9 @@ class HostManager extends EventEmitter {
         if (this.closed || !this.hosts.includes(h)) throw new HostError('Cancelled.', 'cancelled');
         l.busy = 'move';
         l.error = undefined;
+        // The web app may have changed during the restart: the token is made and written for one web app.
+        const now = web.where();
+        if (now.url !== where.url || now.label !== where.label || now.label !== this.linkHost) throw new HostError(`The web app changed while ${h.name} was moving. Nothing is on the web app: try again.`, 'not_on_web_app');
         done(`Making ${h.runnerId}'s web app token…`);
         const ssh = this.ssh(h);
         const dir = scripts.ownUpstreamsDir(h.home);
@@ -1226,7 +1237,8 @@ class HostManager extends EventEmitter {
     }
     Object.assign(h, before);
     this.save();
-    if (next !== before.runnerId && !this.runnerIdTaken(next, h)) dropToken(this.o.tokensFile, next);
+    // Only when the host said it doesn't run the new id: unasked, its token stays (Check again sorts it out).
+    if (v && next !== before.runnerId && !this.runnerIdTaken(next, h)) dropToken(this.o.tokensFile, next);
   }
 
   /** The web app's file off the host, then its token revoked. What the person should know, when something stayed. */
@@ -1298,7 +1310,8 @@ class HostManager extends EventEmitter {
       if (h.use !== 'guest' || !h.oneRunner) throw new HostError('Switch to the runner already on this host first (the step before).', 'order');
       if (step === 'move_merge' && done.move_dry_run !== 0) throw new HostError("Run the merge's dry run first, and read what it would do.", 'order');
       // These stop tether-runner, which this Mac's sessions there run on now.
-      const busy = this.runnerOf(h) ? await this.busyOn(h) : [];
+      // Asked over SSH (Connect it first otherwise): never stopped without knowing what runs there.
+      const busy = await this.busyOn(h);
       if (busy.length) throw new HostError(`Still working on ${h.alias}: ${busy.join(', ')}. Let it finish first.`, 'not_idle');
     }
     if (!h.oneRunner) this.patch(h, { oneRunner: { at: this.now(), done: {} } });
@@ -1308,6 +1321,8 @@ class HostManager extends EventEmitter {
 
   /** A step's assisted terminal ended: how it ended, kept for the page (and what the next step needs). */
   movedStep(h, step, code) {
+    // 130: the person answered anything but Enter (or closed it before): nothing ran, nothing to record.
+    if (code === 130) return void this.log(`host ${h.alias}: guided move, ${step} not run`);
     const done = { ...(h.oneRunner?.done ?? {}), [step]: Number.isInteger(code) ? code : null };
     // A new dry run or stop means the steps after it are to be done again.
     if (step === 'move_dry_run') delete done.move_merge;

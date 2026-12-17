@@ -40,7 +40,7 @@ git -C "$HOME/tether-prod" rev-parse HEAD
 t=$(date +%s)
 echo "== Backing up ~/.tether and ~/.config/tether (copies ending in .bak-$t)"
 cp -a "$HOME/.tether" "$HOME/.tether.bak-$t"
-cp -a "$HOME/.config/tether" "$HOME/.config/tether.bak-$t"
+[ ! -d "$HOME/.config/tether" ] || cp -a "$HOME/.config/tether" "$HOME/.config/tether.bak-$t"
 for v in TETHER_CONFIG_DIR TETHER_DATA_DIR; do
   d=$(sed -n "s/^$v=//p" "$f" 2>/dev/null | head -n 1 | tr -d "\\"'")
   case "$d" in "~/"*) d="$HOME/\${d#\\~/}";; esac

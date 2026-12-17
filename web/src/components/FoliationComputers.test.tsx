@@ -40,7 +40,7 @@ test("each row: a guest the web app lists is ticked (nothing on the host); own-m
   // A host Tether set up itself (T6): movable, but unticked, saying what changes there.
   const own = { use: "own" as const, ownMove: { update: false, restart: true, newId: null } };
   expect(computerRow(host(own), "connected", true)).toEqual({ movable: true, ticked: false, own: true, note: "Needs changes on devbox: Tether restarts its runner there (only when nothing runs on it) and puts a web app token there. Anyone who owns the web app can then use it." });
-  expect(computerRow(host({ ...own, ownMove: { update: false, restart: false, newId: "runner-host-mac-mini" } }), "connected", true).note).toBe("Needs changes on devbox: Tether puts a web app token there and gives it the id runner-host-mac-mini. Anyone who owns the web app can then use it.");
+  expect(computerRow(host({ ...own, ownMove: { update: false, restart: false, newId: "runner-host-mac-mini" } }), "connected", true).note).toBe("Needs changes on devbox: Tether puts a web app token there and gives it the id runner-host-mac-mini (links to its old sessions stop working). Anyone who owns the web app can then use it.");
   expect(computerRow(host(own), "connected", false)).toMatchObject({ movable: false, note: expect.stringContaining("this version of the app can't make") });
   expect(computerRow(host({ ...own, ownMove: { update: true, restart: true, newId: null } }), "connected", true)).toMatchObject({ movable: false, note: expect.stringContaining("Update its runner first") });
   expect(computerRow(host({ ...own, path: null }), "connected", true)).toMatchObject({ movable: false, note: expect.stringContaining("Connect it over SSH first") });
