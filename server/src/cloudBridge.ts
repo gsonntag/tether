@@ -289,6 +289,9 @@ export class CloudBridge {
     } else if (after?.macRunnerId !== before?.macRunnerId) {
       for (const p of this.pairs) p.emit();
     }
+    // The token ran out and the app wrote no fresh one: nothing goes on with it (Foliation would let an
+    // open socket be, but the file is what says this Mac is signed in).
+    if (after && after.expiresAt <= this.now()) for (const p of this.pairs) if (p.usesToken(after.token)) p.reset("This Mac's Foliation sign-in ran out.");
     this.publish();
   }
 
@@ -381,6 +384,8 @@ export class CloudPairing {
   private cloudPending = new Map<string, { runnerId: string; op: string }>();
   /** the bridge's own rpcs (unsubscribe, closeTerminal after a switch): their answers go nowhere */
   private own = new Set<string>();
+  /** openTerminals the window gave up on in a switch (rpc id → runner): a terminal they open after all is closed */
+  private abandoned = new Map<string, string>();
   private presence?: { deviceId: string; runnerId?: string; sessionId?: string };
   private cloudPresence?: string;
 
@@ -504,6 +509,13 @@ export class CloudPairing {
   /** The window may no longer reach this runner through the web app: its subscriptions, terminals and presence there go. */
   private dropCloudRoutes(runnerId: string) {
     const live = this.live;
+    // Its rpcs still waiting on the web app fail now, as the relay does for a runner that reconnected.
+    for (const [id, p] of [...this.cloudPending]) {
+      if (p.runnerId !== runnerId) continue;
+      this.cloudPending.delete(id);
+      if (p.op === "openTerminal") this.abandoned.set(id, runnerId);
+      this.toWindow(JSON.stringify({ t: "result", id, ok: false, error: "This computer is now reached another way. Try again." } satisfies ServerToBrowser));
+    }
     for (const k of [...this.cloudSubs]) {
       if (!k.startsWith(`${runnerId}\u0000`)) continue;
       this.cloudSubs.delete(k);
@@ -572,7 +584,9 @@ export class CloudPairing {
     const t = await this.bridge.ticket(c);
     this.dialing = false;
     if (this.done || gen !== this.gen) return;
-    if (this.bridge.config()?.url !== c.url) return this.connect();
+    // The file changed while the ticket was on its way (another web app, a fresh token): start over with it.
+    const now = this.bridge.config();
+    if (now?.url !== c.url || now.token !== c.token) return this.connect();
     if (t.status === 401 || t.status === 403) {
       this.failures++;
       this.bridge.refused(c.token, t.status === 401 ? "signedOut" : "forbidden");
@@ -656,6 +670,12 @@ export class CloudPairing {
         return;
       case "result": {
         if (typeof m.id !== "string" || this.own.delete(m.id)) return;
+        const gaveUp = this.abandoned.get(m.id);
+        if (gaveUp !== undefined) {
+          this.abandoned.delete(m.id);
+          if (m.ok && isObj(m.data) && typeof m.data.attachId === "string") this.ownRpc(gaveUp, "closeTerminal", { attachId: m.data.attachId });
+          return;
+        }
         const p = this.cloudPending.get(m.id);
         if (!p) return;
         this.cloudPending.delete(m.id);
@@ -750,6 +770,7 @@ export class CloudPairing {
     this.cloudPending.clear();
     this.cloudSubs.clear();
     this.own.clear();
+    this.abandoned.clear();
     this.cloudPresence = undefined;
   }
 }

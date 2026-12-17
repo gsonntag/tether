@@ -305,6 +305,10 @@ describe("with a sign-in", () => {
     send(cloudDup, { t: "term", attachId, data: "aGk=" });
     await until(() => w.frames.some((m) => m.t === "term" && m.attachId === attachId));
 
+    // An rpc still waiting on the web app when SSH comes back fails then; its late answer goes nowhere.
+    send(w, { t: "rpc", id: "slow", runnerId: "runner-dup", op: "listSessions", args: {} });
+    await until(() => cloudDup.frames.some((m) => m.t === "rpc" && m.op === "listSessions"));
+    const slow = cloudDup.frames.find((m) => m.t === "rpc" && m.op === "listSessions");
     // SSH is back: listed offline, then from here; the web app's subscription and terminal end.
     from = w.frames.length;
     const dup2 = await macRunner(local, "runner-dup", DUP);
@@ -314,6 +318,8 @@ describe("with a sign-in", () => {
     expect(w.frames.slice(from)).toContainEqual({ t: "termEnd", attachId, reason: "This computer is now reached another way." });
     await until(() => cloudDup.frames.some((m) => m.t === "unwatched" && m.sessionIds.includes("s1")));
     await until(() => cloudDup.frames.some((m) => m.t === "rpc" && m.op === "closeTerminal" && m.args.attachId === attachId));
+    expect(w.frames.filter((m) => m.id === "slow")).toEqual([{ t: "result", id: "slow", ok: false, error: "This computer is now reached another way. Try again." }]);
+    send(cloudDup, { t: "result", id: slow.id, ok: true, data: { sessions: [] } });
     // The web app's output for the old terminal no longer reaches the window; rpcs go here again.
     const n = w.frames.length;
     send(cloudDup, { t: "event", sessionId: "s1", seq: 2, event: { type: "status", status: "idle" } });
@@ -321,6 +327,7 @@ describe("with a sign-in", () => {
     await answer(dup2, "ping");
     await until(() => w.frames.some((m) => m.id === "again"));
     expect(w.frames.slice(n).some((m) => m.t === "event")).toBe(false);
+    expect(w.frames.filter((m) => m.id === "slow")).toHaveLength(1);
   });
 
   test("a protocol mismatch hides the web app's runners and the window says so", async () => {
@@ -370,6 +377,23 @@ describe("with a sign-in", () => {
     expect(ids(w)).toEqual([]);
     await until(() => cloud.relay.stats().browsers === 0);
     writeCloud(local.file, { url: cloud.url, token: GOOD });
+    await until(() => ids(w).includes("host-a@cloud"));
+  });
+
+  test("a token that runs out with no fresh one written: the link closes; a fresh one brings it back", async () => {
+    const cloud = cloudApp();
+    await cloudRunner(cloud, "host-a");
+    const local = localApp();
+    writeCloud(local.file, { url: cloud.url, token: GOOD, expiresAt: Date.now() + 600 });
+    const w = await window(local);
+    await until(() => ids(w).includes("host-a@cloud"));
+    await until(() => cloudState(w)?.state === "expired", 3000);
+    expect(ids(w)).toEqual([]);
+    await until(() => cloud.relay.stats().browsers === 0);
+    send(w, { t: "rpc", id: "x", runnerId: "host-a", op: "ping", args: {} });
+    await until(() => w.frames.some((m) => m.id === "x"));
+    expect(w.frames.find((m) => m.id === "x")).toMatchObject({ ok: false, error: "That runner is offline." });
+    writeCloud(local.file, { url: cloud.url, token: OTHER });
     await until(() => ids(w).includes("host-a@cloud"));
   });
 
