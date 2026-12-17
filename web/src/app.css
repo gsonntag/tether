@@ -4542,3 +4542,14 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
   color: var(--t-muted);
   font-size: 12px;
 }
+
+/* Settings → Foliation (desktop app): the device code in large type, the sign-in's facts. */
+.t-foliation { display: flex; flex-direction: column; gap: 14px; }
+.t-foliation-code-value { font: 600 34px/1.2 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); letter-spacing: 0.12em; user-select: all; padding: 6px 0; }
+.t-foliation-code .t-credential-hint, .t-foliation .t-credential-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.t-foliation .t-credential-title .t-host-dot { flex: none; }
+.t-foliation-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; font-size: 13px; }
+.t-foliation-facts dt { color: var(--t-muted); }
+.t-foliation-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.t-foliation-confirm, .t-foliation-choose { display: flex; flex-direction: column; gap: 10px; }
+.t-foliation-next { opacity: 0.6; }

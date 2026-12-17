@@ -1,5 +1,6 @@
 // What the window may ask of the main process, and nothing else (no Node, no ipcRenderer): the
-// app's version and platform, the native folder picker, and the SSH host flows (PR 4, hosts.cjs).
+// app's version and platform, the native folder picker, the SSH host flows (PR 4, hosts.cjs) and
+// the Foliation sign-in (foliation.cjs; the window gets its status, never a token).
 // Main checks every call comes from the app's own window and origin, and every argument's shape
 // (bridge-guard.cjs).
 
@@ -53,6 +54,23 @@ const hosts = Object.freeze({
   onFixExit: (fn) => listen('hosts:fix-exit', fn),
 });
 
+const foliation = Object.freeze({
+  /** What Settings → Foliation shows: state, account, web app, device code; never a token. */
+  status: () => invoke('foliation:status'),
+  /** Starts the device flow; `address`: the web app (asks for that app only), or empty (a full login that finds it). */
+  signIn: (address) => invoke('foliation:sign-in', address ?? null),
+  /** Opens Foliation's code page (the one the sign-in got) in the browser. */
+  openVerification: () => invoke('foliation:open-verification'),
+  cancel: () => invoke('foliation:cancel'),
+  /** After a full login: the web app this Mac uses (its address, or org/app). */
+  chooseApp: (address) => invoke('foliation:choose-app', address),
+  /** Turns on the web app's app tokens for owners (the page confirmed first). */
+  enableUserTokens: () => invoke('foliation:enable-user-tokens'),
+  retry: () => invoke('foliation:retry'),
+  signOut: () => invoke('foliation:sign-out'),
+  onChanged: (fn) => listen('foliation:changed', fn),
+});
+
 const api = Object.freeze({
   desktop: true,
   platform: process.platform,
@@ -60,6 +78,7 @@ const api = Object.freeze({
   /** A folder the person picks in the system dialog, or null when they cancel. */
   chooseFolder: () => invoke('desktop:choose-folder'),
   hosts,
+  foliation,
 });
 
 contextBridge.exposeInMainWorld('tetherDesktop', api);

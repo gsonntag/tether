@@ -46,6 +46,12 @@ function desktopPaths({ userData, home, env = process.env }) {
     /** SSH hosts (hosts.cjs): the list, and the Bun downloads they get */
     hostsFile: join(userData, 'hosts.json'),
     downloadsDir: join(userData, 'downloads'),
+    /**
+     * Foliation sign-in (foliation.cjs): the bridge's web app token, mode 600, read by the local
+     * server (TETHER_LOCAL_CLOUD, server/src/cloudBridge.ts). The login itself is foliation.bin
+     * (encrypted), next to it.
+     */
+    cloudFile: join(userData, 'cloud.json'),
   };
 }
 

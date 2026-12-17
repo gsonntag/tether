@@ -114,12 +114,58 @@ export interface HostsBridge {
   onFixExit(fn: (m: { terminalId: string; code: number | null }) => void): () => void;
 }
 
+/**
+ * The Mac app's Foliation sign-in (desktop/electron/foliation.cjs `status()`): never a token.
+ * signedOut (with why: denied, expired, refresh_expired, refresh_reused, refresh_invalid, unreadable,
+ * signout_offline, error), signingIn (the device code), signedIn, needsApp (a full login that hasn't
+ * found its web app), userTokensOff (the web app's app tokens are off, or not for this role),
+ * unreachable (Foliation didn't answer; tried again).
+ */
+export type FoliationState = "signedOut" | "signingIn" | "signedIn" | "needsApp" | "userTokensOff" | "unreachable";
+
+/** The local server's link to the web app (server/src/cloudBridge.ts, shared/protocol.ts CloudLinkState). */
+export type FoliationLink = "off" | "idle" | "connecting" | "connected" | "unreachable" | "expired" | "signedOut" | "forbidden" | "revoked" | "mismatch";
+
+export interface FoliationStatus {
+  state: FoliationState;
+  reason?: string;
+  message?: string;
+  /** how the login is kept: the macOS Keychain, plain (tests only), or null (it can't be) */
+  keychain: "keychain" | "plain" | null;
+  /** Foliation's host */
+  foliation: string;
+  /** the web app last used (its address), for the next sign-in */
+  lastApp: string | null;
+  device?: { userCode: string; verificationUri: string; expiresAt: number; scoped: boolean; app: string | null; clientName: string };
+  account?: { email: string; name: string };
+  /** app: an app-scoped grant (this web app only); full: a full Foliation login */
+  login?: "app" | "full";
+  app?: { org: string; slug: string; url: string | null };
+  link?: FoliationLink | null;
+  userTokens?: "off" | "role";
+  choices?: { org: string; slug: string; url: string | null; role: string | null }[];
+}
+
+export interface FoliationBridge {
+  status(): Promise<FoliationStatus>;
+  signIn(address?: string | null): Promise<FoliationStatus>;
+  openVerification(): Promise<void>;
+  cancel(): Promise<void>;
+  chooseApp(address: string): Promise<void>;
+  enableUserTokens(): Promise<void>;
+  retry(): Promise<void>;
+  signOut(): Promise<void>;
+  onChanged(fn: (s: FoliationStatus) => void): () => void;
+}
+
 export interface DesktopBridge {
   desktop: true;
   platform: string;
   version(): Promise<string>;
   chooseFolder(): Promise<string | null>;
   hosts?: HostsBridge;
+  /** absent in an app from before Foliation sign-in */
+  foliation?: FoliationBridge;
 }
 
 /** The desktop app's bridge, when this page runs in it. */
@@ -130,6 +176,9 @@ export function desktopBridge(): DesktopBridge | undefined {
 
 /** The SSH host flows, when this page runs in the desktop app. */
 export const hostsBridge = (): HostsBridge | undefined => desktopBridge()?.hosts;
+
+/** The Foliation sign-in, when this page runs in a desktop app that has it. */
+export const foliationBridge = (): FoliationBridge | undefined => desktopBridge()?.foliation;
 
 /** "Error invoking remote method 'hosts:add': Error: <message>" → "<message>". */
 export function bridgeError(e: unknown): string {

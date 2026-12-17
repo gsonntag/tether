@@ -1,0 +1,358 @@
+// A fake Foliation control API for the Mac app's sign-in (docs/notes/foliation-signin.md §6 Tests (a)),
+// loopback only, no dependencies. It follows contracts/cli.md, cli-sessions.md (app grants, F0) and
+// app-user-tokens.md closely enough for desktop/electron/foliation.cjs:
+//   POST /api/v1/cli/device      {grant?}: a device code (auto-approved after `approveAfter` polls, or
+//                                denied / expired / left pending per `deviceMode`); `grants`: 'on'
+//                                (F0), 'ignore' (an older Foliation: a full login), 'reject' (400)
+//   POST /api/v1/cli/token       authorization_pending, slow_down (polled faster than the interval),
+//                                access_denied, expired_token, or the login (with `grant` for F0)
+//   POST /api/v1/cli/refresh     rotation; a used refresh token again revokes the family, except within
+//                                60 s while the pair issued for it is unused; the 90-day cap
+//   DELETE /api/v1/cli/token     revokes the bearer's family
+//   GET  /api/v1/me, GET /api/v1/orgs/{org}/apps, GET|PATCH /api/v1/orgs/{org}/apps/{app}
+//   POST /api/v1/orgs/{org}/apps/{app}/user-token   (off/owners/editors/viewers, TTL clamp, 60/h)
+//   GET|POST /api/v1/orgs/{org}/apps/{app}/service-tokens, DELETE …/{id}  (name_taken, 20 live)
+// An app_grant login may only use its app's routes (403 token_scope elsewhere).
+// Control API (tests and the screenshot script): GET /_fake/state, POST /_fake/set {…options},
+// /_fake/approve, /_fake/revoke-family {all|family}, /_fake/revoke-uat {all}, /_fake/advance {ms}.
+//
+//   const fake = await startFakeFoliation({ apps: [{ org: 'acme', slug: 'tether', url: 'http://127.0.0.1:20511' }] })
+//   fake.url, fake.requests, fake.revokeFamily(), fake.uatValid(token), fake.close()
+// Or as a program: node fake-foliation.cjs <port> [appUrl]
+
+const http = require('node:http');
+const { randomBytes, randomUUID } = require('node:crypto');
+
+const rand = (prefix) => `${prefix}${randomBytes(32).toString('base64url')}`;
+const DAY = 86_400_000;
+const SVC_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+function startFakeFoliation(opts = {}) {
+  const o = {
+    deviceMode: 'approve', // approve | deny | expire | pending
+    approveAfter: 1,
+    interval: 1,
+    expiresIn: 900,
+    grants: 'on', // on | ignore | reject
+    deviceLabel: 'on', // on | reject (a Foliation from before CLI sessions)
+    down: false, // every /api request fails (connection reset)
+    status: 0, // every /api request answers this status (e.g. 503)
+    accessTtl: 7 * DAY,
+    refreshTtl: 7 * DAY,
+    cap: 90 * DAY,
+    mintLimit: 60,
+    ...opts,
+  };
+  let offset = 0;
+  const now = () => Date.now() + offset;
+  const user = o.user ?? { id: randomUUID(), email: 'gavin@example.com', name: 'Gavin' };
+  const orgs = o.orgs ?? [{ slug: 'acme', name: 'Acme' }];
+  const apps = new Map((o.apps ?? [{ org: 'acme', slug: 'tether' }]).map((a) => [`${a.org}/${a.slug}`, { role: 'owner', user_tokens: 'owners', user_token_max_ttl_s: 3600, name: a.slug, ...a }]));
+  const devices = new Map(); // device_code → {user_code, polls, lastPoll, expiresAt, grant, approved}
+  const families = new Map(); // id → {kind, app, createdAt, revoked, reason, label}
+  const access = new Map(); // token → {family, expiresAt, used}
+  const refresh = new Map(); // token → {family, expiresAt, consumedAt, issued: {access, refresh}}
+  const uats = new Map(); // token → {family, app, expiresAt}
+  const svc = new Map(); // id → {app, name, role, expiresAt, token}
+  const mints = []; // times
+  const requests = [];
+  const hooks = { onRequest: undefined };
+
+  const appUrl = (a) => a.url ?? `http://${a.slug}--${a.org}.localhost`;
+  const appView = (a, role) => ({ slug: a.slug, org: a.org, url: appUrl(a), owner: user, role, name: a.name, created_at: new Date(0).toISOString(), user_tokens: a.user_tokens, user_token_max_ttl_s: a.user_token_max_ttl_s });
+
+  function issue(family) {
+    const fam = families.get(family);
+    const capAt = fam.createdAt + o.cap;
+    const a = rand('fol_pat_');
+    const r = rand('fol_rt_');
+    // Only the newest access token of a family works.
+    for (const [t, v] of access) if (v.family === family) access.delete(t);
+    access.set(a, { family, expiresAt: Math.min(now() + o.accessTtl, capAt), used: false });
+    refresh.set(r, { family, expiresAt: Math.min(now() + o.refreshTtl, capAt), consumedAt: undefined, issued: undefined });
+    return { a, r };
+  }
+  const tokensBody = (family, a, r) => {
+    const fam = families.get(family);
+    return {
+      token: a,
+      expires_at: new Date(access.get(a).expiresAt).toISOString(),
+      refresh_token: r,
+      refresh_expires_at: new Date(refresh.get(r).expiresAt).toISOString(),
+      user,
+      ...(fam.kind === 'app_grant' ? { grant: fam.grant } : {}),
+    };
+  };
+  function revokeFamily(id, reason = 'revoked') {
+    for (const [fid, f] of families) {
+      if (id !== undefined && fid !== id) continue;
+      f.revoked = true;
+      f.reason = reason;
+      for (const [t, v] of access) if (v.family === fid) access.delete(t);
+      for (const [t, v] of uats) if (v.family === fid) uats.delete(t);
+    }
+  }
+  /** The bearer's login, marking its pair used. */
+  function bearer(req) {
+    const h = req.headers.authorization ?? '';
+    const t = h.startsWith('Bearer ') ? h.slice(7) : '';
+    const v = access.get(t);
+    if (!v || v.expiresAt <= now()) return undefined;
+    const fam = families.get(v.family);
+    if (!fam || fam.revoked) return undefined;
+    v.used = true;
+    return { token: t, family: v.family, fam };
+  }
+
+  const err = (res, status, code, message = code, headers = {}) => send(res, status, { error: { code, message } }, headers);
+  function send(res, status, body, headers = {}) {
+    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
+    res.end(body === undefined ? '' : JSON.stringify(body));
+  }
+
+  async function handle(req, res) {
+    const url = new URL(req.url, 'http://x');
+    const path = url.pathname;
+    let body = {};
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    if (chunks.length) {
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch {
+        return err(res, 400, 'bad_request');
+      }
+    }
+    if (path.startsWith('/_fake/')) return control(path, body, res);
+    const entry = { at: now(), method: req.method, path, auth: req.headers.authorization ? req.headers.authorization.slice(7, 15) : undefined, body };
+    requests.push(entry);
+    hooks.onRequest?.(entry);
+    if (o.down) return req.socket.destroy();
+    if (o.status) return err(res, o.status, 'unavailable');
+    if (!path.startsWith('/api/v1/')) return err(res, 404, 'not_found');
+    const p = path.slice('/api/v1'.length);
+
+    if (req.method === 'POST' && p === '/cli/device') {
+      let grant;
+      if (body.grant !== undefined) {
+        if (o.grants === 'reject') return err(res, 400, 'bad_request', 'unknown field "grant"');
+        if (o.grants === 'on') {
+          const g = body.grant;
+          if (!g || g.kind !== 'app' || !SVC_NAME.test(g.org ?? '') || !SVC_NAME.test(g.app ?? '') || typeof g.client_name !== 'string' || g.client_name.length > 64) return err(res, 400, 'invalid_slug');
+          grant = { kind: 'app', org: g.org, app: g.app, client_name: g.client_name };
+        }
+      }
+      const code = rand('dc_');
+      const userCode = `${randomBytes(2).toString('hex')}-${randomBytes(2).toString('hex')}`.toUpperCase();
+      devices.set(code, { userCode, polls: 0, lastPoll: undefined, expiresAt: now() + o.expiresIn * 1000, grant, approved: false, used: false });
+      return send(res, 200, { device_code: code, user_code: userCode, verification_uri: o.verificationUri ?? `${baseUrl()}/cli/verify`, interval: o.interval, expires_in: o.expiresIn });
+    }
+    if (req.method === 'POST' && p === '/cli/token') {
+      if (body.device_label !== undefined && o.deviceLabel === 'reject') return err(res, 400, 'bad_request', 'unknown field device_label');
+      const d = devices.get(body.device_code);
+      if (!d || d.used) return err(res, 400, 'expired_token');
+      if (now() >= d.expiresAt || o.deviceMode === 'expire') return err(res, 400, 'expired_token');
+      const t = now();
+      const early = d.lastPoll !== undefined && t - d.lastPoll < o.interval * 1000 - 50;
+      d.lastPoll = t;
+      d.polls++;
+      if (early) return err(res, 400, 'slow_down');
+      if (o.deviceMode === 'deny') {
+        d.used = true;
+        return err(res, 400, 'access_denied');
+      }
+      if (!d.approved && !(o.deviceMode === 'approve' && d.polls >= o.approveAfter)) return err(res, 400, 'authorization_pending');
+      d.used = true;
+      const id = randomUUID();
+      families.set(id, { kind: d.grant ? 'app_grant' : 'cli', grant: d.grant, app: d.grant ? `${d.grant.org}/${d.grant.app}` : undefined, createdAt: now(), revoked: false, label: body.device_label });
+      const { a, r } = issue(id);
+      return send(res, 200, tokensBody(id, a, r));
+    }
+    if (req.method === 'POST' && p === '/cli/refresh') {
+      const v = refresh.get(body.refresh_token);
+      if (!v) return err(res, typeof body.refresh_token === 'string' ? 401 : 400, typeof body.refresh_token === 'string' ? 'refresh_invalid' : 'bad_request');
+      const fam = families.get(v.family);
+      if (!fam || fam.revoked) return err(res, 401, 'refresh_invalid');
+      if (now() >= fam.createdAt + o.cap || now() >= v.expiresAt) return err(res, 401, 'refresh_expired');
+      if (v.consumedAt !== undefined) {
+        const issuedUnused = v.issued && access.has(v.issued.a) && !access.get(v.issued.a).used && refresh.has(v.issued.r) && refresh.get(v.issued.r).consumedAt === undefined;
+        if (now() - v.consumedAt < 60_000 && issuedUnused) {
+          refresh.delete(v.issued.r);
+          const pair = issue(v.family);
+          v.issued = pair;
+          return send(res, 200, tokensBody(v.family, pair.a, pair.r));
+        }
+        revokeFamily(v.family, 'reused');
+        return err(res, 401, 'refresh_reused');
+      }
+      v.consumedAt = now();
+      const pair = issue(v.family);
+      v.issued = pair;
+      return send(res, 200, tokensBody(v.family, pair.a, pair.r));
+    }
+
+    const who = bearer(req);
+    if (!who) return err(res, 401, 'unauthenticated');
+    // A new pair counts as used once its access token is.
+    if (req.method === 'DELETE' && p === '/cli/token') {
+      revokeFamily(who.family, 'logout');
+      return send(res, 204);
+    }
+    const appRoute = /^\/orgs\/([^/]+)\/apps\/([^/]+)(\/.*)?$/.exec(p);
+    const scoped = who.fam.kind === 'app_grant';
+    if (scoped && (!appRoute || `${appRoute[1]}/${appRoute[2]}` !== who.fam.app)) return err(res, 403, 'token_scope');
+    if (req.method === 'GET' && p === '/me') return send(res, 200, { user, orgs, invitations: [] });
+    const list = /^\/orgs\/([^/]+)\/apps$/.exec(p);
+    if (req.method === 'GET' && list) return send(res, 200, [...apps.values()].filter((a) => a.org === list[1] && a.role).map((a) => appView(a, a.role)));
+    if (!appRoute) return err(res, 404, 'not_found');
+    const a = apps.get(`${appRoute[1]}/${appRoute[2]}`);
+    if (!a || !a.role) return err(res, 404, 'not_found');
+    const rest = appRoute[3] ?? '';
+    if (rest === '' && req.method === 'GET') return send(res, 200, appView(a, a.role));
+    if (rest === '' && req.method === 'PATCH') {
+      if (scoped && Object.keys(body).some((k) => k !== 'user_tokens')) return err(res, 403, 'token_scope');
+      if (a.role !== 'owner') return err(res, 403, 'forbidden');
+      if (body.user_tokens !== undefined) {
+        if (!['off', 'owners', 'editors', 'viewers'].includes(body.user_tokens)) return err(res, 400, 'bad_request');
+        a.user_tokens = body.user_tokens;
+      }
+      return send(res, 200, appView(a, a.role));
+    }
+    if (rest === '/user-token' && req.method === 'POST') {
+      const allowed = { off: [], owners: ['owner'], editors: ['owner', 'editor'], viewers: ['owner', 'editor', 'viewer'] }[a.user_tokens] ?? [];
+      if (a.user_tokens === 'off') return err(res, 403, 'user_tokens_disabled');
+      if (!allowed.includes(a.role)) return err(res, 403, 'user_tokens_role');
+      const hourAgo = now() - 3_600_000;
+      while (mints.length && mints[0] < hourAgo) mints.shift();
+      if (mints.length >= o.mintLimit) return err(res, 429, 'rate_limited', 'rate_limited', { 'Retry-After': '60' });
+      mints.push(now());
+      const ttl = Math.min(body.ttl_seconds ?? a.user_token_max_ttl_s, a.user_token_max_ttl_s) * 1000;
+      const expiresAt = Math.min(now() + ttl, who.fam.createdAt + o.cap);
+      const token = rand('fol_uat_');
+      uats.set(token, { family: who.family, app: `${a.org}/${a.slug}`, expiresAt });
+      return send(res, 201, { token, expires_at: new Date(expiresAt).toISOString(), app: { org: a.org, slug: a.slug, host: new URL(appUrl(a)).host } });
+    }
+    if (rest === '/service-tokens' && req.method === 'GET') return send(res, 200, [...svc.entries()].filter(([, s]) => s.app === `${a.org}/${a.slug}` && (!scoped || s.name.startsWith('runner-'))).map(([id, s]) => ({ id, name: s.name, role: s.role, expires_at: new Date(s.expiresAt).toISOString() })));
+    if (rest === '/service-tokens' && req.method === 'POST') {
+      if (a.role !== 'owner') return err(res, 403, 'forbidden');
+      if (!SVC_NAME.test(body.name ?? '')) return err(res, 400, 'invalid_name');
+      if (scoped && !body.name.startsWith('runner-')) return err(res, 403, 'token_scope');
+      const mine = [...svc.values()].filter((s) => s.app === `${a.org}/${a.slug}`);
+      if (mine.some((s) => s.name === body.name)) return err(res, 409, 'name_taken');
+      if (mine.length >= 20) return err(res, 409, 'limit_service_tokens');
+      const id = randomUUID();
+      const token = rand('fol_svc_');
+      const s = { app: `${a.org}/${a.slug}`, name: body.name, role: body.role ?? 'editor', expiresAt: now() + (body.expires_in_days ?? 365) * DAY, token };
+      svc.set(id, s);
+      return send(res, 201, { id, name: s.name, role: s.role, expires_at: new Date(s.expiresAt).toISOString(), token });
+    }
+    const one = /^\/service-tokens\/([^/]+)$/.exec(rest);
+    if (one && req.method === 'DELETE') {
+      const s = svc.get(one[1]);
+      if (!s || s.app !== `${a.org}/${a.slug}` || (scoped && !s.name.startsWith('runner-'))) return err(res, 404, 'not_found');
+      svc.delete(one[1]);
+      return send(res, 204);
+    }
+    return err(res, 404, 'not_found');
+  }
+
+  function control(path, body, res) {
+    switch (path) {
+      case '/_fake/state':
+        return send(res, 200, state());
+      case '/_fake/set':
+        for (const [k, v] of Object.entries(body)) if (k in o) o[k] = v;
+        if (body.app) Object.assign(apps.get(`${body.app.org}/${body.app.slug}`) ?? {}, body.app);
+        return send(res, 200, state());
+      case '/_fake/approve':
+        for (const d of devices.values()) if (!body.userCode || d.userCode === body.userCode) d.approved = true;
+        return send(res, 200, {});
+      case '/_fake/revoke-family':
+        revokeFamily(body.family);
+        return send(res, 200, {});
+      case '/_fake/revoke-uat':
+        uats.clear();
+        return send(res, 200, {});
+      case '/_fake/advance':
+        offset += Number(body.ms) || 0;
+        return send(res, 200, { now: now() });
+      case '/_fake/uat-valid':
+        return send(res, 200, { ok: uatValid(body.token, body.app) });
+    }
+    return err(res, 404, 'not_found');
+  }
+
+  function state() {
+    return {
+      options: o,
+      families: [...families.entries()].map(([id, f]) => ({ id, kind: f.kind, app: f.app, revoked: f.revoked, reason: f.reason, label: f.label })),
+      apps: [...apps.values()].map((a) => ({ org: a.org, slug: a.slug, user_tokens: a.user_tokens, role: a.role })),
+      uats: uats.size,
+      serviceTokens: [...svc.values()].map((s) => ({ name: s.name, app: s.app })),
+    };
+  }
+
+  /** Whether an app user token is live (the fake edge asks this). */
+  function uatValid(token, app) {
+    const v = uats.get(token);
+    if (!v || v.expiresAt <= now()) return false;
+    const fam = families.get(v.family);
+    if (!fam || fam.revoked) return false;
+    const a = apps.get(v.app);
+    if (!a || a.user_tokens === 'off') return false;
+    return !app || v.app === app;
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      try {
+        err(res, 500, 'internal', e.message);
+      } catch {}
+    });
+  });
+  let port;
+  const baseUrl = () => `http://127.0.0.1:${port}`;
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(o.port ?? 0, '127.0.0.1', () => {
+      port = server.address().port;
+      resolve({
+        get url() {
+          return baseUrl();
+        },
+        port,
+        options: o,
+        user,
+        apps,
+        families,
+        requests,
+        hooks,
+        now,
+        advance: (ms) => (offset += ms),
+        approve: () => devices.forEach((d) => (d.approved = true)),
+        revokeFamily,
+        revokeUats: () => uats.clear(),
+        uatValid,
+        state,
+        /** the access token's family is live (the token is the newest of a live login) */
+        accessValid: (t) => {
+          const v = access.get(t);
+          return !!v && v.expiresAt > now() && !families.get(v.family)?.revoked;
+        },
+        close: () =>
+          new Promise((r) => {
+            server.closeAllConnections?.();
+            server.close(() => r());
+          }),
+      });
+    });
+  });
+}
+
+module.exports = { startFakeFoliation };
+
+if (require.main === module) {
+  const port = Number(process.argv[2] || 0);
+  const appUrl = process.argv[3];
+  startFakeFoliation({ port, ...(appUrl ? { apps: [{ org: 'acme', slug: 'tether', url: appUrl }] } : {}) }).then((f) => console.log(`fake Foliation on ${f.url}`));
+}

@@ -7,6 +7,9 @@
 // server, owner rights) and resumeAll once the runner connects.
 // SSH hosts (PR 4, hosts.cjs): the list, each host's setup and its tunnel; the window drives them
 // through the preload bridge (hosts:*), every call checked here.
+// Foliation sign-in (foliation.cjs): the login in the Keychain-encrypted foliation.bin, the web app
+// token in cloud.json for the local server's cloud bridge; the window drives it (foliation:*) and
+// only ever sees its status.
 // At quit: the dialog in quit.cjs. Hosts' tunnels end; their runners keep working.
 
 const electron = require('electron');
@@ -30,6 +33,7 @@ const { assertAppFrame, checkArgs } = require('./bridge-guard.cjs');
 const { HostManager, validateHostId } = require('./hosts.cjs');
 const { FixTerminals } = require('./fix-terminal.cjs');
 const { validateFix } = require('./host-assist.cjs');
+const { Foliation, computerName } = require('./foliation.cjs');
 
 const PRODUCT_NAME = 'Tether';
 /** The window's storage partition: persistent, so the page's localStorage outlives a launch. */
@@ -67,6 +71,7 @@ let progressWindow;
 let runnerPathVar;
 let hosts;
 let fixTerminals;
+let foliation;
 
 if (!app.requestSingleInstanceLock()) {
   // Another Tether owns the port and the runner: show its window instead.
@@ -104,7 +109,14 @@ async function launch() {
   const key = randomSecret();
   writeUrlFile(paths.urlFile, port, tokens.runner);
 
-  server = new LocalServer({ runtime, port, key, tokensFile: paths.tokensFile, logFile: paths.serverLog, pidFile: paths.serverPidFile, socket: paths.serverSocket });
+  // The Foliation sign-in, before the server reads cloud.json: a file left without a login is removed,
+  // and a saved login is refreshed when due and gets a fresh web app token. safeStorage keeps its key
+  // in the macOS Keychain; Tether refuses to keep a login without it.
+  // TODO(T4): macRunnerId: This Mac's id on the web app, once its service token exists.
+  foliation = new Foliation({ userData: paths.userData, safeStorage: electron.safeStorage, version: app.getVersion(), clientName: `Tether on ${computerName()}`, log });
+  foliation.start();
+
+  server = new LocalServer({ runtime, port, key, tokensFile: paths.tokensFile, logFile: paths.serverLog, pidFile: paths.serverPidFile, socket: paths.serverSocket, cloudFile: paths.cloudFile });
   await server.start();
   log(`local server on ${origin}`);
 
@@ -176,6 +188,11 @@ async function launch() {
   hosts.on('changed', (list) => send('hosts:changed', list));
   fixTerminals = new FixTerminals({ bun: runtime.bun, ptyHost: runtime.ptyHost, home: app.getPath('home'), send });
   registerHostHandlers();
+
+  foliation.on('changed', (status) => send('foliation:changed', status));
+  client.on('cloud', (state) => foliation.linkState(state));
+  electron.powerMonitor.on('resume', () => foliation.wake());
+  registerFoliationHandlers();
   // Computing the runner's upload (its id says whether a host needs an update) takes a moment.
   setImmediate(() => {
     try {
@@ -238,6 +255,32 @@ function registerHostHandlers() {
   handle('hosts:fix-input', ['string', 'string'], (t, data) => fixTerminals.input(t, data));
   handle('hosts:fix-resize', ['string', 'int', 'int'], (t, cols, rows) => fixTerminals.resize(t, cols, rows));
   handle('hosts:fix-close', ['string'], (t) => fixTerminals.close(t));
+}
+
+/** Settings → Foliation (preload.cjs `foliation`): checked as the host calls are; answers carry no token. */
+function registerFoliationHandlers() {
+  const handle = (channel, types, fn) =>
+    ipcMain.handle(channel, async (event, ...args) => {
+      assertAppFrame(event, mainWindow, origin);
+      checkArgs(args, types);
+      try {
+        return await fn(...args);
+      } catch (e) {
+        throw new Error(e?.message ? String(e.message).slice(0, 500) : 'That did not work.');
+      }
+    });
+  handle('foliation:status', [], () => foliation.status());
+  handle('foliation:sign-in', ['string?'], (address) => foliation.signIn(address ?? undefined));
+  handle('foliation:open-verification', [], () => {
+    // Only the page the device flow got from Foliation (its origin was checked against Foliation's).
+    const uri = foliation.verificationUri();
+    if (uri) void shell.openExternal(uri).catch(() => {});
+  });
+  handle('foliation:cancel', [], () => foliation.cancelSignIn());
+  handle('foliation:choose-app', ['string'], (address) => foliation.chooseApp(address));
+  handle('foliation:enable-user-tokens', [], () => foliation.enableUserTokens());
+  handle('foliation:retry', [], () => void foliation.retry());
+  handle('foliation:sign-out', [], () => foliation.signOut());
 }
 
 function createWindow() {
@@ -414,6 +457,7 @@ async function decideQuit() {
 
 /** The app's own parts end; This Mac's runner keeps running unless the quit flow stopped it. */
 async function shutdown() {
+  foliation?.stop();
   fixTerminals?.closeAll();
   hosts?.shutdown();
   client?.close();
