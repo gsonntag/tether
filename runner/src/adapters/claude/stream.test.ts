@@ -358,6 +358,8 @@ test("a background subagent the plan limit stopped ends with its id to resume it
   // Failed with no reason first, the limit's text on the notification after: it ends again, as the limit's.
   s.handle({ type: "system", subtype: "task_updated", task_id: "bg4", patch: { status: "failed" } });
   expect(ends.get("S/bg4")).toBe("plain");
+  // The turn can end in between: the notification after still counts.
+  s.handle({ type: "system", subtype: "session_state_changed", state: "idle" });
   s.handle({ type: "system", subtype: "task_notification", task_id: "bg4", status: "failed", summary: limitText });
   // Another failure's notification doesn't make it one.
   s.handle({ type: "system", subtype: "task_notification", task_id: "bg3", status: "failed", summary: "Agent terminated early due to an API error: Overloaded" });

@@ -99,8 +99,11 @@ export class ClaudeStream {
   private lastWatching = "[]";
   /** subagents that ended, by task id: frames still arriving (a stop's interrupt, a last tool result) land here, never reopening them */
   private endedAgents = new Map<string, Thread>();
-  /** Background subagents that failed with no reason yet: the notification after may say it was the plan limit. */
-  private failedBackground = new Set<string>();
+  /**
+   * Background subagents that failed with no reason yet, by task id: the notification after may say
+   * it was the plan limit. Kept past the turn's end (the notification can come after it); a few.
+   */
+  private failedBackground = new Map<string, Sink>();
   /** the main agent is on a turn: session_state_changed also stays running for background tasks */
   mainTurn = false;
   /** onlyBackground, as last reported */
@@ -555,13 +558,18 @@ export class ClaudeStream {
     const t = this.agents.get(taskId);
     // Its failure came without a reason (task_updated), the limit's text on the notification after it.
     if (!t) {
-      if (status === "failed" && this.failedBackground.has(taskId) && !!summary && SUBAGENT_LIMIT_TEXT.test(summary)) {
+      // Its failed notification (the only end that passes a summary) settles it.
+      const pending = summary === undefined ? undefined : this.failedBackground.get(taskId);
+      if (pending) {
         this.failedBackground.delete(taskId);
-        this.endedAgents.get(taskId)?.sink.ended?.({ planLimit: true, resumeId: taskId });
+        if (SUBAGENT_LIMIT_TEXT.test(summary!)) pending.ended?.({ planLimit: true, resumeId: taskId });
       }
       return;
     }
-    if (status === "failed" && bg && !limited) this.failedBackground.add(taskId);
+    if (status === "failed" && bg && !limited) {
+      this.failedBackground.set(taskId, t.sink);
+      if (this.failedBackground.size > 50) this.failedBackground.delete(this.failedBackground.keys().next().value!);
+    }
     this.agents.delete(taskId);
     this.endedAgents.set(taskId, t);
     if (status === "failed") t.sink.event({ type: "msg", msg: notice(`n-${taskId}-end`, Date.now(), error ? `The subagent failed: ${error}` : "The subagent failed.", "error") });
@@ -573,7 +581,6 @@ export class ClaudeStream {
   /** Everything is done: what was kept about ended subagents goes (a long session has hundreds). */
   private turnEnded() {
     this.endedAgents.clear();
-    this.failedBackground.clear();
     for (const id of [...this.agentNames.keys()]) if (!this.agents.has(id)) this.agentNames.delete(id);
     for (const id of [...this.agentTitles.keys()]) if (!this.agents.has(id) && !this.listed.has(id)) this.agentTitles.delete(id);
     for (const [tool, task] of this.agentByTool) if (!this.agents.has(task)) this.agentByTool.delete(tool);
