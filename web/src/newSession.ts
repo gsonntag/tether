@@ -131,6 +131,14 @@ export function runnerFolder(runnerId: string, w: DraftWorld): string {
 }
 
 /**
+ * Whether runnerFolder's answer for a runner is its last word: a folder was used last there, or its
+ * projects have come in. Before that its No folder only stands in (one of them may become the folder).
+ */
+export function runnerFolderKnown(runnerId: string, w: Pick<DraftWorld, "projects" | "store">): boolean {
+  return lastFolders(w.store)[runnerId] !== undefined || w.projects[runnerId] !== undefined;
+}
+
+/**
  * Where New session (the sidebar, ⌘N, a host page) opens a draft: the runner and folder of what's
  * on screen (a session, or a draft), else the runner used last and its folder, else the first online
  * runner and its most recent project (or No folder). Nothing when no runner is online.

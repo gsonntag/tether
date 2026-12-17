@@ -85,6 +85,9 @@ test("without this Mac's shells: the strip as it was (Shell n, a plain +)", () =
   expect(tabs[0]!.selected).toBe(true);
   expect(tabs.at(-1)!.menu).toBeUndefined();
   expect(tabs.at(-1)!.title).toBe("New shell in this folder");
+  // a tab's tooltip says the folder it runs in (a draft's folder can change after it opened), and what runs
+  expect(tabs.slice(0, 2).map((t) => t.title)).toEqual(["In /p: zsh", "In /p: npm"]);
+  expect(shellTabs({ ...base, panel: null, shells: [{ id: "x", projectPath: "/q", n: 1 }] })[0]!.title).toBe("In /q");
   // none yet: "Shell"
   expect(shellTabs({ ...base, panel: null, shells: [] }).map((t) => t.label)).toEqual(["Shell", "New shell"]);
 });
