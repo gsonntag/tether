@@ -152,7 +152,7 @@ function ForkHere({ onFork }: { onFork: () => void }) {
  * Copy on the reply that ends a turn: its answer's text (copyReply.ts), parts cut for size fetched
  * whole first. "Copied" for a moment after; "Couldn't copy" when the browser refused.
  */
-function CopyReply({ msgId, parts, at, full }: { msgId: string; parts: Part[]; /** each part's index in the whole message */ at: number[]; full: Record<number, Part> }) {
+function CopyReply({ msgId, parts, at, full, later }: { msgId: string; parts: Part[]; /** each part's index in the whole message */ at: number[]; full: Record<number, Part>; /** an older runner's parts left out at the end, not loaded */ later: number[] }) {
   const { runnerId, sessionId } = useSessionCtx();
   const [state, setState] = useState<"idle" | "busy" | "copied" | "failed">("idle");
   useEffect(() => {
@@ -164,7 +164,7 @@ function CopyReply({ msgId, parts, at, full }: { msgId: string; parts: Part[]; /
     setState("busy");
     try {
       const get = (i: number) => fetchFullPart((offset) => rpc(runnerId, "fullPart", { sessionId, msgId, part: i, offset }));
-      setState((await copyText(await copyReplyText(parts, at, full, isCut, get))) ? "copied" : "failed");
+      setState((await copyText(await copyReplyText(parts, at, full, isCut, get, later))) ? "copied" : "failed");
     } catch {
       setState("failed");
     }
@@ -463,7 +463,7 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
         {msg.error && <div className="t-msg-error">{localizeUsageLimitRetry(msg.error, undefined, msg.ts)}{needsHarnessLogin(msg.error) && <>{" "}{loginLink}</>}</div>}
         {((forkable && fork) || endsTurn) && (
           <div className="t-reply-actions">
-            {endsTurn && <CopyReply msgId={msg.id} parts={parts} at={at} full={full} />}
+            {endsTurn && <CopyReply msgId={msg.id} parts={parts} at={at} full={full} later={missing} />}
             {forkable && fork && (
               // A new session whose conversation ends here (SPEC §16); this one stays as it is.
               <ForkHere onFork={() => fork.from(msg.id)} />

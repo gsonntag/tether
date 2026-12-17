@@ -52,3 +52,12 @@ test("Copy on a reply with its earlier parts left out: indexes count the whole m
   expect(await copyReplyText([tool, { type: "text", text: "the ans", truncated: 99, cutStart: true }], [3, 5], {}, isCut, get)).toBe("the answer");
   expect(fetched).toEqual([5]);
 });
+
+test("Copy on an older runner's reply with its end left out fetches the end: the answer is there", async () => {
+  const { copyReplyText } = await import("./copyReply");
+  const tool: Part = { type: "tool", id: "t", name: "Bash", kind: "shell", status: "done", input: {} };
+  const got: number[] = [];
+  const out = await copyReplyText([{ type: "text", text: "Looking" }, tool], [0, 1], {}, () => false, async (i) => (got.push(i), { type: "text", text: `end ${i}` }), [2, 3]);
+  expect(out).toBe("end 2\n\nend 3");
+  expect(got).toEqual([2, 3]);
+});
