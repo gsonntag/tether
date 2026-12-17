@@ -82,7 +82,7 @@ export function macLine(m: MacOnWebStatus): StatusLine | undefined {
     case "revoked":
       return { dot: "attention", text: "This Mac's web token was revoked", detail: "It was revoked in Foliation, so the web app no longer lets this Mac in. Reconnect makes a new one." };
     case "problem":
-      return { dot: "attention", text: m.message ?? "Foliation refused this Mac's web token." };
+      return { dot: "attention", text: m.onWeb ? "This Mac's web token couldn't be renewed" : "This Mac couldn't be put on the web app", ...(m.message ? { detail: m.message } : {}) };
   }
   return m.message ? { dot: "off", text: m.message } : undefined;
 }
@@ -150,7 +150,7 @@ export function MacOnWebSection({ mac: m, app, actions }: { mac: MacOnWebStatus;
         </dl>
       )}
       {m.unrevoked && m.unrevoked.length > 0 && <div className="t-credential-hint">Not revoked yet: {m.unrevoked.join(", ")}. Tether revokes {m.unrevoked.length === 1 ? "it" : "them"} once Foliation answers.</div>}
-      {error && (
+      {error && error !== m.message && (
         <div className="t-inline-status error" role="alert">
           {error}
         </div>

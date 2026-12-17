@@ -140,6 +140,8 @@ test("this Mac's states: waiting for a restart, runner off, revoked (Reconnect),
   expect(revoked).toContain("Reconnect");
   const limit = macHtml({ ...mac, onWeb: false, state: "problem", message: "acme/tether already has the most service tokens Foliation allows (20).", tokens: ["runner", "runner-host-a"] });
   expect(limit).toContain("Try again");
+  expect(limit).toContain("This Mac couldn&#x27;t be put on the web app");
+  expect(limit).toContain("already has the most service tokens");
   expect(limit).toContain("Its service tokens now: runner, runner-host-a.");
   expect(macHtml({ ...mac, unrevoked: ["runner-mac-old"] })).toContain("Not revoked yet: runner-mac-old.");
 });
