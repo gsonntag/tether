@@ -240,12 +240,26 @@ Foliation service token (one of the web app's 20) and renews it by itself; turni
 by an older Tether joins at its runner's next restart (Tether's next update).
 
 After signing in, **Your computers on Foliation** lists your hosts: a host joined to a runner that is
-already on the web app (below) is ticked, since nothing changes on it; hosts where Tether installed its
-own runner need changes there (coming next) and stay on SSH. Ticked hosts are reached through the web
+already on the web app (below) is ticked, since nothing changes on it; a host where Tether installed its
+own runner is unticked, saying what moving it changes there. Ticked hosts are reached through the web
 app, and fall back to SSH when Foliation has been down for 30 seconds (back after 2 minutes). Each
 host's page has **Connect through**: Foliation (SSH if Foliation is down), Foliation only, or SSH only.
 The web app's other runners show by themselves; **Hide from this Mac** (right-click, or Home's card)
 hides one. Signing out takes every host back to SSH with its own Always connect.
+
+**Move to Foliation** for a host where Tether installed its own runner (its page, or ticked in the
+checklist): its runner must be this app's version (else **Update runner** first). If it doesn't take more
+than one app yet, Tether restarts it with `TETHER_UPSTREAMS_DIR=1` in `~/.tether/runner.env`, only when
+nothing runs there. Tether then makes a Foliation service token named after its runner id (one of the
+web app's 20; a host whose id starts with `runner-mac-`, a name the web app keeps for your Mac, first
+gets `runner-host-…`, and links to its old sessions stop working) and puts it in
+`~/.tether/config/upstreams.d/cloud.json` there (mode 600). Once the web app lists it, its SSH
+connection ends. Its sessions and settings don't move: it's the same runner. **Take off the web app** on
+its page removes that file and revokes the token; Remove does too. Signing out keeps it on the web app.
+
+A host that runs **both** the web app's `tether-runner` and Tether's own runner moves only by the steps
+below; its page shows them, each with its script, and runs each in a terminal there after you tick its
+confirm and press Enter in that terminal. Tether never runs them by itself.
 
 **A host that already runs Tether's runner** (the web app's `tether-runner`): the app can use that
 runner instead of installing a second one. The runner must take more than one app: set

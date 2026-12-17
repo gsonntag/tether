@@ -464,3 +464,69 @@ test('the guided move: each step only after its confirm (used once), in order, n
   g.hm.afterAssist(OWN, 'move_dry_run', 0);
   assert.equal(g.hm.list()[0].oneRunner.done.move_merge, undefined);
 });
+
+// ---- the cloud file's scripts, run for real on a fake ssh host (helpers/fake-ssh.cjs) ---------
+
+const { SshHost } = require('../electron/ssh-host.cjs');
+const { chmodSync, mkdirSync, readdirSync, statSync } = require('node:fs');
+
+/** A fake host whose ~/.tether is this app's own install, its runner saying it takes more apps (discovery). */
+function ownHost(t, { discovery = true, instance = INSTANCE, folderMode = 0o700 } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'tether-own-ssh-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'calls.log'), '');
+  const env = { PATH: process.env.PATH, HOME: join(root, 'local-home'), TETHER_FAKE_SSH_ROOT: root };
+  const home = join(root, 'own', 'home');
+  const T = join(home, '.tether');
+  const U = join(T, 'config', 'upstreams.d');
+  mkdirSync(U, { recursive: true, mode: 0o700 });
+  for (const d of [T, join(T, 'config')]) chmodSync(d, 0o700);
+  chmodSync(U, folderMode);
+  writeFileSync(join(T, 'state'), `runtime=dev-1\nmode=detached\nrunnerId=runner-own\ninstance=${instance}\n`);
+  writeFileSync(join(T, 'runner.env'), "TETHER_RUNNER_ID='runner-own'\n", { mode: 0o600 });
+  if (discovery) {
+    const dir = join(home, '.local', 'state', 'tether', 'runners');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, 'runner-own.json'), `${JSON.stringify({ runnerId: 'runner-own', name: 'own', pid: process.pid, version: '0.1.0', protocol: 2, configDir: join(T, 'config'), upstreamsDir: U, multiHome: 1, desktop: true }, null, 2)}\n`, { mode: 0o600 });
+  }
+  const ssh = new SshHost({ alias: 'own', sshPath: join(__dirname, 'helpers', 'fake-ssh.cjs'), env });
+  return { root, home, T, U, ssh };
+}
+
+test("the cloud file on the host: only this app's install, only once its runner takes more apps, mode 600, the token never in an argument; removed again", async (t) => {
+  const h = ownHost(t);
+  const endpoint = { url: `https://${WEB}`, token: SECRET, kind: 'cloud', label: WEB };
+  assert.equal((await h.ssh.probe()).installedUpstreams, undefined);
+  await h.ssh.writeCloudUpstream('runner-own', h.U, endpoint, INSTANCE);
+  const file = join(h.U, 'cloud.json');
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), endpoint);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(h.U), ['cloud.json'], 'no temp file left');
+  const calls = readFileSync(join(h.root, 'calls.log'), 'utf8');
+  assert.ok(!calls.includes(SECRET), 'the token went on stdin, never in an argument');
+  // Written again (a new token): replaced in place.
+  await h.ssh.writeCloudUpstream('runner-own', h.U, { ...endpoint, token: `${SECRET}x` }, INSTANCE);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).token, `${SECRET}x`);
+  // The probe sees TETHER_UPSTREAMS_DIR in this app's runner.env.
+  writeFileSync(join(h.T, 'runner.env'), "TETHER_RUNNER_ID='runner-own'\nTETHER_UPSTREAMS_DIR='1'\n", { mode: 0o600 });
+  assert.equal((await h.ssh.probe()).installedUpstreams, 'yes');
+  await h.ssh.removeCloudUpstream(h.U, INSTANCE);
+  assert.equal(existsSync(file), false);
+  await h.ssh.removeCloudUpstream(h.U, INSTANCE);
+  // Nothing was asked of a service manager on the way.
+  const shims = existsSync(join(h.root, 'shims.log')) ? readFileSync(join(h.root, 'shims.log'), 'utf8') : '';
+  for (const line of shims.split('\n')) assert.ok(!SYSTEMCTL_CHANGE.test(line) && !/launchctl|kill/.test(line), `only reads: ${line}`);
+
+  // Its runner doesn't say it takes more apps (no restart with TETHER_UPSTREAMS_DIR yet): nothing written.
+  const nd = ownHost(t, { discovery: false });
+  await assert.rejects(nd.ssh.writeCloudUpstream('runner-own', nd.U, endpoint, INSTANCE), (e) => e.code === 'web_not_ready');
+  assert.deepEqual(readdirSync(nd.U), []);
+  // Another computer's install there: nothing written.
+  const other = ownHost(t, { instance: 'b'.repeat(32) });
+  await assert.rejects(other.ssh.writeCloudUpstream('runner-own', other.U, endpoint, INSTANCE), (e) => e.code === 'other_instance');
+  assert.deepEqual(readdirSync(other.U), []);
+  // A folder others can read: the token isn't put there.
+  const open = ownHost(t, { folderMode: 0o755 });
+  await assert.rejects(open.ssh.writeCloudUpstream('runner-own', open.U, endpoint, INSTANCE), (e) => e.code === 'guest_unsafe_folder');
+  assert.deepEqual(readdirSync(open.U), []);
+});

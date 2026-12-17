@@ -309,14 +309,41 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
 - **Hosts through Foliation (`desktop/electron/hosts.cjs` `via`, Settings → Foliation "Your computers",
   the host page's Connect through).** Signed in, a host can be reached through the web app instead of
   its SSH tunnel. **Connect through:** Foliation (SSH if Foliation is down; the default for a moved
-  host) / Foliation only / SSH only (as before). Only a **guest** host moves for now: its runner is the
-  web app's already, so nothing changes on the host. The app first checks that the web app lists its
+  host) / Foliation only / SSH only (as before). A **guest** host's runner is the web app's already, so
+  nothing changes on the host. The app first checks that the web app lists its
   runner now (through the cloud bridge) and that the host's runner, reached over SSH, says in its
   hello's `upstreams` that it is connected to this web app's host (a matching id alone proves nothing:
   another runner could carry it); then its tunnel ends, its Always connect is kept (and comes
-  back with SSH only), and this app's file in the runner's folder stays for the fallback. Hosts this
-  app installed its own runner on need changes on the host (coming next): they are listed with that
-  note and stay on SSH.
+  back with SSH only), and this app's file in the runner's folder stays for the fallback.
+  - **Own mode, no other runner (`hosts.cjs` `moveOwn`, `host-web.cjs`):** Move to Foliation, after the
+    person's click on that host. Refused unless signed in with the bridge connected to the same web app,
+    the host's runner connected over SSH and on this app's runtime (else Update runner first), and no
+    other Tether runner there (a fresh probe). If its `runner.env` lacks `TETHER_UPSTREAMS_DIR` (the
+    probe's `installedUpstreams`), it is restarted with it by an Update-runner run (`h.upstreams`; the
+    setup's service step reinstalls only for that), and only when its `listSessions` has no busy session
+    (quit.cjs `isBusy`). A runner id that can't name a Foliation token (`runner-mac-…`, the Mac's on the
+    web app; longer than 40) becomes `runner-host-<slug>` in the same restart, and its old local token
+    goes. Then a service token named exactly the runner id (editor, 365 days; `409 name_taken` is shown,
+    never worked around, unless it is a lost request of this Mac's found by name and time) and its id
+    saved (`h.web`, no secret), the file `~/.tether/config/upstreams.d/cloud.json`
+    `{url, token, kind: "cloud", label: "<app host>"}` written by `cloudUpstreamScript` on stdin (this
+    computer's install only; the runner's discovery file must name that folder; mktemp, chmod 600,
+    folder checked again, rename). Once the web app lists the id and the runner over SSH vouches for it
+    (within 60 s), the host moves as a guest does. Any failure after the token: the file is removed, the
+    token revoked (or remembered in `foliation-state.json` `hostTokens.orphans` and revoked at the next
+    sign-in), the tunnel stays. **Take off the web app** (its page) does the same later and puts it back
+    on SSH; Remove revokes its token. Signing out keeps it on the web app (back on SSH here); it moves
+    back later like a guest. Token rotation for hosts isn't done yet (365 days; the page shows the date).
+  - **Own mode plus `tether-runner` (two runners):** never moved by the app. The host page lists README
+    "Moving a host to one runner" as steps: let work finish (the app shows what runs), stop and back up,
+    update `~/tether-prod` and add `TETHER_UPSTREAMS_DIR=1`, start and check its log, Switch (existing),
+    the merge's dry run, the merge, then Foliation as a guest. Each terminal step (`host-assist.cjs`
+    `MOVE_SCRIPTS`) runs in an assisted terminal through a local `/bin/sh` wrapper that prints the exact
+    script and runs `ssh -t <alias> sh -c '<script>'` only after Enter; main opens it only right after the
+    person's confirm of that step (`confirmMoveStep`, used once, 2 minutes), in order (stop before
+    update, dry run exited 0 before the merge), and stop/update only while nothing runs on the app's own
+    runner there. No other script of the app changes `tether-runner` or touches `~/tether-prod` (a test
+    checks every script's text).
   - **Fallback:** a host set to Foliation that the web app hasn't listed for 30 s (Foliation down, or
     its runner's link to it) connects its SSH tunnel; the same runner id comes back here and the bridge
     shows it from here. It goes back to Foliation only once the web app has listed it for 2 minutes
@@ -325,8 +352,9 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
     SSH…"); the host page's status says "Connected · Through Foliation" or "Over SSH while Foliation
     is down". Through Foliation a host has no Connect, Disconnect or Always connect.
   - **After signing in,** a checklist "Your computers on Foliation": This Mac (T4), each host ticked
-    when it needs no change on the host and the web app lists it, unticked with why otherwise ("Needs
-    changes on <host> — coming next", not listed, not set up). Nothing moves before **Use Foliation for
+    when it needs no change on the host and the web app lists it, unticked with why otherwise (an own
+    host can be ticked: "Needs changes on <host>: Tether restarts its runner there … and puts a web app
+    token there"; two runners: its page's steps; not listed, not set up). Nothing moves before **Use Foliation for
     the ticked**; unpicked hosts stay on SSH, and each host moves later from its page or "Your computers".
   - **The web app's other runners** (never set up from this Mac) show by themselves. **Hide from this
     Mac** (Home's card menu, the sidebar row's right-click, Settings → Foliation) keeps them out of the
