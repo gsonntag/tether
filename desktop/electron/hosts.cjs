@@ -365,6 +365,10 @@ class HostManager extends EventEmitter {
       updateAvailable,
       /** own mode on the web app (moveOwn): its token's name, expiry and the web app's host; no secret */
       web: !guest && h.web ? { name: h.web.name, expiresAt: h.web.expiresAt ?? null, label: h.web.label ?? null } : null,
+      /** signed in to Foliation now (a moved host's token can be revoked only then) */
+      signedIn: !!this.o.web?.signedIn?.(),
+      /** taken off the web app, but its token (its runner id's name) still waits to be revoked: valid until then */
+      webTokenLeft: !guest && !h.web && h.runnerId && (this.o.web?.unrevoked?.() ?? []).includes(h.runnerId) ? h.runnerId : null,
       /** own mode, also running the web app's runner: moved only through the guided steps */
       twoRunners,
       /** own mode, not on the web app: what Move to Foliation would do there (update first, restart, a new id) */
@@ -1241,24 +1245,33 @@ class HostManager extends EventEmitter {
     if (v && next !== before.runnerId && !this.runnerIdTaken(next, h)) dropToken(this.o.tokensFile, next);
   }
 
-  /** The web app's file off the host, then its token revoked. What the person should know, when something stayed. */
-  async takeOffWeb(h, ssh) {
+  /**
+   * The web app's file off the host, then its token revoked. What the person should know, when something
+   * stayed. Signed out (`keepIfFileStays`): a file that couldn't be removed keeps the host as it was
+   * (nothing else would take it off the web app), and a token that can't be revoked yet isn't a note:
+   * it waits for the next sign-in, and the host's page says so (`webTokenLeft`).
+   */
+  async takeOffWeb(h, ssh, { keepIfFileStays = false } = {}) {
     const notes = [];
     try {
       await ssh.removeCloudUpstream(scripts.ownUpstreamsDir(h.home), this.instance);
     } catch (e) {
       notes.push(`Its web app file may still be in ~/.tether/config/upstreams.d/cloud.json on ${h.alias}: ${e?.message ?? e}`);
+      if (keepIfFileStays) return notes;
     }
     const t = h.web;
     this.patch(h, { web: undefined });
-    if (t && !(await this.o.web?.revoke(t))) notes.push(`Its token ${t.name} couldn't be revoked yet: Tether tries again later (or revoke it in Foliation).`);
+    const signedIn = !!this.o.web?.signedIn?.();
+    if (t && !(await this.o.web?.revoke(t)) && signedIn) notes.push(`Its token ${t.name} couldn't be revoked yet: Tether tries again later (or revoke it in Foliation).`);
     return notes;
   }
 
   /**
    * Take off the web app, for an own-mode host moved there: back on SSH (its tunnel up now, its Always
    * connect as it was), the web app's file removed from the host (over SSH), its token revoked. The
-   * runner keeps TETHER_UPSTREAMS_DIR (an empty folder; nothing restarts).
+   * runner keeps TETHER_UPSTREAMS_DIR (an empty folder; nothing restarts). Signed out, the file goes
+   * (the host leaves the web app) and the token, which needs a sign-in to revoke, stays valid until the
+   * next sign-in revokes it (host-web.cjs orphans; the page says so).
    */
   async leaveWebApp(id) {
     const h = this.host(id);
@@ -1267,11 +1280,14 @@ class HostManager extends EventEmitter {
       const l = this.liveOf(id);
       if (viaOf(h) !== 'ssh') this.backToSsh(h);
       l.busy = 'move';
+      // An earlier try's error goes: this one says how it went.
+      l.error = undefined;
       l.moveNote = `Taking ${h.name} off the web app…`;
       this.changed();
       try {
-        const notes = await this.takeOffWeb(h, this.ssh(h));
-        this.log(`host ${h.alias}: taken off the web app${notes.length ? ` (${notes.join(' ')})` : ''}`);
+        const signedIn = !!this.o.web?.signedIn?.();
+        const notes = await this.takeOffWeb(h, this.ssh(h), { keepIfFileStays: !signedIn });
+        this.log(`host ${h.alias}: ${h.web ? 'still on' : 'taken off'} the web app${signedIn ? '' : ' (signed out: its token is revoked at the next sign-in)'}${notes.length ? ` (${notes.join(' ')})` : ''}`);
         if (notes.length) {
           l.error = notes.join(' ');
           throw new HostError(l.error, 'web_remove');

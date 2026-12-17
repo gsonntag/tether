@@ -196,10 +196,13 @@ test('This Mac on the web app: the runner joins the web app from the file within
     webClient = new AppClient({ url: `http://127.0.0.1:${WEB_PORT}`, token: webApp, runnerId: ID });
     webClient.start();
 
-    // Signed in: on by default.
+    // Signed in: nothing joins until This Mac is picked (the checklist confirmed with it ticked).
     fol.start();
     mac.start();
     await fol.signIn('https://tether--acme.localhost');
+    await until('signed in', () => fol.state === 'signedIn' && fol.status().mac?.undecided === true);
+    assert.ok(!existsSync(join(paths.runnerUpstreamsDir, 'cloud.json')), 'not on the web app before the pick');
+    await mac.setWant(true);
     await until('the runner\'s file', () => existsSync(join(paths.runnerUpstreamsDir, 'cloud.json')));
     const file = JSON.parse(readFileSync(join(paths.runnerUpstreamsDir, 'cloud.json'), 'utf8'));
     assert.equal(file.runnerId, ID);

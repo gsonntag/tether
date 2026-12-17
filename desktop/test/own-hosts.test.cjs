@@ -420,6 +420,58 @@ test('signing out: a moved own host goes back to SSH and keeps its token (it is 
   assert.equal(s.hm.list()[0].via, 'foliation');
 });
 
+test("signed out, a moved host's page can still take it off: the file goes over SSH, the token waits for the next sign-in (said), which revokes it", async (t) => {
+  // The real hosts' tokens against the fake Foliation, in place of the stand-in.
+  const real = await signedIn(t);
+  const s = manager({ probe: { installedUpstreams: 'yes' } });
+  t.after(() => s.hm.shutdown());
+  s.hm.o.web = real.web;
+  const p = s.hm.moveOwn(OWN);
+  await until('written', () => s.calls.some((c) => c[0] === 'write'));
+  s.runner('vouched');
+  await p;
+  const tok = s.saved().web;
+  assert.equal(tok.name, 'runner-own');
+  assert.equal(s.hm.list()[0].signedIn, true);
+  assert.equal(s.hm.list()[0].webTokenLeft, null);
+
+  // Sign out: back on SSH, still on the web app (its own token), and the page knows it's signed out.
+  await real.f.signOut();
+  s.hm.signedOut();
+  let v = s.hm.list()[0];
+  assert.equal(v.via, 'ssh');
+  assert.equal(v.signedIn, false);
+  assert.equal(v.web.name, 'runner-own');
+
+  // A file that can't be removed (SSH down): nothing changes, so the page still offers it.
+  const remove = s.ssh.removeCloudUpstream;
+  s.ssh.removeCloudUpstream = async () => {
+    throw new Error('ssh: connect to host own port 22: Connection refused');
+  };
+  await assert.rejects(s.hm.leaveWebApp(OWN), (e) => e.code === 'web_remove' && /may still be in ~\/\.tether\/config\/upstreams\.d\/cloud\.json/.test(e.message));
+  assert.equal(s.hm.list()[0].web.name, 'runner-own', 'still on the web app: kept');
+  assert.deepEqual(real.web.unrevoked(), []);
+  s.ssh.removeCloudUpstream = remove;
+
+  // Taken off: the file goes over SSH, no error (revoking needs a sign-in); the token is still valid.
+  await s.hm.leaveWebApp(OWN);
+  assert.deepEqual(s.calls.at(-1), ['remove', '/home/t/.tether/config/upstreams.d', INSTANCE]);
+  v = s.hm.list()[0];
+  assert.equal(v.web, null);
+  assert.equal(v.webTokenLeft, 'runner-own');
+  assert.equal(v.error, null);
+  assert.ok(real.fake.svc.has(tok.id), 'valid until revoked');
+
+  // Signed in again: the token is revoked, and the page stops saying it waits.
+  await real.f.signIn('https://tether--acme.localhost');
+  await until('signed in', () => real.f.state === 'signedIn' && real.web.signedIn());
+  await real.web.retry();
+  assert.ok(!real.fake.svc.has(tok.id));
+  v = s.hm.list()[0];
+  assert.equal(v.webTokenLeft, null);
+  assert.equal(v.signedIn, true);
+});
+
 test('the guided move: each step only after its confirm (used once), in order, nothing while work runs; how each ended is kept', async (t) => {
   const legacy = { state: 'legacy', runnerId: 'runner-x', service: 'tether-runner' };
   const busy = manager({ busy: ['Long task'], existing: legacy });

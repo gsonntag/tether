@@ -85,6 +85,22 @@ test("Your computers: Move to Foliation for a guest on the web app; own-mode sai
   expect(html).toContain("Pick computers for Foliation…");
 });
 
+test("the checklist with This Mac: ticked by default, and nothing is asked of the app until it is confirmed", () => {
+  const fol = (globalThis as any).tetherDesktop.foliation;
+  const asked: string[] = [];
+  fol.setMacOnWeb = async (on: boolean) => void asked.push(`setMacOnWeb ${on}`);
+  try {
+    world([]);
+    const html = renderToStaticMarkup(<ComputersSheet status={status} onClose={() => {}} />);
+    expect(html).toMatch(/<input type="checkbox" checked=""\/?>This Mac/);
+    expect(html).toContain("Use it from acme/tether and your phone.");
+    expect(html).toContain("Not now");
+    expect(asked).toEqual([]);
+  } finally {
+    delete fol.setMacOnWeb;
+  }
+});
+
 test("the checklist after signing in: This Mac (coming next here), each host ticked or not with why, and the web app's others", () => {
   world([host({}), host({ id: "h_0000000000000002", alias: "own", name: "Own box", runnerId: "runner-own", use: "own", ownMove: { update: false, restart: true, newId: null } }), host({ id: "h_0000000000000004", alias: "two", name: "Two", runnerId: "runner-two", use: "own", twoRunners: true })], [{ id: "runner-build", name: "Build box", hostname: "b", version: "0", protocol: 2, harnesses: [], online: true, via: "cloud" }]);
   const html = renderToStaticMarkup(<ComputersSheet status={status} onClose={() => {}} />);

@@ -87,6 +87,10 @@ export interface HostView {
   busy: "setup" | "update" | "remove" | "move" | null;
   /** own mode on the web app (moved to Foliation by this Mac): its token's name and expiry, the web app's host */
   web?: { name: string; expiresAt: number | null; label: string | null } | null;
+  /** signed in to Foliation now: a moved host's token can be revoked only then */
+  signedIn?: boolean;
+  /** taken off the web app while signed out: its token's name, valid until the next sign-in revokes it */
+  webTokenLeft?: string | null;
   /** own mode, also running the web app's runner (tether-runner): moved only through the guided steps */
   twoRunners?: boolean;
   /** own mode, not on the web app: what Move to Foliation would do (update first, restart its runner, a new id) */
@@ -190,6 +194,8 @@ export type FoliationLink = "off" | "idle" | "connecting" | "connected" | "unrea
  */
 export interface MacOnWebStatus {
   want: boolean;
+  /** not picked yet: signed in, the checklist not confirmed (nothing joins until the person picks) */
+  undecided?: boolean;
   onWeb: boolean;
   state: "off" | "working" | "waitingRestart" | "runnerOff" | "connecting" | "connected" | "revoked" | "problem";
   runnerId?: string | null;

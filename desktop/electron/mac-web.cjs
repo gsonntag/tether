@@ -1,6 +1,9 @@
-// This Mac on the web app (docs/notes/foliation-signin.md §3, PR T4). Opt-in, on by default once
-// signed in to Foliation: This Mac's runner also dials the web app, so it can be used from the web
-// and the phone.
+// This Mac on the web app (docs/notes/foliation-signin.md §3 and §9, PR T4). Opt-in: This Mac's
+// runner also dials the web app, so it can be used from the web and the phone. Nothing joins at sign-in:
+// the Mac joins once the person confirms the checklist after signing in with This Mac ticked (its
+// default), or later turns the Settings toggle on. Until then `want` is unset ("not picked yet"): the
+// toggle shows off, and closing the checklist without confirming leaves it so. Sign out that takes the
+// Mac off unsets it again, so the next sign-in asks again.
 //
 // - The runner always has TETHER_UPSTREAMS_DIR=1 (runner-service.cjs runnerEnv), which takes effect at
 //   its next restart (an app update). Its upstreams.d folder is empty unless this is on.
@@ -175,9 +178,24 @@ class MacOnWeb extends EventEmitter {
     this.f.saveState({ mac: next });
   }
 
-  /** On by default; off only once the person turned it off. */
+  /**
+   * On once the person picked it (the checklist, or the toggle). Not picked yet (`want` unset): off,
+   * unless this Mac already holds a token or the file (kept as it is; nothing new is made).
+   */
   want() {
-    return this.saved().want !== false;
+    const w = this.saved().want;
+    return w === true || (w === undefined && this.holds());
+  }
+
+  /** Whether the person hasn't picked yet (the checklist after sign-in, or the toggle). */
+  undecided() {
+    return this.saved().want === undefined && !this.holds();
+  }
+
+  /** A token, a lost request's token, or the runner's file: this Mac is (or was about to be) on the web app. */
+  holds() {
+    const s = this.saved();
+    return !!(s.token || s.pending || this.readFile());
   }
 
   /** The runner's file, when it is there and one of ours (else undefined). */
@@ -206,6 +224,7 @@ class MacOnWeb extends EventEmitter {
   /**
    * What the page shows (status().mac):
    *   want      the toggle
+   *   undecided not picked yet (signed in, the checklist not confirmed): off until the person picks
    *   state     off | working | waitingRestart | runnerOff | connecting | connected | revoked | problem
    *   onWeb     the runner has the file (the Mac is, or is about to be, on the web app)
    *   runnerId, name, host, expiresAt   while there is a token
@@ -217,7 +236,9 @@ class MacOnWeb extends EventEmitter {
     const file = this.readFile();
     const t = s.token;
     // busy: a request is under way (the toggle waits); otherwise it can always be changed.
-    const out = { want: s.want !== false, onWeb: !!file, state: 'off', busy: this.busy };
+    const out = { want: this.want(), onWeb: !!file, state: 'off', busy: this.busy };
+    // Not picked yet: the checklist after sign-in (or the toggle) decides; nothing joins before.
+    if (this.undecided()) out.undecided = true;
     if (file) {
       out.runnerId = file.runnerId ?? null;
       out.name = file.name ?? this.name;
@@ -420,6 +441,8 @@ class MacOnWeb extends EventEmitter {
     // is signed out before anything queued after this runs.
     return this.run(async () => {
       if (takeOff && (this.onWeb() || this.saved().token || this.saved().pending)) await this.takeOff('sign out').catch((e) => this.log(`mac-web: taking this Mac off the web app at sign out: ${e.message}`));
+      // Taken off (or never on): the next sign-in's checklist asks again; nothing joins before.
+      if (takeOff) this.save({ want: undefined });
       await this.f.signOut();
     });
   }
