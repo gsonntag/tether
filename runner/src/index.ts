@@ -99,6 +99,7 @@ const runner = createRunner({
   runnerId: config.runnerId,
   name: displayName(config),
   defaultName: displayName({ ...config, name: undefined }),
+  nameTyped: typeof config.name === "string" && !!config.name.trim(),
   version: pkg.version,
   build,
   detectBuild: () => readBuildInfo(runnerFolder, undefined, true),

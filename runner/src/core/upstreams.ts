@@ -29,7 +29,7 @@
 // A cloud upstream (`kind: "cloud"` with a `url`) may carry its own `runnerId` and `name`: what that
 // server calls this runner (a Mac's runner is `runner-local` at home and `runner-mac-<slug>` on the
 // web app, foliation-signin §3). The id must match RUNNER_ID (and is never MAC_RUNNER_ID, #250's
-// anchor); a file with a bad one is refused. Its hello, ping and push use them; everything else
+// anchor); a file with a bad one is refused (a connected one disconnects). Its hello, ping and push use them; everything else
 // (peers, the runner's own files) keeps the runner's id. On other files the fields are ignored, said
 // once. A change of the id reconnects that upstream. Without the fields nothing changes.
 //
@@ -153,7 +153,8 @@ export function readUpstreamFile(path: string, uid: number | undefined = process
   // Only a server on the web (a Foliation app) knows this runner by another id and name.
   if (o.kind !== "cloud" || !("url" in ep)) return { ep, meta, ignored: `${fields.join(" and ")} ignored: only a "cloud" upstream with a url may carry them` };
   if (o.runnerId !== undefined) {
-    if (typeof o.runnerId !== "string" || !RUNNER_ID.test(o.runnerId) || o.runnerId === MAC_RUNNER_ID) throw new Error(`${path}: runnerId must be runner- followed by 1 to 40 of a-z, 0-9 and - (not ${MAC_RUNNER_ID})`);
+    // Refused, not "unreadable": a connected upstream with it goes now, never kept under another id.
+    if (typeof o.runnerId !== "string" || !RUNNER_ID.test(o.runnerId) || o.runnerId === MAC_RUNNER_ID) throw new Refused(`${path}: runnerId must be runner- followed by 1 to 40 of a-z, 0-9 and - (not ${MAC_RUNNER_ID}): refused`);
     meta.runnerId = o.runnerId;
     meta.appUrl = appUrlOf(ep);
   }

@@ -71,6 +71,8 @@ export interface RunnerOptions {
   name: string;
   /** the name a blank rename goes back to (the hostname, or a friendly one); `name` when absent */
   defaultName?: string;
+  /** `name` was typed in Tether (runner.json `name`): it wins over a cloud upstream's own name. Absent: `name` differs from `defaultName` */
+  nameTyped?: boolean;
   version: string;
   /** git build stamp read at startup; absent outside a git checkout or on fallback */
   build?: RunnerBuild;
@@ -122,7 +124,7 @@ export function createRunner(o: RunnerOptions) {
   let harnesses = o.detectHarnesses();
   let name = o.name;
   /** a name typed in Tether (runner.json `name`) is the runner's everywhere; the default gives way to an upstream's own name */
-  let typedName = o.defaultName !== undefined && o.name !== o.defaultName;
+  let typedName = o.nameTyped ?? (o.defaultName !== undefined && o.name !== o.defaultName);
   /** The name upstream `u` shows: a cloud upstream's own (its file's `name`) unless one was typed. */
   const nameFor = (u: string) => (!typedName && u !== INTERNAL && up.meta(u)?.name) || name;
   let currentBuild: RunnerBuild | undefined = o.build;

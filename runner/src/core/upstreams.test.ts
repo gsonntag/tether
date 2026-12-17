@@ -792,9 +792,20 @@ describe("a cloud upstream's own runner id and name (foliation-signin T1)", () =
     await until(() => A.hellos().at(-1)?.name === "gavins-mbp" && B.hellos().at(-1)?.name === "Gavin's MacBook Pro");
   });
 
-  test("a name already typed at startup wins over the file's", async () => {
+  test("a name already typed at startup wins over the file's, even one equal to the default", async () => {
     const { B } = await mac({ typedName: true });
     expect(B.hellos()[0]).toMatchObject({ id: "runner-mac-gavins-mbp", name: "Typed" });
+    const dir = mkdtempSync(join(tmpdir(), "tether-upstreams-typed-"));
+    const C = fakeServer(TB);
+    const updir = join(dir, "up");
+    mkdirSync(updir, { mode: 0o700 });
+    writeUpstream(updir, "cloud", { url: C.url, token: TB, kind: "cloud", runnerId: "runner-mac-x", name: "File name" });
+    const A2 = fakeServer(TA);
+    const r = createRunner({ url: A2.url, token: TA, upstreamsDir: updir, upstreamsScanMs: 40, runnerId: "runner-local", name: "gavins-mbp", defaultName: "gavins-mbp", nameTyped: true, version: "0", detectHarnesses: async () => [], log: () => {}, prefsFile: join(dir, "runner.json"), connection: { backoff: () => 40 } });
+    stops.push(() => r.stop());
+    await r.start();
+    await until(() => C.hellos().length > 0);
+    expect(C.hellos()[0]).toMatchObject({ id: "runner-mac-x", name: "gavins-mbp" });
   });
 
   test("without the fields nothing changes: the runner's id and name, no app URL of its own", async () => {
@@ -825,16 +836,14 @@ describe("a cloud upstream's own runner id and name (foliation-signin T1)", () =
     expect(read({ url: "https://a.example", token: TB, kind: "cloud", runnerId: `runner-${"a".repeat(40)}` }).meta.runnerId).toHaveLength(47);
   });
 
-  test("a file with a bad id never connects", async () => {
+  test("a bad id refuses the file: a connected upstream disconnects at once, and never comes back with it", async () => {
     const { r, logs, file, B } = await mac({ file: {} });
     const connects = B.connects;
     file({ runnerId: "runner-local" });
-    // Connected and now broken: kept until it reconnects (as any unreadable file), and said.
-    await until(() => logs.some((l) => l.includes("runnerId must be")));
-    B.drop();
+    await until(() => !r.upstreams.ids().includes("cloud") && !B.connected());
+    expect(logs.filter((l) => l.includes("runnerId must be")).length).toBe(1);
     await Bun.sleep(300);
     expect(B.connects).toBe(connects);
-    expect(r.upstreams.connected("cloud")).toBe(false);
   });
 
   test("a new id reconnects that upstream with it; the other stays", async () => {
