@@ -2519,6 +2519,29 @@ describe("background subagents the plan limit stopped (SPEC §10)", () => {
     expect(left(t)).toBeUndefined();
   });
 
+  test("an earlier continue sent again: as it was, or listing the ones stopped since; never 'resume the 0'", async () => {
+    const t = setup();
+    t.adapter.script = () => [(s) => at(s, KEY as any), reply];
+    const s0 = await t.core.open("claude:one");
+    await t.core.load(s0);
+    const earlier = fallbackContinueText([{ childId: "claude:one/old", title: "Old", resumeId: "old" }]);
+    expect(await (t.live as any).advanceFallback(s0, {}, { text: earlier, attachments: [], tether: true }, false)).toBe(true);
+    let s = await settled(t, () => t.adapter.drivers[0]?.sent.length === 1);
+    expect(t.adapter.drivers[0]!.sent).toEqual([earlier]);
+    expect(notices(s).at(-1)).toBe("Hit its limit. Switched to step 1 · Anthropic API key. The turn already acted, so Tether asked it to continue where it stopped.");
+
+    const u = setup();
+    u.adapter.script = () => [(s) => at(s, KEY as any), reply];
+    (u.live as any).limitStopped.set("claude:one", stopped);
+    const s1 = await u.core.open("claude:one");
+    await u.core.load(s1);
+    expect(await (u.live as any).advanceFallback(s1, {}, { text: earlier, attachments: [], tether: true }, false)).toBe(true);
+    s = await settled(u, () => u.adapter.drivers[0]?.sent.length === 1);
+    expect(u.adapter.drivers[0]!.sent).toEqual([fallbackContinueText(stopped)]);
+    expect(notices(s).at(-1)).toBe("Hit its limit. Switched to step 1 · Anthropic API key. The turn already acted, so Tether asked it to continue where it stopped and resume the 2 background subagents the limit stopped.");
+    expect(left(u)).toBeUndefined();
+  });
+
   test("one started again (resumed) leaves the list", async () => {
     const t = setup({ ticked: false });
     onKey(t, [...stops, limit()]);

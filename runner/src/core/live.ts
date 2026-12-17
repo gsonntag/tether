@@ -3604,7 +3604,12 @@ export class LiveControl {
         const stopped = here ? this.limitStopped.get(s.id) ?? [] : [];
         // Sent again elsewhere, an earlier hop's word on them (in its continue, or a line in front of
         // your message) doesn't go: the plain continue, your message without the line.
-        const prior = !sent || here ? sent : isFallbackContinue(sent) ? { ...sent, text: FALLBACK_CONTINUE_TEXT } : withoutStopped(sent);
+        // Here, an earlier continue sent again lists the ones stopped since (the earlier ones it named went then).
+        const prior = !sent ? sent
+          : isFallbackContinue(sent) ? (here ? (stopped.length ? { ...sent, text: fallbackContinueText(stopped) } : sent) : { ...sent, text: FALLBACK_CONTINUE_TEXT })
+          : here ? sent : withoutStopped(sent);
+        // Asking it to carry on where it stopped: the turn acted, or it was already Tether's continue.
+        const continuing = acted || isFallbackContinue(sent);
         // What the step is sent: the message again if the turn didn't act; if it did, resending could
         // do its work twice, so Tether's continue. A move always sends its own "Continue the task
         // where it stopped". Stopped subagents: listed in the continue, a line in front of a plain
@@ -3627,9 +3632,9 @@ export class LiveControl {
         personFirst();
         const tail = () => resend
           ? isFallbackContinue(resend)
-            ? acted ? ` The turn already acted, so Tether asked it to continue where it stopped${told ? ` and resume the ${subs}` : ""}.` : ` Tether asked it to resume the ${subs}.`
+            ? continuing || !told ? ` The turn already acted, so Tether asked it to continue where it stopped${told ? ` and resume the ${subs}` : ""}.` : ` Tether asked it to resume the ${subs}.`
             : told ? ` Resending your message, with a note on the ${subs}.` : " Resending your message."
-          : yielded ? ` ${acted ? "The turn already acted. " : ""}Your waiting message goes next.`
+          : yielded ? ` ${continuing ? "The turn already acted. " : ""}Your waiting message goes next.`
           : ` ${acted ? "The turn already acted. " : ""}Send a message to continue.`;
         if (index < start) {
           releaseHopLock ??= await this.acquireHopLock(this.hopKeys(s), reservation);
