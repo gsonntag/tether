@@ -584,8 +584,9 @@ export class CloudPairing {
     const t = await this.bridge.ticket(c);
     this.dialing = false;
     if (this.done || gen !== this.gen) return;
-    // The file changed while the ticket was on its way (another web app, a fresh token): start over with it.
-    const now = this.bridge.config();
+    // The file changed while the ticket was on its way (another web app, a fresh token), or the token was
+    // refused or ran out meanwhile: start over with what may be used now.
+    const now = this.bridge.usable();
     if (now?.url !== c.url || now.token !== c.token) return this.connect();
     if (t.status === 401 || t.status === 403) {
       this.failures++;
@@ -606,6 +607,7 @@ export class CloudPairing {
     this.dialTimer = setTimeout(() => {
       if (this.ws === ws && !this.open) ws.close();
     }, this.bridge.dialMs);
+    (this.dialTimer as { unref?: () => void }).unref?.();
     ws.onopen = () => {
       if (this.ws !== ws) return;
       clearTimeout(this.dialTimer);

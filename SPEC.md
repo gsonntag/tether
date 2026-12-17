@@ -232,7 +232,8 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   version hides its runners. The window and the app client get a `cloud` frame with the link's state
   (`CloudLinkState`), and a `notice` the window shows as a banner when there is something to say: a
   version mismatch (with the rebuild hint), a revoked sign-in (Foliation's 4401: nothing redials until
-  the file has another token), or a token Foliation refused (tried again after 5 minutes). Without
+  the file has another token), or a token Foliation refused (tried again after 5 minutes). A token past its `expiresAt` closes the
+  link until the app writes a fresh one. Without
   the file nothing changes, not one frame.
 - **Packaging.** `node desktop/scripts/package.mjs [darwin-arm64] [linux-arm64]` builds `web/`, a
   runtime with a pinned Bun (`desktop/scripts/bun-release.json`), then `electron-forge package` into
