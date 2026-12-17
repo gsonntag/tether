@@ -357,7 +357,7 @@ export function ContextRing({ context, compact }: { context?: { used: number; to
     </>
   );
   const cls = `t-chip t-context-ring${f >= CONTEXT_FULL ? " full" : f >= CONTEXT_WARN ? " warn" : ""}`;
-  if (!compact) return <span className={`${cls} t-chip-info`} title={`${contextDetail(context)} (${contextPercent(context)})`} aria-label={`Context ${contextPercent(context)} full`}>{ring}</span>;
+  if (!compact) return <span role="img" className={`${cls} t-chip-info`} title={`${contextDetail(context)} (${contextPercent(context)})`} aria-label={`Context ${contextPercent(context)} full`}>{ring}</span>;
   const wait = compact.wait;
   return (
     <button

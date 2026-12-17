@@ -123,6 +123,9 @@ test("the ring shows whenever the context is known: quiet, then amber from 70%, 
   expect(renderToStaticMarkup(<ContextRing context={{ used: 140_000, total: 200_000 }} />)).toContain("t-context-ring warn");
   expect(renderToStaticMarkup(<ContextRing context={full} />)).toContain("82%");
   expect(renderToStaticMarkup(<ContextRing context={{ used: 190_000, total: 200_000 }} />)).toContain("t-context-ring full");
+  // The boundaries: amber from exactly 70%, red from exactly 90%.
+  const cls = (used: number) => renderToStaticMarkup(<ContextRing context={{ used, total: 200_000 }} />).match(/t-context-ring(?: (warn|full))?/)![1] ?? "";
+  expect([cls(138_000), cls(140_000), cls(178_000), cls(180_000)]).toEqual(["", "warn", "warn", "full"]);
 });
 
 test("an unknown context shows nothing, never a made-up 0%", () => {
@@ -136,7 +139,7 @@ test("an unknown context shows nothing, never a made-up 0%", () => {
 
 test("the ring sits after the settings, out of their sideways scroller, and the header keeps no row for it", () => {
   const html = render(session, { ...state, context: { used: 46_000, total: 200_000 } });
-  expect(html).toMatch(/data-testid="session-settings".*<\/div><div class="t-chips t-context-slot"><span class="t-chip t-context-ring t-chip-info"/s);
+  expect(html).toMatch(/data-testid="session-settings".*<\/div><div class="t-chips t-context-slot"><span [^>]*class="t-chip t-context-ring t-chip-info"/s);
   // The header's meta line is for where it came from, subagents and side chats: none here.
   expect(html).not.toContain("t-header-meta");
 });
