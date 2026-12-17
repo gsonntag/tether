@@ -242,10 +242,14 @@ test('every name taken, and the 20-token limit: said, with the web app\'s tokens
 
 test('refusals: not an owner, service tokens off for the org: said, not retried on their own', async () => {
   const s = await setup({ signIn: false });
-  s.fake.apps.get('acme/tether').role = 'editor';
+  // Only an owner can approve the app grant; the person stops being one after approving it.
+  s.fake.hooks.onRequest = (e) => {
+    if (e.method === 'POST' && e.path.endsWith('/service-tokens')) s.fake.apps.get('acme/tether').role = 'editor';
+  };
   await s.f.signIn('https://tether--acme.localhost');
   await until('refused', () => s.mac.status().state === 'problem');
   assert.equal(s.mac.status().message, 'Only an owner of acme/tether can put a computer on it.');
+  s.fake.hooks.onRequest = undefined;
   s.fake.apps.get('acme/tether').role = 'owner';
   s.fake.options.serviceTokens = 'disabled';
   await assert.rejects(s.mac.retry(), /Service tokens are turned off for acme/);
@@ -352,16 +356,35 @@ test('the login ends elsewhere: the Mac stays on the web app; signed in again, t
 });
 
 test('a token of another web app (signed in to a new one): revoked there, a new one here', async () => {
-  const s = await setup({ fake: { apps: [{ org: 'acme', slug: 'tether', url: APP }, { org: 'labs', slug: 'tether', url: 'http://127.0.0.1:2' }] } });
+  const s = await setup({ fake: { orgs: [{ slug: 'acme' }, { slug: 'labs' }], apps: [{ org: 'acme', slug: 'tether', url: APP }, { org: 'labs', slug: 'tether', url: 'http://127.0.0.1:2' }] } });
   await onWeb(s);
   const old = read(s.state).mac.token;
   await s.mac.signOut({ takeOff: false });
-  // A full login (it may revoke in either app), then the other web app.
-  s.fake.options.grants = 'ignore';
-  await s.f.signIn('labs/tether');
+  // A full login (no address: it may revoke in either app), then the other web app picked.
+  await s.f.signIn('');
+  await until('asked to pick', () => s.f.state === 'needsApp');
+  await s.f.chooseApp('labs/tether');
   await until('on the new web app', () => existsSync(s.file) && read(s.file).url === 'http://127.0.0.1:2' && !s.mac.busy);
   assert.ok(!s.fake.svc.has(old.id), 'the old web app\'s token is revoked');
   assert.deepEqual([...s.fake.svc.values()].map((x) => x.app), ['labs/tether']);
+});
+
+test('Foliation lists revoked tokens for 30 days (status revoked): never taken for live; a rotate leaves the old one revoked', async () => {
+  const s = await setup();
+  await onWeb(s);
+  const t = read(s.state).mac.token;
+  const r = await s.f.authed('POST', `/orgs/acme/apps/tether/service-tokens/${t.id}/rotate`, { body: { expires_in_days: 365 } });
+  assert.equal(r.status, 201);
+  assert.equal(r.json.name, t.name);
+  const list = (await s.f.authed('GET', '/orgs/acme/apps/tether/service-tokens')).json;
+  assert.deepEqual(list.map((x) => [x.id, x.status]), [[r.json.id, 'live'], [t.id, 'revoked']]);
+  assert.equal(await s.mac.live(t), false, 'the revoked row is not live');
+  assert.equal(await s.mac.live({ ...t, id: r.json.id }), true);
+  s.fake.revokeService(t.name);
+  assert.equal(await s.mac.live({ ...t, id: r.json.id }), false);
+  // A name is free again once its token is revoked.
+  const again = await s.f.authed('POST', '/orgs/acme/apps/tether/service-tokens', { body: { name: t.name, role: 'editor', expires_in_days: 365 } });
+  assert.equal(again.status, 201);
 });
 
 test('nothing happens signed out, or before a web app is chosen', async () => {
