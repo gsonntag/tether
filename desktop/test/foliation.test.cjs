@@ -208,6 +208,16 @@ test('device flow failures: denied, expired, cancelled; a page on another site i
   await sleep(50);
   assert.equal(count(evil.fake, 'POST', '/cli/token'), 0);
 
+  // Same origin, but with a query or fragment: only the page's path is kept.
+  const q = await setup({ fake: { deviceMode: 'pending' } });
+  q.fake.options.verificationUri = `${q.fake.url}/cli/verify?device_code=dc_secret#dc_secret`;
+  q.m.start();
+  const qs = await q.m.signIn('acme/tether');
+  assert.equal(qs.device.verificationUri, `${q.fake.url}/cli/verify`);
+  assert.equal(q.m.verificationUri(), `${q.fake.url}/cli/verify`);
+  assert.doesNotMatch(JSON.stringify(q.m.status()), /dc_/);
+  q.m.cancelSignIn();
+
   // A Foliation that isn't there: the page says so.
   const gone = await setup();
   await gone.fake.close();
@@ -530,6 +540,28 @@ test('sign out: cloud.json first, then DELETE /cli/token, then the login wiped; 
   assert.ok(!existsSync(o.files.bin));
   assert.ok(!existsSync(o.files.cloud));
   assert.equal(o.m.status().reason, 'signout_offline');
+});
+
+test('a mint or refresh in flight at sign-out is never shared with the next login', async () => {
+  const s = await signedIn();
+  const real = s.m.fetch;
+  let hold;
+  s.m.fetch = async (url, init) => {
+    if (hold && String(url).endsWith('/user-token')) await hold;
+    return real(url, init);
+  };
+  let release;
+  hold = new Promise((r) => (release = r));
+  const old = s.m.mint('old');
+  await s.m.signOut();
+  hold = undefined;
+  await s.m.signIn('acme/tether');
+  await until('signed in again with a bridge token', () => s.m.state === 'signedIn' && existsSync(s.files.cloud), 3000);
+  release();
+  await old;
+  const fams = s.fake.state().families;
+  assert.equal(fams.length, 2);
+  assert.ok(s.fake.uatValid(cloud(s.files).token), "the new login's token");
 });
 
 test('sign out waits for a refresh in flight and revokes the newest token', async () => {

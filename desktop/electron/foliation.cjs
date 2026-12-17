@@ -490,9 +490,17 @@ class Foliation extends EventEmitter {
     }
   }
 
-  /** The one refresh in flight (every caller shares it). */
+  /** The one refresh in flight for this login (every caller shares it; a new login never gets an old one's). */
   refresh(why) {
-    this.refreshing ??= this.doRefresh(why).finally(() => (this.refreshing = undefined));
+    const login = this.need().loginId;
+    if (this.refreshingFor !== login) this.refreshing = undefined;
+    if (!this.refreshing) {
+      const p = this.doRefresh(why).finally(() => {
+        if (this.refreshing === p) this.refreshing = undefined;
+      });
+      this.refreshing = p;
+      this.refreshingFor = login;
+    }
     return this.refreshing;
   }
 
@@ -641,11 +649,13 @@ class Foliation extends EventEmitter {
       try {
         uri = new URL(j.verification_uri);
       } catch {}
-      // The page the person is sent to is Foliation's own, never another site.
-      if (!uri || uri.origin !== new URL(base).origin) throw new Error('Foliation sent a sign-in page on another site.');
+      // The page the person is sent to is Foliation's own, never another site, and only its path:
+      // nothing from a query or fragment (where a code could be) reaches the window or the browser.
+      if (!uri || uri.origin !== new URL(base).origin || uri.username || uri.password) throw new Error('Foliation sent a sign-in page on another site.');
+      const verificationUri = `${uri.origin}${uri.pathname}`;
       const interval = Number.isFinite(j.interval) && j.interval >= 0 ? j.interval * 1000 : 5000;
       const expiresIn = Number.isFinite(j.expires_in) && j.expires_in > 0 ? j.expires_in * 1000 : 15 * 60_000;
-      flow.device = { deviceCode: j.device_code, userCode: j.user_code.slice(0, 32), verificationUri: uri.href, expiresAt: this.now() + expiresIn, intervalMs: Math.max(this.o.minPollMs ?? 1000, interval), scoped, base };
+      flow.device = { deviceCode: j.device_code, userCode: j.user_code.slice(0, 32), verificationUri, expiresAt: this.now() + expiresIn, intervalMs: Math.max(this.o.minPollMs ?? 1000, interval), scoped, base };
       this.changed();
       void this.poll(g, flow);
       return this.status();
@@ -847,9 +857,16 @@ class Foliation extends EventEmitter {
 
   // ---- the bridge's token -----------------------------------------------------------------
 
-  /** The one mint in flight. */
+  /** The one mint in flight for this sign-in (a mint started before a sign-out is never shared with the next login). */
   mint(why) {
-    this.minting ??= this.doMint(why).finally(() => (this.minting = undefined));
+    if (this.mintingGen !== this.gen) this.minting = undefined;
+    if (!this.minting) {
+      const p = this.doMint(why).finally(() => {
+        if (this.minting === p) this.minting = undefined;
+      });
+      this.minting = p;
+      this.mintingGen = this.gen;
+    }
     return this.minting;
   }
 
