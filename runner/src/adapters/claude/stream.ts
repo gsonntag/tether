@@ -20,6 +20,8 @@ import { assistantPart, blockText, goalMet, messageId, commandOutput, mergePart,
 
 /** The limit messages Claude Code writes itself ("You've hit your session limit · resets 8:40am (UTC)"). */
 const PLAN_LIMIT_TEXT = /^You['’]ve (?:hit|reached) your\b.*\blimit\b/;
+/** A subagent's failure that was the plan limit: "Agent terminated early due to an API error: You've hit your 5-hour limit". */
+const SUBAGENT_LIMIT_TEXT = /\bYou['’]ve (?:hit|reached) your\b.*\blimit\b/;
 
 /** What the stream needs from the driver around it. */
 export interface StreamHost {
@@ -404,7 +406,8 @@ export class ClaudeStream {
         if (["completed", "failed", "killed"].includes(m.patch?.status)) this.taskEnded(m.task_id, m.patch.status === "killed" ? "stopped" : m.patch.status, m.patch.error);
         return;
       case "task_notification":
-        this.taskEnded(m.task_id, m.status);
+        // A failed one's summary says why (the error): the plan limit's is told to the main session.
+        this.taskEnded(m.task_id, m.status, undefined, m.status === "failed" && typeof m.summary === "string" ? m.summary : undefined);
         return;
       case "background_tasks_changed":
         // The level signal: a background task no longer listed has ended, even if its edge was
@@ -537,8 +540,10 @@ export class ClaudeStream {
     else this.user(t, m);
   }
 
-  private taskEnded(taskId: string | undefined, status?: string, error?: string) {
+  private taskEnded(taskId: string | undefined, status?: string, error?: string, summary?: string) {
     if (!taskId) return;
+    // A background subagent the plan limit stopped: its main agent can resume it by its id (SPEC §10).
+    const limited = status === "failed" && this.background.has(taskId) && [error, summary].some((x) => !!x && SUBAGENT_LIMIT_TEXT.test(x));
     this.running.delete(taskId);
     this.background.delete(taskId);
     // Not from `listed`: a subagent's notification can come while its own watchers still run, and
@@ -551,7 +556,7 @@ export class ClaudeStream {
     if (status === "failed") t.sink.event({ type: "msg", msg: notice(`n-${taskId}-end`, Date.now(), error ? `The subagent failed: ${error}` : "The subagent failed.", "error") });
     if (status === "stopped") t.sink.event({ type: "msg", msg: notice(`n-${taskId}-end`, Date.now(), "Stopped") });
     // Its card in the parent can still say running for a background agent: its result came early.
-    t.sink.ended?.();
+    t.sink.ended?.(limited ? { planLimit: true, resumeId: taskId } : undefined);
   }
 
   /** Everything is done: what was kept about ended subagents goes (a long session has hundreds). */

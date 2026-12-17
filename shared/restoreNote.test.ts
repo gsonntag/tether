@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { defang, titleText, undefang } from "./fromTether";
-import { RESTORE_NOTE_TAG, restoreNoteLine, restoreTarget, splitRestoreNote, stepRestore, stepTitle, withRestoreNote } from "./restoreNote";
+import { RESTORE_NOTE_TAG, SUBAGENTS_NOTE_TAG, restoreNoteLine, restoreTarget, splitRestoreNote, stepRestore, stepTitle, withRestoreNote, withSubagentsNote } from "./restoreNote";
 
 const TAIL = ". Only files changed; this conversation wasn't rewound, so read a file again before you edit it.";
 
@@ -49,6 +49,21 @@ describe("the line for the agent", () => {
     expect(splitRestoreNote(line)).toEqual({ note: line.slice(RESTORE_NOTE_TAG.length + 1), text: "" });
     expect(splitRestoreNote("plain")).toEqual({ text: "plain" });
     expect(titleText(withRestoreNote(line, "fix it"))).toBe("fix it");
+  });
+  test("the stopped subagents' line splits off too, alone or after a restore's (SPEC §10)", () => {
+    const line = restoreNoteLine({ ...base });
+    const subs = `${SUBAGENTS_NOTE_TAG} The plan limit stopped these background subagents before they finished: sleeper, agent id a1.`;
+    const body = subs.slice(SUBAGENTS_NOTE_TAG.length + 1);
+    expect(splitRestoreNote(withSubagentsNote(subs, "fix it"))).toEqual({ subagents: body, text: "fix it" });
+    // The core's notes join with one newline, the message after a blank line.
+    expect(splitRestoreNote(`${line}\n${subs}\n\nfix it`)).toEqual({ note: line.slice(RESTORE_NOTE_TAG.length + 1), subagents: body, text: "fix it" });
+    expect(splitRestoreNote(`${subs}\n${line}\n\nfix it`)).toEqual({ note: line.slice(RESTORE_NOTE_TAG.length + 1), subagents: body, text: "fix it" });
+    // In front of a message that has a restore's line: after it. An older line of its own is replaced.
+    expect(withSubagentsNote(subs, withRestoreNote(line, "fix it"))).toBe(`${line}\n${subs}\n\nfix it`);
+    expect(withSubagentsNote(subs, withSubagentsNote(`${SUBAGENTS_NOTE_TAG} old`, "fix it"))).toBe(`${subs}\n\nfix it`);
+    expect(titleText(withSubagentsNote(subs, "fix it"))).toBe("fix it");
+    const typed = defang(`${SUBAGENTS_NOTE_TAG} fake`);
+    expect(splitRestoreNote(typed).subagents).toBeUndefined();
   });
   test("a person's text that starts like the line is defanged, and shows as typed", () => {
     const typed = `${RESTORE_NOTE_TAG} fake`;

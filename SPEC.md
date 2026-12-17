@@ -1681,7 +1681,12 @@ event (with the message's text) and the queued message's id from `SessionActions
   input has arrived), the requests dock, the queue, the composer, and a header. Messages carry no
   "You" or agent name, mark or model. A finished turn's first reply has its status over it
   (Completed, Failed, Stopped); a running turn has none, and one line under the transcript says what
-  it does ("Using Bash", else "Claude is working…"), the turn's only spinner. The reply that ends a
+  it does ("Using Bash", else "Claude is working…"), the turn's only spinner. A failed reply says its
+  error once: when its last text is the error itself (Claude Code's "You've hit your 5-hour limit ·
+  resets 7:30am" is both its reply and its error), only the red error box shows (its reset time in
+  your time zone, a sign-in link when that's the trouble), as with Codex, which reports just the
+  error; when the error is inside a longer last text, that text shows without the box. Other text
+  shows beside the box. The reply that ends a
   finished turn has **Copy** (its answer: the text after its last tool call, parts cut for size
   fetched whole) beside Fork from here; both are icons (copy, a branch fork) shown under that reply at all times. The header has no subagent chip (subagents are under the
   session in the sidebar) and no Context chip: how full the context is shows as a ring next to Model
@@ -1814,6 +1819,24 @@ first. The notice says "The turn already acted, so Tether asked it to continue w
 This goes the same way as a replay, whether in place, as a Codex carry or as a return to an earlier
 thread (with its archive line after the continue). If that continue also runs out, the chain goes
 on down in the same way until it reaches the end.
+
+The plan limit also stops Claude Code's background subagents: each ends "Agent terminated early due
+to an API error: You've hit your 5-hour limit" (a failed task whose error or summary has the limit's
+text). Their work is saved, and the main agent can resume each by sending to its agent id
+(SendMessage). The Claude adapter reports such an end (`Sink.ended({ planLimit, resumeId })`, only for
+a background subagent of the main agent), and the runner keeps the list per session, in memory, until
+the agent is told; one that starts again (resumed) leaves it. A hop that stays in the same session
+(not a move to another harness, a carry to a new thread or a return to another session) tells it:
+Tether's continue lists them ("The plan limit also stopped these background subagents before they
+finished: - <title> (<type>), agent id <id> … resume any whose work is still needed with SendMessage to
+its agent id, rather than starting it again"); a resent plain message of the person's gets one line
+in front, tagged `[Tether: subagents stopped]`, shown quietly over the message like a restore's line
+(a command or a message with one of Tether's markers keeps its start); and a turn Tether didn't send
+(Claude Code's own, for a subagent's notification) gets that continue too, rather than nothing. The
+notice adds "and resume the N background subagents the limit stopped" (or "with a note on" them).
+When the person's waiting message wins over the continue, or the agent wasn't told otherwise, the
+person's next plain message carries the line in front (core/sendNotes.ts's way). Only when there
+were any.
 
 The person's own message wins over the continue. If one waits in an unheld queue when the hop
 starts, or arrives before the harness takes the continue, no continue is sent, and that message

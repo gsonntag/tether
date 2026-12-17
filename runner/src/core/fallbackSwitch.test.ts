@@ -14,8 +14,8 @@ import { QueueDeferred, SendCancelled, type PlanIdentity } from "./adapter";
 import { RequestBroker } from "./broker";
 import { EventBus } from "./bus";
 import type { CoreEvents } from "./events";
-import { FakeAdapter, type Step } from "./fakeAdapter";
-import { FALLBACK_CONTINUE_TEXT, LiveControl } from "./live";
+import { FakeAdapter, subagent, type Step } from "./fakeAdapter";
+import { FALLBACK_CONTINUE_TEXT, LiveControl, fallbackContinueText, stoppedSubagentsLine } from "./live";
 import { Prefs } from "./prefs";
 import { SessionCore } from "./sessions";
 import { SendNotes } from "./sendNotes";
@@ -2347,5 +2347,123 @@ describe("multi-account fallback hops & provisionalStart", () => {
     expect(t.codex!.drivers.filter((d) => d.nativeId === "c-go").flatMap((d) => d.sent)).toEqual([FALLBACK_CONTINUE_TEXT]);
     expect(t.prefs.get("codex:cx1").nextSource).toBeUndefined();
     expect(notices(await t.core.open("codex:cx1"))).toEqual(["Hit its limit. Next source: step 1 · OpenAI API key. The turn already acted, so Tether asked it to continue where it stopped."]);
+  });
+});
+
+describe("background subagents the plan limit stopped (SPEC §10)", () => {
+  // Three background subagents: the limit stops two (Claude Code: "Agent terminated early due to an
+  // API error: You've hit your 5-hour limit"), one had finished.
+  const stops: Step[] = [
+    subagent("one/a1", "toolu_A"),
+    subagent("one/a2", "toolu_B"),
+    subagent("one/a3", "toolu_C"),
+    (_s, d) => {
+      d.children.get("one/a1")!.ended?.({ planLimit: true, resumeId: "a1" });
+      d.children.get("one/a2")!.ended?.({ planLimit: true, resumeId: "a2" });
+      d.children.get("one/a3")!.ended?.();
+    },
+  ];
+  const stopped = [
+    { childId: "claude:one/a1", title: "Count lines", agentType: "general-purpose", resumeId: "a1" },
+    { childId: "claude:one/a2", title: "Count lines", agentType: "general-purpose", resumeId: "a2" },
+  ];
+  const onKey = (t: ReturnType<typeof setup>, plan: Step[]) => {
+    t.adapter.script = () => t.adapter.drivers.at(-1)!.opts.credential?.source === "anthropic" ? [(s) => at(s, KEY as any), reply] : [(s) => at(s), ...plan];
+  };
+  const left = (t: ReturnType<typeof setup>) => (t.live as any).limitStopped.get("claude:one");
+
+  test("the turn acted: Tether's continue lists them with their agent ids, to resume with SendMessage", async () => {
+    const t = setup();
+    onKey(t, [tool, ...stops, limit()]);
+    await t.live.send("claude:one", "fix it");
+    const s = await settled(t, () => t.adapter.drivers[1]?.sent.length === 1);
+    await Bun.sleep(30);
+    const text = fallbackContinueText(stopped);
+    expect(t.adapter.drivers[1]!.sent).toEqual([text]);
+    expect(text).toStartWith(`${FALLBACK_CONTINUE_TEXT}\nThe plan limit also stopped these background subagents before they finished:\n`);
+    expect(text).toContain("- Count lines (general-purpose), agent id a1\n- Count lines (general-purpose), agent id a2\n");
+    expect(text).toContain("resume any whose work is still needed with SendMessage to its agent id, rather than starting it again");
+    expect(notices(s)).toEqual(["Hit its limit. Switched to step 1 · Anthropic API key. The turn already acted, so Tether asked it to continue where it stopped and resume the 2 background subagents the limit stopped."]);
+    // Told once: the person's next message goes as typed.
+    expect(left(t)).toBeUndefined();
+    await t.live.send(s.id, "next");
+    expect(t.adapter.drivers[1]!.sent[1]).toBe("next");
+  });
+
+  test("none stopped (or one only finished): the plain continue", async () => {
+    const t = setup();
+    onKey(t, [tool, subagent("one/a3", "toolu_C"), (_s, d) => d.children.get("one/a3")!.ended?.(), limit()]);
+    await t.live.send("claude:one", "fix it");
+    await settled(t, () => t.adapter.drivers[1]?.sent.length === 1);
+    expect(t.adapter.drivers[1]!.sent).toEqual([FALLBACK_CONTINUE_TEXT]);
+    expect(fallbackContinueText([])).toBe(FALLBACK_CONTINUE_TEXT);
+  });
+
+  test("the turn didn't act: your message is resent with Tether's line about them in front", async () => {
+    const t = setup();
+    onKey(t, [...stops, limit()]);
+    await t.live.send("claude:one", "fix it");
+    const s = await settled(t, () => t.adapter.drivers[1]?.sent.length === 1);
+    await Bun.sleep(30);
+    const line = stoppedSubagentsLine(stopped);
+    expect(line).toStartWith("[Tether: subagents stopped] The plan limit stopped these background subagents before they finished: Count lines (general-purpose), agent id a1; Count lines (general-purpose), agent id a2. ");
+    expect(t.adapter.drivers[1]!.sent).toEqual([`${line}\n\nfix it`]);
+    expect(notices(s)).toEqual(["Hit its limit. Switched to step 1 · Anthropic API key. Resending your message, with a note on the 2 background subagents the limit stopped."]);
+    // The quote a later move uses is still only what you wrote.
+    expect(t.prefs.get(s.id).fallbackProgress?.lastUserText).toBe("fix it");
+    expect(left(t)).toBeUndefined();
+  });
+
+  test("a resent command keeps its start: the line waits for your next plain message", async () => {
+    const t = setup();
+    onKey(t, [...stops, limit()]);
+    await t.live.send("claude:one", "/review");
+    const s = await settled(t, () => t.adapter.drivers[1]?.sent.length === 1);
+    await Bun.sleep(30);
+    expect(t.adapter.drivers[1]!.sent).toEqual(["/review"]);
+    expect(notices(s)).toEqual(["Hit its limit. Switched to step 1 · Anthropic API key. Resending your message."]);
+    await t.live.send(s.id, "and now?");
+    expect(t.adapter.drivers[1]!.sent[1]).toBe(`${stoppedSubagentsLine(stopped)}\n\nand now?`);
+    expect(left(t)).toBeUndefined();
+  });
+
+  test("a turn Tether didn't send (Claude Code's own): they still get a continue, not nothing", async () => {
+    const t = setup();
+    (t.live as any).limitStopped.set("claude:one", stopped);
+    t.adapter.script = () => [(s) => at(s, KEY as any), reply];
+    expect(await hopWithNothingToSend(t, "claude:one")).toBe(true);
+    const s = await settled(t, () => t.adapter.drivers[0]?.sent.length === 1);
+    expect(t.adapter.drivers[0]!.sent).toEqual([fallbackContinueText(stopped)]);
+    expect(notices(s)).toEqual(["Hit its limit. Switched to step 1 · Anthropic API key. Tether asked it to resume the 2 background subagents the limit stopped."]);
+    expect(left(t)).toBeUndefined();
+  });
+
+  test("your waiting message wins over the continue, and carries the line in front", async () => {
+    const t = setup();
+    let release!: () => void, starting!: () => void;
+    const gate = new Promise<void>((r) => (release = r)), started = new Promise<void>((r) => (starting = r));
+    t.adapter.onStart = async (opts) => { if (opts.credential?.source === "anthropic") { starting(); await gate; } };
+    onKey(t, [tool, ...stops, limit()]);
+    await t.live.send("claude:one", "fix it");
+    await started;
+    await t.live.send("claude:one", "do this instead");
+    release();
+    const s = await settled(t, () => t.adapter.drivers[1]?.sent.length === 1);
+    await Bun.sleep(30);
+    expect(t.adapter.drivers.map((d) => d.sent)).toEqual([["fix it"], [`${stoppedSubagentsLine(stopped)}\n\ndo this instead`]]);
+    expect(notices(s)[0]).toBe("Hit its limit. Switched to step 1 · Anthropic API key. The turn already acted. Your waiting message goes next.");
+    expect(left(t)).toBeUndefined();
+  });
+
+  test("one started again (resumed) leaves the list", async () => {
+    const t = setup({ ticked: false });
+    onKey(t, [...stops, limit()]);
+    await t.live.send("claude:one", "fix it");
+    await settled(t, () => true);
+    expect(left(t)?.map((a: any) => a.resumeId)).toEqual(["a1", "a2"]);
+    t.adapter.script = () => [subagent("one/a1", "toolu_A"), reply];
+    await t.live.send("claude:one", "/noop");
+    await settled(t, () => t.adapter.drivers[0]!.sent.length === 2);
+    expect(left(t)?.map((a: any) => a.resumeId)).toEqual(["a2"]);
   });
 });

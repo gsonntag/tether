@@ -236,6 +236,25 @@ function ForkIcon() {
   );
 }
 
+const flat = (t: string) => t.replace(/\s+/g, " ").trim();
+
+/**
+ * A failed reply says its error once (SPEC §10 Session view): when its last text is the error itself (Claude Code's
+ * "You've hit your 5-hour limit" is both its reply and the turn's error), that text is hidden and the
+ * error box stays, as a harness that reports only the error shows it; when the error is inside a
+ * longer last text, the text stays and the box goes. Different text shows both.
+ */
+export function errorEcho(parts: readonly Part[], error: string): { hide?: number; box: boolean } {
+  const e = flat(error);
+  let i = parts.length - 1;
+  while (i >= 0 && parts[i]!.type !== "text") i--;
+  const last = i >= 0 ? parts[i]! : undefined;
+  if (!e || last?.type !== "text") return { box: true };
+  const t = flat(last.text);
+  if (t === e) return { hide: i, box: true };
+  return { box: !t.includes(e) };
+}
+
 export const Message = memo(function Message({ msg, failed, forkable, endsTurn, turn, turnState, turnModel, meta }: {
   msg: Msg;
   failed?: boolean;
@@ -295,6 +314,7 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
     if (p) parts.push(p);
   }
   const missing = Array.from({ length: omitted }, (_, i) => msg.parts.length + i).filter((i) => !full[i]);
+  const echo = msg.role === "assistant" && msg.error ? errorEcho(msg.parts, msg.error) : undefined;
   const cutFor = (i: number) => (isCut(parts[i]!) && !full[i] ? <CutNote loading={loading.includes(i)} error={error} onLoad={() => load([i])} /> : undefined);
 
   // A `!` command you ran, and the message that carried its output to the agent.
@@ -351,14 +371,17 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
     const via = msg.origin && Object.hasOwn(TEXTED_VIA, msg.origin.kind) ? (msg.origin.kind as TextedKind) : parts.flatMap((p) => (p.type === "text" ? [fromTexted(p.text)?.kind] : [])).find(Boolean);
     const texted = !!via;
     // After a restore, the message went with a line for the agent in front (shared/restoreNote.ts):
-    // shown over the message, quietly, as the agent got it.
+    // shown over the message, quietly, as the agent got it. Also the fallback chain's line about
+    // background subagents the plan limit stopped (SPEC §10).
     let restoreNote: string | undefined;
+    let subagentsNote: string | undefined;
     const shownParts = parts.map((p, i) => {
       if (p.type !== "text") return p;
       let text = p.text;
       if (i === parts.findIndex((x) => x.type === "text")) {
         const n = splitRestoreNote(text);
         restoreNote = n.note;
+        subagentsNote = n.subagents;
         text = n.text;
       }
       // What a person typed that began like one of Tether's own messages carries an invisible mark
@@ -380,6 +403,12 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
           <div className="t-restore-note" title="Tether told the agent this with your message">
             <ArrowUturnLeftIcon aria-hidden />
             <span>{restoreNote}</span>
+          </div>
+        )}
+        {subagentsNote && (
+          <div className="t-restore-note" title="Tether told the agent this with your message">
+            <StopCircleIcon aria-hidden />
+            <span>{subagentsNote}</span>
           </div>
         )}
         {shownParts.map((p, i) =>
@@ -419,11 +448,13 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
       {turn && <TurnHeadRow status={turn} state={turnState ?? "done"} model={turnModel} />}
       {/* The reply itself, without its turn head (the e2e scripts read it). */}
       <div className="t-parts" data-testid="reply">
-        {parts.map((p, i) => (
-          <PartView key={i} rowKey={`${msg.id}:${i}`} part={p} streaming={!!msg.streaming && i === parts.length - 1} cut={cutFor(i)} root={projectPath} />
-        ))}
+        {parts.map((p, i) =>
+          i === echo?.hide ? null : <PartView key={i} rowKey={`${msg.id}:${i}`} part={p} streaming={!!msg.streaming && i === parts.length - 1} cut={cutFor(i)} root={projectPath} />,
+        )}
         {missing.length > 0 && <CutNote loading={missing.some((i) => loading.includes(i))} error={error} onLoad={() => load(missing)} />}
-        {msg.error && <div className="t-msg-error">{localizeUsageLimitRetry(msg.error, undefined, msg.ts)}{needsHarnessLogin(msg.error) && <>{" "}{loginLink}</>}</div>}
+        {msg.error && (echo?.box === false
+          ? needsHarnessLogin(msg.error) && <div className="t-msg-error">{loginLink}</div>
+          : <div className="t-msg-error">{localizeUsageLimitRetry(msg.error, undefined, msg.ts)}{needsHarnessLogin(msg.error) && <>{" "}{loginLink}</>}</div>)}
         {((forkable && fork) || endsTurn) && (
           <div className="t-reply-actions">
             {endsTurn && <CopyReply msgId={msg.id} parts={parts} full={full} />}

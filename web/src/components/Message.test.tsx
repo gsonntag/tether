@@ -54,3 +54,45 @@ test("a question's Run and Cancel only for someone who may send: not for a view-
   expect(shown(true)).not.toContain(">Cancel<");
   expect(shown(true)).toContain("Run it?");
 });
+
+test("a failed reply whose text is its error says it once, in the error box", async () => {
+  const { errorEcho } = await import("./Message");
+  const limit = "You've hit your 5-hour limit · resets 7:30am (UTC)";
+  // Claude Code's limit reply: the same words as text and as the error.
+  const out = html({ id: "e1", role: "assistant", ts: 2, parts: [{ type: "text", text: limit }], error: limit });
+  expect(out.split("hit your 5-hour limit").length - 1).toBe(1);
+  expect(out).toContain('class="t-msg-error"');
+  expect(out).not.toContain('class="t-text');
+  // Codex's: the error alone, the same box.
+  const codex = html({ id: "e2", role: "assistant", ts: 2, parts: [], error: limit });
+  expect(codex.split("hit your 5-hour limit").length - 1).toBe(1);
+  expect(codex).toContain('class="t-msg-error"');
+  // Whitespace aside, it's the same text.
+  expect(errorEcho([{ type: "text", text: `  ${limit}\n` }], limit)).toEqual({ hide: 0, box: true });
+  // Only the last text counts: an earlier part and a tool after it stay.
+  expect(errorEcho([{ type: "text", text: "Looking." }, { type: "text", text: limit }, { type: "tool", id: "c", name: "Bash", kind: "shell", input: {}, status: "error" }], limit)).toEqual({ hide: 1, box: true });
+});
+
+test("an error inside a longer reply shows the reply without the box; different text shows both", async () => {
+  const { errorEcho } = await import("./Message");
+  const err = "Overloaded";
+  const longer = html({ id: "e3", role: "assistant", ts: 2, parts: [{ type: "text", text: "I stopped: Overloaded. Try again in a minute." }], error: err });
+  expect(longer).toContain("Try again in a minute.");
+  expect(longer).not.toContain('class="t-msg-error"');
+  expect(errorEcho([{ type: "text", text: "I stopped: Overloaded." }], err)).toEqual({ box: false });
+  const other = html({ id: "e4", role: "assistant", ts: 2, parts: [{ type: "text", text: "Half done." }], error: "Connection reset" });
+  expect(other).toContain("Half done.");
+  expect(other).toContain('class="t-text');
+  expect(other).toContain('class="t-msg-error"');
+  expect(other).toContain("Connection reset");
+  expect(errorEcho([], "x")).toEqual({ box: true });
+});
+
+test("Tether's line about stopped subagents shows quietly over your message, not as what you typed", () => {
+  const line = "[Tether: subagents stopped] The plan limit stopped these background subagents before they finished: sleeper, agent id a1.";
+  const out = html(user(`${line}\n\nfix it`));
+  expect(out).toContain('class="t-restore-note"');
+  expect(out).toContain("The plan limit stopped these background subagents");
+  expect(out).not.toContain("[Tether: subagents stopped]");
+  expect(out).toContain(">fix it<");
+});
