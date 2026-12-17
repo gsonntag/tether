@@ -26,9 +26,17 @@ import type { PushKeys, PushPayload } from "../../../../shared/protocol";
 import { subUpstream, type PushSub } from "./store";
 import { PRIMARY } from "../../core/upstreams";
 
+/** What a server knew this runner by when it gave its keys (ModuleContext.upstreamIdentity). */
+export interface PushIdentity {
+  runnerId: string;
+  appUrl?: string;
+}
+
 export interface Sender {
   /** keys from `upstream`, or (none given) from any server */
   ready(upstream?: string): boolean;
+  /** what `upstream` knew this runner by when it gave its keys; undefined when not recorded */
+  identity?(upstream: string): PushIdentity | undefined;
   /** true when the push service says the subscription is gone (drop it) */
   send(sub: PushSub, payload: PushPayload, throwErrors?: boolean): Promise<boolean>;
 }
@@ -73,8 +81,20 @@ export class PushSender implements Sender {
    */
   private keys = new Map<string, PushKeys>();
 
-  setKeys(k: PushKeys | undefined, upstream: string = PRIMARY) {
-    if (k) this.keys.set(upstream, k);
+  /**
+   * What each server knew this runner by when it gave its keys: its devices' pushes carry that id
+   * and are signed as that server (its app URL), even after its upstream file is gone.
+   */
+  private who = new Map<string, PushIdentity>();
+
+  setKeys(k: PushKeys | undefined, upstream: string = PRIMARY, who?: PushIdentity) {
+    if (!k) return;
+    this.keys.set(upstream, k);
+    if (who) this.who.set(upstream, who);
+  }
+
+  identity(upstream: string): PushIdentity | undefined {
+    return this.who.get(upstream);
   }
 
   /** Keys from `upstream`, or (none given) from any server. */
@@ -101,7 +121,7 @@ export class PushSender implements Sender {
       // web-push builds the request (encryption, VAPID); fetch sends it (any proxy applies, and a
       // local test push service on http works).
       const d = webpush.generateRequestDetails({ endpoint: sub.endpoint, keys: sub.keys }, JSON.stringify(payload), {
-        vapidDetails: { subject: pushSubject(k.subject, typeof this.appUrlNow === "function" ? this.appUrlNow(subUpstream(sub)) : this.appUrlNow), publicKey: k.publicKey, privateKey: k.privateKey },
+        vapidDetails: { subject: pushSubject(k.subject, this.who.get(subUpstream(sub))?.appUrl ?? (typeof this.appUrlNow === "function" ? this.appUrlNow(subUpstream(sub)) : this.appUrlNow)), publicKey: k.publicKey, privateKey: k.privateKey },
         TTL: 24 * 3600,
         urgency: payload.kind === "request" ? "high" : "normal",
         // A newer "finished" for a session replaces one not yet delivered; requests all arrive.

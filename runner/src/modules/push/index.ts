@@ -120,7 +120,7 @@ export class Notifier {
         .list()
         .filter((s) => !skip.has(s.deviceId))
         // The id the device's server knows this runner by: its link opens the session there.
-        .map((s) => this.sender.send(s, { ...p, kind, runnerId: runnerIdVia(this.ctx, subUpstream(s)), ts }).then((gone) => gone && this.store.remove(s.endpoint))),
+        .map((s) => this.sender.send(s, { ...p, kind, runnerId: this.sender.identity?.(subUpstream(s))?.runnerId ?? runnerIdVia(this.ctx, subUpstream(s)), ts }).then((gone) => gone && this.store.remove(s.endpoint))),
     );
   }
 
@@ -181,7 +181,8 @@ export const pushModule: Module = {
     const n = new Notifier(ctx, store, sender);
     const later = (ms: number, f: () => Promise<void>) => setTimeout(() => void f().catch((e) => ctx.log(`notify failed: ${e?.message ?? e}`)), ms);
     const offs = [
-      ctx.bus.on("connected", ({ push, upstream }) => sender.setKeys(push, upstream)),
+      // With its keys, what that server knows this runner by (a cloud upstream's own id and app URL).
+      ctx.bus.on("connected", ({ push, upstream }) => sender.setKeys(push, upstream, ctx.upstreamIdentity?.(upstream))),
       ctx.bus.on("requestOpened", ({ request }) => void later(REQUEST_DELAY_MS, () => n.request(request))),
       // waiting: the end the turn would have told, held back while the chain tried the next step.
       ctx.bus.on("fallbackStatus", ({ sessionId, status, error }) => void (status === "waiting"
@@ -216,7 +217,7 @@ export const pushModule: Module = {
       const sub = store.get(str(a.endpoint, "endpoint"));
       if (!sub) throw new Error("This device isn't subscribed on this runner.");
       if (!sender.ready(subUpstream(sub))) throw new Error("The app has no push keys yet (TETHER_VAPID_PUBLIC_KEY, TETHER_VAPID_PRIVATE_KEY).");
-      const gone = await sender.send(sub, { kind: "test", title: "Tether notifications work", body: "You'll hear from your agents here.", runnerId: runnerIdVia(ctx, subUpstream(sub)), ts: Date.now(), tag: "test" }, true);
+      const gone = await sender.send(sub, { kind: "test", title: "Tether notifications work", body: "You'll hear from your agents here.", runnerId: sender.identity(subUpstream(sub))?.runnerId ?? runnerIdVia(ctx, subUpstream(sub)), ts: Date.now(), tag: "test" }, true);
       if (gone) store.remove(sub.endpoint);
       return null;
     });

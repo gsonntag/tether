@@ -889,6 +889,31 @@ describe("a cloud upstream's own runner id and name (foliation-signin T1)", () =
     expect(subjects).toEqual(["https://tether--me.example.dev", "https://primary.example"]);
   });
 
+  test("push: a server's devices keep the id it gave keys under, after its file is gone", async () => {
+    const kb = { ...webpush.generateVAPIDKeys(), subject: "" };
+    class Cap extends PushSender {
+      sent: string[] = [];
+      override async send(_s: any, p: any) {
+        this.sent.push(p.runnerId);
+        return false;
+      }
+    }
+    let sender!: Cap;
+    const { B, r, updir } = await mac({ push: { b: kb }, beforeStart: (r) => {
+      sender = new Cap("https://primary.example", () => {});
+      r.bus.on("connected", ({ push, upstream }) => sender.setKeys(push, upstream, r.look.upstreamIdentity(upstream)));
+    } });
+    expect(sender.identity("cloud")).toEqual({ runnerId: "runner-mac-gavins-mbp", appUrl: B.url });
+    rmSync(join(updir, "cloud.json"));
+    await until(() => !r.upstreams.ids().includes("cloud"));
+    expect(r.look.upstreamIdentity("cloud")).toEqual({ runnerId: "runner-local" });
+    const store = new SubscriptionStore();
+    store.add({ deviceId: "phone", endpoint: "https://142.250.1.1/p", keys: { p256dh: "p", auth: "a" }, upstream: "cloud" });
+    const n = new Notifier({ runnerId: "runner-local", log: () => {}, session: () => undefined, viewersOf: () => [], upstreamIdentity: r.look.upstreamIdentity }, store, sender);
+    await n.notify({ kind: "finished", title: "t", body: "b" });
+    expect(sender.sent).toEqual(["runner-mac-gavins-mbp"]);
+  });
+
   test("4401 service_token_invalid: that upstream backs off long, the others' hello says token_revoked; a new token in the file connects at once", async () => {
     let revoke = false;
     let accepted = [TB];
