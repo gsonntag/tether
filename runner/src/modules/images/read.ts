@@ -8,9 +8,10 @@
 //   must be a regular file, and where the handle really is (Linux: /proc/self/fd/N; elsewhere the
 //   path resolved again, the same file) must not be /proc, /sys or /dev. Folders on the way may be
 //   links (macOS's /tmp is one);
-// - an image by its bytes (PNG, JPEG, GIF, WebP, or a document whose first element is <svg>),
-//   whatever its name says, well formed from start to end (imageType: the whole file is looked at,
-//   once per version): anything else answers `notImage` and none of its bytes;
+// - an image by its bytes (PNG, JPEG, GIF or WebP; never SVG, a document), whatever its name says,
+//   well formed from start to end with the image data its format requires (imageType: the whole
+//   file is read and checked, and its chunks served from those very bytes): anything else answers
+//   `notImage` and none of its bytes;
 // - at most LOCAL_IMAGE_MAX bytes, LOCAL_IMAGE_CHUNK per answer. Every chunk is checked afresh,
 //   bytes included, and must be of the same file as the first (`version`).
 // Never writes. Opens, stats and readlinks are waited on 5 s at most (the files module's `timed`).
@@ -35,15 +36,16 @@ const inSystem = (p: string) => SYSTEM.some((d) => p === d || p.startsWith(d + "
  * The image type a whole file is, if it's one this shows: not just its first bytes, its structure
  * from start to end. A PNG's chunks from IHDR to IEND at the end; a JPEG's segments to its image
  * data, and EOI at the end (padding aside); a GIF's blocks to its trailer at the end; a WebP's RIFF
- * chunks filling its size; an SVG's text with <svg> its first element and last. (What an image
- * carries inside, its pixels or metadata, is the image's: a well-formed image is one.)
+ * chunks filling its size; each with the image data its format requires (PNG IDAT, a JPEG frame,
+ * a GIF image, a WebP bitstream). (What an image carries inside, its pixels or metadata, is the
+ * image's: a well-formed image is one.)
  */
 export function imageType(b: Buffer): string | undefined {
   if (png(b)) return "image/png";
   if (jpeg(b)) return "image/jpeg";
   if (gif(b)) return "image/gif";
   if (webp(b)) return "image/webp";
-  if (isSvg(b)) return "image/svg+xml";
+  // No SVG: it's a document (scripts, links) whose well-formedness this can't vouch for.
   return undefined;
 }
 /** For the tests. */
@@ -57,14 +59,17 @@ const fourCC = (b: Buffer, at: number) => /^[A-Za-z0-9 ]{4}$/.test(b.toString("l
 function png(b: Buffer): boolean {
   if (b.length < 8 + 25 + 12 || !b.subarray(0, 8).equals(PNG_SIGNATURE)) return false;
   let at = 8;
+  let data = false;
   for (let n = 0; n < PIECES_MAX && at + 12 <= b.length; n++) {
     const len = b.readUInt32BE(at);
     const type = b.toString("latin1", at + 4, at + 8);
     if (!/^[A-Za-z]{4}$/.test(type) || len > 0x7fffffff) return false;
     if (n === 0 && (type !== "IHDR" || len !== 13)) return false;
+    if (n > 0 && type === "IHDR") return false;
     const next = at + 12 + len;
     if (next > b.length) return false;
-    if (type === "IEND") return len === 0 && next === b.length;
+    if (type === "IDAT" && len > 0) data = true;
+    if (type === "IEND") return data && len === 0 && next === b.length;
     at = next;
   }
   return false;
@@ -74,6 +79,7 @@ function jpeg(b: Buffer): boolean {
   if (b.length < 6 || b[0] !== 0xff || b[1] !== 0xd8) return false;
   let i = 2;
   let sos = false;
+  let frame = false;
   for (let n = 0; n < PIECES_MAX && i + 4 <= b.length; n++) {
     if (b[i] !== 0xff) return false;
     const marker = b[i + 1]!;
@@ -89,13 +95,21 @@ function jpeg(b: Buffer): boolean {
     if (marker < 0xc0 || marker === 0xd8 || marker === 0xd9) return false;
     const len = b.readUInt16BE(i + 2);
     if (len < 2 || i + 2 + len > b.length) return false;
+    // A frame header (SOF0–SOF15 but DHT, JPG and DAC), with its size and components, before the scan.
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (len < 11 || b.readUInt16BE(i + 5) === 0 || b.readUInt16BE(i + 7) === 0 || len !== 8 + 3 * b[i + 9]!) return false;
+      frame = true;
+    }
     if (marker === 0xda) {
+      if (!frame || len < 8 || len !== 6 + 2 * b[i + 4]!) return false;
       sos = true;
+      i += 2 + len;
       break;
     }
     i += 2 + len;
   }
-  if (!sos) return false;
+  // Image data after the scan's header, then EOI.
+  if (!sos || i >= b.length - 2) return false;
   // EOI at the end, then at most some padding (zeros, 0xFF, white space) that some writers leave.
   let end = b.length;
   while (end > i && (b[end - 1] === 0 || b[end - 1] === 0xff || b[end - 1] === 0x0a || b[end - 1] === 0x0d || b[end - 1] === 0x20) && b.length - end < 4096) end--;
@@ -117,18 +131,25 @@ function gif(b: Buffer): boolean {
     }
     return false;
   };
+  let images = 0;
   for (let n = 0; n < PIECES_MAX; n++) {
     if (i >= b.length) return false;
     const kind = b[i]!;
-    if (kind === 0x3b) return i === b.length - 1;
+    if (kind === 0x3b) return images > 0 && i === b.length - 1;
     if (kind === 0x21) {
       i += 2;
       if (!subBlocks()) return false;
     } else if (kind === 0x2c) {
       if (i + 10 > b.length) return false;
+      if (b.readUInt16LE(i + 5) === 0 || b.readUInt16LE(i + 7) === 0) return false;
       const packed = b[i + 9]!;
-      i += 10 + table(packed) + 1;
+      i += 10 + table(packed);
+      // The LZW code size, then image data.
+      if (i >= b.length || b[i]! < 2 || b[i]! > 11) return false;
+      i++;
+      if (i >= b.length || b[i] === 0) return false;
       if (!subBlocks()) return false;
+      images++;
     } else return false;
   }
   return false;
@@ -140,42 +161,38 @@ function webp(b: Buffer): boolean {
   if (end !== b.length && end + 1 !== b.length) return false;
   if (!/^VP8[ LX]$/.test(b.toString("latin1", 12, 16))) return false;
   let at = 12;
+  let bitstream = false;
   for (let n = 0; n < PIECES_MAX && at < end; n++) {
     if (at + 8 > end || !fourCC(b, at)) return false;
+    const type = b.toString("latin1", at, at + 4);
     const len = b.readUInt32LE(at + 4);
+    if (at + 8 + len > end) return false;
+    // A lossy frame starts with its start code; a lossless one with its signature byte.
+    if (type === "VP8 " && len >= 10 && b[at + 11] === 0x9d && b[at + 12] === 0x01 && b[at + 13] === 0x2a) bitstream = true;
+    if (type === "VP8L" && len >= 5 && b[at + 8] === 0x2f) bitstream = true;
+    if (type === "ANMF" && len > 16) bitstream = true;
     at += 8 + len + (len & 1);
   }
-  return at === end || at === end + 1;
+  return bitstream && (at === end || at === end + 1);
 }
 
 /**
- * An SVG document: UTF-8 text whose first element is <svg>, after only a BOM, white space, an
- * XML declaration, comments, processing instructions and a doctype, and that ends with it. (Text that merely has "<svg" in it
- * somewhere, an HTML page say, isn't one.)
+ * Files looked at lately, by version (device, inode, size, mtime) and path: the bytes that were
+ * checked and their type (null: no image), so an image's chunks come from the bytes that were
+ * checked, never from what's on disk now. Kept HELD_MS, HELD_BYTES in all.
  */
-function isSvg(b: Buffer): boolean {
-  if (!b.length || b.includes(0)) return false;
-  let s: string;
-  try {
-    s = new TextDecoder("utf-8", { fatal: true }).decode(b);
-  } catch {
-    return false;
-  }
-  // It ends as its <svg> does: `</svg>` (or the root closed on itself), then only white space and comments.
-  const tail = s.replace(/(\s|<!--[\s\S]*?-->)*$/, "");
-  if (!/<\/svg\s*>$/i.test(tail) && !/^[^<]*<svg[^<]*\/>$/i.test(tail.replace(/^\ufeff?(\s|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>[]*(\[[\s\S]*?\])?\s*>)*/i, ""))) return false;
-  s = s.replace(/^﻿/, "");
-  for (;;) {
-    const t = s.replace(/^\s+/, "");
-    const skip = /^<\?[\s\S]*?\?>/.exec(t) ?? /^<!--[\s\S]*?-->/.exec(t) ?? /^<!DOCTYPE[^>[]*(\[[\s\S]*?\])?\s*>/i.exec(t);
-    if (!skip) return /^<svg[\s>/]/i.test(t);
-    s = t.slice(skip[0].length);
+const held = new Map<string, { mime: string | null; bytes?: Buffer; at: number }>();
+const HELD_MS = 60_000;
+const HELD_BYTES = 64 * 1024 * 1024;
+function hold(key: string, v: { mime: string | null; bytes?: Buffer; at: number }) {
+  held.delete(key);
+  held.set(key, v);
+  let total = 0;
+  for (const [k, e] of [...held].reverse()) {
+    total += e.bytes?.length ?? 0;
+    if (total > HELD_BYTES || Date.now() - e.at > HELD_MS) held.delete(k);
   }
 }
-
-/** Files looked at, by version (device, inode, size, mtime): the image type, or null for none. */
-const checked = new Map<string, string | null>();
-const CHECKED_KEEP = 256;
 
 const errno = (e: unknown) => (e as NodeJS.ErrnoException).code;
 
@@ -273,19 +290,19 @@ export async function readLocalImage(a: ReadArgs): Promise<LocalImageRead> {
     const version = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`;
     if (offset > 0 && a.version !== version) throw new Error("The image changed while it loaded.");
     if (offset >= st.size && st.size > 0) throw new Error("That's past the image's end.");
-    // The whole file is looked at once per version (it's at most LOCAL_IMAGE_MAX), not per chunk.
-    let whole: Buffer | undefined;
-    let mime = checked.get(version);
-    if (mime === undefined) {
-      whole = await readAt(fh, 0, st.size);
-      mime = (whole.length === st.size && imageType(whole)) || null;
-      checked.delete(version);
-      checked.set(version, mime);
-      while (checked.size > CHECKED_KEEP) checked.delete(checked.keys().next().value!);
+    // The whole file (at most LOCAL_IMAGE_MAX) is read and checked, and its chunks served from
+    // those bytes: a file rewritten meanwhile (even to the same size and mtime) can't slip through.
+    const key = `${version}\u0000${path}`;
+    let got = held.get(key);
+    if (!got || Date.now() - got.at > HELD_MS) {
+      const bytes = await readAt(fh, 0, st.size);
+      const mime = (bytes.length === st.size && imageType(bytes)) || null;
+      got = { mime, ...(mime ? { bytes } : {}), at: Date.now() };
+      hold(key, got);
     }
-    if (!mime) return { kind: "notImage", path };
-    const n = Math.min(LOCAL_IMAGE_CHUNK, st.size - offset);
-    const data = whole ? whole.subarray(offset, offset + n) : await readAt(fh, offset, n);
+    if (!got.mime || !got.bytes) return { kind: "notImage", path };
+    const mime = got.mime;
+    const data = got.bytes.subarray(offset, offset + Math.min(LOCAL_IMAGE_CHUNK, st.size - offset));
     return { kind: "image", mime, size: st.size, offset, data: data.toString("base64"), version, path };
   } finally {
     await fh.close().catch(() => {});

@@ -11,6 +11,8 @@ import type { Msg } from "./transcript";
 export const LOCAL_IMAGE_MAX = 15 * 1024 * 1024;
 /** Bytes per `localImage` answer: base64 of it stays well under a frame (shared/limits.ts FRAME_BYTES_MAX). A multiple of 3, so the chunks' base64 joins into one. */
 export const LOCAL_IMAGE_CHUNK = 768 * 1024;
+/** The types shown (never SVG: a document, with scripts and links, not just an image). */
+export const LOCAL_IMAGE_TYPES: readonly string[] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 /** A longer source isn't looked at. */
 export const LOCAL_SRC_MAX = 4096;
 
@@ -65,7 +67,7 @@ export function localTarget(src: unknown): LocalTarget | undefined {
 /** Names an image by its extension (a link to one opens it as an image; anything else stays a link). */
 export function isImageName(path: string): boolean {
   const name = path.replace(/[?#].*$/, "");
-  return /\.(png|jpe?g|gif|webp|svg)$/i.test(name);
+  return /\.(png|jpe?g|gif|webp)$/i.test(name);
 }
 
 /** Markdown's escapes undone (`\_` is `_`, `&amp;` is `&`), as the parser hands a destination on. */

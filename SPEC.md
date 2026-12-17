@@ -2508,11 +2508,11 @@ for it: any harness, the web app and the Mac app, a runner on an SSH host too (i
 whose source is such a path (shared/localImages.ts `localTarget`: absolute, `file://` with no host or
 `localhost`, `~/…`, relative; never a URL, `//host`, `~user`) loads from the session's runner at once
 and shows in the reply; pressing it opens it full size over the app (Escape, ×, or a press beside it
-closes). A link to such a path named like an image (png, jpg, jpeg, gif, webp, svg) opens it the same
+closes). A link to such a path named like an image (png, jpg, jpeg, gif, webp) opens it the same
 way instead of leaving the app. http(s) images keep "Load image … from <host>". While the reply is
 still being written its images wait ("Image “alt”…"). When it can't show: "Image “alt” not found on
 <runner>.", "Image “alt” too large to show: 23.4 MB (the limit is 15.0 MB).", "<name> on <runner> isn't
-an image.", anything else with Retry; a runner from before it says to update it. The browser keeps
+an image this shows (PNG, JPEG, GIF or WebP).", anything else with Retry; a runner from before it says to update it. The browser keeps
 each image per session (120 at most), so scrolling back doesn't read it again.
 
 **What the runner reads** (op `localImage { sessionId, src, offset?, version? }`, the images module,
@@ -2527,20 +2527,22 @@ runner/src/modules/images): only
   and a FIFO never blocks; it must be a regular file, and where the open handle really is (Linux:
   `/proc/self/fd/N`; elsewhere the path resolved again, the same file) may not be under /proc, /sys or
   /dev. Folders on the way may be links (macOS's /tmp is one). `..` in a source is the path it names;
-- an image by its bytes, whatever its name, well formed from start to end (`imageType`, the whole
-  file looked at once per version): a PNG's chunks from IHDR to IEND at its end; a JPEG's segments
-  to its image data, and EOI at its end (padding aside); a GIF's blocks to its trailer at its end; a
-  WebP's RIFF chunks filling its RIFF size; or an SVG: UTF-8 text whose first element is `<svg>`
-  (after only a BOM, white space, an XML declaration, comments and a doctype) and that ends with it.
-  Anything else answers `notImage` and none of its bytes. (What a well-formed image carries inside,
-  pixels or metadata, is the image's);
-- up to 15 MB (`tooBig` says its size), 768 KB a frame: every chunk is checked afresh, bytes
-  included, and must be of the first's `version` (device, inode, size, mtime), else the browser
-  reads it again once. Each reply text part's destinations are kept with the part (a part is
+- an image by its bytes, whatever its name, well formed from start to end with the image data its
+  format requires (`imageType`): a PNG's chunks from IHDR to IEND at its end, with IDAT; a JPEG's
+  segments through a frame header (SOF) and a scan, then data and EOI at its end (padding aside); a
+  GIF's blocks, at least one image, to its trailer at its end; a WebP's RIFF chunks filling its RIFF
+  size, with a VP8 or VP8L bitstream (or animation frames). Never SVG: it's a document (scripts,
+  links), not just an image. Anything else answers `notImage` and none of its bytes. (What a
+  well-formed image carries inside, pixels or metadata, is the image's);
+- up to 15 MB (`tooBig` says its size), 768 KB a frame. The whole file is read and checked, and
+  its chunks served from those very bytes (kept 60 s, 64 MB in all), so a file rewritten meanwhile,
+  even to the same size and mtime, can't slip through. Every chunk request is checked afresh (the
+  source named, the file opened as above) and must be of the first's `version` (device, inode, size,
+  mtime), else the browser reads it again once. Each reply text part's destinations are kept with the part (a part is
   replaced when its text changes), so one image's chunks don't each parse the transcript.
-A missing file answers `missing` (a source with `%XX` is tried decoded too). Raster images become
-`blob:` URLs; an SVG a `data:` URL, only ever in an `<img>`, so its scripts never run, and opened on
-its own it has no origin (a `blob:` URL would have the app's). Owners, people who drive, and people
+A missing file answers `missing` (a source with `%XX` is tried decoded too). The browser makes a
+`blob:` URL only of PNG, JPEG, GIF or WebP, whatever a runner answers: a `blob:` URL has the app's
+origin, so nothing that could carry script ever gets one. Owners, people who drive, and people
 who view may all use it (`VIEW_OPS`): it shows what the reply shows.
 
 ### Session names

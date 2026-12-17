@@ -1,6 +1,6 @@
 // The loader: chunks joined into one image, of one version (read again once when it changed),
-// SVG as a data: URL (never a blob: URL with the app's origin), kept per session, failures to
-// reach the runner not kept.
+// only raster types (a blob: URL has the app's origin), kept per session, failures to reach the
+// runner not kept.
 
 import { beforeEach, expect, test } from "bun:test";
 import { LOCAL_IMAGE_CHUNK, type LocalImageRead } from "../../shared/localImages";
@@ -44,10 +44,12 @@ test("kept per session: the same image isn't read twice; another session reads i
   expect(r.calls.length).toBe(3);
 });
 
-test("SVG becomes a data: URL", async () => {
-  const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>');
-  const got = await loadLocalImage(runner(svg, "image/svg+xml").read, "r", "s", "/p/a.svg");
-  expect(got.ok && got.url).toBe(`data:image/svg+xml;base64,${b64(svg)}`);
+test("only PNG, JPEG, GIF and WebP: anything else a runner answers isn't shown", async () => {
+  for (const mime of ["image/svg+xml", "text/html", "image/png; charset=x"]) {
+    clearLocalImages();
+    const got = await loadLocalImage(runner(new TextEncoder().encode("<svg onload=alert(1)/>"), mime).read, "r", "s", "/p/a.svg");
+    expect(got).toEqual({ ok: false, why: "notImage", path: "/p/a.png" });
+  }
 });
 
 test("missing, too big, not an image: said, and kept", async () => {

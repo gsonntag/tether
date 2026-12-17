@@ -1,10 +1,10 @@
 // Images a reply names by a path on its runner (SPEC §10 "Images on the runner"), fetched from the
 // runner (`localImage`, chunk by chunk) and kept per session: a row scrolled away and back, or the
-// same image twice, doesn't read it again. Raster images become blob: URLs; an SVG becomes a data:
-// URL, so even opened on its own (a new tab) its scripts never run as the app (a data: URL has no
-// origin; a blob: URL would have the app's).
+// same image twice, doesn't read it again. Only PNG, JPEG, GIF and WebP become blob: URLs: a blob:
+// URL has the app's origin, so a type that can carry script (SVG, HTML) never would, whatever a
+// runner answered.
 
-import { LOCAL_IMAGE_CHUNK, type LocalImageRead } from "../../shared/localImages";
+import { LOCAL_IMAGE_CHUNK, LOCAL_IMAGE_TYPES, type LocalImageRead } from "../../shared/localImages";
 
 export type LocalImage =
   | { ok: true; url: string; mime: string; size: number; path: string }
@@ -32,6 +32,7 @@ async function fetchWhole(read: Read, sessionId: string, src: string, again = tr
   const first = await read({ sessionId, src });
   if (first.kind === "missing" || first.kind === "notImage") return { ok: false, why: first.kind, path: first.path };
   if (first.kind === "tooBig") return { ok: false, why: "tooBig", size: first.size, max: first.max, path: first.path };
+  if (!LOCAL_IMAGE_TYPES.includes(first.mime)) return { ok: false, why: "notImage", path: first.path };
   const chunks = [first.data];
   try {
     for (let at = first.offset + LOCAL_IMAGE_CHUNK; at < first.size; at += LOCAL_IMAGE_CHUNK) {
@@ -43,8 +44,7 @@ async function fetchWhole(read: Read, sessionId: string, src: string, again = tr
     if (again && /changed/.test(String((e as Error)?.message ?? e))) return fetchWhole(read, sessionId, src, false);
     throw e;
   }
-  // Every chunk but the last is a multiple of 3 bytes: their base64 joins into the whole's.
-  const url = first.mime === "image/svg+xml" ? `data:image/svg+xml;base64,${chunks.join("")}` : URL.createObjectURL(new Blob(chunks.map(b64Bytes), { type: first.mime }));
+  const url = URL.createObjectURL(new Blob(chunks.map(b64Bytes), { type: first.mime }));
   return { ok: true, url, mime: first.mime, size: first.size, path: first.path };
 }
 

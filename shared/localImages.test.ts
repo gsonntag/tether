@@ -16,8 +16,8 @@ test("localTarget: the path forms, and URLs left alone", () => {
 });
 
 test("isImageName: by extension, query or fragment aside", () => {
-  for (const p of ["a.png", "/x/A.JPG", "b.jpeg", "c.gif", "d.webp", "e.svg", "f.png?x=1"]) expect(isImageName(p)).toBe(true);
-  for (const p of ["a.txt", "a.png.txt", "png", "/x/y", "a.pdf"]) expect(isImageName(p)).toBe(false);
+  for (const p of ["a.png", "/x/A.JPG", "b.jpeg", "c.gif", "d.webp", "f.png?x=1"]) expect(isImageName(p)).toBe(true);
+  for (const p of ["a.txt", "a.png.txt", "png", "/x/y", "a.pdf", "e.svg"]) expect(isImageName(p)).toBe(false);
 });
 
 test("destinations: images' and links' (inline, reference definitions), not prose or code", () => {

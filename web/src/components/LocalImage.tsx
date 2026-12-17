@@ -57,7 +57,7 @@ function Problem({ state, alt, retry }: { state: Exclude<State, { t: "loading" }
   if (r.why === "notImage")
     return (
       <span className="t-img-problem" title={r.path}>
-        {baseName(r.path)} on {name} isn't an image.
+        {baseName(r.path)} on {name} isn't an image this shows (PNG, JPEG, GIF or WebP).
       </span>
     );
   return (
