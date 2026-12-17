@@ -1498,7 +1498,8 @@ event (with the message's text) and the queued message's id from `SessionActions
 
 - **Other computers (the Mac app).** While Tether on the Mac is open, its local server relays peer
   frames between its runners (`shared/peerLink.ts`; only between one person's runners, only with
-  peer links on: always in local mode, and in the web app unless `TETHER_PEER_LINKS=0`; with an owner
+  peer links on: always in local mode, and in the web app only when its owner opts in with
+  `TETHER_PEER_LINKS=1` (off by default; cross-computer messaging is never on by default); with an owner
   map, runners of tokens listing the same people only). `tether_sessions` also
   lists the other computers' sessions as `<id>@<runner>`, and `tether_send` and `tether_ask` reach
   them. The other runner checks what it would for one of its own (reach, permissions, caps); an ask
@@ -1515,7 +1516,8 @@ event (with the message's text) and the queued message's id from `SessionActions
   (`peers/index.ts` fromRemote), never the sender: the server stamps each forwarded frame with the
   sending connection's runner id, which its token is bound to (`runnerIds.ts`), and only the Mac's
   own token may be `runner-local` (`shared/peerLink.ts` MAC_RUNNER_ID). The web app shows nothing
-  of this and nothing changes there (the cloud relays no peer frames). Threat model: the Mac
+  of this and nothing changes there (the cloud relays no peer frames unless its owner set
+  `TETHER_PEER_LINKS=1`). Threat model: the Mac
   installs and controls its hosts, so the Mac reaching a host adds no power; a host reaching the
   Mac is the escalation the setting guards (a prompt-injected or rogue agent on a less-trusted box),
   and host to host is no wider than before.
