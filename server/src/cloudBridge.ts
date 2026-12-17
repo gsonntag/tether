@@ -98,6 +98,8 @@ export interface CloudBridgeOptions {
 }
 
 type Side = "local" | "cloud";
+/** A link up this long counts as working: its next drop retries from the shortest wait. */
+const STABLE_MS = 60_000;
 type Blocked = { token: string; state: "revoked" | "signedOut" | "forbidden"; until: number };
 
 const tokenId = (token: string) => createHash("sha256").update(token).digest("hex").slice(0, 32);
@@ -213,8 +215,10 @@ export class CloudBridge {
   /** Foliation refused this token: no socket uses it again (revoked: until the file has another one). */
   refused(token: string, state: Blocked["state"]) {
     this.blocked = { token: tokenId(token), state, until: state === "revoked" ? Infinity : this.now() + this.authRetryMs };
-    // Every socket with that token goes now: Foliation would close the rest within a minute anyway.
-    if (state === "revoked") for (const p of this.pairs) p.reset("Your Foliation sign-in was revoked.");
+    // Every socket with that token goes now (Foliation would close the rest within a minute, the web
+    // app within its ticket's 5 minutes): nothing more is routed with a token Foliation refused.
+    const why = state === "revoked" ? "Your Foliation sign-in was revoked." : "Foliation no longer accepts this Mac's sign-in.";
+    for (const p of this.pairs) if (p.usesToken(token)) p.reset(why);
     this.publish();
   }
 
@@ -222,6 +226,12 @@ export class CloudBridge {
     const was = this.mismatch;
     this.mismatch = protocol === this.protocol ? undefined : protocol;
     if (was !== this.mismatch) this.publish();
+  }
+
+  /** How long until a lapsing refusal of the current token ends (never for a revoked one). */
+  unblockIn(): number | undefined {
+    if (!this.blockedNow() || this.blocked!.until === Infinity) return undefined;
+    return Math.max(0, this.blocked!.until - this.now()) + 10;
   }
 
   private blockedNow(): Blocked["state"] | undefined {
@@ -351,6 +361,8 @@ export class CloudPairing {
   private ws?: WebSocket;
   private open = false;
   private helloOk = false;
+  /** when the current socket's hello came: a link that drops soon after keeps backing off */
+  private helloAt = 0;
   private mismatched = false;
   private connToken = "";
   private dialing = false;
@@ -382,6 +394,11 @@ export class CloudPairing {
       send: (data: string) => this.fromRelay(data),
       close: (code?: number, reason?: string) => window.close(code, reason),
     };
+  }
+
+  /** Its web app socket (up or dialling) was opened with this token. */
+  usesToken(token: string) {
+    return !!this.ws && this.connToken === token;
   }
 
   /** Its web app socket is up and speaks our protocol. */
@@ -475,6 +492,8 @@ export class CloudPairing {
     const merged = [...this.local, ...cloud];
     if (flipped.size) this.toWindow(JSON.stringify({ t: "runners", runners: merged.filter((r) => !flipped.has(r.id)) } satisfies ServerToBrowser));
     this.shown = next;
+    // What the window looks at may be on the web app's side only now (its list just came, or a switch).
+    this.sendCloudPresence();
     const frame = localRaw && !cloud.length && !flipped.size ? localRaw : JSON.stringify({ t: "runners", runners: merged } satisfies ServerToBrowser);
     // The web app's lists repeat what the window has whenever its other runners change: only changes go.
     if (!localRaw && frame === this.lastFrame) return;
@@ -541,7 +560,12 @@ export class CloudPairing {
   async connect(): Promise<void> {
     if (this.done || this.ws || this.dialing) return;
     const c = this.bridge.usable();
-    if (!c) return; // the file changing (or the retry after a refusal) calls again
+    if (!c) {
+      // A refusal that lapses (401/403): try then. Otherwise the file changing calls again.
+      const wait = this.bridge.unblockIn();
+      if (wait !== undefined) this.retry(wait);
+      return;
+    }
     clearTimeout(this.retryTimer);
     this.dialing = true;
     const gen = ++this.gen;
@@ -609,15 +633,16 @@ export class CloudPairing {
     }
     if (!isObj(m)) return;
     if (m.t === "hello") {
-      this.bridge.sawProtocol(m.protocol);
-      if (m.protocol !== this.bridge.protocol) {
+      const protocol = typeof m.protocol === "number" && Number.isSafeInteger(m.protocol) ? m.protocol : 0;
+      this.bridge.sawProtocol(protocol);
+      if (protocol !== this.bridge.protocol) {
         this.mismatched = true;
         this.ws?.close(1000, "protocol mismatch");
         return;
       }
       this.helloOk = true;
+      this.helloAt = this.bridge.now();
       this.failures = 0;
-      this.backoff = this.bridge.retryMinMs;
       this.sendCloudPresence();
       this.bridge.publish();
       return;
@@ -679,8 +704,9 @@ export class CloudPairing {
       this.bridge.publish();
       return this.retry(this.bridge.mismatchRetryMs);
     }
-    if (hadHello) {
-      // It was working: try again soon (the web app redeployed, a network blip, a ticket that ran out).
+    if (hadHello && this.bridge.now() - this.helloAt >= STABLE_MS) {
+      // It was working for a while: try again soon (the web app redeployed, a network blip). One that
+      // drops right after its hello, again and again, keeps backing off.
       this.failures = 0;
       this.backoff = this.bridge.retryMinMs;
     }

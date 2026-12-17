@@ -342,6 +342,22 @@ describe("with a sign-in", () => {
     expect(cloud.logs.filter((l) => l.includes("browser")).length).toBeLessThan(3);
   });
 
+  test("what the window looks at on the web app is told to it again after the link comes back", async () => {
+    const cloud = cloudApp();
+    const host = await cloudRunner(cloud, "host-a");
+    const local = localApp();
+    writeCloud(local.file, { url: cloud.url, token: GOOD });
+    const w = await window(local);
+    await until(() => ids(w).includes("host-a@cloud"));
+    send(w, { t: "presence", deviceId: "dev1", runnerId: "host-a", sessionId: "x1" });
+    await until(() => host.frames.some((m) => m.t === "viewers" && m.sessions.x1?.includes("dev1")));
+    // Signed out and in again: the window says nothing new, the web app still learns it.
+    rmSync(local.file);
+    await until(() => host.frames.filter((m) => m.t === "viewers").at(-1).sessions.x1 === undefined);
+    writeCloud(local.file, { url: cloud.url, token: GOOD });
+    await until(() => host.frames.filter((m) => m.t === "viewers").at(-1).sessions.x1?.includes("dev1"));
+  });
+
   test("the file removed: the web app's runners go, the link closes; written again: they're back", async () => {
     const cloud = cloudApp();
     await cloudRunner(cloud, "host-a");
@@ -394,6 +410,25 @@ describe("the web app ends the link", () => {
     await until(() => ids(w).includes("host-a@cloud"), 3000);
     await until(() => cloudState(w)?.state === "connected");
     expect(cloudState(w).notice).toBeUndefined();
+  });
+
+  test("Foliation refusing the token for one window drops every window's link at once; all come back when it answers again", async () => {
+    const cloud = cloudApp();
+    await cloudRunner(cloud, "host-a");
+    const local = localApp({ authRetryMs: 300 });
+    writeCloud(local.file, { url: cloud.url, token: GOOD });
+    const w1 = await window(local);
+    const w2 = await window(local);
+    await until(() => ids(w1).includes("host-a@cloud") && ids(w2).includes("host-a@cloud"));
+    cloud.edge.tickets = false;
+    const w3 = await window(local);
+    await until(() => cloudState(w3)?.state === "signedOut");
+    // Not left until the web app's 5-minute deadline: gone now.
+    await until(() => cloud.relay.stats().browsers === 0);
+    expect(ids(w1)).toEqual([]);
+    expect(cloudState(w1).state).toBe("signedOut");
+    cloud.edge.tickets = true;
+    await until(() => [w1, w2, w3].every((w) => ids(w).includes("host-a@cloud")), 3000);
   });
 
   test("4401 (the app user token revoked): its runners go, the window and app client hear it, nothing redials until a fresh token", async () => {
