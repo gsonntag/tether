@@ -34,7 +34,7 @@ const useRunnerLabel = (runnerId: string) =>
  * The session's title row (Railyard's header): the title (click to rename), its state, then the
  * runner and folder, and `actions` (the session menu, PR, Changes, Terminal, Files, Archive). Under
  * it, only when there's something to say: where it came from, its subagents and side chats,
- * context, and a turn that still runs with older settings. The model, effort, mode and source sit in
+ * and a turn that still runs with older settings. The model, effort, mode, source and context sit in
  * the composer's bar (SessionControls).
  */
 export function SessionHeader({
@@ -157,7 +157,7 @@ export function SessionHeader({
         {/* The menu, Changes, Terminal: pinned outside the chips (which scroll sideways on a phone), always on screen. */}
         {extra && <div className="t-header-pin">{extra}</div>}
       </div>
-      {(origin || readOnly || startedBy || session.startedFrom || children.length > 0 || sideChats || (!isChild && state.context)) && (
+      {(origin || readOnly || startedBy || session.startedFrom || children.length > 0 || sideChats) && (
         <div className="t-header-meta">
           {origin}
           <div className="t-chips t-header-chips">{chips}</div>
@@ -199,7 +199,8 @@ export function SessionHeader({
 /**
  * The session's settings as chips in the composer's bar (Railyard's Model and Effort pickers): the
  * source it draws from (loud on an API key), Model, Effort, the permission mode and the fallback
- * chain. A subagent has none (it runs as its main session says).
+ * chain, then how full the context is (ContextRing), which stays put while the settings scroll
+ * sideways on a narrow bar. A subagent has none (it runs as its main session says).
  */
 export function SessionControls({
   runnerId,
@@ -264,57 +265,60 @@ export function SessionControls({
   if (isChild) return null;
 
   return (
-    <div className={`t-chips t-controls${paid ? " t-paid-chips" : ""}`} data-testid="session-settings">
-      <BillingChip
-        compact
-        runnerId={runnerId}
-        session={session}
-        state={state}
-        capabilities={capabilities}
-        onSwitch={(source) => void call(rpc(runnerId, "setSessionSource", { sessionId: session.id, source }))}
-        onRetryThrottled={canSetRetryThrottled ? (on) => void call(rpc(runnerId, "setRetryThrottled", { sessionId: session.id, on })) : undefined}
-      />
-      {nextBilling && <span className={`t-chip t-chip-info t-next-source${isApiBilling(nextBilling) ? " t-next-api" : ""}`} title={`${nextBillingLabel} from the next start`}>Next: {nextBillingLabel}</span>}
-      <div className="t-chip-options">
-        <ChoiceMenu
-          name="Model"
-          customLabel={session.harness === "codex" && menuSource !== "bedrock" ? "Other model or deployment…" : undefined}
-          value={sourcePending ? pendingPick ?? "" : current?.id ?? state.model}
-          // While the TUI drives, its /model is what runs: Tether shows the last it knew.
-          label={locked ? `Set in the terminal (last seen: ${modelLabel(state.model, models?.models, state.modelResolved)})` : sourcePending ? (pendingPick ? `${menuSource ? pendingPick : modelLabel(pendingPick, models?.models)} on ${pendingBillingLabel}` : `Model on ${pendingBillingLabel}`) : nextTurn(modelLabel(state.model, models?.models, state.modelResolved), turn?.model, state.model)}
-          disabled={locked}
-          choices={(menuSource ? providerModels ?? [] : models?.models ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description }))}
-          onOpen={() => { if (menuSource) refreshSources(); else ensureModels(); }}
-          // A refusal shows in the chat, from the runner.
-          onPick={(model) => {
-            // A deployment or a pick for a source being switched to isn't a model a new session can start on.
-            if (!menuSource && !sourcePending) rememberSetting(session.harness, { model });
-            void rpc(runnerId, "setModel", { sessionId: session.id, model }).catch(() => {});
-          }}
+    <>
+      <div className={`t-chips t-controls${paid ? " t-paid-chips" : ""}`} data-testid="session-settings">
+        <BillingChip
+          compact
+          runnerId={runnerId}
+          session={session}
+          state={state}
+          capabilities={capabilities}
+          onSwitch={(source) => void call(rpc(runnerId, "setSessionSource", { sessionId: session.id, source }))}
+          onRetryThrottled={canSetRetryThrottled ? (on) => void call(rpc(runnerId, "setRetryThrottled", { sessionId: session.id, on })) : undefined}
         />
-        {state.nextDeployment && !sourcePending && <span className="t-chip t-chip-info t-next-deployment" title={`${state.nextDeployment} from the next message`}>Next: {state.nextDeployment}</span>}
-        {(efforts.length > 0 || state.effort) && (
-          <ChoiceMenu name="Effort" value={state.effort} label={locked ? `Set in the terminal (last seen: ${effortLabel(state.effort)})` : nextTurn(effortLabel(state.effort), turn?.effort, state.effort)} disabled={locked} choices={efforts} onOpen={ensureModels} onPick={(effort) => { rememberSetting(session.harness, { effort }); void call(rpc(runnerId, "setEffort", { sessionId: session.id, effort })); }} />
-        )}
-        {session.sideOf ? (
-          <span className="t-chip t-chip-info" title="A side chat reads; it can't change anything (SPEC §16a)">Read only</span>
-        ) : <ChoiceMenu
-          name="Mode"
-          value={state.permissionMode}
-          // While Claude's TUI drives, its mode comes from its status line and hooks: the last they showed.
-          label={locked ? `Set in the terminal (last seen: ${permissionModeLabel(state.permissionMode)})` : nextTurn(permissionModeLabel(state.permissionMode), turn?.permissionMode, state.permissionMode)}
-          disabled={locked}
-          choices={models?.permissionModes ?? []}
-          onOpen={ensureModels}
-          onPick={(mode) => {
-            rememberSetting(session.harness, { mode });
-            void call(rpc(runnerId, "setPermissionMode", { sessionId: session.id, mode }));
-          }}
-        />}
-        <ContextRing context={state.context} compact={compact} />
+        {nextBilling && <span className={`t-chip t-chip-info t-next-source${isApiBilling(nextBilling) ? " t-next-api" : ""}`} title={`${nextBillingLabel} from the next start`}>Next: {nextBillingLabel}</span>}
+        <div className="t-chip-options">
+          <ChoiceMenu
+            name="Model"
+            customLabel={session.harness === "codex" && menuSource !== "bedrock" ? "Other model or deployment…" : undefined}
+            value={sourcePending ? pendingPick ?? "" : current?.id ?? state.model}
+            // While the TUI drives, its /model is what runs: Tether shows the last it knew.
+            label={locked ? `Set in the terminal (last seen: ${modelLabel(state.model, models?.models, state.modelResolved)})` : sourcePending ? (pendingPick ? `${menuSource ? pendingPick : modelLabel(pendingPick, models?.models)} on ${pendingBillingLabel}` : `Model on ${pendingBillingLabel}`) : nextTurn(modelLabel(state.model, models?.models, state.modelResolved), turn?.model, state.model)}
+            disabled={locked}
+            choices={(menuSource ? providerModels ?? [] : models?.models ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description }))}
+            onOpen={() => { if (menuSource) refreshSources(); else ensureModels(); }}
+            // A refusal shows in the chat, from the runner.
+            onPick={(model) => {
+              // A deployment or a pick for a source being switched to isn't a model a new session can start on.
+              if (!menuSource && !sourcePending) rememberSetting(session.harness, { model });
+              void rpc(runnerId, "setModel", { sessionId: session.id, model }).catch(() => {});
+            }}
+          />
+          {state.nextDeployment && !sourcePending && <span className="t-chip t-chip-info t-next-deployment" title={`${state.nextDeployment} from the next message`}>Next: {state.nextDeployment}</span>}
+          {(efforts.length > 0 || state.effort) && (
+            <ChoiceMenu name="Effort" value={state.effort} label={locked ? `Set in the terminal (last seen: ${effortLabel(state.effort)})` : nextTurn(effortLabel(state.effort), turn?.effort, state.effort)} disabled={locked} choices={efforts} onOpen={ensureModels} onPick={(effort) => { rememberSetting(session.harness, { effort }); void call(rpc(runnerId, "setEffort", { sessionId: session.id, effort })); }} />
+          )}
+          {session.sideOf ? (
+            <span className="t-chip t-chip-info" title="A side chat reads; it can't change anything (SPEC §16a)">Read only</span>
+          ) : <ChoiceMenu
+            name="Mode"
+            value={state.permissionMode}
+            // While Claude's TUI drives, its mode comes from its status line and hooks: the last they showed.
+            label={locked ? `Set in the terminal (last seen: ${permissionModeLabel(state.permissionMode)})` : nextTurn(permissionModeLabel(state.permissionMode), turn?.permissionMode, state.permissionMode)}
+            disabled={locked}
+            choices={models?.permissionModes ?? []}
+            onOpen={ensureModels}
+            onPick={(mode) => {
+              rememberSetting(session.harness, { mode });
+              void call(rpc(runnerId, "setPermissionMode", { sessionId: session.id, mode }));
+            }}
+          />}
+        </div>
+        {error && <span className="t-controls-error" role="alert" title={error}>{error}</span>}
       </div>
-      {error && <span className="t-controls-error" role="alert" title={error}>{error}</span>}
-    </div>
+      {/* Out of the settings' scroller: a narrow bar scrolls them, never this off the end. */}
+      {hasContext(state.context) && <div className="t-chips t-context-slot"><ContextRing context={state.context} compact={compact} /></div>}
+    </>
   );
 }
 
@@ -327,12 +331,15 @@ export interface CompactRing {
   wait?: string;
 }
 
+/** A context the runner reported (SPEC §5 Live state: absent is unknown); a zero count is none yet, never "0%". */
+const hasContext = (c?: { used: number; total: number }): c is { used: number; total: number } => !!c && c.total > 0 && c.used > 0;
+
 /**
- * How full the context is, beside the session's settings: only once it's getting full (CONTEXT_WARN).
- * With `compact`, pressing it compacts the conversation.
+ * How full the context is, beside the session's settings, whenever it's known: quiet, then amber from
+ * CONTEXT_WARN and red from CONTEXT_FULL. With `compact`, pressing it compacts the conversation.
  */
 export function ContextRing({ context, compact }: { context?: { used: number; total: number }; compact?: CompactRing }) {
-  if (!context || !context.total || context.used / context.total < CONTEXT_WARN) return null;
+  if (!hasContext(context)) return null;
   const f = Math.min(1, context.used / context.total);
   const r = 6;
   const c = 2 * Math.PI * r;
@@ -345,7 +352,7 @@ export function ContextRing({ context, compact }: { context?: { used: number; to
       <span>{contextPercent(context)}</span>
     </>
   );
-  const cls = `t-chip t-context-ring${f >= 0.9 ? " full" : ""}`;
+  const cls = `t-chip t-context-ring${f >= CONTEXT_FULL ? " full" : f >= CONTEXT_WARN ? " warn" : ""}`;
   if (!compact) return <span className={`${cls} t-chip-info`} title={`${contextDetail(context)} (${contextPercent(context)})`} aria-label={`Context ${contextPercent(context)} full`}>{ring}</span>;
   const wait = compact.wait;
   return (
@@ -361,8 +368,9 @@ export function ContextRing({ context, compact }: { context?: { used: number; to
     </button>
   );
 }
-/** The share of the context from which the ring shows. */
+/** The share of the context from which the ring turns amber, and red. */
 export const CONTEXT_WARN = 0.7;
+export const CONTEXT_FULL = 0.9;
 
 /** A fork's link back to the session it was made from (SPEC §16), by that session's title now. */
 export function ForkedFrom({ runnerId, from }: { runnerId: string; from: NonNullable<SessionSummary["forkedFrom"]> }) {
