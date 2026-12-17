@@ -178,24 +178,44 @@ class MacOnWeb extends EventEmitter {
     this.f.saveState({ mac: next });
   }
 
+  /** The web app signed in to now ("org/slug"), or undefined. */
+  appKey() {
+    const a = this.f.rec?.app;
+    return a ? `${a.org}/${a.slug}` : undefined;
+  }
+
   /**
-   * On once the person picked it (the checklist, or the toggle). Not picked yet (`want` unset): off,
-   * unless this Mac already holds a token or the file (kept as it is; nothing new is made).
+   * The person's pick (true, false) for the web app signed in to now; undefined: not picked yet. A pick
+   * is for the web app it was made with (`wantApp`): signed in to another one, it is asked again.
+   */
+  picked() {
+    const s = this.saved();
+    if (s.want !== true && s.want !== false) return undefined;
+    const app = this.appKey();
+    if (s.wantApp && app && s.wantApp !== app) return undefined;
+    return s.want;
+  }
+
+  /**
+   * On once the person picked it (the checklist, or the toggle). Not picked yet: off, unless this Mac
+   * already holds a token for this web app (kept as it is: an older build put it on). A lost request's
+   * pending entry alone never counts: it is only looked for and revoked.
    */
   want() {
-    const w = this.saved().want;
-    return w === true || (w === undefined && this.holds());
+    const p = this.picked();
+    return p === true || (p === undefined && this.holds());
   }
 
   /** Whether the person hasn't picked yet (the checklist after sign-in, or the toggle). */
   undecided() {
-    return this.saved().want === undefined && !this.holds();
+    return this.picked() === undefined && !this.holds();
   }
 
-  /** A token, a lost request's token, or the runner's file: this Mac is (or was about to be) on the web app. */
+  /** A token of this web app's (any, signed out) with the runner's file: this Mac is on that web app. */
   holds() {
-    const s = this.saved();
-    return !!(s.token || s.pending || this.readFile());
+    const t = this.saved().token;
+    const app = this.appKey();
+    return !!t && !!this.readFile() && (!app || `${t.org}/${t.slug}` === app);
   }
 
   /** The runner's file, when it is there and one of ours (else undefined). */
@@ -404,11 +424,12 @@ class MacOnWeb extends EventEmitter {
 
   /** The toggle. Off: the file goes, then the token is revoked. On: a token and the file. */
   async setWant(on) {
-    this.save({ want: !!on });
+    if (on && !this.f.rec?.app) throw new Error('Sign in to Foliation first.');
+    // The pick is for this web app (signed out, turning it off holds for any).
+    this.save({ want: !!on, wantApp: this.appKey() });
     this.problem = undefined;
     this.retryMs = undefined;
     if (!on) return this.run(() => this.takeOff('turned off'));
-    if (!this.f.rec?.app) throw new Error('Sign in to Foliation first.');
     return this.run(() => this.ensure({ throwRefusal: true }));
   }
 
@@ -427,7 +448,7 @@ class MacOnWeb extends EventEmitter {
    * be. The toggle is off from then on (a later sign-in doesn't put the Mac back on its own).
    */
   takeOffNow() {
-    this.save({ want: false });
+    this.save({ want: false, wantApp: undefined });
     return this.run(() => this.takeOff('taken off'));
   }
 
@@ -442,7 +463,7 @@ class MacOnWeb extends EventEmitter {
     return this.run(async () => {
       if (takeOff && (this.onWeb() || this.saved().token || this.saved().pending)) await this.takeOff('sign out').catch((e) => this.log(`mac-web: taking this Mac off the web app at sign out: ${e.message}`));
       // Taken off (or never on): the next sign-in's checklist asks again; nothing joins before.
-      if (takeOff) this.save({ want: undefined });
+      if (takeOff) this.save({ want: undefined, wantApp: undefined });
       await this.f.signOut();
     });
   }

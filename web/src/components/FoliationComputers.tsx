@@ -157,7 +157,8 @@ export function ComputersSheet({ status, onClose }: { status: FoliationStatus; o
   const { shown } = useWebAppRunners(hosts);
   /** what the person ticked or unticked; the rest follow what's possible now */
   const [picked, setPicked] = useState<Record<string, boolean>>({});
-  const [mac, setMac] = useState(true);
+  // Ticked by default when not picked yet; reopened later (Pick computers…), the Mac's current choice.
+  const [mac, setMac] = useState(!status.mac || !!status.mac.undecided || status.mac.want);
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const app = status.app ? `${status.app.org}/${status.app.slug}` : "the web app";

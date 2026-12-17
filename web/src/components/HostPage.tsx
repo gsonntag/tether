@@ -629,7 +629,8 @@ function ConnectThrough({ host }: { host: HostView }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const signedIn = !!host.link && host.link !== "off";
-  if (!bridge?.setVia || (via === "ssh" && !signedIn)) return null;
+  // Signed out (the app says so, or no link): nothing to pick; a moved host's StillOnWebApp says the rest.
+  if (!bridge?.setVia || (via === "ssh" && (!signedIn || host.signedIn === false))) return null;
   // A guest's runner, or an own host's moved there (its token on the host): on the web app already.
   const guest = (host.use === "guest" || !!host.web) && host.setupDone;
   // From SSH: only once the web app lists its runner and that runner, over SSH, says it's the one there (the app checks again).

@@ -368,7 +368,7 @@ class HostManager extends EventEmitter {
       /** signed in to Foliation now (a moved host's token can be revoked only then) */
       signedIn: !!this.o.web?.signedIn?.(),
       /** taken off the web app, but its token (its runner id's name) still waits to be revoked: valid until then */
-      webTokenLeft: !guest && !h.web && h.runnerId && (this.o.web?.unrevoked?.() ?? []).includes(h.runnerId) ? h.runnerId : null,
+      webTokenLeft: !guest && !h.web && (h.webLeft ?? h.runnerId) && (this.o.web?.unrevoked?.() ?? []).includes(h.webLeft ?? h.runnerId) ? (h.webLeft ?? h.runnerId) : null,
       /** own mode, also running the web app's runner: moved only through the guided steps */
       twoRunners,
       /** own mode, not on the web app: what Move to Foliation would do there (update first, restart, a new id) */
@@ -1260,7 +1260,8 @@ class HostManager extends EventEmitter {
       if (keepIfFileStays) return notes;
     }
     const t = h.web;
-    this.patch(h, { web: undefined });
+    // Its name is kept while the token waits to be revoked (the page says so, whatever its runner id becomes).
+    this.patch(h, { web: undefined, webLeft: t?.name });
     const signedIn = !!this.o.web?.signedIn?.();
     if (t && !(await this.o.web?.revoke(t)) && signedIn) notes.push(`Its token ${t.name} couldn't be revoked yet: Tether tries again later (or revoke it in Foliation).`);
     return notes;

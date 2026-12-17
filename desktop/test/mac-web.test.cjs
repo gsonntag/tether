@@ -58,7 +58,7 @@ async function setup({ fake: fo = {}, signIn = true, mac: mo = {}, upstreams = t
     rmSync(userData, { recursive: true, force: true });
   });
   const s = { fake, f, mac, userData, logs, file: join(upstreamsDir, 'cloud.json'), cloud: join(userData, 'cloud.json'), state: join(userData, 'foliation-state.json') };
-  if (picked) mac.save({ want: true });
+  if (picked) mac.save({ want: true, wantApp: 'acme/tether' });
   f.start();
   mac.start();
   if (signIn) {
@@ -157,6 +157,20 @@ test('sign out taking the Mac off asks again at the next sign-in; kept on the we
   assert.ok(existsSync(o.file));
   assert.equal(o.f.status().mac.want, true);
   assert.equal(o.f.status().mac.undecided, undefined);
+});
+
+test('a lost request left from before (its pending entry) never puts the Mac on at sign-in: its token is found and revoked, nothing made', async () => {
+  const s = await setup({ signIn: false, picked: false });
+  // A create whose answer was lost, still pending after a sign-out that couldn't reach Foliation.
+  s.fake.svc.set('lost', { app: 'acme/tether', name: NAME, role: 'editor', createdAt: s.fake.now(), expiresAt: s.fake.now() + 365 * DAY, token: 'fol_svc_lostlostlostlostlost' });
+  s.mac.save({ pending: { name: NAME, org: 'acme', slug: 'tether', at: s.fake.now() } });
+  assert.equal(s.mac.status().undecided, true);
+  await s.f.signIn('https://tether--acme.localhost');
+  await until('the lost token revoked', () => !s.fake.svc.has('lost') && !read(s.state).mac?.pending && !s.mac.busy);
+  assert.ok(!existsSync(s.file));
+  assert.equal(reqs(s.fake, 'POST', /\/service-tokens$/).length, 0);
+  assert.equal(s.f.status().mac.undecided, true);
+  assert.equal(s.f.status().mac.want, false);
 });
 
 test('picked: a runner-mac token (editor, 365 days) in the runner\'s file, mode 600, and its id in cloud.json', async () => {
@@ -414,7 +428,7 @@ test('the login ends elsewhere: the Mac stays on the web app; signed in again, t
   assert.equal(reqs(s.fake, 'POST', /\/service-tokens$/).length, 1);
 });
 
-test('a token of another web app (signed in to a new one): revoked there, a new one here', async () => {
+test('a token of another web app (signed in to a new one): revoked there; picked again for this one before a new one here', async () => {
   const s = await setup({ fake: { apps: [{ org: 'acme', slug: 'tether', url: APP }, { org: 'labs', slug: 'tether', url: 'http://127.0.0.1:2' }] } });
   await onWeb(s);
   const old = read(s.state).mac.token;
@@ -422,6 +436,11 @@ test('a token of another web app (signed in to a new one): revoked there, a new 
   // A full login (it may revoke in either app), then the other web app.
   s.fake.options.grants = 'ignore';
   await s.f.signIn('labs/tether');
+  // The pick was for acme/tether: off that one, and asked again here (nothing made before).
+  await until('off the old web app', () => !existsSync(s.file) && !s.fake.svc.has(old.id) && !s.mac.busy);
+  assert.equal(s.f.status().mac.undecided, true);
+  assert.equal(reqs(s.fake, 'POST', /\/service-tokens$/).length, 1);
+  await s.mac.setWant(true);
   await until('on the new web app', () => existsSync(s.file) && read(s.file).url === 'http://127.0.0.1:2' && !s.mac.busy);
   assert.ok(!s.fake.svc.has(old.id), 'the old web app\'s token is revoked');
   assert.deepEqual([...s.fake.svc.values()].map((x) => x.app), ['labs/tether']);
