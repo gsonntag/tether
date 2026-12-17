@@ -80,3 +80,9 @@ test("an older runner's cut (start kept, end left out) keeps its note after, wit
   expect(out).toContain("Show all");
   expect(out).not.toContain("Show earlier");
 });
+
+test("a long notice cut to its end says its start is left out, over the text", () => {
+  const out = html({ id: "n1", role: "notice", level: "info", ts: 2, parts: [{ type: "text", text: "the last lines", truncated: 100_000, cutStart: true }] });
+  expect(out.indexOf("The start is left out to load faster.")).toBeLessThan(out.indexOf("the last lines"));
+  expect(out).toContain("Show earlier");
+});

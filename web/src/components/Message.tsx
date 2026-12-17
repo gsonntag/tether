@@ -261,10 +261,13 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
   const before = msg.partsBefore ?? 0;
   const { full, loading, error, load } = useFullParts(msg.id, (i) => msg.parts[i - before]);
   if (msg.role === "notice") {
-    const text = msg.parts.map((p, j) => full[before + j] ?? p).map((p) => (p.type === "text" ? (msg.level === "error" ? localizeUsageLimitRetry(p.text, undefined, msg.ts) : p.text) : "")).join("\n");
-    // A notice too long to send whole (a command's long output): its cut parts load with Show all.
-    const cut = msg.parts.flatMap((p, j) => (isCut(p) && !full[before + j] ? [before + j] : []));
-    const cutNote = cut.length > 0 && <CutNote loading={cut.some((i) => loading.includes(i))} error={error} onLoad={() => load(cut)} />;
+    // A notice too long to send whole (a command's long output) loads the rest as a reply does: any
+    // parts left out and any cut short, all at once (a notice has a few at most).
+    const shownNotice = [...Array.from({ length: before }, (_, i) => full[i]).filter((p): p is Part => !!p), ...msg.parts.map((p, j) => full[before + j] ?? p)];
+    const text = shownNotice.map((p) => (p.type === "text" ? (msg.level === "error" ? localizeUsageLimitRetry(p.text, undefined, msg.ts) : p.text) : "")).join("\n");
+    const cut = [...Array.from({ length: before }, (_, i) => i), ...msg.parts.flatMap((p, j) => (isCut(p) ? [before + j] : []))].filter((i) => !full[i]);
+    const earlierOnly = cut.every((i) => i < before || cutAtStart(msg.parts[i - before]!));
+    const cutNote = cut.length > 0 && <CutNote loading={cut.some((i) => loading.includes(i))} error={error} earlier={earlierOnly ? "The start is left out to load faster." : undefined} onLoad={() => load(cut)} />;
     return (
       <div className={`t-msg notice ${msg.level ?? "info"}`} role={msg.level === "error" ? "alert" : undefined}>
         <Icon icon={msg.level && msg.level !== "info" ? ExclamationTriangleIcon : InformationCircleIcon} size="sm" />
