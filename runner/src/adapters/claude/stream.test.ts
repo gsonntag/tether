@@ -346,8 +346,8 @@ test("a background subagent the plan limit stopped ends with its id to resume it
   const sink = new EndSink();
   const s = new ClaudeStream(sink, { nativeId: "S" });
   const start = (id: string) => s.handle({ type: "system", subtype: "task_started", task_id: id, task_type: "local_agent", subagent_type: "general-purpose", description: `job ${id}`, tool_use_id: `t-${id}` });
-  for (const id of ["bg1", "bg2", "bg3", "fg"]) start(id);
-  s.handle(listed(["bg1", "bg2", "bg3"].map((id) => ({ task_id: id, task_type: "local_agent", description: `job ${id}` }))));
+  for (const id of ["bg1", "bg2", "bg3", "bg4", "fg"]) start(id);
+  s.handle(listed(["bg1", "bg2", "bg3", "bg4"].map((id) => ({ task_id: id, task_type: "local_agent", description: `job ${id}` }))));
   const limitText = "Agent terminated early due to an API error: You've hit your 5-hour limit · resets 7:30am (UTC)";
   // The error on task_updated, or the summary on the notification: whichever comes first.
   s.handle({ type: "system", subtype: "task_updated", task_id: "bg1", patch: { status: "failed", error: limitText } });
@@ -355,10 +355,17 @@ test("a background subagent the plan limit stopped ends with its id to resume it
   // Another failure isn't the limit; a foreground one's caller already saw its error.
   s.handle({ type: "system", subtype: "task_updated", task_id: "bg3", patch: { status: "failed", error: "Agent terminated early due to an API error: Overloaded" } });
   s.handle({ type: "system", subtype: "task_notification", task_id: "fg", status: "failed", summary: limitText });
+  // Failed with no reason first, the limit's text on the notification after: it ends again, as the limit's.
+  s.handle({ type: "system", subtype: "task_updated", task_id: "bg4", patch: { status: "failed" } });
+  expect(ends.get("S/bg4")).toBe("plain");
+  s.handle({ type: "system", subtype: "task_notification", task_id: "bg4", status: "failed", summary: limitText });
+  // Another failure's notification doesn't make it one.
+  s.handle({ type: "system", subtype: "task_notification", task_id: "bg3", status: "failed", summary: "Agent terminated early due to an API error: Overloaded" });
   expect(Object.fromEntries(ends)).toEqual({
     "S/bg1": { planLimit: true, resumeId: "bg1" },
     "S/bg2": { planLimit: true, resumeId: "bg2" },
     "S/bg3": "plain",
+    "S/bg4": { planLimit: true, resumeId: "bg4" },
     "S/fg": "plain",
   });
 });

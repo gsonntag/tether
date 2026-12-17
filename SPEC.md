@@ -1822,7 +1822,7 @@ on down in the same way until it reaches the end.
 
 The plan limit also stops Claude Code's background subagents: each ends "Agent terminated early due
 to an API error: You've hit your 5-hour limit" (a failed task whose error or summary has the limit's
-text). Their work is saved, and the main agent can resume each by sending to its agent id
+text, on the failed task's update or, when that has no reason, on the notification after it). Their work is saved, and the main agent can resume each by sending to its agent id
 (SendMessage). The Claude adapter reports such an end (`Sink.ended({ planLimit, resumeId })`, only for
 a background subagent of the main agent), and the runner keeps the list per session, in memory, until
 the agent is told; one that starts again (resumed) leaves it. A hop that stays in the same session
@@ -1837,7 +1837,8 @@ notice adds "and resume the N background subagents the limit stopped" (or "with 
 When the person's waiting message wins over the continue, or the agent wasn't told otherwise, the
 person's next plain message to this session carries the line in front (core/sendNotes.ts's way).
 The list never goes to another session: a hop that moves, carries or returns elsewhere doesn't
-mention them, since only this session's agent can resume its own subagents. Only when there were
+mention them, since only this session's agent can resume its own subagents (an earlier hop's
+continue sent again there goes as the plain one, a message sent again without the line). Only when there were
 any.
 
 The person's own message wins over the continue. If one waits in an unheld queue when the hop

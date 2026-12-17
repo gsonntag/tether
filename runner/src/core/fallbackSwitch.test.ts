@@ -499,6 +499,45 @@ describe("the fallback chain", () => {
     expect(u.adapter.drivers.at(-1)!.sent[0]).toBe("Another agent worked on this; read /private/fallback/history.md and continue.\n\nkeep working");
   });
 
+  test("returning to another session: an earlier hop's continue goes as the plain one, without this session's subagents", async () => {
+    let now = Date.now();
+    const u = setup({ now: () => now });
+    u.adapter.capabilities = { ...u.adapter.capabilities, sourceCarry: true };
+    u.prefs.set("claude:one", { model: "haiku" });
+    await u.live.setFallbackChain("claude:one", true, [{ harness: "claude", source: "subscription", model: "haiku" }, ...steps]);
+    u.live.carrier = async (_from, source) => {
+      u.adapter.addStored("paid", []);
+      u.prefs.set("claude:paid", { carrying: true, projectPath: u.dir, source });
+      return "claude:paid";
+    };
+    u.live.fallbackArchive = async () => "/private/fallback/history.md";
+    const reset = now + 60_000;
+    u.adapter.script = (text) => text === "hit" && u.adapter.drivers.at(-1)?.opts.credential?.source === "subscription"
+      ? [(s) => at(s), limit({ resetsAt: reset })]
+      : [reply];
+    await u.live.send("claude:one", "hit");
+    for (let i = 0; i < 200 && !u.prefs.get("claude:one").movedTo; i++) await Bun.sleep(5);
+    now = reset + 1;
+    // The continue an earlier hop sent here (listing this session's subagents) didn't act: sent again, it goes plain.
+    const paid = await u.core.open("claude:paid");
+    await u.core.load(paid);
+    const listed = fallbackContinueText([{ childId: "claude:paid/a1", title: "Audit", resumeId: "a1" }]);
+    expect(await (u.live as any).advanceFallback(paid, undefined, { text: listed, attachments: [], tether: true }, false, true)).toBe(true);
+    for (let i = 0; i < 200 && !u.adapter.drivers.at(-1)!.sent.length; i++) await Bun.sleep(5);
+    expect(u.adapter.drivers.at(-1)!.sent[0]).toBe(`${FALLBACK_CONTINUE_TEXT}\n\nAnother agent worked on this; read /private/fallback/history.md and continue.`);
+  });
+
+  test("a subagent said to be the limit's after it ended still goes on the list", async () => {
+    const t = setup({ ticked: false });
+    t.adapter.script = () => [(s) => at(s), subagent("one/a1", "toolu_A"), (_s, d) => {
+      d.children.get("one/a1")!.ended?.();
+      d.children.get("one/a1")!.ended?.({ planLimit: true, resumeId: "a1" });
+    }, limit()];
+    await t.live.send("claude:one", "fix it");
+    await settled(t, () => true);
+    expect((t.live as any).limitStopped.get("claude:one")?.map((a: any) => a.resumeId)).toEqual(["a1"]);
+  });
+
   test("returns to a carried chain's original session with a handoff file", async () => {
     let now = Date.now();
     const t = setup({ now: () => now });

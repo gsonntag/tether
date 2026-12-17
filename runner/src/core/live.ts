@@ -181,6 +181,13 @@ export function stoppedSubagentsLine(stopped: readonly StoppedSubagent[]): strin
   return `${SUBAGENTS_NOTE_TAG} The plan limit stopped these background subagents before they finished: ${stopped.map(stoppedName).join("; ")}. ${STOPPED_RESUME}`;
 }
 
+/** A message without the stopped subagents' line in front (a restore's line stays). */
+function withoutStopped<T extends { text: string }>(m: T): T {
+  const n = splitRestoreNote(m.text);
+  if (n.subagents === undefined) return m;
+  return { ...m, text: n.note !== undefined ? withRestoreNote(`${RESTORE_NOTE_TAG} ${n.note}`, n.text) : n.text };
+}
+
 /** Tether's continue on a fallback step (with or without stopped subagents): the person's own message wins over it. */
 const isFallbackContinue = (r: { text: string; tether?: boolean } | undefined) => !!r?.tether && r.text.startsWith(FALLBACK_CONTINUE_TEXT);
 
@@ -3593,14 +3600,18 @@ export class LiveControl {
         // Background subagents the plan limit stopped, told to an agent that can resume them: this
         // session's own, on a step of the same harness (not a move, a carry to a new thread or a
         // return to another session). Otherwise they wait for the person's next message here.
-        const stopped = !cross && !needsReturn && !(s.capabilities.sourceCarry && step.source !== source) ? this.limitStopped.get(s.id) ?? [] : [];
+        const here = !cross && !needsReturn && !(s.capabilities.sourceCarry && step.source !== source);
+        const stopped = here ? this.limitStopped.get(s.id) ?? [] : [];
+        // Sent again elsewhere, an earlier hop's word on them (in its continue, or a line in front of
+        // your message) doesn't go: the plain continue, your message without the line.
+        const prior = !sent || here ? sent : isFallbackContinue(sent) ? { ...sent, text: FALLBACK_CONTINUE_TEXT } : withoutStopped(sent);
         // What the step is sent: the message again if the turn didn't act; if it did, resending could
         // do its work twice, so Tether's continue. A move always sends its own "Continue the task
         // where it stopped". Stopped subagents: listed in the continue, a line in front of a plain
         // message of the person's (one with a marker or a command keeps its start; the line waits),
         // and a continue of their own when there was nothing to send.
         const lined = !!stopped.length && !!sent && !acted && !sent.tether && !parseCommand(sent.text) && !tetherOrigin(sent.text.trimStart());
-        let resend: Session["lastSend"] = sent && !acted ? (lined ? { ...sent, text: withSubagentsNote(stoppedSubagentsLine(stopped), sent.text) } : sent)
+        let resend: Session["lastSend"] = prior && !acted ? (lined ? { ...prior, text: withSubagentsNote(stoppedSubagentsLine(stopped), prior.text) } : prior)
           : (sent && acted) || stopped.length ? { text: fallbackContinueText(stopped), attachments: [], tether: true } : undefined;
         const told = lined || (!!stopped.length && isFallbackContinue(resend));
         const subs = `${stopped.length} background subagent${stopped.length === 1 ? "" : "s"} the limit stopped`;
@@ -4330,8 +4341,20 @@ export class LiveControl {
     };
   }
 
+  /**
+   * A background subagent of the main agent's that the plan limit stopped: the fallback's next
+   * message (or the person's) tells the agent it can resume it (SPEC §10).
+   */
+  private noteLimitStopped(c: Session, how: SubagentEnd) {
+    const parent = this.rootOf(c);
+    if (!parent || parent === c || c.summary.parentSessionId !== parent.id || this.stopping) return;
+    const list = (this.limitStopped.get(parent.id) ?? []).filter((a) => a.childId !== c.id);
+    this.limitStopped.set(parent.id, [...list, { childId: c.id, title: c.summary.title || "Subagent", ...(c.summary.agentType ? { agentType: c.summary.agentType } : {}), resumeId: how.resumeId }]);
+  }
+
   private childEnded(c: Session, how?: SubagentEnd) {
-    if (!c.childRunning) return;
+    // Ended already, then said to be the plan limit's (its reason came on a later event).
+    if (!c.childRunning) return void (how?.planLimit && this.noteLimitStopped(c, how));
     c.childRunning = false;
     if (!this.stopping) this.desk.cancel((r, _chain, restored) => !restored && r.sessionId === c.id);
     c.setState({ mode: "stored", status: "idle" });
@@ -4341,12 +4364,7 @@ export class LiveControl {
     // The last subagent of a finished turn: nothing runs on the turn's settings any more.
     const parent = this.rootOf(c);
     if (parent && parent !== c) this.countBackground(parent);
-    // A background subagent of the main agent's that the plan limit stopped: the fallback's next
-    // message (or the person's) tells the agent it can resume it (SPEC §10).
-    if (how?.planLimit && parent && parent !== c && c.summary.parentSessionId === parent.id && !this.stopping) {
-      const list = (this.limitStopped.get(parent.id) ?? []).filter((a) => a.childId !== c.id);
-      this.limitStopped.set(parent.id, [...list, { childId: c.id, title: c.summary.title || "Subagent", ...(c.summary.agentType ? { agentType: c.summary.agentType } : {}), resumeId: how.resumeId }]);
-    }
+    if (how?.planLimit) this.noteLimitStopped(c, how);
     // Not while the runner stops: the list is what the next start tells the agent it lost.
     if (parent && parent !== c && !this.stopping) this.noteSubagents(parent);
     // Only for a subagent that ended by itself: one ended because the runner stops (or the process
