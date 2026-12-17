@@ -1444,7 +1444,7 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   align-items: center;
   justify-content: center;
   padding: 48px 24px 24px;
-  background: rgba(0, 0, 0, 0.82);
+  background: rgba(0, 0, 0, 0.9);
   outline: none;
 }
 .t-lightbox-figure {
