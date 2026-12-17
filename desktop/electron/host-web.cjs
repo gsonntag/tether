@@ -46,6 +46,8 @@ class HostWebTokens {
     this.f = o.foliation;
     this.now = o.now ?? Date.now;
     this.log = o.log ?? (() => {});
+    /** names whose create is under way now: retry() never takes their pending entry for a lost one */
+    this.inflight = new Set();
   }
 
   /** Signed in with a web app chosen. */
@@ -85,6 +87,16 @@ class HostWebTokens {
   async mint(name) {
     if (!webTokenName(name)) throw new Refused(`${name} can't be a web app runner's name.`);
     const { app } = this.where();
+    if (this.inflight.has(name)) throw new Refused(`A token named ${name} is being made already.`);
+    this.inflight.add(name);
+    try {
+      return await this.create(app, name);
+    } finally {
+      this.inflight.delete(name);
+    }
+  }
+
+  async create(app, name) {
     const lost = this.pending().find((p) => p && p.name === name && p.org === app.org && p.slug === app.slug && Number.isFinite(p.at));
     let recovered = false;
     for (;;) {
@@ -109,7 +121,12 @@ class HostWebTokens {
   took(app, name, r) {
     const j = r.json ?? {};
     if (!SERVICE_TOKEN.test(j.token ?? '') || typeof j.id !== 'string' || !j.id || j.name !== name) {
-      this.dropPending(name);
+      // A token may have been made: revoked later by its id when there is one, else found by its name
+      // and time (the pending entry stays for retry()).
+      if (typeof j.id === 'string' && j.id) {
+        this.dropPending(name);
+        this.orphan({ id: j.id, name, org: app.org, slug: app.slug, baseUrl: this.f.rec?.baseUrl });
+      }
       throw new Transient('Foliation answered the runner token request with something that is not a token');
     }
     const expiresAt = ms(j.expires_at);
@@ -143,6 +160,8 @@ class HostWebTokens {
     if (!t || typeof t.id !== 'string') return true;
     try {
       if (!this.f.rec) throw new Transient('signed out');
+      // Another Foliation's token (signed in elsewhere since): its 404 here would prove nothing.
+      if (t.baseUrl && this.f.rec.baseUrl && t.baseUrl !== this.f.rec.baseUrl) throw new Transient('signed in to another Foliation');
       const r = await this.call('DELETE', `/orgs/${t.org}/apps/${t.slug}/service-tokens/${encodeURIComponent(t.id)}`);
       if (r.status === 204 || r.status === 200 || r.status === 404) {
         this.log(`host-web: revoked ${t.name} (${r.status})`);
@@ -151,12 +170,26 @@ class HostWebTokens {
       }
       // A refusal (not an owner any more, another web app's with a scoped sign-in): left to the person.
       this.log(`host-web: Foliation wouldn't revoke ${t.name} in ${t.org}/${t.slug} (${r.code ?? r.status})`);
+      this.abandon(t);
+      return false;
     } catch (e) {
       this.log(`host-web: revoking ${t.name} later (${e.message})`);
     }
-    const orphans = Array.isArray(this.saved().orphans) ? this.saved().orphans : [];
-    if (!orphans.some((x) => x.id === t.id)) this.save({ orphans: [...orphans, { id: t.id, name: t.name, org: t.org, slug: t.slug }] });
+    this.orphan(t);
     return false;
+  }
+
+  orphan(t) {
+    const orphans = Array.isArray(this.saved().orphans) ? this.saved().orphans : [];
+    if (!orphans.some((x) => x.id === t.id)) this.save({ orphans: [...orphans, { id: t.id, name: t.name, org: t.org, slug: t.slug, ...(t.baseUrl ? { baseUrl: t.baseUrl } : {}) }] });
+  }
+
+  /** A token Foliation won't revoke for this sign-in: left to the person, and named on the page. */
+  abandon(t) {
+    this.forget(t.id);
+    const list = Array.isArray(this.saved().abandoned) ? this.saved().abandoned : [];
+    const label = `${t.name} (${t.org}/${t.slug})`;
+    if (!list.includes(label)) this.save({ abandoned: [...list, label].slice(-20) });
   }
 
   forget(id) {
@@ -169,19 +202,29 @@ class HostWebTokens {
     return (Array.isArray(this.saved().orphans) ? this.saved().orphans : []).map((x) => x?.name).filter((n) => typeof n === 'string');
   }
 
+  /** What the page says about hosts' tokens: still to be revoked (tried again at sign-in), and left to the person. */
+  status() {
+    const abandoned = Array.isArray(this.saved().abandoned) ? this.saved().abandoned.filter((x) => typeof x === 'string') : [];
+    return { unrevoked: this.unrevoked(), abandoned };
+  }
+
   /** Tokens that couldn't be revoked before, and lost requests' tokens: revoked now when signed in. Throws nothing. */
   async retry() {
     if (!this.signedIn()) return;
     for (const x of [...(Array.isArray(this.saved().orphans) ? this.saved().orphans : [])]) {
       if (!x || typeof x.id !== 'string') continue;
+      if (x.baseUrl && this.f.rec?.baseUrl && x.baseUrl !== this.f.rec.baseUrl) continue;
       try {
         const r = await this.call('DELETE', `/orgs/${x.org}/apps/${x.slug}/service-tokens/${encodeURIComponent(x.id)}`);
-        if (r.status === 204 || r.status === 200 || r.status === 404 || r.status === 403) this.forget(x.id);
+        if (r.status === 204 || r.status === 200 || r.status === 404) this.forget(x.id);
+        else if (r.status === 403) this.abandon(x);
       } catch {
         return;
       }
     }
     for (const p of this.pending()) {
+      // A create under way now isn't lost.
+      if (this.inflight.has(p.name)) continue;
       try {
         if (await this.recover({ org: p.org, slug: p.slug }, p).catch(() => false)) this.dropPending(p.name);
         else if (this.now() - p.at > PENDING_WINDOW_MS) this.dropPending(p.name);

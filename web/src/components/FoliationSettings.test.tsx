@@ -64,7 +64,7 @@ test("signing in: the code in large type, Open Foliation, Cancel, and what the a
   expect(asking).toContain("Cancel");
 });
 
-test("signed in: Connected, the account, the web app link, which login it is, Sign out; placeholders for what comes next", () => {
+test("signed in: Connected, the account, the web app link, which login it is, Sign out; no placeholders left (This Mac and Your computers are real now)", () => {
   const h = html(signedIn);
   expect(h).toContain("Connected");
   expect(h).toContain("t-host-dot on");
@@ -73,7 +73,7 @@ test("signed in: Connected, the account, the web app link, which login it is, Si
   expect(h).toContain("This web app only");
   expect(h).toContain("Keychain");
   expect(h).toContain("Sign out");
-  expect(h).toContain("Coming next");
+  expect(h).not.toContain("Coming next");
   const full = html({ ...signedIn, login: "full", grantAsked: false });
   expect(full).toContain("Full Foliation login: Tether can do anything your account can");
   expect(full).toContain("sign in with the web app&#x27;s address");

@@ -282,6 +282,7 @@ function registerHostHandlers() {
   handle('hosts:move-to-foliation', ['string', 'string'], (h, via) => hosts.moveOwn(id(h), via));
   handle('hosts:leave-web-app', ['string'], (h) => hosts.leaveWebApp(id(h)));
   handle('hosts:check-idle', ['string'], (h) => hosts.checkIdle(id(h)));
+  handle('hosts:web-tokens', [], () => hostWeb.status());
   handle('hosts:confirm-move-step', ['string', 'string'], (h, step) => hosts.confirmMoveStep(id(h), step));
   handle('hosts:cloud-hidden', [], () => hosts.cloudHidden());
   handle('hosts:set-cloud-hidden', ['string', 'boolean'], (runnerId, hidden) => hosts.setCloudHidden(runnerId, hidden));

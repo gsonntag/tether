@@ -85,8 +85,6 @@ const viaOf = (h) => (VIAS.has(h.via) ? h.via : 'ssh');
 const MOVE_WAIT_MS = 60_000;
 /** A confirm for a step of the guided move counts this long (the terminal opens right after it). */
 const CONFIRM_MS = 120_000;
-/** The guided move's steps that need the person's confirm first (all of them touch tether-runner or ~/tether-prod). */
-const MOVE_ORDER = ['move_stop', 'move_update', 'move_start', 'move_dry_run', 'move_merge'];
 
 function validateHostId(id) {
   if (typeof id !== 'string' || !HOST_ID.test(id)) throw new Error('Invalid host.');
@@ -1116,17 +1114,23 @@ class HostManager extends EventEmitter {
     const l = this.liveOf(id);
     const web = this.o.web;
     if (!h.setupDone || !h.home || !h.runnerId) throw new HostError(`${h.name} isn't set up yet.`, 'not_set_up');
-    if (l.busy) throw new HostError(`${h.name} is busy (${l.busy}). Try again when it's done.`, 'busy');
+    if (l.busy || l.moving) throw new HostError(`${h.name} is busy (${l.busy ?? 'moving'}). Try again when it's done.`, 'busy');
     if (!web?.signedIn()) throw new HostError('Sign in to Foliation first (Settings → Foliation).', 'not_signed_in');
     if (this.link !== 'connected' || !this.linkHost) throw new HostError(`${h.name} stays on SSH: this Mac isn't connected to the web app now.`, 'not_on_web_app');
     const where = web.where();
     if (where.label !== this.linkHost) throw new HostError(`This Mac is connected to ${this.linkHost}, not ${where.label}. Try again in a moment.`, 'not_on_web_app');
     if (!this.runnerOf(h)) throw new HostError(`Connect ${h.name} over SSH first: Tether checks its runner there before it changes anything.`, 'not_connected');
-    if (this.view(h).updateAvailable) throw new HostError(`Update the runner on ${h.alias} first (Update runner): the one there is older than this app's.`, 'needs_update');
+    let appRuntime;
+    try {
+      appRuntime = this.runtimeInfo().id;
+    } catch {}
+    if (h.runtimeId && appRuntime && h.runtimeId !== appRuntime) throw new HostError(`Update the runner on ${h.alias} first (Update runner): the one there is older than this app's.`, 'needs_update');
     const done = (note) => {
       l.moveNote = note;
       this.changed();
     };
+    // One move at a time per host, from its first check on (the restart and the lock come later).
+    l.moving = true;
     try {
       // Another Tether runner there (the web app's tether-runner): two runners, only the guided move.
       done(`Checking ${h.alias}…`);
@@ -1141,14 +1145,26 @@ class HostManager extends EventEmitter {
         if (busy.length) throw new HostError(`Still working on ${h.alias}: ${busy.join(', ')}. Tether restarts its runner for this, so move it once they finish.`, 'not_idle');
         const next = reId ? webRunnerIdFor(old, new Set(this.hosts.filter((x) => x !== h).map((x) => x.runnerId).filter(Boolean))) : old;
         done(reId ? `Restarting the runner on ${h.alias} as ${next}, taking the web app too…` : `Restarting the runner on ${h.alias}, taking the web app too…`);
-        this.patch(h, { upstreams: true, runnerId: next });
+        // Saved as it was until the restart is verified (save() writes switchSaved over it): a failed or
+        // interrupted restart never leaves a new id or TETHER_UPSTREAMS_DIR asked for, which a later
+        // Check again would otherwise install with a restart that nobody checked was safe.
+        const before = { runnerId: old, upstreams: h.upstreams };
+        l.switchSaved = before;
+        Object.assign(h, { upstreams: true, runnerId: next });
         if (reId) this.log(`host ${h.alias}: new runner id ${next} (was ${old}, which can't be a web app runner's)`);
-        const r = await this.setup(id, { update: true });
+        let r;
+        try {
+          r = await this.setup(id, { update: true });
+        } finally {
+          if (!r?.ok) await this.undoRestart(h, before, next);
+        }
         if (!r?.ok) throw new HostError(`The runner on ${h.alias} didn't restart with the web app turned on: its checklist says why. Nothing is on the web app.`, 'move_restart');
+        l.switchSaved = undefined;
+        this.save();
         if (reId && !this.runnerIdTaken(old, h)) dropToken(this.o.tokensFile, old);
       }
       await this.withLock(id, async () => {
-        if (this.closed) throw new HostError('Cancelled.', 'cancelled');
+        if (this.closed || !this.hosts.includes(h)) throw new HostError('Cancelled.', 'cancelled');
         l.busy = 'move';
         l.error = undefined;
         done(`Making ${h.runnerId}'s web app token…`);
@@ -1181,11 +1197,34 @@ class HostManager extends EventEmitter {
       l.error = e?.message ?? String(e);
       throw e;
     } finally {
+      l.moving = false;
       if (l.busy === 'move') l.busy = undefined;
       l.moveNote = undefined;
       this.evaluatePaths();
       this.changed();
     }
+  }
+
+  /**
+   * A move's restart that failed: whatever the host has now is what the app keeps. When it does run the
+   * new id with TETHER_UPSTREAMS_DIR (the install got that far), that is saved; otherwise (or when the
+   * host can't be asked) the host is as it was, and the new id's local token goes.
+   */
+  async undoRestart(h, before, next) {
+    const l = this.liveOf(h.id);
+    let v;
+    try {
+      v = await this.ssh(h).probe();
+    } catch {}
+    l.switchSaved = undefined;
+    if (v && v.installedRunnerId === next && v.installedUpstreams === 'yes') {
+      this.save();
+      if (before.runnerId !== next && !this.runnerIdTaken(before.runnerId, h)) dropToken(this.o.tokensFile, before.runnerId);
+      return;
+    }
+    Object.assign(h, before);
+    this.save();
+    if (next !== before.runnerId && !this.runnerIdTaken(next, h)) dropToken(this.o.tokensFile, next);
   }
 
   /** The web app's file off the host, then its token revoked. What the person should know, when something stayed. */
@@ -1256,6 +1295,9 @@ class HostManager extends EventEmitter {
       // The merge comes after the switch (this app uses tether-runner), its dry run first.
       if (h.use !== 'guest' || !h.oneRunner) throw new HostError('Switch to the runner already on this host first (the step before).', 'order');
       if (step === 'move_merge' && done.move_dry_run !== 0) throw new HostError("Run the merge's dry run first, and read what it would do.", 'order');
+      // These stop tether-runner, which this Mac's sessions there run on now.
+      const busy = this.runnerOf(h) ? await this.busyOn(h) : [];
+      if (busy.length) throw new HostError(`Still working on ${h.alias}: ${busy.join(', ')}. Let it finish first.`, 'not_idle');
     }
     if (!h.oneRunner) this.patch(h, { oneRunner: { at: this.now(), done: {} } });
     l.moveConfirm = { step, at: this.now() };
@@ -1433,4 +1475,4 @@ class HostManager extends EventEmitter {
   }
 }
 
-module.exports = { appInstance, existingView, guestLabel, HostManager, validateHostId, runnerIdFor, webRunnerIdFor, cleanName, HOST_ID, FALLBACK_MS, RECOVER_MS, MOVE_ORDER };
+module.exports = { appInstance, existingView, guestLabel, HostManager, validateHostId, runnerIdFor, webRunnerIdFor, cleanName, HOST_ID, FALLBACK_MS, RECOVER_MS };

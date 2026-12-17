@@ -52,6 +52,8 @@ const hosts = Object.freeze({
   moveToFoliation: (id, via) => invoke('hosts:move-to-foliation', id, via ?? 'foliation'),
   /** Takes such a host off the web app: back on SSH, its file there removed, its token revoked. */
   leaveWebApp: (id) => invoke('hosts:leave-web-app', id),
+  /** Hosts' web app tokens Tether couldn't revoke: { unrevoked: [names], abandoned: [names] } (no secrets). */
+  webTokens: () => invoke('hosts:web-tokens'),
   /** What still works on Tether's runner there: { known, busy: [titles], why? }. */
   checkIdle: (id) => invoke('hosts:check-idle', id),
   /** The confirm for one step of the guided move to one runner; its terminal (openFix) must follow. */

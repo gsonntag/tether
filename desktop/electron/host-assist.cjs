@@ -61,7 +61,8 @@ if grep -q '^TETHER_UPSTREAMS_DIR=' "$f" 2>/dev/null; then
   grep -q '^TETHER_UPSTREAMS_DIR=1$' "$f" || { echo "$f sets TETHER_UPSTREAMS_DIR to something else: set it to 1 there yourself."; exit 1; }
 else
   echo "== Adding TETHER_UPSTREAMS_DIR=1 to $f"
-  printf 'TETHER_UPSTREAMS_DIR=1\n' >> "$f"
+  [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ] && echo >> "$f"
+  printf 'TETHER_UPSTREAMS_DIR=1\\n' >> "$f"
 fi
 echo "== Done: start it in the next step"`,
   // README step 4: start it and check its log (also the way back to a running tether-runner).
@@ -96,8 +97,9 @@ const MOVE_FIXES = new Set(Object.keys(MOVE_SCRIPTS));
  */
 const ENTER_WRAPPER = `printf '\n%s\n\n%s\n\n' "$1" "$2"
 shift 2
-printf 'Press Enter to run this on the host. Stop (or closing this terminal) runs nothing. '
+printf 'Press Enter (nothing else) to run this on the host. Anything else, Stop or closing this terminal runs nothing. '
 read -r answer || exit 130
+[ -z "$answer" ] || { echo "Nothing was run."; exit 130; }
 exec "$@"`;
 
 /** A script as one word for the host's shell: in single quotes. */

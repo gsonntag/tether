@@ -530,3 +530,90 @@ test("the cloud file on the host: only this app's install, only once its runner 
   await assert.rejects(open.ssh.writeCloudUpstream('runner-own', open.U, endpoint, INSTANCE), (e) => e.code === 'guest_unsafe_folder');
   assert.deepEqual(readdirSync(open.U), []);
 });
+
+test('one move at a time per host: a second Move while the first restarts the runner is refused', async (t) => {
+  const s = manager();
+  t.after(() => s.hm.shutdown());
+  let release;
+  s.hm.setup = () => new Promise((r) => (release = () => r({ ok: true })));
+  const first = s.hm.moveOwn(OWN);
+  await until('restarting', () => !!release);
+  await assert.rejects(s.hm.moveOwn(OWN), (e) => e.code === 'busy');
+  release();
+  await until('written', () => s.calls.some((c) => c[0] === 'write'));
+  s.runner('vouched');
+  await first;
+  assert.deepEqual(s.web.minted, ['runner-own']);
+});
+
+test('a restart that fails keeps the host as it was (saved and here); one that got through is kept', async (t) => {
+  // Failed before anything changed there: the old id, no TETHER_UPSTREAMS_DIR asked for, the new token gone.
+  const s = manager({ host: { runnerId: 'runner-mac-mini' } });
+  t.after(() => s.hm.shutdown());
+  let savedDuring;
+  s.hm.setup = async () => {
+    savedDuring = s.saved();
+    return { ok: false };
+  };
+  ensureToken(s.tokensFile, 'runner-host-mac-mini');
+  await assert.rejects(s.hm.moveOwn(OWN), (e) => e.code === 'move_restart');
+  assert.equal(savedDuring.runnerId, 'runner-mac-mini', 'hosts.json kept the old id during the restart');
+  assert.equal(savedDuring.upstreams, undefined);
+  assert.equal(s.saved().runnerId, 'runner-mac-mini');
+  assert.equal(s.saved().upstreams, undefined);
+  assert.equal(s.hm.host(OWN).runnerId, 'runner-mac-mini');
+  assert.deepEqual(s.hm.list()[0].ownMove, { update: false, restart: true, newId: 'runner-host-mac-mini' }, 'the page still says it restarts');
+  const tokens = JSON.parse(readFileSync(s.tokensFile, 'utf8'));
+  assert.ok(JSON.stringify(tokens).includes('runner-mac-mini') && !JSON.stringify(tokens).includes('runner-host-mac-mini'));
+  assert.deepEqual(s.web.minted, []);
+  // A setup that throws: the same.
+  s.hm.setup = async () => {
+    throw new Error('ssh dropped');
+  };
+  await assert.rejects(s.hm.moveOwn(OWN), /ssh dropped/);
+  assert.equal(s.saved().runnerId, 'runner-mac-mini');
+
+  // Failed after the host got the new id and TETHER_UPSTREAMS_DIR (a later step failed): that is kept.
+  const g = manager({ host: { runnerId: 'runner-mac-mini' } });
+  t.after(() => g.hm.shutdown());
+  g.hm.setup = async () => {
+    g.ssh.probe = async () => ({ runnersFound: [], installedRunnerId: 'runner-host-mac-mini', installedUpstreams: 'yes' });
+    return { ok: false };
+  };
+  await assert.rejects(g.hm.moveOwn(OWN), (e) => e.code === 'move_restart');
+  assert.equal(g.saved().runnerId, 'runner-host-mac-mini');
+  assert.equal(g.saved().upstreams, true);
+});
+
+test('the step prompt runs only on a bare Enter; the merge steps wait for work on tether-runner too', async (t) => {
+  const { spawnSync } = require('node:child_process');
+  const run = (input) => spawnSync('/bin/sh', ['-c', assist.ENTER_WRAPPER, 'x', 'On x:', 'script', 'echo', 'RAN'], { input });
+  assert.match(String(run('\n').stdout), /RAN/);
+  for (const answer of ['n\n', 'no\n', 'y\n', '']) {
+    const r = run(answer);
+    assert.ok(!/RAN/.test(String(r.stdout)), JSON.stringify(answer));
+    assert.equal(r.status, 130);
+  }
+  const g = manager({ busy: ['Deploy'], host: { use: 'guest', guest: { name: 'dev', service: 'tether-runner', upstreamsDir: '/home/t/.config/tether/upstreams.d' }, oneRunner: { at: 1, done: { move_dry_run: 0 } } } });
+  t.after(() => g.hm.shutdown());
+  await assert.rejects(g.hm.confirmMoveStep(OWN, 'move_dry_run'), (e) => e.code === 'not_idle' && /Deploy/.test(e.message));
+  await assert.rejects(g.hm.confirmMoveStep(OWN, 'move_merge'), (e) => e.code === 'not_idle');
+});
+
+test("hosts' tokens: a create under way is never taken for a lost one; another Foliation's token isn't 'revoked' by a 404; refusals are named", async (t) => {
+  const s = await signedIn(t);
+  // retry() while a create is under way: its pending entry is left alone.
+  s.web.inflight.add('runner-devbox');
+  s.web.save({ pending: [{ name: 'runner-devbox', org: 'acme', slug: 'tether', at: s.fake.now() }] });
+  const before = s.fake.requests.length;
+  await s.web.retry();
+  assert.equal(s.web.pending().length, 1);
+  assert.equal(s.fake.requests.slice(before).filter((r) => r.method === 'GET' && /service-tokens$/.test(r.path)).length, 0);
+  s.web.inflight.delete('runner-devbox');
+  s.web.save({ pending: undefined });
+  await assert.rejects(Promise.all([s.web.mint('runner-a'), s.web.mint('runner-a')]), /being made already/);
+  // A token of another Foliation: kept to revoke, never counted as gone.
+  assert.equal(await s.web.revoke({ id: 'st_x', name: 'runner-x', org: 'acme', slug: 'tether', baseUrl: 'https://other.foliation.example' }), false);
+  assert.deepEqual(s.web.status().unrevoked, ['runner-x']);
+  assert.ok(!s.fake.requests.some((r) => r.method === 'DELETE' && r.path.includes('st_x')));
+});

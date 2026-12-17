@@ -7,7 +7,7 @@
 // moved only through the guided steps on its page. The web app's other runners show by themselves and
 // can be hidden here. Unpicked hosts stay on SSH; each can be moved later from its page.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { Spinner } from "@astryxdesign/core/Spinner";
@@ -62,6 +62,13 @@ export function YourComputers({ status, onReview }: { status: FoliationStatus; o
   const { shown, hidden } = useWebAppRunners(hosts);
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState<{ id: string; text: string }>();
+  const [tokens, setTokens] = useState<{ unrevoked: string[]; abandoned: string[] }>();
+  // Hosts' web app tokens Tether couldn't revoke (looked at again whenever the hosts change).
+  useEffect(() => {
+    let gone = false;
+    bridge?.webTokens?.().then((t) => !gone && setTokens(t), () => {});
+    return () => void (gone = true);
+  }, [bridge, hosts]);
   if (!bridge?.setVia) return <div className="t-credential-hint">Your computers: this version of the app can't move hosts to Foliation.</div>;
   const run = async (id: string, f: () => Promise<unknown>) => {
     setBusy(id);
@@ -116,6 +123,8 @@ export function YourComputers({ status, onReview }: { status: FoliationStatus; o
           {bridge.setCloudHidden && <Button label="Show" variant="ghost" size="sm" isDisabled={!!busy} onClick={() => void run(id, () => bridge.setCloudHidden!(id, false))} />}
         </div>
       ))}
+      {!!tokens?.unrevoked.length && <div className="t-credential-hint">Hosts' web app tokens Tether couldn't revoke yet (it tries again at the next sign-in): {tokens.unrevoked.join(", ")}.</div>}
+      {!!tokens?.abandoned.length && <div className="t-credential-hint">Hosts' web app tokens Foliation wouldn't let Tether revoke: {tokens.abandoned.join(", ")}. Revoke them in Foliation (the web app's settings, Service tokens).</div>}
       {onReview && hosts.length > 0 && (
         <div className="t-credential-entry">
           <Button label="Pick computers for Foliation…" variant="secondary" size="sm" onClick={onReview} />

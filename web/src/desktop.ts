@@ -157,6 +157,8 @@ export interface HostsBridge {
   /** Takes such a host off the web app: back on SSH, its file removed there, its token revoked. */
   leaveWebApp?(id: string): Promise<void>;
   checkIdle?(id: string): Promise<OneRunnerView["idle"]>;
+  /** Hosts' web app tokens Tether couldn't revoke yet (tried again at the next sign-in), and ones Foliation wouldn't let it. */
+  webTokens?(): Promise<{ unrevoked: string[]; abandoned: string[] }>;
   /** The confirm for one step of the guided move; its terminal (openFix with the step's id) must follow. */
   confirmMoveStep?(id: string, step: MoveStep): Promise<void>;
   openFix(id: string, fix: string, cols: number, rows: number): Promise<{ terminalId: string; command: string }>;
