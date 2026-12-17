@@ -126,7 +126,8 @@ the others (kind, label, connected, and `error: "token_revoked"` for one whose s
 (`runner-[a-z0-9-]{1,40}`, never `runner-local`) and `name`: that server knows the runner by them
 (hello, `ping`, and the id and app URL of pushes to devices that subscribed through it), so a Mac's
 runner is `runner-local` at home and `runner-mac-<slug>` on the web app. A name typed in Tether
-still wins everywhere; peers and the runner's own files keep the runner's id. A server that closes
+still wins everywhere (but not one an app wrote itself, `TETHER_DEFAULT_NAME`: the desktop app's
+"Local" gives way to the Mac's name on the web app); peers and the runner's own files keep the runner's id. A server that closes
 an upstream with `4401` (Foliation: `service_token_invalid`, a revoked service token) is redialed
 only every 5 minutes, and at once when its file holds a new token. Such a runner writes a non-secret discovery
 file, `~/.local/state/tether/runners/<runnerId>.json`, for desktop apps to find it. Without the
@@ -274,7 +275,35 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
     flight, so the newest token is revoked), then `foliation.bin`. Offline, the local copy goes anyway
     and the page says the login stays in Foliation's CLI sessions until it runs out.
   - The window gets only a status (state, account, web app, device code, link state), never a token.
-    This Mac on the web app (`macRunnerId`, T4) and moving hosts to Foliation (T5) come next.
+    Moving hosts to Foliation (T5) comes next.
+- **This Mac on the web app (`desktop/electron/mac-web.cjs`).** Opt-in, on by default once signed in:
+  the toggle "Use this Mac from the web app and your phone" says "Anyone who owns <app> on Foliation can
+  run agents and shell commands on this Mac from the web."
+  - This Mac's runner always runs with `TETHER_UPSTREAMS_DIR=1` (its own
+    `~/.tether-desktop/config/upstreams.d`, empty unless this is on). A runner started without it gets it
+    at its next restart (an app update); `service.json` records it and the page says the Mac joins then.
+  - On: a Foliation service token named `runner-mac-<slug>` (`scutil --get LocalHostName`, lower case,
+    `a-z0-9-`, at most 29 characters; role editor, 365 days) in `upstreams.d/cloud.json`
+    `{url, token, kind: "cloud", label: "<app host>", runnerId, name: "<Mac name>"}`, mode 600. The runner
+    reads the folder every 5 s, so the Mac joins or leaves the web app without a restart. There it is
+    `runner-mac-<slug>` with the Mac's name; at home it stays `runner-local`, "Local". Its id goes into
+    the bridge's `cloud.json` (`macRunnerId`), so the window never lists the Mac twice. The token's id,
+    name and expiry (no secret) are in `userData/foliation-state.json`, saved before the file.
+  - Rotated 30 days before it runs out (`POST …/service-tokens/{id}/rotate`, else revoke and create).
+    `409 name_taken`: revoked first when this Mac holds that name's id, else the next name (`-2` … `-9`).
+    `409 limit_service_tokens`: the page lists the web app's tokens. Not an owner, service tokens off
+    for the org: said, not retried on their own. Foliation unreachable: tried again from 5 s up to every 10 min.
+  - Off: the file goes first, then the token is revoked; one that can't be revoked yet is remembered and
+    revoked at the next chance (the page names it).
+  - The page's status comes from This Mac's hello at home (`upstreams`): connecting, connected, the
+    runner not running, or `token_revoked` ("This Mac's web token was revoked", **Reconnect** makes a new
+    one; never replaced without the person's click, and ignored for 2 minutes after a new token, while
+    the old one's connection closes).
+  - **Sign out** asks "Also take this Mac off the web app" (ticked): the Mac's token is revoked and its
+    file removed before the login is revoked. Unticked, or when the login ends elsewhere, the Mac stays on
+    the web app (its token doesn't depend on the login); the signed-out page says so and offers **Take
+    this Mac off the web app** (the file now, the token at the next sign-in).
+  - Quitting with **Stop sessions** / **Stop the runner** says This Mac goes offline in the web app.
 - **Packaging.** `node desktop/scripts/package.mjs [darwin-arm64] [linux-arm64]` builds `web/`, a
   runtime with a pinned Bun (`desktop/scripts/bun-release.json`), then `electron-forge package` into
   `desktop/out/`. A Mac build made on a Mac is signed ad hoc; there's no Developer ID yet.

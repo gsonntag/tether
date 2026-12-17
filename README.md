@@ -231,6 +231,14 @@ the web app's app tokens are off, the page offers **Turn on for owners**. **Sign
 login in Foliation and forgets it here. `TETHER_FOLIATION_URL` points the app at another Foliation
 (https, or http to this computer for a fake one).
 
+**Use this Mac from the web app and your phone** (Settings → Foliation, on by default once signed in):
+This Mac also appears in the web app, under its own name (as `runner-mac-<name>`), for as long as its
+runner runs, including after you quit with **Keep running in background**. Anyone who owns the web app
+on Foliation can then run agents and shell commands on this Mac from the web. Tether makes it a
+Foliation service token (one of the web app's 20) and renews it by itself; turning this off removes it.
+**Sign out** takes the Mac off the web app too unless you untick that. A Mac whose runner was started
+by an older Tether joins at its runner's next restart (Tether's next update).
+
 **A host that already runs Tether's runner** (the web app's `tether-runner`): the app can use that
 runner instead of installing a second one. The runner must take more than one app: set
 `TETHER_UPSTREAMS_DIR=1` in its `runner.env` (on a cloud runner, `~/.config/tether/runner.env`) and
@@ -436,6 +444,7 @@ Runner (`runner.env` in production, or the shell in dev):
 | `TETHER_URL_FILE` | | instead of the two above (the desktop app): a JSON file read before every dial, `{"url": "http://127.0.0.1:<port>", "token": "…"}` or `{"socket": "/abs/path/app.sock", "token": "…"}`. Missing or broken: the runner keeps retrying, never exits |
 | `TETHER_DESKTOP_RUNNER` | | `1` (implied by `TETHER_URL_FILE`): a runner the desktop app starts. It refuses to start unless it has its own `TETHER_CONFIG_DIR` and `TETHER_DATA_DIR` (not `~/.config/tether`), its own `TETHER_TMUX_SOCKET` (not `tether`), a private `TMUX_TMPDIR` (owned by you, mode 0700, made when missing; not `/tmp`) and `TETHER_RUNNER_ID`. Codex's daemon (`CODEX_DAEMON_SOCKET`, by default `~/.codex`'s) stays shared with other runners on purpose |
 | `TETHER_RUNNER_ID` | | fixes the runner's id (written to `runner.json`), e.g. to match a `runner-<name>` token |
+| `TETHER_DEFAULT_NAME` | | a name an app wrote into `runner.json` itself (the desktop app's `Local`): not counted as typed, so a cloud upstream file's `name` shows on that server |
 | `TETHER_CONFIG_DIR` | `~/.config/tether` | where `runner.json` (mode 600), prefs, notices and module data live |
 | `TETHER_DATA_DIR` | `TETHER_CONFIG_DIR` | stored keys and private Codex hosts (keep the path short: it holds a Unix socket) |
 | `CLAUDE_BIN`, `CODEX_BIN`, `AGY_BIN` | `claude`, `codex`, `agy` | harness binaries, if not on `PATH` |

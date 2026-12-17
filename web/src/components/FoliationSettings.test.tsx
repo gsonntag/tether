@@ -6,10 +6,10 @@ import type { FoliationStatus } from "../desktop";
 (globalThis as any).document ??= { addEventListener() {}, visibilityState: "visible" };
 (globalThis as any).window ??= { addEventListener() {} };
 
-const { FoliationView, endedText, statusLine } = await import("./FoliationSettings");
+const { FoliationView, MacOnWebSection, MacStillOnWeb, SignOutConfirm, endedText, macLine, statusLine } = await import("./FoliationSettings");
 
 const noop = async () => undefined as any;
-const actions = { signIn: noop, openVerification: noop, cancel: noop, chooseApp: noop, enableUserTokens: noop, retry: noop, signOut: noop };
+const actions = { signIn: noop, openVerification: noop, cancel: noop, chooseApp: noop, enableUserTokens: noop, retry: noop, signOut: noop, setMacOnWeb: noop, macRetry: noop, takeMacOff: noop };
 const base: FoliationStatus = { state: "signedOut", keychain: "keychain", foliation: "console.foliation.dev", lastApp: null };
 const signedIn: FoliationStatus = {
   ...base,
@@ -105,4 +105,62 @@ test("app tokens off: Turn on for owners (a confirm comes first); unreachable: T
   expect(pick).toContain("acme/tether (owner)");
   expect(pick).toContain("beta/tether (editor)");
   expect(pick).toContain("Use this web app");
+});
+
+const mac = { want: true, onWeb: true, state: "connected" as const, runnerId: "runner-mac-gavins-macbook-pro", name: "Gavin's MacBook Pro", host: "tether--acme.foliation.dev", expiresAt: Date.UTC(2027, 11, 17) };
+const macHtml = (m: any) => renderToStaticMarkup(<MacOnWebSection mac={m} app="acme/tether" actions={actions} />);
+
+test("this Mac on the web app: the toggle (on by default), its consent text, and how it's going", () => {
+  const h = html({ ...signedIn, mac });
+  expect(h).toContain("Use this Mac from the web app and your phone");
+  expect(h).toContain("Anyone who owns acme/tether on Foliation can run agents and shell commands on this Mac from the web.");
+  expect(h).toMatch(/<input type="checkbox" checked=""/);
+  expect(h).toContain("On the web app as Gavin&#x27;s MacBook Pro");
+  expect(h).toContain("runner-mac-gavins-macbook-pro");
+  expect(h).toContain("Renewed by Tether 30 days before it runs out");
+  expect(h).not.toMatch(/fol_svc_/);
+  // Off: unticked, nothing more said.
+  const off = macHtml({ want: false, onWeb: false, state: "off", name: "Gavin's MacBook Pro" });
+  expect(off).not.toMatch(/checked=""/);
+  expect(off).not.toContain("t-host-dot");
+  // No section before the web app is known.
+  expect(html({ ...signedIn, state: "needsApp", app: undefined, mac })).not.toContain("Use this Mac from the web app");
+});
+
+test("this Mac's states: waiting for a restart, runner off, revoked (Reconnect), refused (Try again, the tokens there)", () => {
+  expect(macLine({ ...mac, state: "connecting" })?.text).toBe("Connecting this Mac to the web app…");
+  expect(macLine({ ...mac, state: "working", onWeb: false })?.text).toBe("Putting this Mac on the web app…");
+  expect(macLine({ ...mac, state: "working", want: false })?.text).toBe("Taking this Mac off the web app…");
+  expect(macLine({ ...mac, state: "working" })?.text).toBe("Renewing this Mac's web token…");
+  expect(macLine({ ...mac, state: "waitingRestart" })?.text).toBe("This Mac joins the web app when its runner next restarts");
+  expect(macLine({ ...mac, state: "runnerOff" })).toMatchObject({ dot: "off", text: "This Mac's runner isn't running, so it's offline in the web app" });
+  expect(macLine({ ...mac, state: "off", onWeb: false })).toBeUndefined();
+  const revoked = macHtml({ ...mac, state: "revoked" });
+  expect(revoked).toContain("This Mac&#x27;s web token was revoked");
+  expect(revoked).toContain("Reconnect");
+  const limit = macHtml({ ...mac, onWeb: false, state: "problem", message: "acme/tether already has the most service tokens Foliation allows (20).", tokens: ["runner", "runner-host-a"] });
+  expect(limit).toContain("Try again");
+  expect(limit).toContain("Its service tokens now: runner, runner-host-a.");
+  expect(macHtml({ ...mac, unrevoked: ["runner-mac-old"] })).toContain("Not revoked yet: runner-mac-old.");
+});
+
+test("sign out: with this Mac on the web app, \"Also take this Mac off the web app\" (ticked); without, no tick box", () => {
+  const on = renderToStaticMarkup(<SignOutConfirm mac={mac} busy={false} onSignOut={() => {}} onCancel={() => {}} />);
+  expect(on).toContain("Also take this Mac off the web app");
+  expect(on).toMatch(/<input type="checkbox" checked=""/);
+  expect(on).toContain("Its web token is revoked first.");
+  const off = renderToStaticMarkup(<SignOutConfirm mac={{ ...mac, onWeb: false, state: "off" }} busy={false} onSignOut={() => {}} onCancel={() => {}} />);
+  expect(off).not.toContain("Also take this Mac off");
+  expect(off).toContain("Sign Out");
+});
+
+test("signed out with this Mac still on the web app: said, with Take this Mac off the web app", () => {
+  const h = html({ ...base, reason: "refresh_invalid", mac: { ...mac, state: "connected" } });
+  expect(h).toContain("This Mac is still on the web app tether--acme.foliation.dev as Gavin&#x27;s MacBook Pro");
+  expect(h).toContain("Take this Mac off the web app");
+  expect(h).toContain("Sign in with Foliation");
+  const gone = renderToStaticMarkup(<MacStillOnWeb mac={{ want: false, onWeb: false, state: "off", unrevoked: ["runner-mac-x"] }} actions={actions} />);
+  expect(gone).toContain("runner-mac-x");
+  expect(gone).toContain("the next time you sign in");
+  expect(renderToStaticMarkup(<MacStillOnWeb mac={{ want: true, onWeb: false, state: "off" }} actions={actions} />)).toBe("");
 });
