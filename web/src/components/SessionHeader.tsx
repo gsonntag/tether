@@ -331,7 +331,11 @@ export interface CompactRing {
   wait?: string;
 }
 
-/** A context the runner reported (SPEC §5 Live state: absent is unknown); a zero count is none yet, never "0%". */
+/**
+ * A context the runner reported (SPEC §5 Live state: absent is unknown). A zero count is no usage yet,
+ * which every adapter already reports as unknown (codex reportedContext, claude contextOf, ACP's
+ * usage hook): shown as "0%" it would be made up. A real count under 0.5% still shows ("0%").
+ */
 const hasContext = (c?: { used: number; total: number }): c is { used: number; total: number } => !!c && c.total > 0 && c.used > 0;
 
 /**
