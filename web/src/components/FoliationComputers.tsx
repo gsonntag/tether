@@ -19,7 +19,9 @@ export function computerRow(h: HostView, link: FoliationStatus["link"]): { movab
   if (via !== "ssh") return { movable: false, ticked: true, note: `${VIA_LABEL[via]}${hostPathLabel(h) ? ` · now ${midSentence(hostPathLabel(h)!)}` : ""}` };
   if (!h.setupDone) return { movable: false, ticked: false, note: "Not set up yet: it stays on SSH." };
   if (h.use !== "guest") return { movable: false, ticked: false, note: `Needs changes on ${h.alias} — coming next. It stays on SSH.` };
-  if (h.onWebApp) return { movable: true, ticked: true, note: `Its runner is on the web app already: nothing changes on ${h.alias}.` };
+  if (h.onWebApp && h.webAppChecked) return { movable: true, ticked: true, note: `Its runner is on the web app already: nothing changes on ${h.alias}.` };
+  if (h.onWebApp && h.path !== "ssh") return { movable: false, ticked: false, note: `Connect it over SSH first: Tether asks its runner there whether it's the one on the web app.` };
+  if (h.onWebApp) return { movable: false, ticked: false, note: `Its runner doesn't say it's connected to this web app, so the one there may be another runner. It stays on SSH.` };
   if (link === "connected") return { movable: false, ticked: false, note: `The web app doesn't list ${h.runnerId} now, so it stays on SSH. Move it later from its page.` };
   return { movable: false, ticked: false, note: "Waiting for the web app…" };
 }

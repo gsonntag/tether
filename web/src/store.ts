@@ -141,6 +141,8 @@ const get = useStore.getState;
 
 /** The server's last runner list as it came (hidden ones included): a runner shown again comes back from it. */
 let lastListed: RunnerInfo[] = [];
+/** Keeps the server's list as it came (the `runners` frame). */
+export const rememberListed = (list: RunnerInfo[]) => void (lastListed = list);
 /** A runner on the web app the person hid on this Mac (never one connected here). */
 const hiddenFromWeb = (r: Pick<RunnerInfo, "id" | "via">, hidden = get().hiddenCloud) => r.via === "cloud" && hidden.includes(r.id);
 /** Runners and their session lists gone from this window: `drop` says which. */
@@ -172,7 +174,10 @@ export function setHiddenCloud(ids: string[]) {
 /** The desktop app's link to the web app changed: its notice shows; signed out ("off"), the web app's runners go. */
 export function cloudLink(state: CloudLinkState, notice?: string) {
   set({ cloudNotice: notice });
-  if (state === "off") dropRunners((r) => r.via === "cloud" && !r.online);
+  if (state !== "off") return;
+  dropRunners((r) => r.via === "cloud" && !r.online);
+  // Nothing of the web app's is shown again from before the sign-out (Show on a hidden one).
+  lastListed = lastListed.filter((r) => r.via !== "cloud");
 }
 
 /** Follows the desktop app's hidden list (nothing in a browser or an older app). */
@@ -235,7 +240,7 @@ export function start() {
   on("cloud", (m) => cloudLink(m.state, m.notice));
   on("runners", (m) => {
     const before = get().runners;
-    lastListed = m.runners;
+    rememberListed(m.runners);
     const runners = mergeRunners(before, m.runners.filter((r) => !hiddenFromWeb(r)), Date.now());
     // A runner that reconnected lost its routes on the server: its sessions need fresh snapshots.
     const back = reconnected(before, runners);

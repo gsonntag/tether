@@ -127,10 +127,12 @@ class HostManager extends EventEmitter {
       h.connect = h.via ? false : h.always;
     }
     /** runner ids on the web app the person hid here (not hosts) */
-    this.hiddenCloud = new Set((Array.isArray(saved?.hiddenCloud) ? saved.hiddenCloud : []).filter((id) => typeof id === 'string' && RUNNER_ID.test(id)).slice(0, HIDDEN_MAX));
+    this.hiddenCloud = new Set((Array.isArray(saved?.hiddenCloud) ? saved.hiddenCloud : []).filter((id) => typeof id === 'string' && RUNNER_ID.test(id) && !this.hosts.some((h) => h.runnerId === id)).slice(0, HIDDEN_MAX));
     this.now = o.now ?? Date.now;
     /** the local server's link to the web app (its `cloud` frame), for what the pages say */
     this.link = undefined;
+    /** the web app's host (the `cloud` frame's): what a host's runner must say it is connected to */
+    this.linkHost = undefined;
     /** id → { steps, busy, scan, lingerCommand, error, tunnel, tunnelState, detail, ssh } (not saved) */
     this.live = new Map();
     this.locks = new Map();
@@ -141,8 +143,10 @@ class HostManager extends EventEmitter {
       this.evaluatePaths();
       this.changed();
     });
-    o.client?.on('cloud', (state) => {
+    o.client?.on('cloud', (state, host) => {
       this.link = state;
+      this.linkHost = host;
+      this.evaluatePaths();
       this.changed();
     });
   }
@@ -155,6 +159,10 @@ class HostManager extends EventEmitter {
 
   save() {
     // A host in a Switch's trial (switchToExisting) is saved as it was until the switch is verified.
+    // A runner id that became a host's (joined, switched) is never hidden.
+    let pruned = false;
+    for (const h of this.hosts) if (h.runnerId && this.hiddenCloud?.delete(h.runnerId)) pruned = true;
+    if (pruned) queueMicrotask(() => this.emit('hidden', this.cloudHidden()));
     const hosts = this.hosts.map((h) => (this.live.get(h.id)?.switchSaved ? { ...h, ...this.live.get(h.id).switchSaved } : h));
     writePrivateJson(this.o.file, { hosts, ...(this.hiddenCloud.size ? { hiddenCloud: [...this.hiddenCloud] } : {}) });
   }
@@ -187,6 +195,17 @@ class HostManager extends EventEmitter {
   onWebApp(h) {
     const r = h.runnerId ? this.o.client?.runners?.get(h.runnerId) : undefined;
     return !!r && (r.via === 'cloud' || r.alsoVia === 'cloud');
+  }
+
+  /**
+   * Whether the host's own runner, reached over SSH, says it is connected to this web app (its hello's
+   * `upstreams`: a cloud one labelled with the web app's host). A runner id alone proves nothing: any
+   * runner on the web app could carry the same one, and only the one over SSH is surely the host's.
+   */
+  vouched(h) {
+    const r = this.runnerOf(h);
+    const host = this.linkHost;
+    return !!r && !!host && Array.isArray(r.upstreams) && r.upstreams.some((u) => u?.kind === 'cloud' && u.connected === true && u.label === host);
   }
 
   /** The runtime the app installs on hosts: its id and (lazily) the archive. */
@@ -282,6 +301,8 @@ class HostManager extends EventEmitter {
       fallback: via === 'foliation' && !!l.fallback,
       /** the web app on Foliation lists its runner now */
       onWebApp: web,
+      /** ...and its runner, over SSH, says it is connected to that web app: the same runner (a move needs it) */
+      webAppChecked: web && this.vouched(h),
       /** the local server's link to the web app (null: never signed in this run) */
       link: this.link ?? null,
       setupDone: !!h.setupDone,
@@ -899,11 +920,14 @@ class HostManager extends EventEmitter {
           throw new HostError(h.setupDone ? `${h.name} needs changes on ${h.alias} to be reached through Foliation (its runner isn't on the web app). Tether does that in a coming version; it stays on SSH.` : `${h.name} isn't set up yet.`, 'needs_host_change');
         }
         if (was === 'ssh') {
-          // Before anything changes: the web app has its runner now.
+          // Before anything changes: the web app has its runner now, and that runner (asked over SSH)
+          // says it is connected to this web app, so the one there is this host's.
           if (!this.onWebApp(h)) {
             const where = this.link === 'connected' ? "the web app doesn't list it now (is its runner connected to the web app?)" : "this Mac isn't connected to the web app now";
             throw new HostError(`${h.name} stays on SSH: ${where}.`, 'not_on_web_app');
           }
+          if (!this.runnerOf(h)) throw new HostError(`Connect ${h.name} over SSH first: Tether asks its runner there whether it is the one on the web app.`, 'not_checked');
+          if (!this.vouched(h)) throw new HostError(`${h.name} stays on SSH: its runner (${h.runnerId}) doesn't say it is connected to ${this.linkHost ?? 'the web app'}, so the one the web app lists may be another runner.`, 'not_checked');
           this.patch(h, { via, alwaysBefore: !!h.always, always: false, connect: false });
           l.fallback = false;
           l.downSince = undefined;
@@ -967,13 +991,14 @@ class HostManager extends EventEmitter {
         continue;
       }
       const up = this.onWebApp(h);
-      if (up) {
-        l.downSince = undefined;
-        l.upSince ??= now;
-      } else {
-        l.upSince = undefined;
-        l.downSince ??= now;
-      }
+      // Back on the web app, for ending a fallback: listed there, and the host's runner (here over
+      // SSH) says it is connected there too, so it's the same runner; when SSH doesn't reach it
+      // anyway, the listing has to do.
+      const back = up && (!this.runnerOf(h) || this.vouched(h));
+      if (up) l.downSince = undefined;
+      else l.downSince ??= now;
+      if (back) l.upSince ??= now;
+      else l.upSince = undefined;
       if (l.busy) continue;
       if (via === 'foliation-only') {
         if (l.fallback) {
@@ -992,7 +1017,7 @@ class HostManager extends EventEmitter {
           const t = this.tunnelFor(h);
           if (!t.wanted) t.start();
         } else next = Math.min(next, at);
-      } else if (l.fallback && up) {
+      } else if (l.fallback && back) {
         const at = l.upSince + recoverMs;
         if (now >= at) {
           l.fallback = false;

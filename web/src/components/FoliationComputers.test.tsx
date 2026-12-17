@@ -17,7 +17,7 @@ const { useHosts } = await import("../desktop");
 const { useStore } = await import("../store");
 
 const host = (over: Partial<HostView>): HostView =>
-  ({ id: "h_0000000000000001", alias: "devbox", name: "Dev box", runnerId: "runner-devbox", use: "guest", setupDone: true, state: "connected", busy: null, tunnel: "up", detail: "", steps: [], error: null, via: "ssh", path: "ssh", onWebApp: true, link: "connected", ...over }) as HostView;
+  ({ id: "h_0000000000000001", alias: "devbox", name: "Dev box", runnerId: "runner-devbox", use: "guest", setupDone: true, state: "connected", busy: null, tunnel: "up", detail: "", steps: [], error: null, via: "ssh", path: "ssh", onWebApp: true, webAppChecked: true, link: "connected", ...over }) as HostView;
 const status: FoliationStatus = { state: "signedIn", keychain: "keychain", foliation: "console.foliation.dev", lastApp: null, app: { org: "acme", slug: "tether", url: null }, link: "connected" };
 
 const hostsInitial = { ...useHosts.getInitialState() };
@@ -38,6 +38,9 @@ function world(hosts: HostView[], runners: object[] = [], hiddenCloud: string[] 
 test("each row: a guest the web app lists is ticked (nothing on the host); own-mode hosts and the rest unticked, with why", () => {
   expect(computerRow(host({}), "connected")).toEqual({ movable: true, ticked: true, note: "Its runner is on the web app already: nothing changes on devbox." });
   expect(computerRow(host({ use: "own" }), "connected")).toEqual({ movable: false, ticked: false, note: "Needs changes on devbox — coming next. It stays on SSH." });
+  // Listed, but its runner over SSH doesn't vouch (another runner may have its id), or it isn't over SSH to ask.
+  expect(computerRow(host({ webAppChecked: false }), "connected")).toMatchObject({ movable: false, ticked: false, note: expect.stringContaining("may be another runner") });
+  expect(computerRow(host({ webAppChecked: false, path: null }), "connected")).toMatchObject({ movable: false, note: expect.stringContaining("Connect it over SSH first") });
   expect(computerRow(host({ onWebApp: false }), "connected")).toMatchObject({ movable: false, ticked: false, note: expect.stringContaining("doesn't list runner-devbox now") });
   expect(computerRow(host({ onWebApp: false }), "connecting")).toMatchObject({ movable: false, note: "Waiting for the web app…" });
   expect(computerRow(host({ setupDone: false }), "connected")).toMatchObject({ movable: false, ticked: false });

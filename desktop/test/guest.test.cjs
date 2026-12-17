@@ -812,7 +812,9 @@ test('a guest moved to Foliation: nothing on the host changes; the tunnel ends, 
   const calls = sshCalls(f).length;
   // Everything of the runner's (and this computer's file in its folder) from here on: never changed.
   const before = cloudSnapshot(home, c);
-  // The web app lists it too (the bridge marks it): moved. No ssh call touches the host for that.
+  // The web app lists it too (the bridge marks it), and its runner says it's connected to that web app
+  // (manager()'s stand-in hello: tether.example): moved. No ssh call touches the host for that.
+  client.emit('cloud', 'connected', 'tether.example');
   client.runners.set(CLOUD_ID, { ...client.runners.get(CLOUD_ID), alsoVia: 'cloud' });
   client.emit('runners');
   await hm.setVia(v.id, 'foliation');

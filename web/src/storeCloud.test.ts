@@ -9,7 +9,7 @@ const saved = new Map<string, string>();
 import { expect, test } from "bun:test";
 import { emptySummary } from "../../shared/summary";
 
-const { useStore, setHiddenCloud, cloudLink } = await import("./store");
+const { useStore, setHiddenCloud, cloudLink, rememberListed } = await import("./store");
 const { saveKnown, loadKnown } = await import("./runners");
 
 const r = (id: string, over: object = {}) => ({ id, name: id, hostname: id, version: "0", protocol: 2, harnesses: [], online: true, lastSeen: 1, ...over }) as any;
@@ -34,6 +34,19 @@ test("signed out (the link goes off): the web app's runners that went offline ar
   expect(useStore.getState().runners.map((x) => x.id)).toEqual(["runner-local", "runner-old"]);
   expect(useStore.getState().summaries["runner-build"]).toBeUndefined();
   expect(useStore.getState().cloudNotice).toBeUndefined();
+});
+
+test("a hidden web app runner shown again comes back from the server's list, but not from before a sign-out", () => {
+  const listed = [r("runner-local"), r("runner-build", { via: "cloud" })];
+  rememberListed(listed);
+  useStore.setState({ runners: [r("runner-local")], summaries: {}, hiddenCloud: ["runner-build"] });
+  setHiddenCloud([]);
+  expect(useStore.getState().runners.map((x) => x.id).sort()).toEqual(["runner-build", "runner-local"]);
+  rememberListed(listed);
+  useStore.setState({ runners: [r("runner-local")], summaries: {}, hiddenCloud: ["runner-build"] });
+  cloudLink("off");
+  setHiddenCloud([]);
+  expect(useStore.getState().runners.map((x) => x.id)).toEqual(["runner-local"]);
 });
 
 test("the web app's runners aren't remembered across reloads in the desktop app", () => {

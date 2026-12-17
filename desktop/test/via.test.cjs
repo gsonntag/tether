@@ -15,6 +15,7 @@ const INSTANCE = 'a'.repeat(32);
 const GUEST = 'h_00000000000000b1';
 const OWN = 'h_00000000000000b2';
 const PLAIN = 'h_00000000000000b3';
+const WEB = 'tether--acme.foliation.dev';
 
 /** A manager with a guest host (devbox, runner-devbox) and an own-mode host (own, runner-own). */
 function setup({ hosts, hiddenCloud } = {}) {
@@ -64,12 +65,19 @@ function setup({ hosts, hiddenCloud } = {}) {
     }
     return l.tunnel;
   };
-  /** The runner list as the bridge merges it: `side` local (over SSH), cloud (web app only), both (here, and the web app too), or gone. */
-  const runner = (id, side) => {
+  /**
+   * The runner list as the bridge merges it: `side` local (over SSH), cloud (web app only), both (here,
+   * and the web app too), or gone. Over SSH its hello says which web app it is connected to (`vouch`:
+   * the web app's host, false for none).
+   */
+  const runner = (id, side, vouch = WEB) => {
     if (side === 'gone') client.runners.delete(id);
-    else client.runners.set(id, { id, name: id, ...(side === 'cloud' ? { via: 'cloud' } : side === 'both' ? { alsoVia: 'cloud' } : {}) });
+    else if (side === 'cloud') client.runners.set(id, { id, name: id, via: 'cloud' });
+    else client.runners.set(id, { id, name: id, ...(side === 'both' ? { alsoVia: 'cloud' } : {}), upstreams: [{ kind: 'cloud', label: vouch || WEB, connected: vouch !== false }, { kind: 'desktop', label: 'Tether on other-mac', connected: true }] });
     client.emit('runners', client.runners);
   };
+  // Signed in: the bridge's link to the web app at WEB.
+  client.emit('cloud', 'connected', WEB);
   const advance = (ms) => {
     now += ms;
     hm.evaluatePaths();
@@ -90,7 +98,7 @@ test('moving a guest to Foliation: only once the web app lists it; Always connec
   assert.equal(s.view().path, 'ssh');
 
   // The web app doesn't list it: it stays on SSH, nothing changes.
-  s.client.emit('cloud', 'connected');
+  s.client.emit('cloud', 'connected', WEB);
   await assert.rejects(s.hm.setVia(GUEST, 'foliation'), (e) => e.code === 'not_on_web_app' && /doesn't list it/.test(e.message));
   assert.equal(s.saved().via, undefined);
   assert.equal(s.tunnel().stops, 0);
@@ -99,8 +107,21 @@ test('moving a guest to Foliation: only once the web app lists it; Always connec
   await assert.rejects(s.hm.setVia(OWN, 'foliation'), (e) => e.code === 'needs_host_change' && /needs changes on own/.test(e.message));
   await assert.rejects(s.hm.setVia(GUEST, 'cloud'), /Invalid choice/);
 
-  // Listed here and on the web app (the bridge marks it): moved.
+  // Listed on the web app, but the runner over SSH doesn't say it's connected there (or to another
+  // web app): the one the web app lists may be another runner with the same id. Refused.
+  s.runner('runner-devbox', 'both', false);
+  assert.equal(s.view().onWebApp, true);
+  assert.equal(s.view().webAppChecked, false);
+  await assert.rejects(s.hm.setVia(GUEST, 'foliation'), (e) => e.code === 'not_checked' && /doesn't say it is connected to tether--acme/.test(e.message));
+  s.runner('runner-devbox', 'both', 'tether--other.foliation.dev');
+  await assert.rejects(s.hm.setVia(GUEST, 'foliation'), (e) => e.code === 'not_checked');
+  // Not over SSH at all: nothing can vouch for the web app's one.
+  s.runner('runner-devbox', 'cloud');
+  await assert.rejects(s.hm.setVia(GUEST, 'foliation'), (e) => e.code === 'not_checked' && /Connect Dev box over SSH first/.test(e.message));
+  assert.equal(s.saved().via, undefined);
+  // Listed here and on the web app (the bridge marks it), and its runner says it's connected there: moved.
   s.runner('runner-devbox', 'both');
+  assert.equal(s.view().webAppChecked, true);
   assert.equal(s.view().onWebApp, true);
   await s.hm.setVia(GUEST, 'foliation');
   assert.equal(s.tunnel().wanted, false, 'the tunnel ends');
@@ -169,6 +190,21 @@ test('the fallback: Foliation down 30 s → SSH; back to Foliation only after 2 
   assert.equal(s.view().fallback, false);
   s.runner('runner-devbox', 'cloud');
   assert.equal(s.view().path, 'foliation');
+  // Falling back again, the web app lists the id but the host's runner (here over SSH) says it isn't
+  // connected there: that listing may be another runner, so SSH stays.
+  s.runner('runner-devbox', 'gone');
+  s.advance(FALLBACK_MS);
+  assert.equal(tn.wanted, true);
+  s.runner('runner-devbox', 'both', false);
+  s.advance(RECOVER_MS * 3);
+  assert.equal(tn.wanted, true, 'not vouched for: no return');
+  // Its runner over SSH says so again: the 2 minutes count from then.
+  s.runner('runner-devbox', 'both');
+  s.advance(RECOVER_MS - 1000);
+  assert.equal(tn.wanted, true);
+  s.advance(1000);
+  assert.equal(tn.wanted, false);
+  s.runner('runner-devbox', 'cloud');
   // Retry while falling back pokes the tunnel; it never starts one by itself otherwise.
   s.runner('runner-devbox', 'gone');
   s.advance(FALLBACK_MS);
@@ -179,7 +215,7 @@ test('the fallback: Foliation down 30 s → SSH; back to Foliation only after 2 
 test('Foliation only: never SSH; after 30 s its page says why; set back to the fallback, SSH comes in', async (t) => {
   const s = setup();
   t.after(() => s.hm.shutdown());
-  s.client.emit('cloud', 'connected');
+  s.client.emit('cloud', 'connected', WEB);
   s.runner('runner-devbox', 'both');
   await s.hm.setVia(GUEST, 'foliation-only');
   s.runner('runner-devbox', 'gone');
@@ -188,7 +224,7 @@ test('Foliation only: never SSH; after 30 s its page says why; set back to the f
   const v = s.view();
   assert.equal(v.state, 'connecting');
   assert.match(v.failure, /doesn't list runner-devbox now.*Foliation only/);
-  s.client.emit('cloud', 'unreachable');
+  s.client.emit('cloud', 'unreachable', WEB);
   assert.match(s.view().failure, /Foliation can't be reached/);
   // Foliation (SSH if down): it's been down long enough already.
   await s.hm.setVia(GUEST, 'foliation');
@@ -208,8 +244,8 @@ test('back to SSH: from the host page, or by signing out: connected now, Always 
     ],
   });
   t.after(() => s.hm.shutdown());
-  s.runner('runner-devbox', 'cloud');
-  s.runner('runner-other', 'cloud');
+  s.runner('runner-devbox', 'both');
+  s.runner('runner-other', 'both');
   await s.hm.setVia(GUEST, 'foliation');
   await s.hm.setVia(PLAIN, 'foliation-only');
   assert.deepEqual([s.saved(GUEST).always, s.saved(PLAIN).always], [false, false]);
@@ -221,6 +257,7 @@ test('back to SSH: from the host page, or by signing out: connected now, Always 
   assert.equal(s.view(GUEST).via, 'ssh');
 
   // Sign out: every host on Foliation goes back to SSH, connected now, its Always connect as before.
+  s.runner('runner-devbox', 'both');
   await s.hm.setVia(GUEST, 'foliation');
   s.hm.signedOut();
   for (const id of [GUEST, PLAIN]) assert.equal(s.saved(id).via, undefined);
@@ -250,7 +287,8 @@ test('the runner a host uses is never taken from the web app for an SSH check; a
 });
 
 test("the web app's runners hidden here: kept, never a host's, and only their notifications through the web app stay quiet", (t) => {
-  const s = setup({ hiddenCloud: ['runner-old', 7, ''] });
+  // A saved id that is a host's runner now is never hidden.
+  const s = setup({ hiddenCloud: ['runner-old', 'runner-devbox', 7, ''] });
   t.after(() => s.hm.shutdown());
   assert.deepEqual(s.hm.cloudHidden(), ['runner-old']);
   const seen = [];
@@ -268,6 +306,11 @@ test("the web app's runners hidden here: kept, never a host's, and only their no
   assert.equal(s.hm.hiddenNow('runner-build'), false);
   s.hm.setCloudHidden('runner-build', false);
   assert.deepEqual(s.hm.cloudHidden(), ['runner-old']);
+  // A hidden id that becomes a host's (joined later): no longer hidden, and the window is told.
+  s.hm.setCloudHidden('runner-joined', true);
+  s.hm.patch(s.hm.host(OWN), { runnerId: 'runner-joined' });
+  assert.deepEqual(s.hm.cloudHidden(), ['runner-old']);
+  assert.deepEqual(JSON.parse(readFileSync(s.file, 'utf8')).hiddenCloud, ['runner-old']);
 });
 
 test('the window bridge: every hosts channel the preload uses is handled in main, through the checked handler', () => {

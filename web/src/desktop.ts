@@ -78,6 +78,8 @@ export interface HostView {
   fallback?: boolean;
   /** the web app on Foliation lists its runner now */
   onWebApp?: boolean;
+  /** ...and its runner, over SSH, says it is connected to that web app (moving needs it) */
+  webAppChecked?: boolean;
   /** this Mac's link to the web app (null: not signed in this run) */
   link?: FoliationLink | null;
   setupDone: boolean;

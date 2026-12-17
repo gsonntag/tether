@@ -134,7 +134,7 @@ test("Connect through: only once signed in; a guest the web app lists can move; 
   // Never signed in: nothing about Foliation.
   expect(page({ ...base, link: null })).not.toContain("Connect through");
   // Signed in, on SSH, the web app lists it: the choices, and what moving means.
-  let html = page({ ...base, link: "connected", via: "ssh", onWebApp: true, path: "ssh" }, {});
+  let html = page({ ...base, link: "connected", via: "ssh", onWebApp: true, webAppChecked: true, path: "ssh" }, {});
   expect(html).toContain("Connect through");
   expect(html).toContain("Foliation (SSH if Foliation is down)");
   expect(html).toContain("Foliation only");
@@ -145,6 +145,10 @@ test("Connect through: only once signed in; a guest the web app lists can move; 
   // Not on the web app: it stays on SSH, the Foliation choices are off.
   html = page({ ...base, link: "connected", via: "ssh", onWebApp: false }, {});
   expect(html).toContain("The web app doesn&#x27;t list instance-20260403-0633 now, so Dev box stays on SSH.");
+  expect(html.match(/<input[^>]*type="radio"[^>]*disabled/g)?.length).toBe(2);
+  // Listed, but its runner over SSH doesn't say it's connected there: maybe another runner; it stays.
+  html = page({ ...base, link: "connected", via: "ssh", onWebApp: true, webAppChecked: false, path: "ssh" }, {});
+  expect(html).toContain("may be another runner. Dev box stays on SSH.");
   expect(html.match(/<input[^>]*type="radio"[^>]*disabled/g)?.length).toBe(2);
   // Through Foliation: connected that way; Always connect comes back with SSH.
   html = page({ ...base, link: "connected", via: "foliation", onWebApp: true, path: "foliation", always: false, alwaysBefore: true }, { via: "cloud" });

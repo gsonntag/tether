@@ -623,8 +623,8 @@ function ConnectThrough({ host }: { host: HostView }) {
   const signedIn = !!host.link && host.link !== "off";
   if (!bridge?.setVia || (via === "ssh" && !signedIn)) return null;
   const guest = host.use === "guest" && host.setupDone;
-  // From SSH: only once the web app lists its runner (the app checks again).
-  const canMove = guest && (via !== "ssh" || !!host.onWebApp);
+  // From SSH: only once the web app lists its runner and that runner, over SSH, says it's the one there (the app checks again).
+  const canMove = guest && (via !== "ssh" || (!!host.onWebApp && !!host.webAppChecked));
   const pick = async (next: HostVia) => {
     if (next === via) return;
     setBusy(true);
@@ -657,9 +657,13 @@ function ConnectThrough({ host }: { host: HostView }) {
         </div>
       ) : via === "ssh" ? (
         <div className="t-host-quiet">
-          {host.onWebApp
+          {host.onWebApp && host.webAppChecked
             ? `${host.runnerId} is on the web app already, so nothing changes on ${host.alias}. Through Foliation its SSH connection stays off and comes back by itself when Foliation is down for 30 seconds.`
-            : `The web app doesn't list ${host.runnerId} now${host.link === "connected" ? "" : " (this Mac isn't connected to it)"}, so ${host.name} stays on SSH.`}
+            : host.onWebApp && host.path !== "ssh"
+              ? `Connect ${host.name} over SSH first: Tether asks its runner there whether it's the one the web app lists.`
+              : host.onWebApp
+                ? `${host.runnerId} doesn't say it's connected to this web app, so the one the web app lists may be another runner. ${host.name} stays on SSH.`
+                : `The web app doesn't list ${host.runnerId} now${host.link === "connected" ? "" : " (this Mac isn't connected to it)"}, so ${host.name} stays on SSH.`}
         </div>
       ) : (
         <div className="t-host-quiet">Always connect{host.alwaysBefore === true ? " (on)" : host.alwaysBefore === false ? " (off)" : ""} comes back with SSH only, and when you sign out of Foliation.</div>
