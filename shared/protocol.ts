@@ -770,7 +770,7 @@ export type ServerToRunner =
   | { t: "unwatched"; sessionIds: string[] }
   /**
    * the hello was accepted: the runner is connected from here on. `push`: the app's VAPID keys.
-   * `cloud`: this is a cloud app's server, not the desktop app's local one: its runners' ids are
+   * `cloud`: this is a cloud app's server, not the desktop app's local one (nor dev mode): its runners' ids are
    * the names of service tokens only the app's owners mint (shared/peerLink.ts isMacPeer)
    */
   | { t: "welcome"; push?: PushKeys; cloud?: true }

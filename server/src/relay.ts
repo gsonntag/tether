@@ -47,7 +47,8 @@ export interface RelayOptions {
   appNotices?: boolean;
   /**
    * A cloud app's server, not the desktop app's local one: said in `welcome`, so a runner knows its
-   * runners' ids are owner-minted service token names (shared/peerLink.ts isMacPeer). Off in local mode.
+   * runners' ids are owner-minted service token names (shared/peerLink.ts isMacPeer). Off in local
+   * and dev mode.
    */
   cloud?: boolean;
 }

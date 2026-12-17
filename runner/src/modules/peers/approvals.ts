@@ -11,6 +11,7 @@
 // person in prompts. A computer is its token's namespace: a token named N may connect as N and as
 // any `N:<x>` (server/src/runnerIds.ts), and those are all one computer here.
 
+import { randomBytes } from "node:crypto";
 import { PEER_START_PROMPT_MAX, type PeerStartRequest } from "../../../../shared/peerLink";
 
 export const APPROVAL_MS = 10 * 60_000;
@@ -106,7 +107,8 @@ export class StartApprovals {
   ask(req: Omit<PeerStartRequest, "id" | "at" | "expiresAt">, upstream: string, ticket: string): { id: string; decided: Promise<Decision> } {
     const at = this.now();
     const ms = this.o.ms ?? APPROVAL_MS;
-    const id = `ps-${++this.seq}-${Math.random().toString(36).slice(2, 10)}`;
+    // Any server's owners may answer it by this id (answerPeerStart), and only they are shown it: unguessable.
+    const id = `ps-${++this.seq}-${randomBytes(12).toString("base64url")}`;
     const full: PeerStartRequest = { ...req, id, at, expiresAt: at + ms };
     const computer = computerOf(req.fromRunner.id);
     const held = (this.held.get(computer) ?? 1) - 1;

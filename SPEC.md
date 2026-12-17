@@ -128,7 +128,7 @@ the others (kind, label, connected, and `error: "token_revoked"` for one whose s
 runner is `runner-local` at home and `runner-mac-<slug>` on the web app. A name typed in Tether
 still wins everywhere; the runner's own files keep the runner's id, and peer frames name this
 runner's sessions by its id on the server they go through (§9a). A cloud app's server (not local
-mode) says `cloud: true` in its `welcome`; an upstream counts as a cloud app's only when it is
+or dev mode) says `cloud: true` in its `welcome`; an upstream counts as a cloud app's only when it is
 `kind: "cloud"` here and its current connection's server said so (`Upstreams.cloudApp`). A server that closes
 an upstream with `4401` (Foliation: `service_token_invalid`, a revoked service token) is redialed
 only every 5 minutes, and at once when its file holds a new token. Such a runner writes a non-secret discovery
