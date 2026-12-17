@@ -617,3 +617,13 @@ test("hosts' tokens: a create under way is never taken for a lost one; another F
   assert.deepEqual(s.web.status().unrevoked, ['runner-x']);
   assert.ok(!s.fake.requests.some((r) => r.method === 'DELETE' && r.path.includes('st_x')));
 });
+
+test('a runner that takes more apps already: no restart, and its page stops saying it restarts', async (t) => {
+  const s = manager({ probe: { installedUpstreams: 'yes' } });
+  t.after(() => s.hm.shutdown());
+  assert.equal(s.hm.list()[0].ownMove.restart, true, 'not known before a look');
+  s.runner('listed');
+  await assert.rejects(s.hm.moveOwn(OWN), (e) => e.code === 'move_not_online');
+  assert.equal(s.calls.filter((c) => c[0] === 'setup').length, 0);
+  assert.equal(s.hm.list()[0].ownMove.restart, false);
+});

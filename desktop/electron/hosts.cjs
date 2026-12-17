@@ -1137,6 +1137,8 @@ class HostManager extends EventEmitter {
       const values = await this.ssh(h).probe();
       l.existing = existingRunner(values, this.appProtocol());
       if (l.existing.state !== 'none') throw new HostError(`${h.alias} also runs another Tether runner${l.existing.runnerId ? ` (${l.existing.runnerId})` : ''}. Tether doesn't move a host with two runners by itself: follow the steps on its page (one runner, then Foliation).`, 'two_runners');
+      // Its runner.env has it already (no restart): said so on its page from now on.
+      if (values.installedUpstreams === 'yes' && !h.upstreams) this.patch(h, { upstreams: true });
       const old = h.runnerId;
       const reId = !webTokenName(old);
       if (values.installedUpstreams !== 'yes' || reId) {

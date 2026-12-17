@@ -554,8 +554,9 @@ function ToolsSection({ host, runner }: { host: HostView; runner?: RunnerInfo })
         {ssh ? <>Quitting Tether (or Disconnect) leaves {host.name}'s runner working; it reconnects {host.always ? "when Tether opens" : "when you press Connect"}.</> : <>Quitting Tether leaves {host.name}'s runner working; it is there again whenever Tether runs.</>}
         {!guest && host.existing ? ` ${host.alias} also runs another Tether runner: both see the same harness sessions, so don't work in one session from both at once.` : ""}
       </div>
-      {!guest && host.setupDone && host.existing?.state === "capable" && <SwitchToExisting host={host} />}
-      {!guest && host.setupDone && host.existing?.state === "legacy" && (
+      {/* With the guided move shown (OneRunnerGuide), its step 5 offers the switch instead. */}
+      {!guest && host.setupDone && !host.oneRunner && host.existing?.state === "capable" && <SwitchToExisting host={host} />}
+      {!guest && host.setupDone && !host.oneRunner && host.existing?.state === "legacy" && (
         <div className="t-host-quiet">
           To use one runner for both apps: on {host.alias}, add <code>TETHER_UPSTREAMS_DIR=1</code> to its <code>runner.env</code> and restart it ({host.existing.service ?? "tether-runner"}), updating it first if it's older. Then Check again here to switch. Tether never changes or restarts it for you.
         </div>
