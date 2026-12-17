@@ -16,8 +16,9 @@
 //   (a crash, a timeout), the token Foliation made is found again by that name and its creation time
 //   and revoked, so the name stays this Mac's and nothing is left behind.
 // - The token is rotated 30 days before it runs out (Foliation's rotate, else revoke and create).
-//   409 name_taken: when this Mac holds that name's id (an earlier token of its own), the old one is
-//   revoked first; otherwise the next name is tried (`-2`, `-3`, …). 409 limit_service_tokens: the
+//   This Mac's earlier tokens it holds the id of are revoked before a new one is made, so their name is
+//   free again; 409 name_taken (someone else's, or one it couldn't revoke) tries the next name (`-2`,
+//   `-3`, …), unless it is the token of a request of this Mac's whose answer was lost (below). 409 limit_service_tokens: the
 //   page lists the web app's tokens.
 // - Off (the toggle, or Sign out with "Also take this Mac off the web app" ticked, the default): the
 //   file goes first (the Mac leaves the web app within 5 s), then the token is revoked. A token that
@@ -279,25 +280,29 @@ class MacOnWeb extends EventEmitter {
     const file = this.readFile();
     const u = file && this.upstream(file.label);
     if (!t || !file || !this.f.rec?.app || !u || u.connected || u.error) return;
-    if (this.lastCheck?.id === t.id && this.now() - this.lastCheck.at < DEAD_CHECK_EVERY_MS) return;
-    this.lastCheck = { id: t.id, at: this.now() };
-    if (!(await this.live(t))) {
+    const again = () => this.after('dead', DEAD_CHECK_EVERY_MS, () => void this.run(() => this.checkAlive()).catch(() => {}));
+    if (this.lastCheck?.id === t.id && this.now() - this.lastCheck.at < DEAD_CHECK_EVERY_MS) return again();
+    const alive = await this.live(t);
+    // Asked again later while the link stays down (and when Foliation couldn't tell).
+    if (alive !== undefined) this.lastCheck = { id: t.id, at: this.now() };
+    if (alive !== false) return again();
+    {
       this.log(`mac-web: ${t.name} isn't live in Foliation any more (revoked there)`);
       this.dead = t.id;
       this.changed();
     }
   }
 
-  /** Whether Foliation lists token `t` as live (true when it can't tell). */
+  /** Whether Foliation lists token `t` as live; undefined when it can't tell. */
   async live(t) {
     let r;
     try {
       r = await this.call('GET', `/orgs/${t.org}/apps/${t.slug}/service-tokens`);
     } catch (e) {
       if (e instanceof Ended) throw e;
-      return true;
+      return undefined;
     }
-    if (r.status !== 200 || !Array.isArray(r.json)) return true;
+    if (r.status !== 200 || !Array.isArray(r.json)) return undefined;
     const x = r.json.find((y) => y && y.id === t.id);
     return !!x && (!x.status || x.status === 'live' || x.status === 'suspended');
   }
@@ -442,7 +447,7 @@ class MacOnWeb extends EventEmitter {
     try {
       await this.revokeOrphans(app);
       if (!this.want()) {
-        if (this.onWeb() || this.saved().token) await this.takeOff('off');
+        if (this.onWeb() || this.saved().token || this.saved().pending) await this.takeOff('off');
         this.ok();
         return;
       }
@@ -511,7 +516,7 @@ class MacOnWeb extends EventEmitter {
     for (let i = 0; i < names.length; i++) {
       const name = names[i];
       this.log(`mac-web: making the web app token ${name}`);
-      this.save({ pending: { name, org: app.org, slug: app.slug, at: this.now() } });
+      this.save({ pending: this.pendingFor(app, name) });
       const r = await this.call('POST', `/orgs/${app.org}/apps/${app.slug}/service-tokens`, { body: { name, role: 'editor', expires_in_days: LIFETIME_DAYS } });
       if (r.status === 201) return this.took(app, r, { url, label });
       if (r.status === 409 && r.code === 'name_taken') {
@@ -556,11 +561,18 @@ class MacOnWeb extends EventEmitter {
     return true;
   }
 
+  /** A request about to be made, as pending: a lost earlier one for the same name keeps its time (the token, if any, was made then). */
+  pendingFor(app, name) {
+    const lost = this.lostPending;
+    const at = lost && lost.name === name && lost.org === app.org && lost.slug === app.slug && Number.isFinite(lost.at) ? lost.at : this.now();
+    return { name, org: app.org, slug: app.slug, at };
+  }
+
   /** 30 days before it runs out: Foliation's rotate (same name, no gap), else revoke and create. */
   async rotate(t, where) {
     const app = { org: t.org, slug: t.slug };
     this.log(`mac-web: rotating the web app token ${t.name}`);
-    this.save({ pending: { name: t.name, org: t.org, slug: t.slug, at: this.now() } });
+    this.save({ pending: this.pendingFor(app, t.name) });
     const r = await this.call('POST', `/orgs/${t.org}/apps/${t.slug}/service-tokens/${encodeURIComponent(t.id)}/rotate`, { body: { expires_in_days: LIFETIME_DAYS } });
     if (r.status === 201) return this.took(app, r, where);
     this.save({ pending: undefined });
@@ -568,7 +580,9 @@ class MacOnWeb extends EventEmitter {
       // Revoked elsewhere (not by a lost rotate of this Mac's): shown as revoked, replaced only on
       // the person's Reconnect.
       const ownLostRotate = this.lostPending?.name === t.name && this.lostPending.org === t.org && this.lostPending.slug === t.slug;
-      if (!ownLostRotate && !(await this.live(t))) {
+      const alive = ownLostRotate ? true : await this.live(t);
+      if (alive === undefined) throw new Transient("Foliation couldn't say whether this Mac's token is still live");
+      if (!alive) {
         this.log(`mac-web: ${t.name} was revoked in Foliation; not replaced without the person`);
         this.dead = t.id;
         return;
@@ -628,7 +642,15 @@ class MacOnWeb extends EventEmitter {
     const p = this.saved().pending;
     if (p) {
       this.lostPending = p;
-      const found = await this.recover(p, p.name).catch((e) => (this.log(`mac-web: the lost token is looked for later (${e.message})`), null));
+      let found = null;
+      try {
+        found = await this.recover(p, p.name);
+      } catch (e) {
+        if (e instanceof Ended) throw e;
+        // Looked for again (with backoff) until Foliation answers: its secret is nobody's.
+        this.log(`mac-web: the lost token is looked for later (${e.message})`);
+        this.failed(e);
+      }
       if (found !== null) this.save({ pending: undefined });
     }
     if (!this.saved().orphans?.length) return;
@@ -700,7 +722,8 @@ class MacOnWeb extends EventEmitter {
       const r = await this.call('GET', `/orgs/${app.org}/apps/${app.slug}/service-tokens`);
       if (r.status === 200 && Array.isArray(r.json)) tokens = r.json.filter((x) => x && typeof x.name === 'string' && (!x.status || x.status === 'live')).map((x) => x.name).slice(0, 40);
     } catch {}
-    return new Refused(`${app.org}/${app.slug} already has the most service tokens Foliation allows (20). Revoke one that no computer uses (the web app's settings in Foliation, Service tokens), then Try again.`, { tokens });
+    const only = this.f.rec?.grant ? ' (this sign-in sees only runner tokens)' : '';
+    return new Refused(`${app.org}/${app.slug} already has the most service tokens Foliation allows (20)${only}. Revoke one that no computer uses (the web app's settings in Foliation, Service tokens), then Try again.`, { tokens });
   }
 }
 

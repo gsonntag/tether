@@ -290,7 +290,9 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
     the bridge's `cloud.json` (`macRunnerId`), so the window never lists the Mac twice. The token's id,
     name and expiry (no secret) are in `userData/foliation-state.json`, saved before the file.
   - Rotated 30 days before it runs out (`POST …/service-tokens/{id}/rotate`, else revoke and create).
-    `409 name_taken`: revoked first when this Mac holds that name's id, else the next name (`-2` … `-9`).
+    This Mac's earlier tokens it holds the id of are revoked first (freeing their name); `409 name_taken`:
+    the next name (`-2` … `-9`), unless it is the token of a lost request of this Mac's (found by name
+    and creation time, revoked, the name kept).
     `409 limit_service_tokens`: the page lists the web app's tokens. Not an owner, service tokens off
     for the org: said, not retried on their own. Foliation unreachable: tried again from 5 s up to every 10 min.
   - Off: the file goes first, then the token is revoked; one that can't be revoked yet is remembered and

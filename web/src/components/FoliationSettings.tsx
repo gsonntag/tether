@@ -76,7 +76,7 @@ export function macLine(m: MacOnWebStatus): StatusLine | undefined {
     case "working":
       return { dot: "busy", text: !m.want ? "Taking this Mac off the web app…" : m.onWeb ? "Renewing this Mac's web token…" : "Putting this Mac on the web app…", ...(m.message ? { detail: m.message } : {}) };
     case "waitingRestart":
-      return { dot: "busy", text: "This Mac joins the web app when its runner next restarts", detail: "Its runner restarts when Tether updates it, or after you quit with Stop sessions and open Tether again." };
+      return { dot: "busy", text: "This Mac joins the web app when its runner next restarts", detail: "Its runner restarts when Tether updates it, or after you quit with Stop sessions (or Stop the runner) and open Tether again." };
     case "runnerOff":
       return { dot: "off", text: "This Mac's runner isn't running, so it's offline in the web app" };
     case "revoked":
