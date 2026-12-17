@@ -297,7 +297,9 @@ click **Sign in with Foliation**. Then click **Open Foliation** and enter the co
 - `TETHER_FOLIATION_URL` points the app at another Foliation (https, or http to this computer for a
   fake one).
 
-**Use this Mac from the web app and your phone.** This toggle is on by default once you sign in.
+**Use this Mac from the web app and your phone.** This toggle turns on when you confirm the checklist
+after signing in with This Mac ticked (below), or when you turn it on yourself. Nothing joins at
+sign-in.
 - This Mac then appears in the web app under its own name, as `runner-mac-<name>`. It stays there
   for as long as its runner runs, including after you quit with **Keep running in background**. In
   the Mac app it is still **Local**.
@@ -312,8 +314,10 @@ click **Sign in with Foliation**. Then click **Open Foliation** and enter the co
 
 **Your computers.** Right after you sign in, a checklist, **Your computers on Foliation**, lists
 This Mac and your hosts.
-- This Mac is on the web app already, since the toggle is on by default: untick it here (or turn the
-  toggle off) to take it off.
+- This Mac is ticked by default. It joins the web app only when you click **Use Foliation for the
+  ticked** with it ticked. Untick it to keep it off.
+- **Not now** (or closing the checklist) changes nothing: This Mac stays off the web app. Settings →
+  Foliation then says "not picked yet", with the toggle off and **Pick computers for Foliation…**.
 - Ticked: a host that joined a runner the web app already has
   ([guest mode](#desktop-app), above). Nothing changes on such a host.
 - Unticked, with what moving it involves: a host where Tether installed its own runner.
@@ -352,10 +356,14 @@ Tether never runs them by itself.
 **Sign out.** With This Mac on the web app, it asks **Also take this Mac off the web app** (ticked).
 - Ticked: Tether removes the Mac's token first. Then it revokes the login in Foliation and deletes it
   here.
+- Ticked or not, the next sign-in asks about This Mac again, unless it stayed on the web app.
 - Every host goes back to SSH with its own Always connect. A host you moved with its own token stays
-  on the web app. To take it off, sign in again and use **Take off the web app** on its page, or
-  **Remove** the host.
-- The web app's other runners leave the sidebar.
+  on the web app, and the confirm names it. Its page then says **This host is still on the web app**,
+  with **Take off the web app** and **Sign in**. Take off works while signed out: Tether removes the
+  host's `cloud.json` over SSH, so the host leaves the web app. Revoking its token needs a sign-in, so
+  the token stays valid until your next sign-in revokes it, or until you revoke it in Foliation. The
+  page says so. **Remove** also takes the host off.
+- Runners you only see through the web app leave this window.
 - Unticked: the Mac stays on the web app, and the signed-out page offers **Take this Mac off the web
   app**.
 - Signing out offline forgets the login here, but it stays in Foliation's CLI sessions until it runs

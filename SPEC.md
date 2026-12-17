@@ -304,8 +304,14 @@ Signed in with Foliation (optional):
     Sign out (revoked in Foliation, 90 days) stops the bridge and forgets the login here, nothing else: the Mac stays on the
     web app, and hosts set to Foliation (SSH if Foliation is down) use SSH.
   - The window gets only a status (state, account, web app, device code, link state), never a token.
-- **This Mac on the web app (`desktop/electron/mac-web.cjs`).** Opt-in, on by default once signed in:
-  the toggle "Use this Mac from the web app and your phone" says "Anyone who owns <app> on Foliation can
+- **This Mac on the web app (`desktop/electron/mac-web.cjs`).** Opt-in, and nothing joins at sign-in.
+  The Mac joins when the person confirms the checklist after signing in with This Mac ticked (its
+  default), or turns the toggle on. Until then `foliation-state.json` `mac.want` is unset: the status
+  says `undecided`, the toggle shows off ("not picked yet"), and Settings offers **Pick computers for
+  Foliation…**. A pick is saved with its web app (`wantApp`); signed in to another web app, it asks
+  again. A lost request's `pending` entry never counts as on (it is only found and revoked); a token
+  and file held from an older build count as on for their own web app. Sign out that takes the Mac off
+  unsets the pick, so the next sign-in asks again. The toggle "Use this Mac from the web app and your phone" says "Anyone who owns <app> on Foliation can
   run agents and shell commands on this Mac from the web."
   - This Mac's runner always runs with `TETHER_UPSTREAMS_DIR=1` (its own
     `~/.tether-desktop/config/upstreams.d`, empty unless this is on). A runner started without it gets it
@@ -361,7 +367,10 @@ Signed in with Foliation (optional):
     token revoked (or remembered in `foliation-state.json` `hostTokens.orphans` and revoked at the next
     sign-in), the tunnel stays. **Take off the web app** (its page) does the same later and puts it back
     on SSH; Remove revokes its token. Signing out keeps it on the web app (back on SSH here); it moves
-    back later like a guest. Token rotation for hosts isn't done yet (365 days; the page shows the date).
+    back later like a guest. Signed out, its page says "This host is still on the web app" with **Take
+    off the web app** and **Sign in** (the view's `signedIn`). Take off then removes the file over SSH
+    and keeps the token in `hostTokens.orphans` (valid until the next sign-in revokes it). If the file
+    can't be removed, the host stays as it was. The page then names the waiting token (`webTokenLeft`). Token rotation for hosts isn't done yet (365 days; the page shows the date).
   - **Own mode plus `tether-runner` (two runners):** never moved by the app. The host page lists README
     "Moving a host to one runner" as steps: let work finish (the app shows what runs), stop and back up,
     update `~/tether-prod` and add `TETHER_UPSTREAMS_DIR=1`, start and check its log, Switch (existing),
@@ -380,8 +389,9 @@ Signed in with Foliation (optional):
   - **Wording:** "Connecting to <host> via Foliation…" while it waits for the web app (beside "…via
     SSH…"); the host page's status says "Connected · Through Foliation" or "Over SSH while Foliation
     is down". Through Foliation a host has no Connect, Disconnect or Always connect.
-  - **After signing in,** a checklist "Your computers on Foliation": This Mac (ticked, since it joined
-    the web app at sign-in with the toggle on by default; unticking it turns the toggle off), each host ticked
+  - **After signing in,** a checklist "Your computers on Foliation": This Mac (ticked by default when not
+    picked yet, else as picked; confirmed ticked, it joins then, and confirmed unticked turns the toggle off; **Not now** leaves it
+    not picked, and nothing joins), each host ticked
     when it needs no change on the host and the web app lists it, unticked with why otherwise (an own
     host can be ticked: "Needs changes on <host>: Tether restarts its runner there … and puts a web app
     token there"; two runners: its page's steps; not listed, not set up). No host moves before **Use Foliation for
@@ -394,7 +404,9 @@ Signed in with Foliation (optional):
     (the app client is paired with the web app).
   - **Sign out** takes every host back to SSH, connected now, with its own Always connect (an own host
     with a web app token keeps it, above); the web app's runners leave the window rather than staying
-    listed offline.
+    listed offline. The confirm says so: "Hosts you moved to Foliation go back to SSH. Runners you only
+    see through the web app leave this window until you sign in again.", and names moved hosts that
+    stay on the web app.
 - **Packaging.** `node desktop/scripts/package.mjs [darwin-arm64] [linux-arm64]` builds `web/`, a
   runtime with a pinned Bun (`desktop/scripts/bun-release.json`), then `electron-forge package` into
   `desktop/out/`. A Mac build made on a Mac is signed ad hoc; there's no Developer ID yet.
