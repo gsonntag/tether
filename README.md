@@ -299,8 +299,8 @@ click **Sign in with Foliation**. Then click **Open Foliation** and enter the co
 
 **Use this Mac from the web app and your phone.** This toggle is on by default once you sign in.
 - This Mac then appears in the web app under its own name, as `runner-mac-<name>`. It stays there
-  for as long as its runner runs, including after you quit with **Keep running in background**. At
-  home it is still **Local**.
+  for as long as its runner runs, including after you quit with **Keep running in background**. In
+  the Mac app it is still **Local**.
 - The toggle says what that means: "Anyone who owns <app> on Foliation can run agents and shell
   commands on this Mac from the web."
 - Tether makes the Mac a Foliation service token (one of the web app's 20) and renews it by itself.
@@ -312,18 +312,20 @@ click **Sign in with Foliation**. Then click **Open Foliation** and enter the co
 
 **Your computers.** Right after you sign in, a checklist, **Your computers on Foliation**, lists
 This Mac and your hosts.
+- This Mac is on the web app already, since the toggle is on by default: untick it here (or turn the
+  toggle off) to take it off.
 - Ticked: a host that joined a runner the web app already has
   ([guest mode](#desktop-app), above). Nothing changes on such a host.
 - Unticked, with what moving it involves: a host where Tether installed its own runner.
-- Nothing moves until you click **Use Foliation for the ticked**. Every other host stays on SSH, and
+- No host moves until you click **Use Foliation for the ticked**. Every other host stays on SSH, and
   you can move it later from its page or from Settings → Foliation.
-- Each moved host's page has **Connect through**: Foliation (SSH if Foliation is down), Foliation
+- Once you are signed in, each host's page has **Connect through**: Foliation (SSH if Foliation is down), Foliation
   only, or SSH only.
 - A host set to Foliation (SSH if Foliation is down) connects over SSH when the web app hasn't listed
   it for 30 seconds. It goes back once the web app has listed it for 2 minutes straight. Foliation
   only never uses SSH.
-- To move, a host must be connected over SSH at that moment: its runner has to confirm it is the one
-  on the web app.
+- To move, a host must be connected over SSH at that moment: a joined host's runner has to confirm
+  it is the one on the web app, and Tether makes the changes on its own hosts over SSH.
 - The web app's other runners show by themselves, and their notifications come as Mac notifications.
   **Hide from this Mac** (right-click in the sidebar, or Home's card) hides one.
 
@@ -334,7 +336,8 @@ page, or tick the host in the checklist.
    in `~/.tether/runner.env`, and only when nothing runs there.
 3. Tether makes a Foliation service token named after the runner id (one of the web app's 20). A host
    whose id starts with `runner-mac-` (a name the web app keeps for your Mac) first gets
-   `runner-host-…`, and links to its old sessions stop working.
+   `runner-host-mac-…`, and one longer than Foliation's 40 characters is cut short. Either way,
+   links to its old sessions stop working.
 4. Tether puts the token in `~/.tether/config/upstreams.d/cloud.json` on the host (mode 600).
 5. Once the web app lists the host, its SSH connection ends.
 
@@ -342,15 +345,16 @@ Its sessions and settings stay where they are: it is the same runner. **Take off
 page removes that file and revokes the token, and so does Remove.
 
 A host that runs **both** the web app's `tether-runner` and Tether's own runner moves only by the
-steps of [Moving a host to one runner](#moving-a-host-to-one-runner). Its page shows the steps. Each
-one runs in a terminal on the host, with its script shown, only after you confirm it on the page and
-press Enter in that terminal. Tether never runs them by itself.
+steps of [Moving a host to one runner](#moving-a-host-to-one-runner). Its page guides you through them. The steps that run on the host each run in a terminal there, with
+the script shown, only after you confirm the step on the page and press Enter in that terminal.
+Tether never runs them by itself.
 
-**Sign out.** It asks **Also take this Mac off the web app** (ticked).
+**Sign out.** With This Mac on the web app, it asks **Also take this Mac off the web app** (ticked).
 - Ticked: Tether removes the Mac's token first. Then it revokes the login in Foliation and deletes it
   here.
 - Every host goes back to SSH with its own Always connect. A host you moved with its own token stays
-  on the web app; use its page to take it off.
+  on the web app. To take it off, sign in again and use **Take off the web app** on its page, or
+  **Remove** the host.
 - The web app's other runners leave the sidebar.
 - Unticked: the Mac stays on the web app, and the signed-out page offers **Take this Mac off the web
   app**.
@@ -364,9 +368,11 @@ press Enter in that terminal. Tether never runs them by itself.
 
 For a host that runs both the web app's runner (`tether-runner`, from `~/tether-prod`) and a runner
 the Mac app installed there (`tether-desktop-runner`, in `~/.tether`). These are your steps: Tether
-runs none of them by itself. The host's page in the Mac app lists them as guided steps. Each one
-runs in a terminal on the host only after you confirm it on the page and press Enter in that
-terminal. Otherwise the Mac app never updates or restarts `tether-runner`.
+runs none of them by itself. The host's page in the Mac app guides you through steps 1–6: step 1 is
+a check of what runs there, step 5 is its Switch button, and steps 2, 3, 4 and 6 (the dry run, then
+the merge) each run in a terminal on the host only after you confirm the step on the page and press
+Enter in that terminal. Step 7 stays by hand. Otherwise the Mac app never updates or restarts
+`tether-runner`.
 
 1. **Before.** Let the desktop runner's work finish: no running turns, nothing queued or scheduled
    there. End the agents' TUIs in its terminals (they are on its own tmux socket and don't move).

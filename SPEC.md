@@ -113,9 +113,9 @@ the same way; the Mac app's cloud bridge connects like this (§3a). A browser so
 runners' `notify` frames with `/api/ws?notices=1`, which only owners and app user tokens get. The
 Mac app names each service token it makes after the runner it is for, so the rule above binds it:
 `runner-mac-<slug>` for a Mac on the web app, and an own-mode host's own runner id (a host whose id
-starts with `runner-mac-` is renamed `runner-host-<slug>` first). Only the app's owners and org admins
-can make service tokens in Foliation. With peer links on (`TETHER_PEER_LINKS`, §9a) the relay
-forwards peer frames only between one person's runners, and never to or from `runner-local`: only
+starts with `runner-mac-` becomes `runner-host-mac-…`, and one too long for a token name is cut, first). Only the app's owners and org admins
+can make service tokens in Foliation. With peer links on (`TETHER_PEER_LINKS`, §9a) the web
+app's relay forwards peer frames only between one person's runners, and never to or from `runner-local`: only
 the Mac's own server can say which token holds that id.
 
 **Who may connect to the Mac app** (local mode, §3a) doesn't change when it signs in with Foliation.
@@ -208,7 +208,8 @@ Signed in with Foliation (optional):
   runner's upstreams folder after checking it is a real folder of the user's with mode 700, the
   one the discovery file names, and that every folder above its real path is root's or the user's
   and writable by nobody else (it then works inside it by relative names and checks it again right
-  before the rename; a folder moved or replaced meanwhile gets nothing), and tunnels to its own `~/.tether/run/<instance>.sock`. It never
+  before the rename; a folder moved or replaced meanwhile gets nothing), and tunnels to its own `~/.tether/run/<instance>.sock`. Outside
+  the guided move to one runner (below, each step after a confirm and Enter) it never
   starts, stops, restarts, updates or removes that runner: its host page has no Update runner, its
   check before connecting only checks (a stopped runner is explained, with the command to run
   there), and Remove deletes only its own file and socket. The page says which other apps use the
@@ -300,7 +301,7 @@ Signed in with Foliation (optional):
     `DELETE /cli/token` (after any refresh in flight, so the newest token is revoked); `foliation.bin`;
     then every host back on SSH (`hosts.signedOut`, below). Offline, the local copy goes anyway and the
     page says the login stays in Foliation's CLI sessions until it runs out. A login that ends without
-    Sign out (revoked in Foliation, 90 days) stops the bridge and nothing else: the Mac stays on the
+    Sign out (revoked in Foliation, 90 days) stops the bridge and forgets the login here, nothing else: the Mac stays on the
     web app, and hosts set to Foliation (SSH if Foliation is down) use SSH.
   - The window gets only a status (state, account, web app, device code, link state), never a token.
 - **This Mac on the web app (`desktop/electron/mac-web.cjs`).** Opt-in, on by default once signed in:
@@ -379,11 +380,11 @@ Signed in with Foliation (optional):
   - **Wording:** "Connecting to <host> via Foliation…" while it waits for the web app (beside "…via
     SSH…"); the host page's status says "Connected · Through Foliation" or "Over SSH while Foliation
     is down". Through Foliation a host has no Connect, Disconnect or Always connect.
-  - **After signing in,** a checklist "Your computers on Foliation": This Mac (ticked; it sets the
-    toggle above), each host ticked
+  - **After signing in,** a checklist "Your computers on Foliation": This Mac (ticked, since it joined
+    the web app at sign-in with the toggle on by default; unticking it turns the toggle off), each host ticked
     when it needs no change on the host and the web app lists it, unticked with why otherwise (an own
     host can be ticked: "Needs changes on <host>: Tether restarts its runner there … and puts a web app
-    token there"; two runners: its page's steps; not listed, not set up). Nothing moves before **Use Foliation for
+    token there"; two runners: its page's steps; not listed, not set up). No host moves before **Use Foliation for
     the ticked**; unpicked hosts stay on SSH, and each host moves later from its page or "Your computers".
   - **The web app's other runners** (never set up from this Mac) show by themselves. **Hide from this
     Mac** (Home's card menu, the sidebar row's right-click, Settings → Foliation) keeps them out of the
