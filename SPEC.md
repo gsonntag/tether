@@ -274,14 +274,16 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   its SSH tunnel. **Connect through:** Foliation (SSH if Foliation is down; the default for a moved
   host) / Foliation only / SSH only (as before). Only a **guest** host moves for now: its runner is the
   web app's already, so nothing changes on the host. The app first checks that the web app lists its
-  runner now (through the cloud bridge); then its tunnel ends, its Always connect is kept (and comes
+  runner now (through the cloud bridge) and that the host's runner, reached over SSH, says in its
+  hello's `upstreams` that it is connected to this web app's host (a matching id alone proves nothing:
+  another runner could carry it); then its tunnel ends, its Always connect is kept (and comes
   back with SSH only), and this app's file in the runner's folder stays for the fallback. Hosts this
   app installed its own runner on need changes on the host (coming next): they are listed with that
   note and stay on SSH.
   - **Fallback:** a host set to Foliation that the web app hasn't listed for 30 s (Foliation down, or
     its runner's link to it) connects its SSH tunnel; the same runner id comes back here and the bridge
     shows it from here. It goes back to Foliation only once the web app has listed it for 2 minutes
-    without a break (the tunnel then ends). Foliation only never uses SSH; after 30 s its page says why.
+    without a break while its runner over SSH still says it is connected there (the tunnel then ends). Foliation only never uses SSH; after 30 s its page says why.
   - **Wording:** "Connecting to <host> via Foliation…" while it waits for the web app (beside "…via
     SSH…"); the host page's status says "Connected · Through Foliation" or "Over SSH while Foliation
     is down". Through Foliation a host has no Connect, Disconnect or Always connect.
