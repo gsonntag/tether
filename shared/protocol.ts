@@ -58,6 +58,11 @@ export const CLOSE_RUNNER_ID = 4004;
  * GET /api/ws-ticket). Reconnecting goes through the edge's identity check again.
  */
 export const CLOSE_REAUTH = 4005;
+/**
+ * Close code Foliation's edge uses when the credential a socket was opened with stopped working
+ * (a revoked service token: reason `service_token_invalid`). A runner's upstream backs off long.
+ */
+export const CLOSE_TOKEN_REVOKED = 4401;
 
 /** Bumped when a change needs runner, server and web to move together. */
 export const PROTOCOL_VERSION = 2;
@@ -174,6 +179,8 @@ export interface RunnerUpstream {
   kind: "cloud" | "desktop";
   label: string;
   connected: boolean;
+  /** "token_revoked": that server closed it with CLOSE_TOKEN_REVOKED; it is retried rarely until its file has a new token. Absent: no known problem */
+  error?: "token_revoked";
 }
 
 /**
