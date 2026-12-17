@@ -29,7 +29,7 @@ import { ToolCard } from "./ToolCard";
 import { openPeer, openSession } from "../route";
 import { useForking } from "../fork";
 import { copyText } from "../clipboard";
-import { replyText, replyTextParts } from "../copyReply";
+import { copyReplyText } from "../copyReply";
 import { fetchFullPart } from "../../../shared/limits";
 import { rpc } from "../connection";
 import { failedSend } from "../store";
@@ -163,13 +163,8 @@ function CopyReply({ msgId, parts, at, full }: { msgId: string; parts: Part[]; /
   const copy = async () => {
     setState("busy");
     try {
-      const indexes = replyTextParts(parts);
-      const whole = [...parts];
-      for (const k of indexes) {
-        if (full[at[k]!] || !isCut(parts[k]!)) continue;
-        whole[k] = await fetchFullPart((offset) => rpc(runnerId, "fullPart", { sessionId, msgId, part: at[k]!, offset }));
-      }
-      setState((await copyText(replyText(whole, indexes))) ? "copied" : "failed");
+      const get = (i: number) => fetchFullPart((offset) => rpc(runnerId, "fullPart", { sessionId, msgId, part: i, offset }));
+      setState((await copyText(await copyReplyText(parts, at, full, isCut, get))) ? "copied" : "failed");
     } catch {
       setState("failed");
     }
@@ -266,12 +261,16 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
   const before = msg.partsBefore ?? 0;
   const { full, loading, error, load } = useFullParts(msg.id, (i) => msg.parts[i - before]);
   if (msg.role === "notice") {
-    const text = msg.parts.map((p) => (p.type === "text" ? (msg.level === "error" ? localizeUsageLimitRetry(p.text, undefined, msg.ts) : p.text) : "")).join("\n");
+    const text = msg.parts.map((p, j) => full[before + j] ?? p).map((p) => (p.type === "text" ? (msg.level === "error" ? localizeUsageLimitRetry(p.text, undefined, msg.ts) : p.text) : "")).join("\n");
+    // A notice too long to send whole (a command's long output): its cut parts load with Show all.
+    const cut = msg.parts.flatMap((p, j) => (isCut(p) && !full[before + j] ? [before + j] : []));
+    const cutNote = cut.length > 0 && <CutNote loading={cut.some((i) => loading.includes(i))} error={error} onLoad={() => load(cut)} />;
     return (
       <div className={`t-msg notice ${msg.level ?? "info"}`} role={msg.level === "error" ? "alert" : undefined}>
         <Icon icon={msg.level && msg.level !== "info" ? ExclamationTriangleIcon : InformationCircleIcon} size="sm" />
         <span className="t-notice-text">
           {/* A command's output (/context): often more than a line, in Markdown. */}
+          {cutNote}
           {text.includes("\n") ? (
             <Markdown density="compact" contentWidth="100%">
               {text}
