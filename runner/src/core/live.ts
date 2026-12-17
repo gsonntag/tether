@@ -172,7 +172,8 @@ const STOPPED_RESUME = "Their work so far is saved: resume any whose work is sti
 export function fallbackContinueText(stopped: readonly StoppedSubagent[]): string {
   if (!stopped.length) return FALLBACK_CONTINUE_TEXT;
   const list = stopped.map((a) => `- ${stoppedName(a)}`).join("\n");
-  return `${FALLBACK_CONTINUE_TEXT}\nThe plan limit also stopped these background subagents before they finished:\n${list}\n${STOPPED_RESUME} Then carry on.`;
+  // Blank lines around the list: the transcript reads it as Markdown, and the line after stays its own.
+  return `${FALLBACK_CONTINUE_TEXT}\n\nThe plan limit also stopped these background subagents before they finished:\n\n${list}\n\n${STOPPED_RESUME} Then carry on.`;
 }
 
 /** The same as one line in front of a message (shared/restoreNote.ts): your message resent, or your next one. */
@@ -3139,10 +3140,11 @@ export class LiveControl {
     const model = hasSourceModels(step.source) ? sourceModel ?? settings.model : settings.model;
     const note = `Another agent worked on this; read ${file} and continue.`;
     // A restore's line for the agent (shared/restoreNote.ts) stays first, where readers look for it.
+    // Stopped subagents' line doesn't go: they're this session's, not the one returned to (SPEC §10).
     const noted = sent ? splitRestoreNote(sent.text) : undefined;
     // Tether's continue keeps its marker in front, where readers look for it.
     const prompt = !sent ? undefined : isFallbackContinue(sent) ? `${sent.text}\n\n${note}`
-      : noted?.note !== undefined ? withRestoreNote(`${RESTORE_NOTE_TAG} ${noted.note}`, `${note}\n\n${noted.text}`) : `${note}\n\n${sent.text}`;
+      : noted?.note !== undefined ? withRestoreNote(`${RESTORE_NOTE_TAG} ${noted.note}`, `${note}\n\n${noted.text}`) : `${note}\n\n${noted!.text}`;
     const wasRebuilt = old.rebuilt;
     this.core.pin(old);
     try {

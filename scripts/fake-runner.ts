@@ -31,7 +31,9 @@
 
 import { Connection } from "../runner/src/core/connection";
 import type { CheckpointInfo, CheckpointList, CheckpointStep, RestoreNote, ToolCheckpoint } from "../shared/checkpoints";
-import { restoreNoteLine, withRestoreNote } from "../shared/restoreNote";
+import { restoreNoteLine, withRestoreNote, withSubagentsNote } from "../shared/restoreNote";
+import { tetherOrigin } from "../shared/fromTether";
+import { fallbackContinueText, stoppedSubagentsLine } from "../runner/src/core/live";
 import { commandMenu, TETHER_NAMES, tetherRoute, type HarnessCommand } from "../shared/commands";
 import type { AccountSource, BillingSource, CredentialStatus, SourceChoices } from "../shared/credentials";
 import type { FallbackChain, FallbackPreset, FallbackSetup } from "../shared/fallbackChain";
@@ -475,6 +477,32 @@ add({ id: queueId, title: "Migrate the settings store to SQLite", projectPath: P
   ],
 });
 sessions.get(queueId)!.messages.at(-1)!.streaming = true;
+
+// The plan limit on a fallback chain (SPEC §10): Claude Code's limit reply is its text and its error,
+// shown once; background subagents the limit stopped are listed in Tether's continue (claude:limit-1),
+// or in a line in front of your resent message (claude:limit-2).
+const LIMIT = "You've hit your 5-hour limit · resets 7:30am (UTC)";
+const STOPPED = [
+  { childId: "claude:limit-1/a1", title: "Audit the auth middleware", agentType: "general-purpose", resumeId: "a4c1f09e2b7d35a18" },
+  { childId: "claude:limit-1/a2", title: "Write tests for token refresh", agentType: "general-purpose", resumeId: "a9e27b10c4f8d6e53" },
+];
+const hop = (text: string): Msg => ({ id: `n-${id("h")}`, role: "notice", level: "info", ts: now - 60_000, parts: [{ type: "text", text }] });
+add({ id: "claude:limit-1", title: "Harden the auth flow", projectPath: P, updatedAt: now - 60_000 }, [
+  user("Harden the auth flow: audit the middleware and add tests for token refresh, in parallel.", now - 400_000),
+  asst([tool("Agent", "agent", { description: "Audit the auth middleware", run_in_background: true }, "Async agent launched successfully."), tool("Agent", "agent", { description: "Write tests for token refresh", run_in_background: true }, "Async agent launched successfully."), { type: "text", text: "Both subagents are working in the background." }], now - 390_000),
+  { id: id("a"), role: "assistant", ts: now - 70_000, model: "claude-haiku-5-5", parts: [{ type: "text", text: LIMIT }], error: LIMIT },
+  hop("Step 1 hit its limit. Switched to step 2 · Claude (work). The turn already acted, so Tether asked it to continue where it stopped and resume the 2 background subagents the limit stopped."),
+  // As the store reads it (adapters/claude/content.ts): Tether's, its marker off.
+  { ...user(tetherOrigin(fallbackContinueText(STOPPED))!.text, now - 59_000), origin: { kind: "tether" } },
+  asst([{ type: "text", text: "Resuming both subagents with SendMessage; their work so far is saved." }], now - 58_000),
+]);
+add({ id: "claude:limit-2", title: "Status of the auth work", projectPath: P, updatedAt: now - 50_000 }, [
+  user("How are the two subagents doing?", now - 80_000),
+  { id: id("a"), role: "assistant", ts: now - 79_000, model: "claude-haiku-5-5", parts: [{ type: "text", text: LIMIT }], error: LIMIT },
+  hop("Step 1 hit its limit. Switched to step 2 · Claude (work). Resending your message, with a note on the 2 background subagents the limit stopped."),
+  user(withSubagentsNote(stoppedSubagentsLine(STOPPED), "How are the two subagents doing?"), now - 59_000),
+  asst([{ type: "text", text: "The plan limit stopped both; I'm resuming them now." }], now - 58_000),
+]);
 
 // Home's inbox: a finished turn and a failed one nobody has looked at, and one watching a build.
 add({ id: "claude:done-1", title: "Bump dependencies and fix the type errors", projectPath: "/home/me/code/api", updatedAt: now - 12 * 60_000, unread: "finished" }, [

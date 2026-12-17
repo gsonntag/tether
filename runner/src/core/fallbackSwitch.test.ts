@@ -474,6 +474,31 @@ describe("the fallback chain", () => {
     expect(taken).toEqual([line, line]);
   });
 
+  test("returning to another session: the stopped subagents' line stays behind, never mid-message (SPEC §10)", async () => {
+    let now = Date.now();
+    const u = setup({ now: () => now });
+    u.adapter.capabilities = { ...u.adapter.capabilities, sourceCarry: true };
+    u.prefs.set("claude:one", { model: "haiku" });
+    await u.live.setFallbackChain("claude:one", true, [{ harness: "claude", source: "subscription", model: "haiku" }, ...steps]);
+    u.live.carrier = async (_from, source) => {
+      u.adapter.addStored("paid", []);
+      u.prefs.set("claude:paid", { carrying: true, projectPath: u.dir, source });
+      return "claude:paid";
+    };
+    u.live.fallbackArchive = async () => "/private/fallback/history.md";
+    const reset = now + 60_000;
+    u.adapter.script = (text) => text === "hit" && u.adapter.drivers.at(-1)?.opts.credential?.source === "subscription"
+      ? [(s) => at(s), limit({ resetsAt: reset })]
+      : [reply];
+    await u.live.send("claude:one", "hit");
+    for (let i = 0; i < 200 && !u.prefs.get("claude:one").movedTo; i++) await Bun.sleep(5);
+    (u.live as any).limitStopped.set("claude:paid", [{ childId: "claude:paid/a1", title: "Audit", resumeId: "a1" }]);
+    now = reset + 1;
+    await u.live.send("claude:paid", "keep working");
+    expect(u.prefs.get("claude:paid").movedTo).toBe("claude:one");
+    expect(u.adapter.drivers.at(-1)!.sent[0]).toBe("Another agent worked on this; read /private/fallback/history.md and continue.\n\nkeep working");
+  });
+
   test("returns to a carried chain's original session with a handoff file", async () => {
     let now = Date.now();
     const t = setup({ now: () => now });
@@ -2380,8 +2405,8 @@ describe("background subagents the plan limit stopped (SPEC §10)", () => {
     await Bun.sleep(30);
     const text = fallbackContinueText(stopped);
     expect(t.adapter.drivers[1]!.sent).toEqual([text]);
-    expect(text).toStartWith(`${FALLBACK_CONTINUE_TEXT}\nThe plan limit also stopped these background subagents before they finished:\n`);
-    expect(text).toContain("- Count lines (general-purpose), agent id a1\n- Count lines (general-purpose), agent id a2\n");
+    expect(text).toStartWith(`${FALLBACK_CONTINUE_TEXT}\n\nThe plan limit also stopped these background subagents before they finished:\n\n`);
+    expect(text).toContain("\n- Count lines (general-purpose), agent id a1\n- Count lines (general-purpose), agent id a2\n\nTheir work so far is saved");
     expect(text).toContain("resume any whose work is still needed with SendMessage to its agent id, rather than starting it again");
     expect(notices(s)).toEqual(["Hit its limit. Switched to step 1 · Anthropic API key. The turn already acted, so Tether asked it to continue where it stopped and resume the 2 background subagents the limit stopped."]);
     // Told once: the person's next message goes as typed.

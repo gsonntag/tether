@@ -1835,8 +1835,10 @@ in front, tagged `[Tether: subagents stopped]`, shown quietly over the message l
 (Claude Code's own, for a subagent's notification) gets that continue too, rather than nothing. The
 notice adds "and resume the N background subagents the limit stopped" (or "with a note on" them).
 When the person's waiting message wins over the continue, or the agent wasn't told otherwise, the
-person's next plain message carries the line in front (core/sendNotes.ts's way). Only when there
-were any.
+person's next plain message to this session carries the line in front (core/sendNotes.ts's way).
+The list never goes to another session: a hop that moves, carries or returns elsewhere doesn't
+mention them, since only this session's agent can resume its own subagents. Only when there were
+any.
 
 The person's own message wins over the continue. If one waits in an unheld queue when the hop
 starts, or arrives before the harness takes the continue, no continue is sent, and that message
