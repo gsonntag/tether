@@ -12,7 +12,7 @@ import type { Msg } from "../../../../shared/transcript";
 import { EventBus } from "../../core/bus";
 import { OpRegistry } from "../../core/ops";
 import { imagesModule } from ".";
-import { NOT_A_PATH, NOT_NAMED, readLocalImage, sniffImage } from "./read";
+import { BUSY, inSlot, NOT_A_PATH, NOT_NAMED, readLocalImage, sniffImage, stats } from "./read";
 
 const dirs: string[] = [];
 afterAll(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -241,6 +241,42 @@ test("a file that only starts like an image isn't one: it must end like one too"
     writeFileSync(join(w.proj, name), bytes);
     expect((await read(w, name, said(`![](${name})`))).kind).toBe("image");
   }
+});
+
+test("many at once for one file: one read", async () => {
+  const w = world();
+  writeFileSync(join(w.proj, "same.png"), PNG);
+  const before = stats.wholeReads;
+  const same = await Promise.all(Array.from({ length: 10 }, () => read(w, "same.png", said("![](same.png)"))));
+  expect(same.every((r) => r.kind === "image")).toBe(true);
+  expect(stats.wholeReads - before).toBe(1);
+});
+
+test("whole-file reads: 2 at once, 32 waiting, the rest told to try again", async () => {
+  let running = 0;
+  let most = 0;
+  const gates: (() => void)[] = [];
+  const job = () =>
+    inSlot(async () => {
+      running++;
+      most = Math.max(most, running);
+      await new Promise<void>((go) => gates.push(go));
+      running--;
+    });
+  const jobs = Array.from({ length: 34 }, job);
+  const late = job();
+  await expect(late).rejects.toThrow(BUSY);
+  await Bun.sleep(0);
+  expect(gates.length).toBe(2);
+  // Let them all through, a gate at a time: never more than 2 at once.
+  while (gates.length) {
+    gates.shift()!();
+    await Bun.sleep(1);
+  }
+  await Promise.all(jobs);
+  expect(most).toBe(2);
+  expect(running).toBe(0);
+  await inSlot(async () => {});
 });
 
 test("the op: the session's own transcript and folder, args checked", async () => {

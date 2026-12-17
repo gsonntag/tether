@@ -2536,7 +2536,9 @@ runner/src/modules/images): only
   well-formed image carries inside, pixels or metadata, is the image's);
 - up to 15 MB (`tooBig` says its size), 768 KB a frame. The whole file is read and checked, and
   its chunks served from those very bytes (kept 60 s, 64 MB in all), so a file rewritten meanwhile,
-  even to the same size and mtime, can't slip through. Every chunk request is checked afresh (the
+  even to the same size and mtime, can't slip through. At most 2 files are read at once (32 more
+  wait; beyond that "Too many images are loading from this computer: try again in a moment.", with
+  Retry), and requests for a file being read wait for that read. Every chunk request is checked afresh (the
   source named, the file opened as above) and must be of the first's `version` (device, inode, size,
   mtime), else the browser reads it again once. Each reply text part's destinations are kept with the part (a part is
   replaced when its text changes), so one image's chunks don't each parse the transcript.

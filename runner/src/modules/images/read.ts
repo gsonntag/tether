@@ -15,6 +15,8 @@
 // - at most LOCAL_IMAGE_MAX bytes, LOCAL_IMAGE_CHUNK per answer. Every chunk is checked afresh,
 //   bytes included, and must be of the same file as the first (`version`).
 // Never writes. Opens, stats and readlinks are waited on 5 s at most (the files module's `timed`).
+// At most READS_MAX whole files are read at once (WAITING_MAX more wait; beyond that it's BUSY),
+// and requests for a file being read wait for that read.
 
 import { constants, existsSync, type Stats } from "node:fs";
 import { open, readlink, realpath, stat, type FileHandle } from "node:fs/promises";
@@ -194,6 +196,33 @@ function hold(key: string, v: { mime: string | null; bytes?: Buffer; at: number 
   }
 }
 
+/** Whole-file reads at once (each up to LOCAL_IMAGE_MAX in memory), and how many may wait for one. */
+const READS_MAX = 2;
+const WAITING_MAX = 32;
+export const BUSY = "Too many images are loading from this computer: try again in a moment.";
+let reading = 0;
+const waiting: (() => void)[] = [];
+/** Reads going on now, by file (version and path): a second request for one waits for it. */
+const inFlight = new Map<string, Promise<{ mime: string | null; bytes?: Buffer; at: number }>>();
+/** For the tests: how many whole files were read. */
+export const stats = { wholeReads: 0 };
+
+/** `f` in one of READS_MAX slots, waiting for one (at most WAITING_MAX wait; more are refused). */
+export async function inSlot<T>(f: () => Promise<T>): Promise<T> {
+  if (reading >= READS_MAX) {
+    if (waiting.length >= WAITING_MAX) throw new Error(BUSY);
+    // The slot is handed over by the one leaving it (no one can take it in between).
+    await new Promise<void>((go) => waiting.push(go));
+  } else reading++;
+  try {
+    return await f();
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else reading--;
+  }
+}
+
 const errno = (e: unknown) => (e as NodeJS.ErrnoException).code;
 
 /** Up to `n` bytes from `at`. */
@@ -295,10 +324,20 @@ export async function readLocalImage(a: ReadArgs): Promise<LocalImageRead> {
     const key = `${version}\u0000${path}`;
     let got = held.get(key);
     if (!got || Date.now() - got.at > HELD_MS) {
-      const bytes = await readAt(fh, 0, st.size);
-      const mime = (bytes.length === st.size && imageType(bytes)) || null;
-      got = { mime, ...(mime ? { bytes } : {}), at: Date.now() };
-      hold(key, got);
+      const handle = fh;
+      let p = inFlight.get(key);
+      if (!p) {
+        p = inSlot(async () => {
+          stats.wholeReads++;
+          const bytes = await readAt(handle, 0, st.size);
+          const mime = (bytes.length === st.size && imageType(bytes)) || null;
+          const v = { mime, ...(mime ? { bytes } : {}), at: Date.now() };
+          hold(key, v);
+          return v;
+        }).finally(() => inFlight.delete(key));
+        inFlight.set(key, p);
+      }
+      got = await p;
     }
     if (!got.mime || !got.bytes) return { kind: "notImage", path };
     const mime = got.mime;
