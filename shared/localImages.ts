@@ -68,34 +68,38 @@ export function isImageName(path: string): boolean {
   return /\.(png|jpe?g|gif|webp|svg)$/i.test(name);
 }
 
-/** A character a path's name may go on with: a match next to one is part of a longer path. */
-const PATH_CHAR = /[\p{L}\p{N}_\-.~/%+]/u;
-
-/** Markdown's escapes undone (`\_` is `_`, `&amp;` is `&`), as the parser hands a source on. */
+/** Markdown's escapes undone (`\_` is `_`, `&amp;` is `&`), as the parser hands a destination on. */
 function unescaped(text: string): string {
   return text
     .replace(/\\([!-/:-@[-`{-~])/g, "$1")
     .replace(/&(amp|lt|gt|quot|#39|#x27);/g, (_, e: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", "#x27": "'" })[e] ?? "");
 }
 
-function occursWhole(text: string, src: string): boolean {
-  for (let i = text.indexOf(src); i !== -1; i = text.indexOf(src, i + 1)) {
-    const before = i > 0 ? text[i - 1] : "";
-    const after = text[i + src.length] ?? "";
-    if ((!before || !PATH_CHAR.test(before)) && (!after || !PATH_CHAR.test(after))) return true;
-  }
-  return false;
-}
+/** An inline link's or image's destination: `](<a b.png>)` or `](a.png "title")` (a pair of parentheses and escapes inside). */
+const INLINE = /\]\([ \t]*(?:<([^<>\n]*)>|((?:[^\s()\\]|\\.|\((?:[^\s()\\]|\\.)*\))+))/g;
+/** A link reference definition's: `[logo]: /a.png` (for `![x][logo]`). */
+const DEFINITION = /^ {0,3}\[[^\]\n]+\]:[ \t]*\n?[ \t]*(?:<([^<>\n]*)>|(\S+))/gm;
 
 /**
- * Whether `text` names `src` as a whole: the source as written (or with Markdown's escapes undone),
- * not as the tail or head of a longer path (`/x/home/a.png` doesn't name `/home/a.png`).
+ * The destinations of the links and images Markdown `text` has (inline, and reference
+ * definitions), as the parser hands them on (escapes undone) and as written. Not a path that's
+ * merely mentioned in the prose, nor anything in code.
  */
-export function names(text: string, src: string): boolean {
-  if (!src || !text.includes(src.slice(0, 1))) return false;
-  if (occursWhole(text, src)) return true;
-  if (!text.includes("\\") && !text.includes("&")) return false;
-  return occursWhole(unescaped(text), src);
+export function destinations(text: string): string[] {
+  if (!text.includes("](") && !text.includes("]:")) return [];
+  // Code shows as code: no image or link in it.
+  text = text.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[ \t]*$|(?![\s\S]))/gm, "").replace(/(`+)[^`][\s\S]*?\1/g, "");
+  const out: string[] = [];
+  for (const re of [INLINE, DEFINITION]) {
+    for (const m of text.matchAll(re)) {
+      const d = (m[1] ?? m[2] ?? "").trim();
+      if (!d) continue;
+      out.push(d);
+      const u = unescaped(d);
+      if (u !== d) out.push(u);
+    }
+  }
+  return out;
 }
 
 /**
@@ -107,11 +111,17 @@ export function mayNameImages(m: Pick<Msg, "role">): boolean {
   return m.role === "assistant";
 }
 
-/** Whether a transcript names `src` in the text of a message that may (mayNameImages). */
-export function transcriptNames(messages: readonly Msg[], src: string): boolean {
+/** Every link and image destination in the text of the messages that may name images (mayNameImages). */
+export function namedSources(messages: readonly Msg[]): Set<string> {
+  const out = new Set<string>();
   for (const m of messages) {
     if (!mayNameImages(m)) continue;
-    for (const p of m.parts) if (p.type === "text" && names(p.text, src)) return true;
+    for (const p of m.parts) if (p.type === "text") for (const d of destinations(p.text)) out.add(d);
   }
-  return false;
+  return out;
+}
+
+/** Whether a link or image of a reply in the transcript has `src` as its destination, exactly. */
+export function transcriptNames(messages: readonly Msg[], src: string): boolean {
+  return namedSources(messages).has(src);
 }

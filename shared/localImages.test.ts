@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isImageName, localTarget, mayNameImages, names, transcriptNames } from "./localImages";
+import { destinations, isImageName, localTarget, mayNameImages, transcriptNames } from "./localImages";
 import type { Msg } from "./transcript";
 
 test("localTarget: the path forms, and URLs left alone", () => {
@@ -20,25 +20,28 @@ test("isImageName: by extension, query or fragment aside", () => {
   for (const p of ["a.txt", "a.png.txt", "png", "/x/y", "a.pdf"]) expect(isImageName(p)).toBe(false);
 });
 
-test("names: the whole source, not part of a longer path", () => {
-  expect(names("![a](/home/u/a.png)", "/home/u/a.png")).toBe(true);
-  expect(names("[a](</home/u/a b.png>)", "/home/u/a b.png")).toBe(true);
-  expect(names("see /home/u/a.png", "/home/u/a.png")).toBe(true);
-  expect(names("`/home/u/a.png`", "/home/u/a.png")).toBe(true);
-  expect(names("![a](/x/home/u/a.png)", "/home/u/a.png")).toBe(false);
-  expect(names("![a](/home/u/a.png.bak)", "/home/u/a.png")).toBe(false);
-  expect(names("![a](/home/u/a.pngx)", "/home/u/a.png")).toBe(false);
-  expect(names("![a](shots/a.png)", "a.png")).toBe(false);
-  expect(names("![a](my_a.png)", "a.png")).toBe(false);
-  expect(names("nothing", "/home/u/a.png")).toBe(false);
-  // Markdown escapes: the parser hands on `a_b.png` for `a\_b.png`, `a&b.png` for `a&amp;b.png`.
-  expect(names("![](a\\_b.png)", "a_b.png")).toBe(true);
-  expect(names("![](a&amp;b.png)", "a&b.png")).toBe(true);
+test("destinations: images' and links' (inline, reference definitions), not prose or code", () => {
+  expect(destinations("![a](/home/u/a.png)")).toEqual(["/home/u/a.png"]);
+  expect(destinations('![a](/home/u/a.png "A title") and [b](</home/u/a b.png>)')).toEqual(["/home/u/a.png", "/home/u/a b.png"]);
+  expect(destinations("[x](/tmp/shot(1).png)")).toEqual(["/tmp/shot(1).png"]);
+  expect(destinations("![x][logo]\n\n[logo]: ~/logo.png")).toEqual(["~/logo.png"]);
+  expect(destinations("[logo]: <~/my logo.png> \"t\"")).toEqual(["~/my logo.png"]);
+  // Prose and code name nothing.
+  expect(destinations("I saved it at /home/u/a.png.")).toEqual([]);
+  expect(destinations("`![a](/home/u/a.png)`")).toEqual([]);
+  expect(destinations("```md\n![a](/home/u/a.png)\n```\nafter")).toEqual([]);
+  expect(destinations("~~~\n[l]: /x.png\n~~~")).toEqual([]);
+  // Markdown escapes: the parser hands on `a_b.png` for `a\\_b.png`, `a&b.png` for `a&amp;b.png`.
+  expect(destinations("![](a\\_b.png)")).toEqual(["a\\_b.png", "a_b.png"]);
+  expect(destinations("![](a&amp;b.png)")).toEqual(["a&amp;b.png", "a&b.png"]);
 });
 
 test("transcriptNames: replies' text only", () => {
   const reply = (text: string, extra: Partial<Msg> = {}): Msg => ({ id: "m", role: "assistant", ts: 0, parts: [{ type: "text", text }], ...extra });
   expect(transcriptNames([reply("![](/a.png)")], "/a.png")).toBe(true);
+  expect(transcriptNames([reply("![](/x/a.png)")], "/a.png")).toBe(false);
+  expect(transcriptNames([reply("![](/a.png.bak)")], "/a.png")).toBe(false);
+  expect(transcriptNames([reply("see /a.png")], "/a.png")).toBe(false);
   expect(transcriptNames([{ ...reply(""), role: "user", parts: [{ type: "text", text: "![](/a.png)" }] }], "/a.png")).toBe(false);
   expect(transcriptNames([{ ...reply(""), role: "notice", parts: [{ type: "text", text: "![](/a.png)" }] }], "/a.png")).toBe(false);
   expect(transcriptNames([{ ...reply(""), parts: [{ type: "thinking", text: "![](/a.png)" }] }], "/a.png")).toBe(false);

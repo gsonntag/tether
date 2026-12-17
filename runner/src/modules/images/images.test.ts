@@ -3,7 +3,7 @@
 // end, never the kernel's files, a FIFO doesn't block, the size cap, and chunks of one version.
 
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LOCAL_IMAGE_CHUNK, LOCAL_IMAGE_MAX, type LocalImageRead } from "../../../../shared/localImages";
@@ -75,6 +75,12 @@ test("not named, named only inside a longer path, or only where nobody chose it:
   await expect(read(w, abs, said(`![](/x${abs})`))).rejects.toThrow(NOT_NAMED);
   await expect(read(w, abs, said(`![](${abs}.bak)`))).rejects.toThrow(NOT_NAMED);
   await expect(read(w, "secret.png", said(`![](${abs})`))).rejects.toThrow(NOT_NAMED);
+  // Mentioned, not shown: in prose, in code, in a code block.
+  await expect(read(w, abs, said(`I saved it at ${abs} for you.`))).rejects.toThrow(NOT_NAMED);
+  await expect(read(w, abs, said(`Run \`open ![](${abs})\``))).rejects.toThrow(NOT_NAMED);
+  await expect(read(w, abs, said(`\`\`\`md\n![](${abs})\n\`\`\``))).rejects.toThrow(NOT_NAMED);
+  // A reference definition does count (`![x][logo]`).
+  expect((await read(w, abs, said(`![x][logo]\n\n[logo]: ${abs}`))).kind).toBe("image");
   // A tool's output, thinking, what a person typed, another session's message, a relayed one, a notice: none counts.
   const tool: Msg = { id: "t", role: "assistant", ts: 0, parts: [{ type: "tool", id: "c", name: "Bash", input: {}, output: `![](${abs})`, status: "done" } as never] };
   const thinking: Msg = { id: "th", role: "assistant", ts: 0, parts: [{ type: "thinking", text: `![](${abs})` }] };
@@ -139,7 +145,7 @@ test("too big: its size, and none of it", async () => {
 test("chunks: each of the same version, from a chunk's start", async () => {
   const w = world();
   const p = join(w.proj, "large.png");
-  const bytes = Buffer.concat([PNG, Buffer.alloc(LOCAL_IMAGE_CHUNK * 2, 7)]);
+  const bytes = Buffer.concat([PNG.subarray(0, PNG.length - 12), Buffer.alloc(LOCAL_IMAGE_CHUNK * 2, 7), PNG.subarray(-12)]);
   writeFileSync(p, bytes);
   const first = await read(w, "large.png", said("![](large.png)"));
   if (first.kind !== "image") throw new Error(first.kind);
@@ -153,20 +159,52 @@ test("chunks: each of the same version, from a chunk's start", async () => {
   // The chunks' base64 joins into the whole file's.
   await expect(read(w, "large.png", said("![](large.png)"), { offset: LOCAL_IMAGE_CHUNK })).rejects.toThrow("version");
   await expect(read(w, "large.png", said("![](large.png)"), { offset: 5, version: first.version })).rejects.toThrow("chunk");
-  writeFileSync(p, Buffer.concat([bytes, Buffer.from("more")]));
+  writeFileSync(p, Buffer.concat([Buffer.from("more"), bytes]).subarray(4));
+  utimesSync(p, new Date(), new Date(Date.now() + 5000));
   await expect(read(w, "large.png", said("![](large.png)"), { offset: LOCAL_IMAGE_CHUNK, version: first.version })).rejects.toThrow("changed");
 });
 
-test("sniffImage knows the types it shows", () => {
+const JPEG = Buffer.concat([Buffer.from("ffd8ffe000104a46494600010100000100010000", "hex"), Buffer.from("ffda000c03010002110311003f00", "hex"), Buffer.alloc(20, 0x55), Buffer.from("ffd9", "hex")]);
+const GIF = Buffer.from("474946383961010001000000002c00000000010001000002024401003b", "hex");
+const webp = (extra = 0) => {
+  const body = Buffer.concat([Buffer.from("WEBPVP8 "), Buffer.alloc(14, 1)]);
+  const head = Buffer.from("RIFF\0\0\0\0");
+  head.writeUInt32LE(body.length + extra, 4);
+  return Buffer.concat([head, body]);
+};
+
+test("sniffImage knows the types it shows, by their headers", () => {
   expect(sniffImage(PNG)).toBe("image/png");
-  expect(sniffImage(Buffer.from([0xff, 0xd8, 0xff, 0xe0]))).toBe("image/jpeg");
-  expect(sniffImage(Buffer.from("GIF89a....."))).toBe("image/gif");
-  expect(sniffImage(Buffer.from("RIFF\0\0\0\0WEBPVP8 "))).toBe("image/webp");
-  expect(sniffImage(Buffer.from("﻿  <svg viewBox='0 0 1 1'/>"))).toBe("image/svg+xml");
+  expect(sniffImage(JPEG)).toBe("image/jpeg");
+  expect(sniffImage(GIF)).toBe("image/gif");
+  expect(sniffImage(webp())).toBe("image/webp");
+  expect(sniffImage(Buffer.from("\ufeff  <svg viewBox='0 0 1 1'/>"))).toBe("image/svg+xml");
   expect(sniffImage(Buffer.from("<svgfoo>"))).toBeUndefined();
   expect(sniffImage(Buffer.from("<!-- <svg> --><html>"))).toBeUndefined();
   expect(sniffImage(Buffer.from("BM not a bitmap"))).toBeUndefined();
   expect(sniffImage(Buffer.alloc(0))).toBeUndefined();
+  // Only a signature: no image header after it.
+  expect(sniffImage(Buffer.concat([PNG.subarray(0, 8), Buffer.from("TOKEN=abc secret text")]))).toBeUndefined();
+  expect(sniffImage(Buffer.from("\xff\xd8\xffTOKEN=abc secret text", "latin1"))).toBeUndefined();
+  expect(sniffImage(Buffer.from("GIF89a"))).toBeUndefined();
+});
+
+test("a file that only starts like an image isn't one: it must end like one too", async () => {
+  const w = world();
+  const cases: [string, Buffer][] = [
+    ["png-tail.png", Buffer.concat([PNG.subarray(0, PNG.length - 12), Buffer.from("TOKEN=abc secret\n")])],
+    ["jpeg-tail.jpg", Buffer.concat([JPEG.subarray(0, JPEG.length - 2), Buffer.from("TOKEN=abc secret\n")])],
+    ["gif-tail.gif", Buffer.concat([GIF.subarray(0, GIF.length - 1), Buffer.from("TOKEN=abc secret\n")])],
+    ["webp-tail.webp", Buffer.concat([webp(), Buffer.from("TOKEN=abc secret\n")])],
+  ];
+  for (const [name, bytes] of cases) {
+    writeFileSync(join(w.proj, name), bytes);
+    expect((await read(w, name, said(`![](${name})`))).kind).toBe("notImage");
+  }
+  for (const [name, bytes] of [["ok.jpg", JPEG], ["ok.gif", GIF], ["ok.webp", webp()], ["padded.jpg", Buffer.concat([JPEG, Buffer.alloc(9)])]] as [string, Buffer][]) {
+    writeFileSync(join(w.proj, name), bytes);
+    expect((await read(w, name, said(`![](${name})`))).kind).toBe("image");
+  }
 });
 
 test("the op: the session's own transcript and folder, args checked", async () => {

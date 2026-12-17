@@ -2517,20 +2517,25 @@ each image per session (120 at most), so scrolling back doesn't read it again.
 
 **What the runner reads** (op `localImage { sessionId, src, offset?, version? }`, the images module,
 runner/src/modules/images): only
-- a source a reply of that session names, as written, as a whole: in the text of an assistant
-  message (`mayNameImages`), not a tool's output, thinking, a notice, or a message a person, another
-  session or a channel added; `/x/home/a.png` doesn't name `/home/a.png`. So the op can't be pointed
-  at any other file, by a viewer or anyone;
+- a source that is exactly the destination of a Markdown image or link (inline, or a reference
+  definition) in the text of one of the session's agent replies (`namedSources`, `mayNameImages`):
+  not a path merely mentioned in prose or in code, nor one in a tool's output, thinking, a notice, or
+  a message a person, another session or a channel added. So the op can't be pointed at any other
+  file, by a viewer or anyone. (A subagent's own session is a session like any: its replies count
+  for it, as its view shows them);
 - the file itself: opened `O_NOFOLLOW | O_NONBLOCK`, so a link at the end is refused ("That's a link")
   and a FIFO never blocks; it must be a regular file, and where the open handle really is (Linux:
   `/proc/self/fd/N`; elsewhere the path resolved again, the same file) may not be under /proc, /sys or
   /dev. Folders on the way may be links (macOS's /tmp is one). `..` in a source is the path it names;
-- an image by its bytes, whatever its name: PNG, JPEG, GIF, WebP, or SVG (a document whose first
-  element is `<svg>`, after only a BOM, white space, an XML declaration, comments and a doctype).
-  Anything else answers `notImage` and none of its bytes;
+- an image by its bytes, whatever its name, framed as one from start to end: a PNG's signature and
+  IHDR, ending in IEND; a JPEG's segments well formed up to its image data, ending in EOI (trailing
+  padding aside); a GIF's header, ending in its trailer; a WebP whose RIFF size is the file's; or an
+  SVG (a document whose first element is `<svg>`, after only a BOM, white space, an XML declaration,
+  comments and a doctype). Anything else answers `notImage` and none of its bytes;
 - up to 15 MB (`tooBig` says its size), 768 KB a frame: every chunk is checked afresh, bytes
   included, and must be of the first's `version` (device, inode, size, mtime), else the browser
-  reads it again once.
+  reads it again once. The replies' destinations are kept per session (32 sessions) until the
+  transcript changes, so one image's chunks don't each scan it.
 A missing file answers `missing` (a source with `%XX` is tried decoded too). Raster images become
 `blob:` URLs; an SVG a `data:` URL, only ever in an `<img>`, so its scripts never run, and opened on
 its own it has no origin (a `blob:` URL would have the app's). Owners, people who drive, and people

@@ -1,15 +1,16 @@
 // Reading an image an agent's reply names by a path on this computer (SPEC §10 "Images on the
 // runner"), for a browser that isn't here. What's read, and only that:
-// - the source must be a path (shared/localImages.ts localTarget) that a message of the session
-//   names as a whole, in the text of one of the agent's replies (transcriptNames: not a tool's
-//   output, not a message another session or a channel added), so the op can't be pointed at any
-//   other file;
+// - the source must be a path (shared/localImages.ts localTarget) that is exactly the destination
+//   of a Markdown image or link in the text of one of the session's agent replies (namedSources:
+//   not a path merely mentioned, nor in code, a tool's output, or a message another session or a
+//   channel added), so the op can't be pointed at any other file;
 // - the file itself, never a link: opened O_NOFOLLOW | O_NONBLOCK (a FIFO never blocks), then it
 //   must be a regular file, and where the handle really is (Linux: /proc/self/fd/N; elsewhere the
 //   path resolved again, the same file) must not be /proc, /sys or /dev. Folders on the way may be
 //   links (macOS's /tmp is one);
 // - an image by its bytes (PNG, JPEG, GIF, WebP, or a document whose first element is <svg>),
-//   whatever its name says: anything else answers `notImage` and none of its bytes;
+//   whatever its name says, framed as one from start to end (sniffImage, framed): anything else
+//   answers `notImage` and none of its bytes;
 // - at most LOCAL_IMAGE_MAX bytes, LOCAL_IMAGE_CHUNK per answer. Every chunk is checked afresh,
 //   bytes included, and must be of the same file as the first (`version`).
 // Never writes. Opens, stats and readlinks are waited on 5 s at most (the files module's `timed`).
@@ -17,7 +18,7 @@
 import { constants, existsSync, type Stats } from "node:fs";
 import { open, readlink, realpath, stat, type FileHandle } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
-import { LOCAL_IMAGE_CHUNK, LOCAL_IMAGE_MAX, localTarget, transcriptNames, type LocalImageRead } from "../../../../shared/localImages";
+import { LOCAL_IMAGE_CHUNK, LOCAL_IMAGE_MAX, localTarget, namedSources, type LocalImageRead } from "../../../../shared/localImages";
 import type { Msg } from "../../../../shared/transcript";
 import { timed } from "../files/fs";
 
@@ -32,15 +33,60 @@ export const NOT_A_PATH = "That isn't a path on this computer.";
 
 const inSystem = (p: string) => SYSTEM.some((d) => p === d || p.startsWith(d + "/"));
 
-/** The image type its first bytes say, if they are one this shows. */
+/** The image type its first bytes say, if they are one this shows (the whole file's framing is checked too: framed). */
 export function sniffImage(b: Buffer): string | undefined {
-  if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) return "image/png";
-  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length >= 16 && b.subarray(0, 8).equals(PNG_SIGNATURE) && b.subarray(12, 16).toString("latin1") === "IHDR") return "image/png";
+  if (b.length >= 4 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff && jpegHead(b)) return "image/jpeg";
   const head = b.subarray(0, 12).toString("latin1");
-  if (head.startsWith("GIF87a") || head.startsWith("GIF89a")) return "image/gif";
-  if (head.startsWith("RIFF") && head.slice(8, 12) === "WEBP") return "image/webp";
+  if (b.length >= 13 && (head.startsWith("GIF87a") || head.startsWith("GIF89a"))) return "image/gif";
+  if (head.startsWith("RIFF") && head.slice(8, 12) === "WEBP" && /^VP8[ LX]$/.test(b.subarray(12, 16).toString("latin1"))) return "image/webp";
   if (isSvg(b)) return "image/svg+xml";
   return undefined;
+}
+
+const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
+const PNG_END = Buffer.from("0000000049454e44ae426082", "hex");
+
+/** A JPEG's segments, from its start to its image data (SOS), each where its length says. */
+function jpegHead(b: Buffer): boolean {
+  let i = 2;
+  while (i + 4 <= b.length) {
+    if (b[i] !== 0xff) return false;
+    const marker = b[i + 1]!;
+    if (marker === 0xff) {
+      i++;
+      continue;
+    }
+    if (marker === 0xda) return true;
+    // Markers without a length: none may come before SOS but these.
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      i += 2;
+      continue;
+    }
+    if (marker < 0xc0 || marker === 0xd8 || marker === 0xd9) return false;
+    const len = b.readUInt16BE(i + 2);
+    if (len < 2) return false;
+    i += 2 + len;
+  }
+  // Only a head cut short (SNIFF_BYTES) may end before SOS: what was there was well formed.
+  return b.length >= SNIFF_BYTES;
+}
+
+/**
+ * The file ends as an image of that type does: a PNG with IEND, a GIF with its trailer, a JPEG
+ * with EOI (end padding aside), a WebP's RIFF size its own. So a file that merely starts like an
+ * image isn't one. (SVG is text: its start says enough.)
+ */
+async function framed(fh: FileHandle, mime: string, size: number, head: Buffer): Promise<boolean> {
+  if (mime === "image/svg+xml") return true;
+  if (mime === "image/webp") return head.readUInt32LE(4) + 8 === size || head.readUInt32LE(4) + 9 === size;
+  const tail = await readAt(fh, Math.max(0, size - 64), Math.min(size, 64));
+  if (mime === "image/png") return tail.subarray(-12).equals(PNG_END);
+  if (mime === "image/gif") return tail[tail.length - 1] === 0x3b;
+  // JPEG: EOI, then at most some padding (zeros, 0xFF, white space) that some writers leave.
+  let end = tail.length;
+  while (end > 0 && (tail[end - 1] === 0 || tail[end - 1] === 0xff || tail[end - 1] === 0x0a || tail[end - 1] === 0x0d || tail[end - 1] === 0x20)) end--;
+  return end >= 2 && tail[end - 2] === 0xff && tail[end - 1] === 0xd9;
 }
 
 /**
@@ -118,6 +164,8 @@ export interface ReadArgs {
   home: string;
   /** the session's transcript */
   messages: readonly Msg[];
+  /** its replies' link and image destinations (namedSources), when already known */
+  named?: ReadonlySet<string>;
   offset?: unknown;
   /** the first chunk's `version`, for every later one */
   version?: unknown;
@@ -127,7 +175,8 @@ export interface ReadArgs {
 export async function readLocalImage(a: ReadArgs): Promise<LocalImageRead> {
   if (typeof a.src !== "string" || !localTarget(a.src)) throw new Error(NOT_A_PATH);
   const src = a.src.trim();
-  if (!transcriptNames(a.messages, a.src) && !transcriptNames(a.messages, src)) throw new Error(NOT_NAMED);
+  const named = a.named ?? namedSources(a.messages);
+  if (!named.has(a.src) && !named.has(src)) throw new Error(NOT_NAMED);
   const offset = typeof a.offset === "number" && Number.isSafeInteger(a.offset) && a.offset >= 0 ? a.offset : 0;
   if (offset % LOCAL_IMAGE_CHUNK) throw new Error("That offset isn't a chunk's.");
   if (offset > 0 && typeof a.version !== "string") throw new Error("A later chunk needs the first one's version.");
@@ -157,7 +206,7 @@ export async function readLocalImage(a: ReadArgs): Promise<LocalImageRead> {
     if (st.size > LOCAL_IMAGE_MAX) return { kind: "tooBig", size: st.size, max: LOCAL_IMAGE_MAX, path };
     const head = await readAt(fh, 0, Math.min(st.size, SNIFF_BYTES));
     const mime = sniffImage(head);
-    if (!mime) return { kind: "notImage", path };
+    if (!mime || !(await framed(fh, mime, st.size, head))) return { kind: "notImage", path };
     const version = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`;
     if (offset > 0 && a.version !== version) throw new Error("The image changed while it loaded.");
     if (offset >= st.size && st.size > 0) throw new Error("That's past the image's end.");
