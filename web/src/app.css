@@ -4470,7 +4470,8 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 }
 .t-host-wait-actions { display: flex; align-items: center; gap: 10px; font-size: 11px; }
 .t-host-wait-trying { display: inline-flex; align-items: center; gap: 6px; color: var(--t-faint); }
-.t-host-waiting > .t-tree-folder { opacity: 0.5; }
+.t-host-waiting > .t-tree-folder,
+.t-host-waiting > .t-row { opacity: 0.5; }
 .t-home-host-waits {
   display: flex;
   flex-direction: column;
