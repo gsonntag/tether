@@ -110,6 +110,7 @@ test("on a host in the Mac app: host tabs, then this Mac's (labelled), and + is 
   expect(localOne.selected).toBe(true);
   expect(tabs[0]!.selected).toBe(false);
   expect(localOne.className).toContain("t-term-local");
+  expect(localOne.title).toBe("On this computer (Local), in /p: zsh");
   expect(localOne.icon).toBeDefined();
   expect(localOne.closeLabel).toBe("Close Local shell 1");
   localOne.onPick();

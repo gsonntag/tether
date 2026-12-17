@@ -76,10 +76,10 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
   const up = linkOpen && !!runner?.online;
   const projects = useStore((s) => s.projects[runnerId] ?? NO_PROJECTS);
   const listed = useStore((s) => s.projects[runnerId] !== undefined);
-  // Asked for (a failure counts: the folder then stays what it is).
-  const [askedFor, setAskedFor] = useState<string>();
+  // The runners whose projects were asked for (a failure counts: the folder then stays what it is).
+  const [asked, setAsked] = useState<Record<string, true>>({});
   useEffect(() => {
-    if (up) void loadProjects(runnerId).then(() => setAskedFor(runnerId));
+    if (up) void loadProjects(runnerId).then(() => setAsked((a) => (a[runnerId] ? a : { ...a, [runnerId]: true })));
   }, [runnerId, up]);
   // The folder: the address's, else this runner's last or most recent (as its projects come in).
   const fallback = useMemo(() => runnerFolder(runnerId, { runners, projects: { [runnerId]: projects } }), [runnerId, runners, projects]);
@@ -87,7 +87,7 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
   const noFolder = isNoFolder(routePath ?? fallback, runner?.userHome);
   const path = noFolder ? NO_FOLDER : (routePath ?? fallback);
   // Not the address's and not yet the runner's last word: its projects are still to come, and one may become it.
-  const folderKnown = routePath !== undefined || askedFor === runnerId || runnerFolderKnown(runnerId, { projects: { [runnerId]: listed ? projects : undefined } });
+  const folderKnown = routePath !== undefined || !!asked[runnerId] || runnerFolderKnown(runnerId, { projects: { [runnerId]: listed ? projects : undefined } });
   const pathKey = `${runnerId}\u0000${path}`;
 
   // ---------- the agent and its settings ----------
@@ -225,8 +225,9 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
         ...(inWorktree ? { worktree: { branch: branch.trim() || wsInfo.branch, ...(wsInfo.setupId !== undefined ? { expectSetup: wsInfo.setupId } : {}) } } : {}),
         ...(terminal && !noTerminal ? { terminal: true } : {}),
       };
-      // The shell in front comes along (not into a new worktree: another folder).
-      const keep = panel && !panel.hidden && !inWorktree && !noFolder && panel.tab !== SHELL_TAB ? panel.tab : undefined;
+      // The shell in front comes along (not into a new worktree: another folder). No folder's is the
+      // home folder's, where that session runs.
+      const keep = panel && !panel.hidden && !inWorktree && panel.tab !== SHELL_TAB ? panel.tab : undefined;
       await startSession(draftDeps(embedded, keep, o.type), choice, text, staged);
     } catch (e) {
       // The setup (or the branch) changed meanwhile: show what's there now.
