@@ -1657,6 +1657,15 @@ event (with the message's text) and the queued message's id from `SessionActions
   under the project's folder name, which opens that project's list; groups ordered by their newest
   session; same-named folders show parent folders until they differ; paging counts sessions, and older
   sessions from "Show more" join their groups), with projects below; pinned sessions flat above it. A
+  **Recent** section between Pinned and the runners lists the 5 newest sessions across runners (by
+  last activity; pinned and archived left out; the runner named on each row when there are several);
+  its header folds it, remembered per device (`tether.sidebar.recent`), and it's hidden when empty or
+  while searching or in a project's list. A session in Recent is also in the tree below; the open
+  session's subagents show under the tree's row, or under Recent's when the tree hides it. A runner
+  (or SSH host) folded closed still lists, under its unchanged header and with no extra line, its
+  sessions Home's inbox would show as needing you, working, or failed or finished unread
+  (`sessionList.ts` inboxKind / foldedRows; not watching or scheduled ones), newest first, as the
+  same rows; one read and idle drops out. Opened, it lists everything as before. A
   session in a worktree (`worktreeOf`, §4) is grouped, listed and counted under the repo's main
   checkout, not its worktree folder, and its row shows "⑂ <branch>" (the worktree folder's name from a
   runner that doesn't send `worktreeBranch`); Projects folds a worktree folder a session is known to be
