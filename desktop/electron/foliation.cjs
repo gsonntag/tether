@@ -449,7 +449,8 @@ class Foliation extends EventEmitter {
       json = await res.json();
     } catch {}
     const ra = Number(res.headers?.get?.('retry-after'));
-    return { status: res.status, json, code: json?.error?.code, message: json?.error?.message, retryAfterMs: Number.isFinite(ra) && ra > 0 ? ra * 1000 : undefined };
+    const date = Date.parse(res.headers?.get?.('date') ?? '');
+    return { status: res.status, json, code: json?.error?.code, message: json?.error?.message, retryAfterMs: Number.isFinite(ra) && ra > 0 ? ra * 1000 : undefined, serverNow: Number.isFinite(date) ? date : undefined };
   }
 
   /** A request with the login's access token: refreshed first when due, and once more after a 401. */
@@ -862,15 +863,24 @@ class Foliation extends EventEmitter {
     if (g !== this.gen || !this.rec) return;
     if (r.status === 201) {
       const j = r.json ?? {};
-      const expiresAt = ms(j.expires_at);
-      if (!USER_TOKEN.test(j.token ?? '') || !Number.isFinite(expiresAt)) throw new Error('Foliation answered the app token request with something that is not a token');
-      const url = app.url ?? this.derivedUrl(app, typeof j.app?.host === 'string' ? j.app.host : undefined);
-      if (!url) throw new Error("The web app's address can't be used");
-      this.writeCloud({ url, token: j.token, expiresAt });
       const now = this.now();
+      // The expiry in this Mac's clock (the bridge compares it with its own): Foliation's, less how
+      // far Foliation's clock (its Date header) is ahead of ours.
+      const skew = r.serverNow !== undefined && Math.abs(r.serverNow - now) > 5000 ? r.serverNow - now : 0;
+      const expiresAt = ms(j.expires_at) - skew;
+      if (!USER_TOKEN.test(j.token ?? '') || !Number.isFinite(expiresAt)) throw new Error('Foliation answered the app token request with something that is not a token');
+      if (j.app && (j.app.org !== app.org || j.app.slug !== app.slug)) throw new Error('Foliation answered with a token for another web app');
+      // The token goes only to the host Foliation says it is for.
+      const host = typeof j.app?.host === 'string' && /^[a-z0-9.-]+(:\d+)?$/i.test(j.app.host) ? j.app.host : undefined;
+      let url = app.url ?? this.derivedUrl(app, host);
+      if (url && host && new URL(url).host !== host) url = appOrigin(`${new URL(url).protocol}//${host}`);
+      if (!url) throw new Error("The web app's address can't be used");
+      if (expiresAt - now < 60_000) throw new Error('Foliation answered with an app token that runs out within a minute');
+      this.writeCloud({ url, token: j.token, expiresAt });
       this.uat = { id: tokenId(j.token), issuedAt: now, expiresAt, reminted: false };
       this.ok();
-      this.after('remint', this.remintAt() - now, () => void this.mint('75 %').catch((e) => this.afterError('mint', e)));
+      // Never sooner than 30 s: a token always gets some use before the next mint.
+      this.after('remint', Math.max(30_000, this.remintAt() - now), () => void this.mint('75 %').catch((e) => this.afterError('mint', e)));
       if (this.state !== 'signedIn' || this.message) this.set('signedIn');
       else this.changed();
       return;

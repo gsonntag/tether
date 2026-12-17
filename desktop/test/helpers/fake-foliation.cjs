@@ -41,6 +41,7 @@ function startFakeFoliation(opts = {}) {
     refreshTtl: 7 * DAY,
     cap: 90 * DAY,
     mintLimit: 60,
+    clockSkew: 0, // how far Foliation's clock (and its answers) are ahead of the Mac's
     ...opts,
   };
   let offset = 0;
@@ -106,7 +107,7 @@ function startFakeFoliation(opts = {}) {
 
   const err = (res, status, code, message = code, headers = {}) => send(res, status, { error: { code, message } }, headers);
   function send(res, status, body, headers = {}) {
-    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
+    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', Date: new Date(now() + (o.clockSkew ?? 0)).toUTCString(), ...headers });
     res.end(body === undefined ? '' : JSON.stringify(body));
   }
 
@@ -230,7 +231,7 @@ function startFakeFoliation(opts = {}) {
       const expiresAt = Math.min(now() + ttl, who.fam.createdAt + o.cap);
       const token = rand('fol_uat_');
       uats.set(token, { family: who.family, app: `${a.org}/${a.slug}`, expiresAt });
-      return send(res, 201, { token, expires_at: new Date(expiresAt).toISOString(), app: { org: a.org, slug: a.slug, host: new URL(appUrl(a)).host } });
+      return send(res, 201, { token, expires_at: new Date(expiresAt + o.clockSkew).toISOString(), app: { org: a.org, slug: a.slug, host: new URL(appUrl(a)).host } });
     }
     if (rest === '/service-tokens' && req.method === 'GET') return send(res, 200, [...svc.entries()].filter(([, s]) => s.app === `${a.org}/${a.slug}` && (!scoped || s.name.startsWith('runner-'))).map(([id, s]) => ({ id, name: s.name, role: s.role, expires_at: new Date(s.expiresAt).toISOString() })));
     if (rest === '/service-tokens' && req.method === 'POST') {

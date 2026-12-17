@@ -456,9 +456,14 @@ test('rate limited mints wait for Retry-After', async () => {
 });
 
 test('the bridge token: re-minted at 75 % of its life, and once when the bridge says it was refused (twice in a row at most)', async () => {
-  const s = await signedIn({ fake: { apps: [{ org: 'acme', slug: 'tether', url: APP, user_token_max_ttl_s: 1 }] } });
+  const s = await signedIn({ fake: { apps: [{ org: 'acme', slug: 'tether', url: APP, user_token_max_ttl_s: 300 }] } });
   const first = cloud(s.files).token;
-  await until('re-minted at 75 %', () => cloud(s.files).token !== first, 2000);
+  const timer = s.m.timers.get('remint');
+  assert.ok(timer, 'a re-mint is scheduled');
+  // 75 % of 300 s.
+  assert.ok(Math.abs(s.m.remintAt() - s.m.uat.issuedAt - 225_000) < 1000);
+  await s.m.mint('due');
+  assert.notEqual(cloud(s.files).token, first);
   s.m.stop();
 
   const b = await signedIn();
@@ -480,6 +485,25 @@ test('the bridge token: re-minted at 75 % of its life, and once when the bridge 
   b.m.linkState('expired');
   await until('after connecting, again', () => mints() === n + 3);
   assert.equal(b.m.status().link, 'expired');
+});
+
+test("clock skew: the bridge token's expiry is in this Mac's clock, and re-minting never runs in a loop", async () => {
+  // Foliation's clock 2 h behind the Mac's: a 1 h token "already expired" by the Mac's clock.
+  const s = await signedIn({ fake: { clockSkew: -2 * 3_600_000 } });
+  const c = cloud(s.files);
+  assert.ok(c.expiresAt > Date.now() + 50 * 60_000, 'about an hour from now, by this clock');
+  const n = count(s.fake, 'POST', '/orgs/acme/apps/tether/user-token');
+  await sleep(300);
+  assert.equal(count(s.fake, 'POST', '/orgs/acme/apps/tether/user-token'), n);
+  // A token that runs out within a minute is not written; tries back off (50 → 200 ms here).
+  const t = await setup({ fake: { apps: [{ org: 'acme', slug: 'tether', url: APP, user_token_max_ttl_s: 1 }] } });
+  t.m.start();
+  await t.m.signIn('acme/tether');
+  await until('unreachable', () => t.m.state === 'unreachable');
+  assert.ok(!existsSync(t.files.cloud));
+  const m = count(t.fake, 'POST', '/orgs/acme/apps/tether/user-token');
+  await sleep(500);
+  assert.ok(count(t.fake, 'POST', '/orgs/acme/apps/tether/user-token') - m <= 4);
 });
 
 test('sign out: cloud.json first, then DELETE /cli/token, then the login wiped; offline still wipes and says so', async () => {
