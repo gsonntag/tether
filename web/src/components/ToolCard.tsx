@@ -237,7 +237,8 @@ function PeerDetails({ p, target }: { p: ToolPart; target: { id?: string; title?
 /** Open by default: diffs and todo lists (what you want to see), and failures. */
 const openByDefault = (p: ToolPart) => p.kind === "edit" || p.kind === "todo" || p.status === "error";
 
-export const ToolCard = memo(function ToolCard({ part, root, extra }: { part: ToolPart; root?: string; extra?: ReactNode }) {
+/** `extra` goes under the details, or over them with `extraFirst` (a note on output cut to its end). */
+export const ToolCard = memo(function ToolCard({ part, root, extra, extraFirst }: { part: ToolPart; root?: string; extra?: ReactNode; extraFirst?: boolean }) {
   const [open, setOpen] = useRowState<boolean | undefined>(`tool:${part.id}`, undefined);
   const isOpen = open ?? openByDefault(part);
   const { runnerId, sessionId, steps } = useSessionCtx();
@@ -298,8 +299,9 @@ export const ToolCard = memo(function ToolCard({ part, root, extra }: { part: To
       {isOpen && (
         <div className="t-tool-body">
           {background}
+          {extraFirst && extra}
           {peer ? <PeerDetails p={part} target={target} /> : <ToolDetails p={part} root={root} />}
-          {extra}
+          {!extraFirst && extra}
         </div>
       )}
     </div>

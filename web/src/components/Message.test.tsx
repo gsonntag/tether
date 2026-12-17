@@ -54,3 +54,29 @@ test("a question's Run and Cancel only for someone who may send: not for a view-
   expect(shown(true)).not.toContain(">Cancel<");
   expect(shown(true)).toContain("Run it?");
 });
+
+test("a long reply shows its newest parts, Show earlier over them; a text cut to its end has its note on top", () => {
+  const out = html({
+    id: "a1",
+    role: "assistant",
+    ts: 2,
+    partsBefore: 43,
+    parts: [
+      { type: "text", text: "still reading files" },
+      { type: "text", text: "the final answer", truncated: 100_000, cutStart: true },
+    ],
+  });
+  expect(out).toContain("43 earlier steps left out to load faster.");
+  expect(out).toContain("Show earlier");
+  // The note on what's left out comes before what's shown, newest last.
+  expect(out.indexOf("43 earlier steps")).toBeLessThan(out.indexOf("still reading files"));
+  expect(out.indexOf("The start is left out to load faster.")).toBeLessThan(out.indexOf("the final answer"));
+  expect(out).not.toContain("Cut short to load faster.");
+});
+
+test("an older runner's cut (start kept, end left out) keeps its note after, with Show all", () => {
+  const out = html({ id: "a1", role: "assistant", ts: 2, partsOmitted: 2, parts: [{ type: "text", text: "the start", truncated: 100_000 }] });
+  expect(out.indexOf("the start")).toBeLessThan(out.indexOf("Cut short to load faster."));
+  expect(out).toContain("Show all");
+  expect(out).not.toContain("Show earlier");
+});

@@ -28,7 +28,8 @@ export function turnEnds(all: Msg[], running: boolean): Set<string> {
     next = m.role;
     if (m.role !== "assistant" || m.streaming || m.shell) continue;
     if (after ? after !== "user" : running) continue;
-    if (!m.partsOmitted && !m.parts.some((p) => p.type === "text" && p.text.trim())) continue;
+    // Parts left out to keep it small (shared/limits.ts) may hold its text: the runner reads it whole.
+    if (!m.partsOmitted && !m.partsBefore && !m.parts.some((p) => p.type === "text" && p.text.trim())) continue;
     out.add(m.id);
   }
   return out;
