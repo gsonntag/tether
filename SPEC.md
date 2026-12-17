@@ -1470,7 +1470,8 @@ event (with the message's text) and the queued message's id from `SessionActions
   over, sends `relayed`, and the host treats the start as any other computer's (asks, at Start).
   Only the Mac can say `relayed`, so the host can believe it. The Mac also says where the chain
   began when it knows (`origin`: the computer whose session sent that turn, or that started the
-  session or a starter above it; not known for a message passed on by another Mac session), and the
+  session or a starter above it, or sent the turn such a starter was started from; not known for a
+  message passed on by another Mac session), and the
   request keeps both (`PeerStartRequest.relayed`, `origin`, kept only from the Mac): the dialog says
   "An agent on your Mac, passing on a request that started on <origin>" (or "on another computer")
   with a **Started on** row (saying it's the host's report: a rogue host could invent one, but

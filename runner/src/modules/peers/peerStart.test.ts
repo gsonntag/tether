@@ -610,6 +610,24 @@ describe("a start the Mac passes on (`relayed`): the person sees it as such, and
     await Promise.all([first, second]);
   });
 
+  test("a Mac child started from a host's message keeps that host as its origin when it starts on a host", async () => {
+    const mac = runner("runner-local", [row("claude:m1", "Mac work")], { modes: { "claude:m1": "bypassPermissions" }, defaultMode: "bypassPermissions" });
+    const dev = runner("runner-dev", [row("claude:d1", "Dev work")], { modes: { "claude:d1": "bypassPermissions" } });
+    const h2 = runner("runner-h2", [], { access: "start" });
+    net([mac, dev, h2], { "runner-dev": "Dev box" });
+    await call(dev.peers, "claude:d1", "tether_send", { to: "claude:m1@runner-local", text: "get a helper going" });
+    mac.peers.queueGone("claude:m1", mac.queued[0]!.id, "sent", mac.queued[0]!.text);
+    expect((await start(mac.peers, "claude:m1", { project: "/p/app" })).isError).toBeFalsy();
+    const kid = mac.created.at(-1)!.id as string;
+    // The person starts m1's next turn: the child's own start still came from the host.
+    await mac.peers.turnEnded("claude:m1");
+    const asked = start(mac.peers, kid, { computer: "runner-h2", project: "/p/app" });
+    await until(() => h2.peers.approvals.size === 1);
+    expect(h2.peers.approvals.list("primary")[0]!).toMatchObject({ relayed: true, origin: { id: "runner-dev", name: "Dev box" } });
+    h2.peers.approvals.stop();
+    await asked;
+  });
+
   test("only the Mac's word counts: a host saying `relayed` with an origin is shown as its own request", async () => {
     const dev = runner("runner-dev", []);
     const h2 = runner("runner-h2", [], { access: "start" });

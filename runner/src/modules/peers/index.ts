@@ -615,7 +615,7 @@ export class Peers {
     if (why) return this.refused(from, why, "a new session");
     const hops = this.caps.hopsFrom(from);
     const undo = this.caps.count(from);
-    return this.children.start(from, { harness: str(a.harness), prompt: str(a.prompt), source: str(a.source), model: str(a.model), effort: str(a.effort), title: str(a.title), project: str(a.project), worktree: worktreeArg(a.worktree) }, hops, undo, this.caps.viaFrom(from));
+    return this.children.start(from, { harness: str(a.harness), prompt: str(a.prompt), source: str(a.source), model: str(a.model), effort: str(a.effort), title: str(a.title), project: str(a.project), worktree: worktreeArg(a.worktree) }, hops, undo, this.caps.viaFrom(from), this.caps.viaRunnerFrom(from));
   }
 
   /**
@@ -639,7 +639,8 @@ export class Peers {
       // A chain that came from another computer (this turn, or a starter above it started from one):
       // the host asks, as for any computer but the Mac.
       // Where it started, when this runner knows (the person's dialog names it): the computer whose
-      // session sent this turn, or the one that started this session or a starter above it.
+      // session sent this turn, or the one that started this session or a starter above it (or sent
+      // the turn that starter was started from).
       const turn = this.caps.viaFrom(from) ? from : this.caps.viaFrom(owner) ? owner : undefined;
       let relayed = !!turn;
       const viaId = turn ? this.caps.viaRunnerFrom(turn) : undefined;
@@ -650,6 +651,7 @@ export class Peers {
         if (!c || c.released === "person") break;
         relayed = !!(c.remote || c.via);
         if (c.remote) origin = { id: c.remote.runner, name: this.ctx.peerLink!.find(c.remote.runner)?.name || c.remote.computer };
+        else if (c.viaRunner) origin = { id: c.viaRunner, name: this.ctx.peerLink!.find(c.viaRunner)?.name || c.viaRunner };
         id = c.parent;
       }
       const pick = (k: string) => (typeof a[k] === "string" ? { [k]: a[k] } : {});
