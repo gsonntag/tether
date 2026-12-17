@@ -96,3 +96,19 @@ test("a row that failed and is watching says both", () => {
   // finished while it still watches: the watching says it, no Finished mark
   expect(render(row({ unread: "finished", watching: [{ kind: "monitor", label: "build" }] as any }))).not.toContain("t-unread");
 });
+
+test("a session an agent on another computer started says so in the sidebar", () => {
+  const html = render(row({ startedFrom: { runnerId: "runner-dev", computer: "dev", sessionId: "claude:d1@runner-dev", title: "Fix", approved: true } }));
+  expect(html).toContain('title="Started by an agent on dev">from dev</span>');
+  expect(render(row())).not.toContain("Started by an agent");
+});
+
+test("the header names the computer whose agent started it, linking the session there when that computer is connected", async () => {
+  const { StartedFromChip } = await import("./SessionHeader");
+  const from = { runnerId: "runner-dev", computer: "dev", sessionId: "claude:d1@runner-dev", title: "Fix", approved: true };
+  const off = renderToStaticMarkup(<StartedFromChip from={from} reachable={false} />);
+  expect(off).toContain("← Started by an agent on dev");
+  expect(off).toContain("you approved it");
+  expect(off).not.toContain("<button");
+  expect(renderToStaticMarkup(<StartedFromChip from={from} reachable />)).toContain("<button");
+});

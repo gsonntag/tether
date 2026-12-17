@@ -12,8 +12,146 @@ export type PeerLinkFrame =
   | { k: "req"; rid: string; op: PeerLinkOp; args: Record<string, unknown> }
   | { k: "res"; rid: string; ok: boolean; data?: unknown; error?: string };
 
-/** `list`: the sessions it can be messaged at; `deliver`: a message or a question for one of them. */
-export type PeerLinkOp = "list" | "deliver";
+/**
+ * `list`: the sessions it can be messaged at; `deliver`: a message or a question for one of them;
+ * `start`: a new session there (tether_start with `computer`), `cancelStart`: the asker stopped
+ * waiting for one; `report`: a session started that way reports a turn back to its starter.
+ */
+export type PeerLinkOp = "list" | "deliver" | "start" | "cancelStart" | "report";
+const OPS: ReadonlySet<string> = new Set<PeerLinkOp>(["list", "deliver", "start", "cancelStart", "report"]);
+
+/**
+ * This Mac's runner in the desktop app. Only the token the app keeps for its own runner may claim
+ * this id (local mode, server/src/runnerIds.ts: a token named N claims N or `N:<anything>`; the app
+ * never names a host's token this: desktop/electron/hosts.cjs, host-scripts.cjs), so a peer frame
+ * the server says is from `runner-local` is from the Mac, whatever the other runners send.
+ */
+export const MAC_RUNNER_ID = "runner-local";
+
+/**
+ * What agents on the person's other computers may do on a runner (Settings → Runners, the Mac app):
+ * `none`: its sessions aren't listed to or reachable from them; `message`: they may list and message
+ * its sessions; `start`: also start a session there, each start asked of the person first. A start
+ * from the Mac on one of its SSH hosts (anything but `none` there) needs no asking: the Mac controls
+ * its hosts already. The runner that receives a request decides (runner/src/modules/peers).
+ */
+export type PeerAccess = "none" | "message" | "start";
+export const PEER_ACCESS: readonly PeerAccess[] = ["none", "message", "start"];
+/** The Mac: agents on its hosts may ask to start sessions on it. A host: messages only, as before. */
+export const defaultPeerAccess = (runnerId: string): PeerAccess => (runnerId === MAC_RUNNER_ID ? "start" : "message");
+export const isPeerAccess = (v: unknown): v is PeerAccess => typeof v === "string" && (PEER_ACCESS as readonly string[]).includes(v);
+/** A runner's level: its setting, else its default. */
+export const peerAccessOf = (setting: unknown, runnerId: string): PeerAccess => (isPeerAccess(setting) ? setting : defaultPeerAccess(runnerId));
+
+/**
+ * A start an agent on another computer asked for, waiting for the person (RunnerInfo.peerStarts,
+ * only to the server it came through, so only that Mac's window shows it). Answered with the
+ * `answerPeerStart` op; declined by itself at `expiresAt`.
+ */
+export interface PeerStartRequest {
+  id: string;
+  /** the computer asking: its runner id and name */
+  fromRunner: { id: string; name: string };
+  /** the session asking, as that computer named it */
+  fromSession: { id: string; title: string };
+  /** where it would run on this runner */
+  folder: string;
+  /** "new" or an existing worktree's path, when asked for */
+  worktree?: string;
+  harness: string;
+  model?: string;
+  effort?: string;
+  /** its permission mode here (never looser than the asker's, nor this runner's default) */
+  mode: string;
+  modeWords: string;
+  /** the asking session's permissions as its computer says (nothing here can check them) */
+  askerSays?: string;
+  source: string;
+  /** an API key, not a subscription: billed per use */
+  apiKey?: boolean;
+  title?: string;
+  prompt: string;
+  at: number;
+  expiresAt: number;
+}
+
+/** The most starts a hello may carry, and the longest first message one may show. */
+export const PEER_STARTS_MAX = 10;
+export const PEER_START_PROMPT_MAX = 20_000;
+
+/**
+ * Characters a person can't see but an agent reads: control characters (tabs and newlines aside),
+ * format characters (bidi overrides, zero-width, Unicode tags), variation selectors and the other
+ * default-ignorables. A start from another computer with any of them is refused, so what the person
+ * approves is what the session gets.
+ */
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\p{Cf}\p{Default_Ignorable_Code_Point}\uFE00-\uFE0F\u{E0000}-\u{E0FFF}]/u;
+export const hasHidden = (t: string) => HIDDEN.test(t);
+
+/** A short field (a name, a path, a title): one line, no control or format characters, cut. */
+export const oneLine = (v: unknown, max: number): string | undefined => {
+  if (typeof v !== "string") return undefined;
+  const t = [...v.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim()].slice(0, max).join("");
+  return t || undefined;
+};
+
+/** hello's `peerStarts`, rebuilt from the fields that count; a malformed entry is left out. */
+export function parsePeerStarts(v: unknown): PeerStartRequest[] {
+  if (!Array.isArray(v)) return [];
+  const out: PeerStartRequest[] = [];
+  for (const r of v.slice(0, PEER_STARTS_MAX)) {
+    if (!isObj(r) || !isObj(r.fromRunner) || !isObj(r.fromSession)) continue;
+    const id = isId(r.id) ? oneLine(r.id, 200) : undefined;
+    const runnerId = isId(r.fromRunner.id) ? oneLine(r.fromRunner.id, 200) : undefined;
+    const sessionId = isId(r.fromSession.id) ? oneLine(r.fromSession.id, 300) : undefined;
+    const folder = oneLine(r.folder, 4096);
+    const harness = oneLine(r.harness, 40);
+    const mode = oneLine(r.mode, 80);
+    const modeWords = oneLine(r.modeWords, 200);
+    const source = oneLine(r.source, 120);
+    const at = typeof r.at === "number" && Number.isFinite(r.at) ? r.at : undefined;
+    const expiresAt = typeof r.expiresAt === "number" && Number.isFinite(r.expiresAt) ? r.expiresAt : undefined;
+    if (!id || !runnerId || !sessionId || !folder || !harness || !mode || !modeWords || !source || at === undefined || expiresAt === undefined) continue;
+    // The runner refuses a first message with hidden characters; one that has them anyway isn't shown.
+    if (typeof r.prompt !== "string" || !r.prompt.trim() || r.prompt.length > PEER_START_PROMPT_MAX || hasHidden(r.prompt)) continue;
+    const opt = (k: string, max: number) => {
+      const x = oneLine(r[k], max);
+      return x ? { [k]: x } : {};
+    };
+    out.push({
+      id,
+      fromRunner: { id: runnerId, name: oneLine(r.fromRunner.name, 200) ?? runnerId },
+      fromSession: { id: sessionId, title: oneLine(r.fromSession.title, 200) ?? "" },
+      folder,
+      ...opt("worktree", 4096),
+      harness,
+      ...opt("model", 200),
+      ...opt("effort", 40),
+      mode,
+      modeWords,
+      ...opt("askerSays", 200),
+      source,
+      ...(r.apiKey === true ? { apiKey: true } : {}),
+      ...opt("title", 200),
+      prompt: r.prompt,
+      at,
+      expiresAt,
+    });
+  }
+  return out;
+}
+
+/** A session an agent on another computer started (SessionSummary.startedFrom): who, from where. */
+export interface StartedFrom {
+  /** that computer's runner id and name */
+  runnerId: string;
+  computer: string;
+  /** the starting session, as that computer names it */
+  sessionId: string;
+  title: string;
+  /** the person approved it here; absent: the Mac started it on its host without asking */
+  approved?: boolean;
+}
 
 /** Another runner of the person's, as the server names it to this one. */
 export interface PeerRunner {
@@ -27,7 +165,7 @@ const isId = (v: unknown): v is string => typeof v === "string" && v.length > 0 
 /** A peer link frame, or null when it isn't one. Rebuilt from the fields that count. */
 export function parsePeerFrame(v: unknown): PeerLinkFrame | null {
   if (!isObj(v) || !isId(v.rid)) return null;
-  if (v.k === "req") return (v.op === "list" || v.op === "deliver") && isObj(v.args) ? { k: "req", rid: v.rid, op: v.op, args: v.args } : null;
+  if (v.k === "req") return typeof v.op === "string" && OPS.has(v.op) && isObj(v.args) ? { k: "req", rid: v.rid, op: v.op as PeerLinkOp, args: v.args } : null;
   if (v.k === "res" && typeof v.ok === "boolean")
     return { k: "res", rid: v.rid, ok: v.ok, ...(v.data !== undefined ? { data: v.data } : {}), ...(typeof v.error === "string" ? { error: v.error.slice(0, 2000) } : {}) };
   return null;

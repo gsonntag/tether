@@ -1,4 +1,4 @@
-import type { PeerLinkFrame, PeerRunner } from "./peerLink";
+import type { PeerAccess, PeerLinkFrame, PeerRunner, PeerStartRequest } from "./peerLink";
 import type { HarnessAccount, HarnessLoginFlow, HarnessLoginStatus } from "./harnessLogin";
 // The wire format between browsers, the relay (server) and runners (SPEC §5).
 //
@@ -145,6 +145,11 @@ export interface RunnerInfo {
   folderCommands?: boolean;
   /** "stopped": stopAll paused it, so nothing is sent until resumeAll. Absent: not paused */
   paused?: "stopped";
+  /**
+   * Starts agents on the person's other computers asked for, waiting for the person (SPEC §9a);
+   * only to the server each came through, and the relay strips it for anyone but its owners.
+   */
+  peerStarts?: PeerStartRequest[];
 }
 
 /** Another server a runner also serves: what kind, its label, and whether the runner is connected to it now. */
@@ -160,7 +165,8 @@ export interface RunnerUpstream {
  * sessions, not subagents: no parentSessionId.
  */
 export interface SpawnedFamily {
-  parent?: { id: string; title: string };
+  /** `computer`: an agent on another of the person's computers started it; `id` is then `<session>@<runner>` */
+  parent?: { id: string; title: string; computer?: string };
   children: SessionSummary[];
 }
 
@@ -178,6 +184,11 @@ export interface RunnerSettings {
   backgroundSubagents?: boolean;
   /** sessions Tether runs are told to end each turn with a short reply (SPEC §9a); absent: on, `false`: off. */
   conciseReplies?: boolean;
+  /**
+   * What agents on the person's other computers may do here (shared/peerLink.ts PeerAccess; the Mac
+   * app's Settings → Runners). Kept only when set; `runnerSettings` answers the level in force.
+   */
+  peerAccess?: PeerAccess;
 }
 
 export interface User {
@@ -489,6 +500,8 @@ export interface Ops {
   pushTest: { args: { endpoint: string }; result: null };
   /** Who started a session with tether_start and whom it started (SPEC §6a, §9a): read only. */
   spawnedFamily: { args: { sessionId: string }; result: SpawnedFamily };
+  /** The person's answer to a start an agent on another computer asked for (RunnerInfo.peerStarts). Owners only. */
+  answerPeerStart: { args: { id: string; approve: boolean }; result: { ok: true } };
   /** What a short link's code (`#/l/<code>`, runner modules/links) opens on this runner (the browser takes the runner to be the one it asked); null: not one of its codes, or expired. */
   resolveLink: { args: { code: string }; result: { sessionId: string } | null };
   /** The session's short-link code on this runner (made, or its own renewed), for the address bar; null when none can be kept. */

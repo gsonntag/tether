@@ -87,6 +87,21 @@ describe("sharing runners", () => {
     expect(w.relay.runnerList().find((r) => r.id === "box")!.upstreams).toEqual(upstreams);
   });
 
+  test("only its owners see the starts agents on other computers asked for, and only they may answer one", () => {
+    const w = world();
+    const peerStarts = [{ id: "ps-1", fromRunner: { id: "runner-dev", name: "dev" }, fromSession: { id: "claude:d@runner-dev", title: "t" }, folder: "/p", harness: "claude", mode: "default", modeWords: "asks", source: "subscription", prompt: "go", at: 1, expiresAt: 2 }];
+    w.relay.onRunnerMessage(w.r1, { t: "hello", runner: { ...info("box", [{ email: "ed@x.com", access: "drive" }, { email: "vi@x.com", access: "view" }]), peerStarts } });
+    expect(runners(w.owner).find((r) => r.id === "box")!.peerStarts).toEqual(peerStarts);
+    expect(runners(w.editor).find((r) => r.id === "box")!.peerStarts).toBeUndefined();
+    expect(w.relay.runnerList((w.relay as any).browsers.get(w.viewer)).find((r) => r.id === "box")!.peerStarts).toBeUndefined();
+    for (const s of [w.r1, w.editor]) s.take();
+    w.rpc(w.editor, "1", "box", "answerPeerStart", { id: "ps-1", approve: true });
+    expect(w.r1.take("rpc")).toEqual([]);
+    expect(w.editor.take("result")[0].ok).toBe(false);
+    w.rpc(w.owner, "2", "box", "answerPeerStart", { id: "ps-1", approve: true });
+    expect(w.r1.take("rpc").map((m) => m.op)).toEqual(["answerPeerStart"]);
+  });
+
   test("viewers read but can't send; editors drive but can't manage; strangers see it offline", () => {
     const w = world();
     for (const s of [w.r1, w.owner, w.editor, w.viewer, w.viewer2, w.stranger]) s.take();

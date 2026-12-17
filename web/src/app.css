@@ -4482,3 +4482,63 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 }
 .t-host-wait-page { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 64px 24px; text-align: center; }
 .t-host-wait-page-detail { margin: 0; font-size: 13px; color: var(--t-quiet); }
+
+/* A start an agent on another computer asked for (PeerStartDialog.tsx): what the person approves. */
+.t-peer-start {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  /* The details scroll; the buttons below them always show, however short the window. */
+  overflow-y: auto;
+}
+.t-form > .t-peer-start {
+  flex-shrink: 1;
+  min-height: 80px;
+}
+.t-peer-start-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+.t-peer-start-facts dt {
+  color: var(--t-muted);
+}
+.t-peer-start-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.t-peer-start-warn {
+  color: var(--color-text-red, var(--color-error));
+}
+.t-peer-start-prompt-label {
+  font-size: 12px;
+  color: var(--t-muted);
+}
+.t-peer-start-prompt {
+  margin: 0;
+  flex-shrink: 0;
+  max-height: 30vh;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--t-border, #3a3d45);
+  border-radius: 6px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.t-peer-access {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.t-peer-access-note {
+  flex-basis: 100%;
+  color: var(--t-muted);
+  font-size: 12px;
+}

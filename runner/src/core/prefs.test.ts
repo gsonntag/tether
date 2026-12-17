@@ -44,3 +44,23 @@ test("Concise replies: on unless turned off, and only `false` is kept", () => {
   expect(new Prefs(file).settings()).toEqual({ conciseReplies: false });
   expect(p.setSettings({ conciseReplies: true })).toEqual({});
 });
+
+test("Agents on other computers: kept as set; runnerSettings answers the level in force (the Mac asks, a host takes messages)", async () => {
+  const { createRunner } = await import("./runner");
+  for (const [runnerId, def] of [["runner-local", "start"], ["runner-dev", "message"]] as const) {
+    const file = join(mkdtempSync(join(tmpdir(), "tether-prefs-")), "runner.json");
+    saveConfig({ runnerId }, file);
+    const r = createRunner({ url: "http://x", token: "t", runnerId, name: runnerId, version: "0", detectHarnesses: async () => [], adapters: [], prefsFile: file, core: { evictMs: 60_000 } });
+    try {
+      expect(await r.ops.handle("runnerSettings", {})).toEqual({ ok: true, data: { peerAccess: def } });
+      expect(await r.ops.handle("setRunnerSettings", { peerAccess: "bogus" })).toEqual({ ok: true, data: { peerAccess: def } });
+      expect(await r.ops.handle("setRunnerSettings", { peerAccess: "none" })).toEqual({ ok: true, data: { peerAccess: "none" } });
+      expect(new Prefs(file).settings()).toEqual({ peerAccess: "none" });
+      // Set to its default, it stays set: a default may change, the person's choice doesn't.
+      expect(await r.ops.handle("setRunnerSettings", { peerAccess: def })).toEqual({ ok: true, data: { peerAccess: def } });
+      expect(new Prefs(file).settings()).toEqual({ peerAccess: def });
+    } finally {
+      r.core.stop();
+    }
+  }
+});

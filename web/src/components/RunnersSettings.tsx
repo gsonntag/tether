@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Heading } from "@astryxdesign/core/Heading";
 import { cleanEmail, type RunnerGrant } from "../../../shared/access";
 import type { RunnerBuild } from "../../../shared/protocol";
+import type { PeerAccess } from "../../../shared/peerLink";
+import { LOCAL_RUNNER_ID } from "../localMode";
 import { rpc } from "../connection";
 import { accessOf, type KnownRunner } from "../runners";
 import { runnersForPage } from "../settings";
@@ -25,12 +27,12 @@ export function RunnersSettings({ local = false }: { local?: boolean } = {}) {
           Share Tether with someone in Foliation first. They see no runners until you add them to one here. "Can drive" lets them send messages and use terminals. "Can view" lets them read sessions only. Someone with a viewer share in Foliation can only view.
         </p>
       )}
-      {runners.map((r) => <RunnerCard key={r.id} runner={r} serverBuild={serverBuild} sharing={!local} />)}
+      {runners.map((r) => <RunnerCard key={r.id} runner={r} serverBuild={serverBuild} sharing={!local} peerAccess={local} />)}
     </>
   );
 }
 
-export function RunnerCard({ runner, serverBuild: propServerBuild, sharing = true }: { runner: KnownRunner; serverBuild?: RunnerBuild; sharing?: boolean }) {
+export function RunnerCard({ runner, serverBuild: propServerBuild, sharing = true, peerAccess = false }: { runner: KnownRunner; serverBuild?: RunnerBuild; sharing?: boolean; peerAccess?: boolean }) {
   const linkOpen = useStore((s) => s.link === "open");
   const storeServerBuild = useStore((s) => s.serverBuild);
   const serverBuild = propServerBuild ?? storeServerBuild;
@@ -84,6 +86,8 @@ export function RunnerCard({ runner, serverBuild: propServerBuild, sharing = tru
         {updateNote && <div>{updateNote}</div>}
       </div>
       <NameField runner={runner} disabled={disabled} run={run} />
+      {/* The Mac app only: what agents on the person's other computers may do here (SPEC §9a). */}
+      {peerAccess && <PeerAccessField runner={runner} disabled={disabled} />}
       {sharing && <>
       <div className="t-share-list" role="list" aria-label="Shared with">
         {people.length === 0 ? (
@@ -124,6 +128,61 @@ export function RunnerCard({ runner, serverBuild: propServerBuild, sharing = tru
       </>}
       {error && <div className="t-inline-status error" role="alert">{error}</div>}
     </section>
+  );
+}
+
+/** What each level says, for this runner: the Mac's own runner, or an SSH host. */
+export function peerAccessNote(level: PeerAccess, mac: boolean): string {
+  if (level === "none") return mac ? "Agents on your SSH hosts can't see or reach sessions here." : "Agents on your other computers can't see or reach sessions here, not even the Mac's.";
+  if (level === "message") return mac ? "Agents on your SSH hosts can list and message sessions here, not start new ones." : "Agents on your other computers can list and message sessions here. Sessions on the Mac can also start new ones here, without asking.";
+  return mac ? "Agents on your SSH hosts can also ask to start a new session here. Tether asks you first, every time." : "Agents on your other computers can also ask to start a new session here; Tether asks you first. Sessions on the Mac start them without asking.";
+}
+
+/**
+ * "Agents on other computers can:" Nothing, Message existing sessions, or Start sessions here (ask
+ * me first). The runner keeps it and enforces it (runnerSettings answers the level in force).
+ */
+export function PeerAccessField({ runner, disabled, initial }: { runner: KnownRunner; disabled: boolean; initial?: PeerAccess }) {
+  const link = useStore((s) => s.link);
+  const [level, setLevel] = useState<PeerAccess | undefined>(initial);
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (initial || link !== "open" || !runner.online) return;
+    let gone = false;
+    rpc(runner.id, "runnerSettings", {})
+      .then((s) => !gone && (setLevel(s.peerAccess), setError(undefined)))
+      .catch(() => !gone && setError("Couldn't load this setting. Update and restart the runner."));
+    return () => {
+      gone = true;
+    };
+  }, [runner.id, runner.online, link, initial]);
+  const change = async (next: PeerAccess) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const s = await rpc(runner.id, "setRunnerSettings", { peerAccess: next });
+      setLevel(s.peerAccess);
+      if (s.peerAccess !== next) setError("This runner didn't take the setting. Update and restart it.");
+    } catch (e) {
+      setError((e as Error)?.message || "Couldn't change the setting.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const mac = runner.id === LOCAL_RUNNER_ID;
+  return (
+    <div className="t-peer-access">
+      <label htmlFor={`peer-access-${runner.id}`}>Agents on other computers can:</label>
+      <select id={`peer-access-${runner.id}`} className="t-select" value={level ?? ""} disabled={disabled || busy || !level} onChange={(e) => void change(e.target.value as PeerAccess)}>
+        {!level && <option value="">{runner.online ? "Loading…" : "Unknown while offline"}</option>}
+        <option value="none">Nothing</option>
+        <option value="message">Message existing sessions</option>
+        <option value="start">Start sessions here, ask me first</option>
+      </select>
+      {level && <div className="t-peer-access-note">{peerAccessNote(level, mac)}</div>}
+      {error && <div className="t-inline-status error" role="alert">{error}</div>}
+    </div>
   );
 }
 

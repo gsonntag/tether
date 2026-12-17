@@ -66,16 +66,26 @@ export const markTitle = (title: string) => title.replace(/[\x00-\x1f\x7f-\x9f\u
  * A message from session `from` to another, with the hint the receiving agent reads. `hops`: how
  * many sessions passed it on (caps.ts), kept in the hint so a queued message keeps it across a restart.
  */
-export function sessionMessage(from: { id: string; title: string }, text: string, hint?: string, all = false, hops?: number): string {
-  const h = [hops ? `hop ${hops}.` : "", hint?.replace(/[\n\]]+/g, " ") ?? ""].filter(Boolean).join(" ");
+export function sessionMessage(from: { id: string; title: string }, text: string, hint?: string, all = false, hops?: number, via = false): string {
+  // `via`: the chain it's part of came from another of the person's computers (SPEC §9a): a session
+  // it reaches on the Mac doesn't start sessions on the Mac's hosts without asking there.
+  const mark = hops ? (via ? `hop ${hops}, ${VIA}.` : `hop ${hops}.`) : via ? `${VIA}.` : "";
+  const h = [mark, hint?.replace(/[\n\]]+/g, " ") ?? ""].filter(Boolean).join(" ");
   return `[From session "${markTitle(from.title)}" (${from.id})${all ? " to all" : ""}] ${text}${h ? `\n\n[Tether: ${h}]` : ""}`;
 }
 
 /** The hops a message from another session carries (its hint's `hop N.`), else undefined. */
 export function peerHops(text: string): number | undefined {
   if (!SESSION_MARK.test(text)) return undefined;
-  const m = /\n\n\[Tether: hop (\d+)\.[^\n]*\]$/.exec(text);
+  const m = /\n\n\[Tether: hop (\d+)(?:, via another computer)?\.[^\n]*\]$/.exec(text);
   return m ? Number(m[1]) : undefined;
+}
+
+const VIA = "via another computer";
+
+/** Whether a message from another session is part of a chain that came from another computer (sessionMessage's `via`). */
+export function peerVia(text: string): boolean {
+  return SESSION_MARK.test(text) && /\n\n\[Tether: (?:hop \d+, )?via another computer\.[^\n]*\]$/.test(text);
 }
 
 /** A message from another session: who sent it and its text without the marker and hint. */

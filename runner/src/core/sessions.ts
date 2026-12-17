@@ -110,8 +110,8 @@ export function hidePattern(globs = ""): RegExp | undefined {
   return new RegExp(`^(?:${source.join("|")})$`, "s");
 }
 
-/** A fork's link to where it was made from (SPEC §16) and a side chat's to its session (§16a), kept with its settings. */
-const forked = (p: SessionPrefs) => ({ ...(p.forkedFrom ? { forkedFrom: p.forkedFrom } : {}), ...(p.sideOf ? { sideOf: p.sideOf } : {}) });
+/** A fork's link to where it was made from (SPEC §16), a side chat's to its session (§16a) and who on another computer started it (§9a), kept with its settings. */
+const forked = (p: SessionPrefs) => ({ ...(p.forkedFrom ? { forkedFrom: p.forkedFrom } : {}), ...(p.sideOf ? { sideOf: p.sideOf } : {}), ...(p.startedFrom ? { startedFrom: p.startedFrom } : {}) });
 
 const emptyState = (mode: LiveState["mode"] = "stored"): LiveState => ({ mode, status: "idle", requests: [], queue: [] });
 

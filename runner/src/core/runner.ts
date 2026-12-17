@@ -14,7 +14,8 @@ import { AzureCredentialCopy } from "../azureCredentialCopy";
 import { CostLedger } from "../costs";
 import type { SessionCost } from "../../../shared/costs";
 import { testAzure } from "../adapters/codex/upstream";
-import { PROTOCOL_VERSION, type AzureCopyRequest, type HarnessInfo, type RunnerBuild, type RunnerInfo } from "../../../shared/protocol";
+import { PROTOCOL_VERSION, type AzureCopyRequest, type HarnessInfo, type RunnerBuild, type RunnerInfo, type RunnerSettings } from "../../../shared/protocol";
+import { isPeerAccess, peerAccessOf, type StartedFrom } from "../../../shared/peerLink";
 import { parseSessionId, sessionId } from "../../../shared/ids";
 import type { ForkedFrom } from "../../../shared/fork";
 import type { SessionPrefs } from "../config";
@@ -145,7 +146,11 @@ export function createRunner(o: RunnerOptions) {
     ...(prefs.shared().length ? { shared: prefs.shared() } : {}),
     // Owners only, as `shared` is (the relay strips it for anyone else).
     ...(up.multiHome && up.list(u).length ? { upstreams: up.list(u) } : {}),
+    // What modules add (the peers module's starts waiting for the person: that server's only).
+    ...Object.assign({}, ...[...helloExtras].map((f) => f(u))),
   });
+  /** modules' parts of hello, per server (ModuleContext.runnerInfo) */
+  const helloExtras = new Set<(upstream: string) => Partial<RunnerInfo>>();
 
   // The servers this runner serves (upstreams.ts): the primary, and opt-in, more from a folder.
   const up = new Upstreams({
@@ -253,8 +258,10 @@ export function createRunner(o: RunnerOptions) {
     });
     ops.register("setSessionSource", async (a) => { await live.setSource(String(a.sessionId ?? ""), a.source); return null; });
   }
-  ops.register("runnerSettings", () => prefs.settings());
-  ops.register("setRunnerSettings", (a) => prefs.setSettings({ ...(typeof a?.backgroundSubagents === "boolean" ? { backgroundSubagents: a.backgroundSubagents } : {}), ...(typeof a?.conciseReplies === "boolean" ? { conciseReplies: a.conciseReplies } : {}) }));
+  // The level in force for agents on other computers (its default when never set): what the Mac app's Runners card shows.
+  const withPeerAccess = (s: RunnerSettings): RunnerSettings => ({ ...s, peerAccess: peerAccessOf(s.peerAccess, o.runnerId) });
+  ops.register("runnerSettings", () => withPeerAccess(prefs.settings()));
+  ops.register("setRunnerSettings", (a) => withPeerAccess(prefs.setSettings({ ...(typeof a?.backgroundSubagents === "boolean" ? { backgroundSubagents: a.backgroundSubagents } : {}), ...(typeof a?.conciseReplies === "boolean" ? { conciseReplies: a.conciseReplies } : {}), ...(isPeerAccess(a?.peerAccess) ? { peerAccess: a.peerAccess } : {}) })));
   ops.register("setRunnerName", async (a) => {
     const typed = cleanRunnerName(a?.name);
     prefs.setName(typed);
@@ -365,6 +372,14 @@ export function createRunner(o: RunnerOptions) {
       viewersOf: (id: string) => live.read.viewersOf(id),
       // Every server: only desktop apps' show it (the cloud's relay ignores it), each its own.
       notifyApp: (n: AppNotice) => void up.sendAll({ t: "notify", n }),
+      notifyAppVia: (u: string, n: AppNotice) => void up.sendTo(u, { t: "notify", n }),
+      runnerInfo: {
+        add: (f: (upstream: string) => Partial<RunnerInfo>) => {
+          helloExtras.add(f);
+          return () => void helloExtras.delete(f);
+        },
+        changed: () => void helloAll(),
+      },
       apiCost: (id: string) => (costs.has(id) || prefs.get(id).metered ? costs.get(id) : undefined),
       hiddenFolder: (path: string) => core.hidden(path),
       peerLink: peerPort,
@@ -396,6 +411,11 @@ export function createRunner(o: RunnerOptions) {
           // A failure (a key refused, a source it can't confirm) stays on the session: nothing falls back.
           await live.resumeLive(s).catch(() => {});
           return id;
+        },
+        setStartedFrom: (id: string, from: StartedFrom) => {
+          core.o.prefs.set(id, { startedFrom: from });
+          const s = core.sessions.get(id);
+          if (s) core.touch(s, { startedFrom: from });
         },
         // Not started: its first send does that, after whatever the module sets up for it.
         create: async ({ harness, projectPath, source, ...opts }: { harness: HarnessId; projectPath: string; source: BillingSource } & StartOpts) => {

@@ -242,7 +242,10 @@ export function SessionRow({ row, now, selected, child, runnerLabel, canPin, hid
           {child && row.spawned ? (
             // A session another session's agent started (SPEC §6a): who made it.
             <span className="t-spawned">started by agent</span>
-          ) : child ? <span className="t-proj">{row.agentType ?? "subagent"}</span> : null}
+          ) : child ? <span className="t-proj">{row.agentType ?? "subagent"}</span> : row.startedFrom ? (
+            // An agent on another of the person's computers started it (SPEC §9a).
+            <span className="t-spawned" title={`Started by an agent on ${row.startedFrom.computer}`}>from {row.startedFrom.computer}</span>
+          ) : null}
           {!child && !hideProject && <span className="t-proj">{folderName(projectOf(row))}</span>}
           {wt && <span className="t-proj t-wt" title={`In the worktree ${row.projectPath}`}>⑂ {wt}</span>}
           {runnerLabel && <span className="t-proj">{runnerLabel}</span>}

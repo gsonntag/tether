@@ -14,7 +14,7 @@ export const TOOL_DEFS = [
   {
     name: PEER_TOOLS.sessions,
     description:
-      "Lists the other coding sessions on this machine that you can message: id, title, project folder, agent (Claude Code, Codex or Antigravity), whether it's idle, working or waiting on the person, and when it was last active. While Tether on the person's Mac is open, it also lists the sessions on their other computers (the Mac and its SSH hosts), each id ending in @computer: tether_send and tether_ask reach those too.",
+      "Lists the other coding sessions on this machine that you can message: id, title, project folder, agent (Claude Code, Codex or Antigravity), whether it's idle, working or waiting on the person, and when it was last active. While Tether on the person's Mac is open, it also lists the sessions on their other computers (the Mac and its SSH hosts), each id ending in @computer: tether_send and tether_ask reach those too, and tether_start's `computer` starts one there. A computer the person closed to other computers' agents says so instead.",
     inputSchema: {
       type: "object",
       properties: {
@@ -41,7 +41,7 @@ export const TOOL_DEFS = [
   {
     name: PEER_TOOLS.start,
     description:
-      "Use the subscription by default when available. You must confirm API-key billing with the user before starting any session, including a replacement or fallback session. Confirm any automatic fallback providers and their order too. Tether configures each source itself from its Settings (keys, Azure resource and deployments): never edit the agent's own config or set API-key environment variables for it. tether_models lists the sources and models you can pass. Starts a new coding session on any agent (Claude Code, Codex or Antigravity), with your prompt as its first message, and returns at once. It works on its own like one of your subagents, in this session's folder unless you pass `project` (or in a git worktree with `worktree`: a new one, or an existing one). Its permissions are never looser than yours. Each time it finishes a turn, its final reply comes to you as a message from it; if it isn't done, follow up with tether_send to its id, or start a fresh session for new context. It stays in the person's sidebar until you archive it: once you're done with it, archive it with tether_archive. The person can open, steer and stop it in Tether.",
+      "Use the subscription by default when available. You must confirm API-key billing with the user before starting any session, including a replacement or fallback session. Confirm any automatic fallback providers and their order too. Tether configures each source itself from its Settings (keys, Azure resource and deployments): never edit the agent's own config or set API-key environment variables for it. tether_models lists the sources and models you can pass. Starts a new coding session on any agent (Claude Code, Codex or Antigravity), with your prompt as its first message, and returns at once. It works on its own like one of your subagents, in this session's folder unless you pass `project` (or in a git worktree with `worktree`: a new one, or an existing one). Its permissions are never looser than yours. Each time it finishes a turn, its final reply comes to you as a message from it; if it isn't done, follow up with tether_send to its id, or start a fresh session for new context. It stays in the person's sidebar until you archive it: once you're done with it, archive it with tether_archive. The person can open, steer and stop it in Tether. To start it on another of the person's computers (while Tether on their Mac is open), pass `computer` (the part after @ in tether_sessions) and `project` (a project folder there): that computer decides. Many let agents only message their sessions; one that allows starts asks the person first, so the call waits for their answer (up to 10 minutes). Tell the person why in your reply before asking, and don't ask again after a no.",
     inputSchema: {
       type: "object",
       properties: {
@@ -51,7 +51,8 @@ export const TOOL_DEFS = [
         model: { type: "string", description: "Its model, when one was asked for (else the agent's default). On Azure or Bedrock, use a configured deployment or model ID. tether_models lists them." },
         effort: { type: "string", description: "Its reasoning effort (low, medium, high, …), when one was asked for." },
         title: { type: "string", description: "A short title for it, as Tether's sidebar shows it." },
-        project: { type: "string", description: "Another project folder to run in, instead of this session's." },
+        project: { type: "string", description: "Another project folder to run in, instead of this session's. With computer: a project folder on that computer (required)." },
+        computer: { type: "string", description: 'Another of the person\'s computers to start it on: the part after @ in tether_sessions\' ids (like "runner-local" for the Mac), or its name. Leave out for this computer.' },
         worktree: {
           anyOf: [{ type: "boolean" }, { type: "string" }],
           description:

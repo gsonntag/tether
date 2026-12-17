@@ -10,6 +10,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import type { AccountSource, BillingSource, CredentialSource } from "../../shared/credentials";
 import type { ForkedFrom } from "../../shared/fork";
+import type { StartedFrom } from "../../shared/peerLink";
 import type { RunnerSettings } from "../../shared/protocol";
 import type { Billing, HarnessId, QueuedMessage } from "../../shared/transcript";
 import type { ClosedRequest, SavedRequest } from "./core/broker";
@@ -93,6 +94,8 @@ export interface SessionPrefs {
   forkedFrom?: ForkedFrom;
   /** a side chat (SPEC §16a): the session it's beside. It stays in its read-only mode */
   sideOf?: string;
+  /** an agent on another of the person's computers started it (SPEC §9a tether_start with `computer`) */
+  startedFrom?: StartedFrom;
   /** a blank session that went on under another id (Adapter.renew) */
   movedTo?: string;
   /** the session a TUI was on before /clear or /resume moved it here: where an unused one hands its terminal costs back */

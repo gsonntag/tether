@@ -10,7 +10,8 @@ import type { RunnerToServer } from "../../../shared/protocol";
 import type { PeerLinkFrame, PeerLinkOp, PeerRunner } from "../../../shared/peerLink";
 import { PRIMARY } from "./upstreams";
 
-type Handler = (from: PeerRunner, op: PeerLinkOp, args: Record<string, unknown>) => Promise<unknown>;
+/** `from`: the runner the server says sent it (its connection's id, bound to its token); `upstream`: the server it came through. */
+type Handler = (from: PeerRunner, op: PeerLinkOp, args: Record<string, unknown>, upstream: string) => Promise<unknown>;
 
 export class PeerPort {
   /** the person's other runners, per server, as each last said (none while it's disconnected) */
@@ -28,10 +29,19 @@ export class PeerPort {
     return [...out.values()];
   }
 
+  private watchers = new Set<() => void>();
+
+  /** Calls `f` whenever the runners reachable change; returns its removal. */
+  onRunners(f: () => void): () => void {
+    this.watchers.add(f);
+    return () => void this.watchers.delete(f);
+  }
+
   /** Server `upstream` named the runners this one can reach through it (or none: disconnected). */
   gotRunners(upstream: string, list: PeerRunner[]) {
     if (list.length) this.lists.set(upstream, list);
     else this.lists.delete(upstream);
+    for (const f of this.watchers) f();
     // A runner gone from that server's list won't answer through it: what waits on it ends now.
     for (const [rid, p] of [...this.pending]) if (p.via === upstream && !list.some((r) => r.id === p.to)) this.settle(rid, new Error("That computer disconnected."));
   }
@@ -42,6 +52,11 @@ export class PeerPort {
     return () => {
       if (this.handler === h) this.handler = undefined;
     };
+  }
+
+  /** Whether runner `id` is reachable through server `upstream` now. */
+  reachableVia(id: string, upstream: string): boolean {
+    return !!this.lists.get(upstream)?.some((r) => r.id === id);
   }
 
   /** A runner by its id or its name (case aside), if it is reachable now. */
@@ -73,7 +88,7 @@ export class PeerPort {
     const who = this.lists.get(upstream)?.find((r) => r.id === from) ?? { id: from, name: from };
     const reply = (r: { ok: true; data: unknown } | { ok: false; error: string }) => void this.sendFrame(upstream, { t: "peer", to: from, m: { k: "res", rid: m.rid, ...r } });
     if (!this.handler) return reply({ ok: false, error: "Sessions on that computer can't be reached from other computers." });
-    this.handler(who, m.op, m.args).then(
+    this.handler(who, m.op, m.args, upstream).then(
       (data) => reply({ ok: true, data: data ?? null }),
       (e) => reply({ ok: false, error: String(e?.message ?? e).slice(0, 2000) }),
     );

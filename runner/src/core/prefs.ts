@@ -3,6 +3,7 @@
 // Settings are saved shortly after a change, open requests at once; atomically, with the rest of
 // the file left as it is.
 
+import { isPeerAccess } from "../../../shared/peerLink";
 import type { FallbackPreset, FallbackStep } from "../../../shared/fallbackChain";
 import { readFileSync } from "node:fs";
 import { CONFIG_FILE, saveConfig, type RunnerConfig, type SessionPrefs } from "../config";
@@ -170,6 +171,8 @@ export class Prefs {
     // On unless turned off: only `false` is kept.
     if (patch.conciseReplies === true) delete this.runnerSettings.conciseReplies;
     else if (patch.conciseReplies === false) this.runnerSettings.conciseReplies = false;
+    // Kept as set, even when it's the default: a runner's default may not be what the person chose.
+    if (isPeerAccess(patch.peerAccess)) this.runnerSettings.peerAccess = patch.peerAccess;
     this.dirty = true;
     this.flush();
     return this.settings();

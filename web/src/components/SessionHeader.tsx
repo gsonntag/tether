@@ -1,4 +1,5 @@
 import { BEDROCK_LABEL } from "../../../shared/credentials";
+import { splitRemote, type StartedFrom } from "../../../shared/peerLink";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Icon } from "@astryxdesign/core/Icon";
@@ -122,6 +123,7 @@ export function SessionHeader({
           ← Started by {startedBy.title ? `“${startedBy.title}”` : "another session"}
         </button>
       )}
+      {session.startedFrom && !session.sideOf && <StartedFromChip from={session.startedFrom} />}
       <StartedChips runnerId={runnerId} started={started} />
       {sideChats}
     </>
@@ -155,7 +157,7 @@ export function SessionHeader({
         {/* The menu, Changes, Terminal: pinned outside the chips (which scroll sideways on a phone), always on screen. */}
         {extra && <div className="t-header-pin">{extra}</div>}
       </div>
-      {(origin || readOnly || startedBy || children.length > 0 || sideChats || (!isChild && state.context)) && (
+      {(origin || readOnly || startedBy || session.startedFrom || children.length > 0 || sideChats || (!isChild && state.context)) && (
         <div className="t-header-meta">
           {origin}
           <div className="t-chips t-header-chips">{chips}</div>
@@ -383,5 +385,26 @@ function SideOf({ runnerId, parentId }: { runnerId: string; parentId: string }) 
         Read-only side chat of {title ? `“${title}”` : "another session"}
       </button>
     </div>
+  );
+}
+
+/**
+ * A session an agent on another of the person's computers started (SPEC §9a): which computer, and a
+ * link to the session that asked when that computer is connected here.
+ */
+export function StartedFromChip({ from, reachable: told }: { from: StartedFrom; reachable?: boolean }) {
+  const connected = useStore((s) => s.runners.some((r) => r.id === from.runnerId && r.online));
+  const reachable = told ?? connected;
+  const { sessionId } = splitRemote(from.sessionId);
+  const label = `← Started by an agent on ${from.computer}`;
+  const title = `“${from.title || "Untitled"}” on ${from.computer} started this session${from.approved ? "; you approved it" : ""}.`;
+  return reachable ? (
+    <button type="button" className="t-chip t-chip-link" title={`${title} Open it.`} onClick={() => openSession(from.runnerId, sessionId)}>
+      {label}
+    </button>
+  ) : (
+    <span className="t-chip t-chip-info" title={title}>
+      {label}
+    </span>
   );
 }
