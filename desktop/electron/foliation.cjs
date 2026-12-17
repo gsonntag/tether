@@ -45,6 +45,8 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 /** The server lets a lost answer's refresh be retried this long (contracts/cli.md). */
 const GRACE_MS = 60_000;
+/** A retry this close to the end of the grace is treated as after it (clocks and latency). */
+const GRACE_MARGIN_MS = 5000;
 const PLAIN_MARK = 'TETHER-TEST-PLAIN-1\n';
 const ACCESS = /^fol_pat_[A-Za-z0-9_-]{16,256}$/;
 const REFRESH = /^fol_rt_[A-Za-z0-9_-]{16,256}$/;
@@ -158,7 +160,9 @@ class SecretStore {
 
   encrypted() {
     try {
-      return !!this.safe?.isEncryptionAvailable();
+      if (!this.safe?.isEncryptionAvailable()) return false;
+      // Linux without a keyring: Electron "encrypts" with a hard-coded key. That is no protection.
+      return this.safe.getSelectedStorageBackend?.() !== 'basic_text';
     } catch {
       return false;
     }
@@ -365,6 +369,15 @@ class Foliation extends EventEmitter {
     else void this.ensureFresh().catch(() => {});
   }
 
+  /** At quit: a refresh in flight gets up to `ms` to finish and be saved (else the next launch retries it). */
+  async settle(ms = 5000) {
+    const r = this.refreshing;
+    if (!r) return;
+    let t;
+    await Promise.race([r.catch(() => {}), new Promise((res) => (t = this.setT(res, ms)))]);
+    this.clearT(t);
+  }
+
   stop() {
     this.stopped = true;
     for (const t of this.timers.values()) this.clearT(t);
@@ -484,16 +497,30 @@ class Foliation extends EventEmitter {
 
   async doRefresh(why) {
     const rec = this.need();
-    // Saved before the request: a crash before the answer is saved retries this token at the next launch.
-    if (!rec.refreshStartedAt) {
-      const marked = { ...rec, refreshStartedAt: this.now() };
+    // The marker keeps the first try's time: Foliation's 60 s count from the token's first use.
+    let first = !rec.refreshStartedAt;
+    if (rec.refreshStartedAt && this.now() - rec.refreshStartedAt > GRACE_MS - GRACE_MARGIN_MS) {
+      // An earlier refresh may have been answered and lost, and Foliation's 60 s for retrying it are
+      // over: presenting its refresh token again would end the whole login as reused. A rotation
+      // stops the old access token, so it tells: still accepted, nothing was rotated.
+      if (!(await this.unrotated(rec))) {
+        this.end('refresh_lost');
+        throw new Ended('signed out');
+      }
+      if (this.rec?.loginId !== rec.loginId) throw new Ended('signed out');
+      first = true;
+    }
+    // Saved before the request: a crash before the answer is saved retries this token at the next
+    // launch (inside the grace, or after the check above).
+    if (first) {
+      const marked = { ...this.rec, refreshStartedAt: this.now() };
       this.store.write(marked);
       this.rec = marked;
     }
     this.log(`foliation: refreshing (${why})`);
     let r;
     try {
-      r = await this.http('POST', '/cli/refresh', { body: { refresh_token: rec.refresh }, base: rec.baseUrl });
+      r = await this.http('POST', '/cli/refresh', { body: { refresh_token: this.rec.refresh }, base: rec.baseUrl });
     } catch (e) {
       this.quickRetry();
       throw e;
@@ -531,6 +558,19 @@ class Foliation extends EventEmitter {
     }
     this.quickRetry();
     throw new Error(`Foliation answered ${r.status}`);
+  }
+
+  /**
+   * Whether the login's access token is still accepted, i.e. no refresh rotated it. Throws when
+   * Foliation can't tell (unreachable, 5xx, 429): the check runs again later.
+   */
+  async unrotated(rec) {
+    const app = rec.app ?? (rec.grant ? { org: rec.grant.org, slug: rec.grant.app } : undefined);
+    const path = app ? `/orgs/${app.org}/apps/${app.slug}` : '/me';
+    const r = await this.http('GET', path, { token: rec.access, base: rec.baseUrl });
+    if (r.status === 401) return false;
+    if (r.status >= 500 || r.status === 429) throw new Error(`Foliation answered ${r.status}`);
+    return true;
   }
 
   /** A refresh whose answer may have been lost: retried at 2, 10 and 30 s, inside the server's 60 s grace. */

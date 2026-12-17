@@ -21,6 +21,8 @@ export function endedText(s: Pick<FoliationStatus, "reason" | "message" | "folia
       return "Your sign-in ended: Foliation logins last 90 days. Sign in again.";
     case "refresh_reused":
       return "Your sign-in ended: Foliation saw it used from two places (a copied file, or another Tether) and ended it to be safe. Sign in again.";
+    case "refresh_lost":
+      return "Your sign-in ended: Tether stopped while renewing it, and the renewal can't be finished now. Sign in again. The old login stays listed in Foliation (Account → CLI sessions) until it runs out.";
     case "refresh_invalid":
       return "Your sign-in ended: it was revoked in Foliation, or ran out. Sign in again.";
     case "unreadable":

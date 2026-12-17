@@ -457,6 +457,8 @@ async function decideQuit() {
 
 /** The app's own parts end; This Mac's runner keeps running unless the quit flow stopped it. */
 async function shutdown() {
+  // A Foliation refresh in flight is saved before quitting (the crash path covers the rest).
+  await foliation?.settle(5000);
   foliation?.stop();
   fixTerminals?.closeAll();
   hosts?.shutdown();

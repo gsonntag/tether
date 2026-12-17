@@ -308,13 +308,60 @@ test('a crash between the refresh answer and the save: the next launch retries t
       assert.ok(s.fake.accessValid(decrypt(again.files).access));
       assert.equal(s.fake.state().families[0].revoked, false);
     } else {
-      await until('signed out: refresh reused', () => again.m.state === 'signedOut');
-      assert.equal(again.m.status().reason, 'refresh_reused');
+      // Past the grace, the old refresh token is never presented again: the old access token was
+      // rotated away, so the login is over (not revoked as reused).
+      await until('signed out: refresh lost', () => again.m.state === 'signedOut');
+      assert.equal(again.m.status().reason, 'refresh_lost');
+      assert.equal(count(s.fake, 'POST', '/cli/refresh'), 1);
       assert.ok(!existsSync(again.files.bin));
       assert.ok(!existsSync(again.files.cloud));
-      assert.equal(s.fake.state().families[0].reason, 'reused');
+      assert.equal(s.fake.state().families[0].revoked, false);
     }
   }
+});
+
+test('a refresh that never reached Foliation, found after the grace: checked with the access token, then refreshed', async () => {
+  const s = await signedIn({ quickRetryMs: [60_000] });
+  s.fake.advance(25 * 3_600_000);
+  const real = s.m.fetch;
+  s.m.fetch = async (url, init) => {
+    if (String(url).endsWith('/cli/refresh')) throw new TypeError('fetch failed (never sent)');
+    return real(url, init);
+  };
+  await assert.rejects(s.m.refresh('due'));
+  s.m.stop();
+  assert.ok(decrypt(s.files).refreshStartedAt);
+  s.fake.advance(120_000);
+  const again = await setup({ fake: s.fake, dir: s.userData });
+  again.m.start();
+  await until('refreshed', () => again.m.state === 'signedIn' && existsSync(again.files.bin) && !decrypt(again.files).refreshStartedAt);
+  assert.equal(count(s.fake, 'POST', '/cli/refresh'), 1);
+  assert.ok(s.fake.accessValid(decrypt(again.files).access));
+  // The check came first, with the old access token.
+  const i = s.fake.requests.findIndex((r) => r.path === '/api/v1/cli/refresh');
+  assert.equal(s.fake.requests[i - 1].method, 'GET');
+});
+
+test('retries keep the first try\'s time: past 55 s they check first instead of presenting the token', async () => {
+  const s = await signedIn({ quickRetryMs: [60_000] });
+  s.fake.advance(25 * 3_600_000);
+  const real = s.m.fetch;
+  let lose = 2;
+  s.m.fetch = async (url, init) => {
+    const res = await real(url, init);
+    if (String(url).endsWith('/cli/refresh') && lose-- > 0) throw new TypeError('answer lost');
+    return res;
+  };
+  await assert.rejects(s.m.refresh('1'));
+  const started = s.m.rec.refreshStartedAt;
+  s.fake.advance(30_000);
+  await assert.rejects(s.m.refresh('2')); // inside the grace: presented again (a new pair, lost too)
+  assert.equal(s.m.rec.refreshStartedAt, started);
+  s.fake.advance(30_000);
+  await assert.rejects(s.m.refresh('3'), (e) => e.message === 'signed out');
+  assert.equal(s.m.status().reason, 'refresh_lost');
+  assert.equal(count(s.fake, 'POST', '/cli/refresh'), 2);
+  assert.equal(s.fake.state().families[0].revoked, false, 'never presented outside the grace');
 });
 
 test('a lost refresh answer is retried inside the grace, not later', async () => {
@@ -477,6 +524,11 @@ test('no Keychain: sign-in refused; TETHER_TEST_PLAIN_SECRETS=1 allows a plain f
   s.m.start();
   await assert.rejects(s.m.signIn('acme/tether'), (e) => e.message === NO_KEYCHAIN);
   assert.equal(s.m.status().keychain, null);
+
+  // Linux without a keyring ("basic_text": a hard-coded key) counts as no encryption.
+  const basic = await setup({ safeStorage: { ...safe(true), getSelectedStorageBackend: () => 'basic_text' } });
+  basic.m.start();
+  await assert.rejects(basic.m.signIn('acme/tether'), (e) => e.message === NO_KEYCHAIN);
 
   const p = await setup({ safeStorage: safe(false), env: { TETHER_TEST_PLAIN_SECRETS: '1' } });
   p.m.start();

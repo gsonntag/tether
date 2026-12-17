@@ -41,6 +41,7 @@ test("a sign-in that ended says why", () => {
   expect(endedText({ ...base, reason: "denied" })).toContain("denied");
   expect(endedText({ ...base, reason: "expired" })).toContain("ran out");
   expect(endedText({ ...base, reason: "refresh_reused" })).toContain("two places");
+  expect(endedText({ ...base, reason: "refresh_lost" })).toContain("stopped while renewing");
   expect(endedText({ ...base, reason: "signout_offline" })).toContain("CLI sessions");
   expect(endedText({ ...base, reason: "error", message: "Foliation didn't answer." })).toBe("Foliation didn't answer.");
   expect(endedText(base)).toBeUndefined();
