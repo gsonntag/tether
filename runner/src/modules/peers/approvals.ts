@@ -7,9 +7,11 @@
 // answer within APPROVAL_MS is a no.
 //
 // Limits per computer asking: PENDING_PER_SOURCE waiting at once and ASKS_PER_SOURCE in RATE_MS
-// (asked, whatever the answer, failed ones too), and PENDING_MAX for all, so an agent can't bury the
-// person in prompts. A computer is its token's namespace: a token named N may connect as N and as
-// any `N:<x>` (server/src/runnerIds.ts), and those are all one computer here.
+// (asked, whatever the answer, failed ones too), and PENDING_MAX waiting and ASKS_ALL asked in
+// RATE_MS for all, so an agent can't bury the person in prompts. A computer is its token's
+// namespace: a token named N may connect as N and as any `N:<x>` (server/src/runnerIds.ts), and
+// those are all one computer here. A computer known by other ids on other servers (a cloud
+// upstream's runnerId) can't be told apart from another computer: the limits for all bound it.
 
 import { randomBytes } from "node:crypto";
 import { PEER_START_PROMPT_MAX, type PeerStartRequest } from "../../../../shared/peerLink";
@@ -19,6 +21,8 @@ export const PENDING_PER_SOURCE = 2;
 export const PENDING_MAX = 6;
 export const ASKS_PER_SOURCE = 4;
 export const RATE_MS = 10 * 60_000;
+/** Asks from all computers in RATE_MS: what one computer under several ids (one per server) can reach at most. */
+export const ASKS_ALL = 12;
 /** How much of the first message the prompt carries: the person sees all of what they approve, so a longer one is refused. */
 export const PROMPT_MAX = PEER_START_PROMPT_MAX;
 
@@ -79,6 +83,8 @@ export class StartApprovals {
     const all = this.waiting.size + [...this.held.values()].reduce((a, b) => a + b, 0);
     if (mine >= PENDING_PER_SOURCE) return { why: `${mine} of your computer's requests to start a session here already wait for the person (at most ${PENDING_PER_SOURCE}). Wait for their answer.` };
     if (all >= PENDING_MAX) return { why: `${all} requests to start sessions here already wait for the person. Try again later.` };
+    const everyone = [...this.asked.values()].reduce((n, times) => n + times.filter((t) => now - t < RATE_MS).length, 0);
+    if (everyone >= ASKS_ALL) return { why: `The person was asked to start ${everyone} sessions here in the last ${RATE_MS / 60_000} minutes (at most ${ASKS_ALL} from all computers). Try again later, or ask the person.` };
     if (recent.length >= ASKS_PER_SOURCE) return { why: `Your computer asked to start ${recent.length} sessions here in the last ${RATE_MS / 60_000} minutes (at most ${ASKS_PER_SOURCE}). Try again later, or ask the person.` };
     this.held.set(runner, (this.held.get(runner) ?? 0) + 1);
     this.asked.set(runner, [...recent, now]);

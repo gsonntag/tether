@@ -1039,3 +1039,39 @@ describe("a cloud app's server, by its own word (foliation-signin T8)", () => {
     await until(() => A.connects > na && r.upstreams.connected(PRIMARY) && r.upstreams.cloudApp(PRIMARY));
   });
 });
+
+describe("runner-mac-* on a web app is the Mac app's runner alone (foliation-signin T8)", () => {
+  const T = "token-0123456789abcdef";
+  test("a cloud file may make only runner-local runner-mac-*; a runner whose own id is one stays off cloud servers", async () => {
+    const d = mkdtempSync(join(tmpdir(), "tether-upstreams-macid-"));
+    const f = (name: string, body: object) => writeUpstream(d, name, { url: "https://a.example", token: T, ...body });
+    // The Mac app's runner: fine.
+    expect(readUpstreamFile(f("a", { kind: "cloud", runnerId: "runner-mac-x" }), undefined, "runner-local").meta.runnerId).toBe("runner-mac-x");
+    // A host claiming the Mac's name there, or a host whose own id is one going there under it: refused.
+    expect(() => readUpstreamFile(f("b", { kind: "cloud", runnerId: "runner-mac-x" }), undefined, "runner-dev")).toThrow("needs another runnerId");
+    expect(() => readUpstreamFile(f("c", { kind: "cloud" }), undefined, "runner-mac-mini")).toThrow("needs another runnerId");
+    // Under another id, or to a desktop app (a local server, where the name means nothing): fine.
+    expect(readUpstreamFile(f("d", { kind: "cloud", runnerId: "runner-mini" }), undefined, "runner-mac-mini").meta.runnerId).toBe("runner-mini");
+    expect(readUpstreamFile(f("e", { kind: "desktop" }), undefined, "runner-mac-mini").meta.kind).toBe("desktop");
+    expect(readUpstreamFile(f("g", { kind: "cloud", runnerId: "runner-macbox" }), undefined, "runner-dev").meta.runnerId).toBe("runner-macbox");
+    // Through a runner: such a file never connects, and the log says why.
+    const C = fakeServer(T);
+    const updir = join(d, "up");
+    mkdirSync(updir, { mode: 0o700 });
+    writeUpstream(updir, "cloud", { url: C.url, token: T, kind: "cloud", runnerId: "runner-mac-x" });
+    const A = fakeServer(T);
+    const logs: string[] = [];
+    const r = createRunner({ url: A.url, token: T, primaryMeta: { kind: "desktop", label: "Tether desktop app" }, upstreamsDir: updir, upstreamsScanMs: 40, runnerId: "runner-dev", name: "dev", version: "0", detectHarnesses: async () => [], log: (l) => logs.push(l), prefsFile: join(d, "runner.json"), connection: { backoff: () => 40 } });
+    stops.push(() => r.stop());
+    await r.start();
+    await until(() => logs.some((l) => l.includes("needs another runnerId")));
+    await Bun.sleep(150);
+    expect(C.connects).toBe(0);
+    // A "cloud" primary (TETHER_URL) for a runner whose own id is a Mac's name: refused at once; to a desktop app, fine.
+    const opts = { url: A.url, token: T, runnerId: "runner-mac-mini", name: "mini", version: "0", detectHarnesses: async () => [], log: () => {}, prefsFile: join(d, "runner2.json") };
+    expect(() => createRunner(opts)).toThrow("is a name for the Mac app's own runner");
+    expect(() => createRunner({ ...opts, primaryMeta: { kind: "cloud", label: "x" } })).toThrow("is a name for the Mac app's own runner");
+    const ok = createRunner({ ...opts, primaryMeta: { kind: "desktop", label: "Tether desktop app" } });
+    expect(ok.upstreams.ids()).toEqual(["primary"]);
+  });
+});

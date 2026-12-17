@@ -264,7 +264,8 @@ export class Connection {
       else if (m.t === "peerRunners") {
         const list = parsePeerRunners(m.runners);
         if (list) this.opts.onPeerRunners?.(list);
-      } else if (m.t === "peer") {
+      } else if (m.t === "peer" && this.ready) {
+        // Only once welcomed: who sent it is the server's word, which it gives only to a runner it accepted.
         const f = parsePeerFrame(m.m);
         if (f && typeof m.from === "string") this.opts.onPeer?.(m.from, f);
       }

@@ -11,7 +11,7 @@ import { LEVELS } from "../../../../shared/move";
 import { claudeMove } from "../../adapters/claude/move";
 import { PeerPort } from "../../core/peerPort";
 import { Peers } from "./index";
-import { ASKS_PER_SOURCE, PENDING_PER_SOURCE } from "./approvals";
+import { ASKS_ALL, ASKS_PER_SOURCE, PENDING_MAX, PENDING_PER_SOURCE, StartApprovals } from "./approvals";
 
 const row = (id: string, title: string, o: Partial<SessionSummary> = {}): SessionSummary => ({ id, harness: "claude", nativeId: id.split(":")[1]!, projectPath: "/p/app", title, mode: "live", status: "idle", updatedAt: 0, ...o });
 
@@ -791,6 +791,44 @@ describe("approvals on every server (foliation-signin decision 6)", () => {
     expect(mac.peers.approvals.size).toBe(0);
     expect(mac.hello("primary").peerStarts).toBeUndefined();
     expect((await again).isError).toBe(true);
+  });
+
+  test("one host under two ids (one per server) asks under each, and the limits for all still bound it", async () => {
+    const mac = runner("runner-local", [], { ids: { cloud: "runner-mac-gavins-mbp" }, cloud: ["cloud"] });
+    const dev = runner("runner-dev", [row("claude:d1", "Dev work")], { ids: { cloud: "runner-devbox" }, cloud: ["cloud"] });
+    const h3 = runner("runner-h3", [row("claude:h1", "H3 work")]);
+    const h4 = runner("runner-h4", [row("claude:h4", "H4 work")]);
+    link([mac, dev, h3, h4], "primary");
+    link([mac, dev], "cloud");
+    const ask = (who: R, from: string, computer: string) => start(who.peers, from, { computer, project: "/p/app" });
+    const waiting = [ask(dev, "claude:d1", "runner-local"), ask(dev, "claude:d1", "runner-local"), ask(dev, "claude:d1", "runner-mac-gavins-mbp"), ask(dev, "claude:d1", "runner-mac-gavins-mbp")];
+    await until(() => mac.peers.approvals.size === 2 * PENDING_PER_SOURCE);
+    expect(new Set(mac.peers.approvals.list().map((r) => r.fromRunner.id))).toEqual(new Set(["runner-dev", "runner-devbox"]));
+    expect((await ask(dev, "claude:d1", "runner-mac-gavins-mbp")).text).toContain("already wait for the person");
+    // Another computer fills what waits for all.
+    waiting.push(ask(h3, "claude:h1", "runner-local"), ask(h3, "claude:h1", "runner-local"));
+    await until(() => mac.peers.approvals.size === PENDING_MAX);
+    expect((await ask(h4, "claude:h4", "runner-local")).text).toContain(`${PENDING_MAX} requests to start sessions here already wait`);
+    mac.peers.approvals.stop();
+    await Promise.all(waiting);
+  });
+
+  test("asks from all computers in ten minutes are capped, however many ids they come under", () => {
+    let t = 0;
+    const a = new StartApprovals({ changed: () => {}, now: () => t });
+    let got = 0;
+    let why = "";
+    for (const id of ["runner-a", "runner-b", "runner-c", "runner-d"])
+      for (let i = 0; i < ASKS_PER_SOURCE; i++) {
+        const s = a.reserve(id);
+        if ("why" in s) why = s.why;
+        else got++, s.release();
+      }
+    expect(got).toBe(ASKS_ALL);
+    expect(why).toContain(`at most ${ASKS_ALL} from all computers`);
+    // Ten minutes on: asking again.
+    t += 10 * 60_000;
+    expect("release" in a.reserve("runner-e")).toBe(true);
   });
 
   test("the limits count the asking computer whichever server shows it", async () => {

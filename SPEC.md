@@ -1470,8 +1470,11 @@ event (with the message's text) and the queued message's id from `SessionActions
   upstream's id; `runner-local` there isn't, nor `runner-mac-x:2`): a runner id there is the name of
   the Foliation service token it connected with, which only the app's owners mint (and who can run
   anything on its runners from the web already). Hosts are never given `runner-mac-*` ids
-  (`hosts.cjs` makes a host called mac-mini `runner-host-mac-mini`), and a local server, or a cloud
-  one that doesn't say so, never lends the rule (`isMacPeer`). A Mac never starts what another
+  (`hosts.cjs` makes a host called mac-mini `runner-host-mac-mini`), and a runner other than the
+  Mac app's own (`runner-local`) never goes to a cloud server as one: such an upstream file is
+  refused, and a runner whose own id is one refuses a `cloud` primary at start. A local server, or
+  a cloud one that doesn't say so, never lends the rule (`isMacPeer`), and peer frames count only
+  after the welcome. A Mac never starts what another
   computer asks for without asking, whatever its id there. Threat model: the Mac
   installs and controls its hosts, so the Mac reaching a host adds no power; a host reaching the
   Mac is the escalation the setting guards (a prompt-injected or rogue agent on a less-trusted box),
@@ -1503,8 +1506,9 @@ event (with the message's text) and the queued message's id from `SessionActions
   after 12 minutes. The server takes `peerStarts` field by field (`shared/peerLink.ts`
   parsePeerStarts). The requesting call waits and says what happened; stopping it withdraws the request
   (`cancelStart`). Limits per asking computer (its token's namespace: `runner-dev` and `runner-dev:2` are one): 2
-  waiting, 4 asked per 10 minutes (failed ones too, so probing folders is limited), 6 waiting in
-  all. A first message over 20,000 characters is refused, and so is any first message, title, model,
+  waiting, 4 asked per 10 minutes (failed ones too, so probing folders is limited), 6 waiting and
+  12 asked per 10 minutes in all (a computer known by other ids on other servers can't be told
+  apart, so these bound it). A first message over 20,000 characters is refused, and so is any first message, title, model,
   effort, project, source or worktree with characters a person can't see (controls but tab and
   newline, format characters such as bidi overrides, zero-width and Unicode tags, variation
   selectors, other default-ignorables): what the person approves is what the session gets. The

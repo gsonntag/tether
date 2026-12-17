@@ -360,3 +360,23 @@ describe("TETHER_URL_FILE (endpoint.ts)", () => {
     expect(() => new Connection({ hello: async () => ({}) as any, onRpc: async () => ({ ok: true, data: null }) })).toThrow();
   });
 });
+
+test("peer frames count only once the server welcomed the hello (foliation-signin T8)", async () => {
+  const s = fakeServer(0, { welcome: false });
+  cleanup.push(() => s.server.stop(true));
+  const got: string[] = [];
+  const { conn } = runner(s.url, { onPeer: (from) => void got.push(from) });
+  conn.start();
+  await until(() => s.frames.some((m) => m.t === "hello"));
+  const frame = (from: string) => s.socks[0]!.send(JSON.stringify({ t: "peer", from, m: { k: "req", rid: "r1", op: "start", args: {} } }));
+  frame("runner-local");
+  await Bun.sleep(50);
+  expect(got).toEqual([]);
+  expect(conn.cloudApp).toBe(false);
+  s.socks[0]!.send(JSON.stringify({ t: "welcome", cloud: true }));
+  await until(() => conn.connected);
+  expect(conn.cloudApp).toBe(true);
+  frame("runner-mac-x");
+  await until(() => got.length === 1);
+  expect(got).toEqual(["runner-mac-x"]);
+});

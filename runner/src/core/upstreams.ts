@@ -41,7 +41,7 @@ import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openS
 import { join } from "node:path";
 import { registerSecret } from "../credentials";
 import { cleanRunnerName } from "../config";
-import { MAC_RUNNER_ID } from "../../../shared/peerLink";
+import { MAC_CLOUD_ID, MAC_RUNNER_ID } from "../../../shared/peerLink";
 import type { PeerLinkFrame, PeerRunner } from "../../../shared/peerLink";
 import type { AzureCopyRequest, PushKeys, ResultMsg, RunnerInfo, RunnerToServer, RunnerUpstream } from "../../../shared/protocol";
 import { Connection, type ConnectionOptions } from "./connection";
@@ -104,6 +104,8 @@ export interface UpstreamsOptions {
   connection?: Partial<ConnectionOptions>;
   /** the uid files must belong to (tests); this process's by default */
   uid?: number;
+  /** the runner's own id: a cloud file may not make a runner other than the Mac app's `runner-mac-*` (readUpstreamFile) */
+  runnerId?: string;
 }
 
 interface Up {
@@ -121,7 +123,19 @@ class Refused extends Error {
  * An endpoint file of TETHER_UPSTREAMS_DIR, read without following a link, and only when it is this
  * user's regular file with mode 600. Throws, with a message safe to log, when it can't be used.
  */
-export function readUpstreamFile(path: string, uid: number | undefined = process.getuid?.()): { ep: Endpoint; meta: Partial<UpstreamMeta>; ignored?: string } {
+export function readUpstreamFile(path: string, uid: number | undefined = process.getuid?.(), self?: string): { ep: Endpoint; meta: Partial<UpstreamMeta>; ignored?: string } {
+  const r = readUpstreamFields(path, uid);
+  // `runner-mac-*` on a cloud app is the person's Mac, which starts sessions on hosts without asking
+  // (shared/peerLink.ts isMacPeer): only the desktop app's own runner (runner-local) may be known by
+  // one there, and only by its file's runnerId. A host given one by mistake (an old desktop host id
+  // like runner-mac-mini, kept on a move to the web app) is refused, not passed off as the Mac.
+  const there = r.meta.runnerId ?? self;
+  if (self !== undefined && r.meta.kind === "cloud" && there && MAC_CLOUD_ID.test(there) && self !== MAC_RUNNER_ID)
+    throw new Refused(`${path}: ${there} is a name for the Mac app's own runner on the web app; this runner (${self}) needs another runnerId: refused`);
+  return r;
+}
+
+function readUpstreamFields(path: string, uid: number | undefined): { ep: Endpoint; meta: Partial<UpstreamMeta>; ignored?: string } {
   let fd: number;
   try {
     // O_NONBLOCK: a FIFO planted here must not hang the scan.
@@ -315,7 +329,7 @@ export class Upstreams {
         let ignored: string | undefined;
         try {
           if (st.isSymbolicLink()) throw new Refused(`${path} is a link: refused`);
-          ({ meta, ep, ignored } = readUpstreamFile(path, this.uid));
+          ({ meta, ep, ignored } = readUpstreamFile(path, this.uid, this.o.runnerId));
         } catch (e: any) {
           const why = String(e?.message ?? e);
           // Unsafe now (a link, someone else's, readable by others): it goes. Unreadable or broken
@@ -384,7 +398,7 @@ export class Upstreams {
   }
 
   private add(id: string, path: string, meta: UpstreamMeta) {
-    const conn = this.connection(id, { endpoint: () => readUpstreamFile(path, this.uid).ep }, true);
+    const conn = this.connection(id, { endpoint: () => readUpstreamFile(path, this.uid, this.o.runnerId).ep }, true);
     this.ups.set(id, { id, conn, meta });
     this.o.log(`upstream ${id}: ${meta.kind} (${meta.label}), from ${path}`);
     if (this.running) conn.start();
