@@ -7,6 +7,9 @@
 // NO_PIN=1 is a runner from before pinSession (no pin buttons);
 // NO_SPAWNED=1 one from before spawnedFamily (sessions an agent started don't show under it);
 // NO_STEPS=1 one from before checkpoint steps (turns only, no ⋯ on tool cards).
+// FAKE_LOCAL_IMAGE=/tmp/x.png adds an Antigravity session whose reply names that image by its path
+// (and a link to it, and one that isn't there): `localImage` reads it as a real runner does
+// (runner/src/modules/images); NO_LOCAL_IMAGES=1 is a runner from before it.
 // TETHER_TOKEN (default "dev") and RUNNER_HOME (default /home/me): for a local-mode server (the Mac
 // app's), whose tokens are per runner, with a second fake as the Local runner.
 // CONTEXT_USED=164000: every session's context in use (of 200k; from 70% the ring shows, and pressing
@@ -29,7 +32,9 @@
 // the Changes pane (git diff, status, checkpoints, PR), the Files tab, project shells (a terminal
 // with canned output), and every Settings page. Nothing here runs a harness, git or a shell.
 
+import { homedir } from "node:os";
 import { Connection } from "../runner/src/core/connection";
+import { readLocalImage } from "../runner/src/modules/images/read";
 import type { CheckpointInfo, CheckpointList, CheckpointStep, RestoreNote, ToolCheckpoint } from "../shared/checkpoints";
 import { restoreNoteLine, withRestoreNote } from "../shared/restoreNote";
 import { commandMenu, TETHER_NAMES, tetherRoute, type HarnessCommand } from "../shared/commands";
@@ -1021,6 +1026,7 @@ const conn = new Connection({
     gitActions: true,
     agentDiff: true,
     files: true,
+    ...(process.env.NO_LOCAL_IMAGES ? {} : { localImages: true }),
     archiveWorktree: true,
     ...(process.env.NO_FOLDER_COMMANDS ? {} : { folderCommands: true }),
     // So Settings → Azure offers Copy (a well-formed key; nothing is ever sealed with it here).
@@ -1103,6 +1109,18 @@ const MODELS: ModelList = {
   ],
 };
 
+// Images a reply names by a path here (SPEC §10 "Images on the runner").
+const localImage = process.env.FAKE_LOCAL_IMAGE;
+if (localImage) {
+  const name = localImage.slice(localImage.lastIndexOf("/") + 1);
+  add({ id: "antigravity:images-1", harness: "antigravity", title: "Foliation logo concepts", projectPath: "/home/me/code/foliation", updatedAt: now - 30_000 }, [
+    user("Make four logo concepts for Foliation and show me them in a grid."),
+    asst([
+      { type: "text", text: `Here are the four concepts in one grid:\n\n![Foliation logo concepts 1–4](${localImage})\n\nThe full-size file: [${name}](${localImage})\n\nAn earlier draft I deleted: ![First draft](${localImage.replace(/(\.[a-z]+)$/i, "_old$1")})` },
+    ]),
+  ]);
+}
+
 async function handle(op: string, a: any): Promise<unknown> {
   switch (op) {
     case "ping":
@@ -1164,6 +1182,11 @@ async function handle(op: string, a: any): Promise<unknown> {
       if (i < 0) throw new Error("That message is gone.");
       await Bun.sleep(300);
       return newestPage(s.messages.slice(0, i), a.limit ?? 50);
+    }
+    case "localImage": {
+      if (process.env.NO_LOCAL_IMAGES) throw new Error("Unknown op: localImage");
+      const s = get(a.sessionId);
+      return readLocalImage({ src: a.src, folder: s.summary.projectPath, home: homedir(), messages: s.messages, offset: a.offset, version: a.version });
     }
     case "fullPart": {
       const m = get(a.sessionId).messages.find((x) => x.id === a.msgId);

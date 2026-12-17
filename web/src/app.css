@@ -1412,6 +1412,82 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   object-fit: contain;
   border-radius: 6px;
 }
+/* An image a reply names by a path on its runner (LocalImage.tsx): pressed, it opens full size. */
+.t-img-open {
+  display: inline-block;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+  max-width: 100%;
+  line-height: 0;
+  border-radius: 6px;
+}
+.t-img-open:focus-visible {
+  outline: 2px solid var(--t-accent, #4f8cff);
+  outline-offset: 2px;
+}
+.t-img-loading,
+.t-img-problem {
+  display: inline-block;
+  font-size: 12px;
+  color: var(--t-quiet);
+  padding: 6px 10px;
+  border: 1px dashed currentColor;
+  border-radius: 6px;
+}
+.t-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 24px 24px;
+  background: rgba(0, 0, 0, 0.82);
+  outline: none;
+}
+.t-lightbox-figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  max-height: 100%;
+}
+.t-lightbox-figure img {
+  max-width: 100%;
+  max-height: calc(100vh - 110px);
+  object-fit: contain;
+  background: #fff;
+  border-radius: 4px;
+}
+.t-lightbox-figure figcaption,
+.t-lightbox-note {
+  color: #ddd;
+  font-size: 12px;
+  text-align: center;
+}
+.t-lightbox-note .t-img-problem {
+  color: #ddd;
+}
+.t-lightbox-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 32px;
+  height: 32px;
+  padding: 6px;
+  border: 0;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  cursor: pointer;
+}
+.t-lightbox-close:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
 .t-cut {
   font-size: 11px;
   color: var(--t-quiet);

@@ -35,6 +35,7 @@ import { doneLabel, useActionResult } from "../noticeActions";
 import type { NoticeAction } from "../../../shared/commands";
 import { resetTime } from "../../../shared/labels";
 import { localizeUsageLimitRetry } from "../usageLimitTime";
+import { mayNameImages } from "../../../shared/localImages";
 
 const isCut = (p: Part) => (p.type === "tool" ? !!p.truncated || !!p.inputTruncated : !!p.truncated);
 
@@ -69,7 +70,7 @@ function Thinking({ text, streaming, cut }: { text: string; streaming: boolean; 
 const emptyInput = (input: unknown) => input == null || (typeof input === "object" && Object.keys(input as object).length === 0);
 
 /** One part, inside its own error boundary: a part that can't render shows a note, not a blank app. */
-function PartView(props: { part: Part; streaming: boolean; cut?: React.ReactNode; root?: string; rowKey: string }) {
+function PartView(props: { part: Part; streaming: boolean; cut?: React.ReactNode; root?: string; rowKey: string; local?: boolean | "later" }) {
   const part = checked(props.part);
   if (!part) return null;
   return (
@@ -79,13 +80,13 @@ function PartView(props: { part: Part; streaming: boolean; cut?: React.ReactNode
   );
 }
 
-function PartBody({ part, streaming, cut, root, rowKey }: { part: Part; streaming: boolean; cut?: React.ReactNode; root?: string; rowKey: string }) {
+function PartBody({ part, streaming, cut, root, rowKey, local }: { part: Part; streaming: boolean; cut?: React.ReactNode; root?: string; rowKey: string; local?: boolean | "later" }) {
   switch (part.type) {
     case "text":
       if (!part.text && !streaming) return null;
       return (
         <div className="t-text">
-          <Markdown density="compact" isStreaming={streaming} contentWidth="100%">
+          <Markdown density="compact" isStreaming={streaming} contentWidth="100%" local={local}>
             {hardBreaks(part.text)}
           </Markdown>
           {cut}
@@ -420,7 +421,8 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
       {/* The reply itself, without its turn head (the e2e scripts read it). */}
       <div className="t-parts" data-testid="reply">
         {parts.map((p, i) => (
-          <PartView key={i} rowKey={`${msg.id}:${i}`} part={p} streaming={!!msg.streaming && i === parts.length - 1} cut={cutFor(i)} root={projectPath} />
+          // Images the reply names by a path on the runner show (SPEC §10 Images on the runner): only a reply's (the runner reads only what replies name).
+          <PartView key={i} rowKey={`${msg.id}:${i}`} part={p} streaming={!!msg.streaming && i === parts.length - 1} cut={cutFor(i)} root={projectPath} local={mayNameImages(msg) && (msg.streaming ? "later" : true)} />
         ))}
         {missing.length > 0 && <CutNote loading={missing.some((i) => loading.includes(i))} error={error} onLoad={() => load(missing)} />}
         {msg.error && <div className="t-msg-error">{localizeUsageLimitRetry(msg.error, undefined, msg.ts)}{needsHarnessLogin(msg.error) && <>{" "}{loginLink}</>}</div>}

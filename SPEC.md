@@ -88,7 +88,8 @@ so the runner's own `behind` count drives the note, with a server build comparis
 `MANAGE_OPS` that stay the owner's: sharing, name, keys, updates, runner settings, usage). Settings
 pages and runner pickers show only what the person's access allows (`shared/access.ts`); pages with no usable
 runners are hidden from the menu, and shared people see only their own device notifications. View never includes the git or files modules' ops (they read the folder,
-secrets too) or making short links. A runner not shared with you leaves no trace: the server never
+secrets too) or making short links. It does include `localImage` (§10 Images on the runner): only
+images the session's replies name, which a viewer reads anyway. A runner not shared with you leaves no trace: the server never
 lists it, and the browser remembers only runners you own (to show one that went offline), keyed by
 who is signed in, so a runner shared with you that leaves the list (unshared, or offline) is just
 gone, and a browser one person used shows another nothing. Which other servers a runner also
@@ -440,7 +441,7 @@ is dropped, so `plan` is always the plan's.
 adds `moveOptions` and `moveSession` (§15), the usage module `usage` (§10 Usage), the worktrees
 module `workspaceInfo`, `newWorktreeSession`, `listWorktrees`, `existingWorktreeSession` and `rerunSetup` (§4), the fork module `forkSession` (§16),
 the git module `gitDiff` (§10 Changes), `checkpoints` and `restoreCheckpoint` (§10 Checkpoints), the
-files module `listDir`, `readFile` and `findFiles` (§10 Files).
+files module `listDir`, `readFile` and `findFiles` (§10 Files), the images module `localImage` (§10 Images on the runner).
 
 ## 6. Adapters
 
@@ -2494,6 +2495,46 @@ redaction of its own secrets, its token and stored keys, which keeps those from 
 view of `/proc/self/environ` or a file holding one; it protects nothing else in a file.) All four
 ops read the folder, secrets included, so they need drive access and are never view-only
 (`VIEW_OPS`).
+
+### Images on the runner
+
+An agent's reply often names an image it made by a path on its computer:
+`![Logo concepts](/home/me/.gemini/antigravity-cli/brain/<id>/grid.jpg)`, `![](file:///tmp/a.png)`,
+`![](~/shots/a.png)`, or a path relative to the session's folder, and a link to one
+(`[grid.jpg](/home/me/…/grid.jpg)`). The browser isn't on that computer, so the runner reads the image
+for it: any harness, the web app and the Mac app, a runner on an SSH host too (it's an op like any).
+
+**What shows.** In a reply (not other Markdown: the Files tab's preview, plans, notices), an image
+whose source is such a path (shared/localImages.ts `localTarget`: absolute, `file://` with no host or
+`localhost`, `~/…`, relative; never a URL, `//host`, `~user`) loads from the session's runner at once
+and shows in the reply; pressing it opens it full size over the app (Escape, ×, or a press beside it
+closes). A link to such a path named like an image (png, jpg, jpeg, gif, webp, svg) opens it the same
+way instead of leaving the app. http(s) images keep "Load image … from <host>". While the reply is
+still being written its images wait ("Image “alt”…"). When it can't show: "Image “alt” not found on
+<runner>.", "Image “alt” too large to show: 23.4 MB (the limit is 15.0 MB).", "<name> on <runner> isn't
+an image.", anything else with Retry; a runner from before it says to update it. The browser keeps
+each image per session (120 at most), so scrolling back doesn't read it again.
+
+**What the runner reads** (op `localImage { sessionId, src, offset?, version? }`, the images module,
+runner/src/modules/images): only
+- a source a reply of that session names, as written, as a whole: in the text of an assistant
+  message (`mayNameImages`), not a tool's output, thinking, a notice, or a message a person, another
+  session or a channel added; `/x/home/a.png` doesn't name `/home/a.png`. So the op can't be pointed
+  at any other file, by a viewer or anyone;
+- the file itself: opened `O_NOFOLLOW | O_NONBLOCK`, so a link at the end is refused ("That's a link")
+  and a FIFO never blocks; it must be a regular file, and where the open handle really is (Linux:
+  `/proc/self/fd/N`; elsewhere the path resolved again, the same file) may not be under /proc, /sys or
+  /dev. Folders on the way may be links (macOS's /tmp is one). `..` in a source is the path it names;
+- an image by its bytes, whatever its name: PNG, JPEG, GIF, WebP, or SVG (a document whose first
+  element is `<svg>`, after only a BOM, white space, an XML declaration, comments and a doctype).
+  Anything else answers `notImage` and none of its bytes;
+- up to 15 MB (`tooBig` says its size), 768 KB a frame: every chunk is checked afresh, bytes
+  included, and must be of the first's `version` (device, inode, size, mtime), else the browser
+  reads it again once.
+A missing file answers `missing` (a source with `%XX` is tried decoded too). Raster images become
+`blob:` URLs; an SVG a `data:` URL, only ever in an `<img>`, so its scripts never run, and opened on
+its own it has no origin (a `blob:` URL would have the app's). Owners, people who drive, and people
+who view may all use it (`VIEW_OPS`): it shows what the reply shows.
 
 ### Session names
 

@@ -16,6 +16,7 @@ import type { Attachment } from "../../../shared/attachments";
 import type { SessionCost } from "../../../shared/costs";
 import type { HarnessId, LiveState, Msg, ProjectInfo, RequestAnswer, RunStatus, SessionSummary } from "../../../shared/transcript";
 import { filesModule } from "./files";
+import { imagesModule } from "./images";
 import { gitModule } from "./git";
 import type { PeerPort } from "../core/peerPort";
 import type { WorktreeRecord } from "../config";
@@ -201,7 +202,7 @@ export interface Module {
 }
 
 /** The modules this runner loads, in order. */
-export const MODULES: Module[] = [pushModule, moveModule, forkModule, sideChatsModule, worktreesModule, peersModule, updatesModule, linksModule, usageModule, gitModule, filesModule, searchModule];
+export const MODULES: Module[] = [pushModule, moveModule, forkModule, sideChatsModule, worktreesModule, peersModule, updatesModule, linksModule, usageModule, gitModule, filesModule, imagesModule, searchModule];
 
 export async function startModules(modules: Module[], ctx: (m: Module) => ModuleContext): Promise<() => void> {
   const stops: (() => void)[] = [];

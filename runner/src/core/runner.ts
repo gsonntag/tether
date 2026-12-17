@@ -133,6 +133,7 @@ export function createRunner(o: RunnerOptions) {
     agentDiff: true,
     checkpointSteps: true,
     files: true,
+    localImages: true,
     pinning: true,
     // The peers module's op (off with it).
     ...(process.env.TETHER_PEERS === "0" ? {} : { spawnedFamily: true }),
