@@ -8,9 +8,19 @@ import { browserUser, DEV, isOwner, isRunner, isSharedPerson, viewerFrom, type V
 import { Relay } from "./relay";
 import { listedTenant, type RunnerOwners } from "./tenancy";
 import { localCsp, localHostOk, localOriginOk, serveStatic } from "./local";
+import type { CloudBridge, CloudPairing } from "./cloudBridge";
 import { chmodSync, existsSync, lstatSync, unlinkSync } from "node:fs";
 
-type Conn = { kind: "browser" | "runner"; viewer: Viewer };
+type Conn = {
+  kind: "browser" | "runner";
+  viewer: Viewer;
+  /** it asked for runners' notifications (`?notices=1`) and may have them */
+  notices?: boolean;
+  /** local mode with a Foliation sign-in: the window's pairing with the web app (cloudBridge.ts) */
+  pair?: CloudPairing;
+  /** local mode: an app client hearing the cloud link's state; this stops that */
+  unwatch?: () => void;
+};
 
 export interface AppOptions {
   port: number;
@@ -32,6 +42,12 @@ export interface AppOptions {
   /** several tenants on this app (tenancy.ts, TETHER_RUNNER_OWNERS); absent: one tenant */
   owners?: RunnerOwners | null;
   /**
+   * The web app (not local mode): forward peer frames between one person's runners (relay.ts
+   * sameTenant), so sessions reach each other across computers through Foliation (TETHER_PEER_LINKS).
+   * Local mode always does.
+   */
+  peerLinks?: boolean;
+  /**
    * Local mode (TETHER_LOCAL=1, the desktop app; local.ts): never dev mode, `identify` required,
    * exact loopback Host and Origin on every request, 401 when signed out, the web build served.
    */
@@ -49,6 +65,11 @@ export interface LocalOptions {
   tokenCheckMs?: number;
   /** also listen on this Unix socket, for runners only (SSH tunnels); no Host check there */
   socket?: string;
+  /**
+   * The cloud bridge (TETHER_LOCAL_CLOUD, cloudBridge.ts): the window also shows the runners of the
+   * web app on Foliation it is signed in to. Stopped with the server.
+   */
+  cloud?: CloudBridge;
 }
 
 /**
@@ -105,7 +126,7 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
   const identify = opts.identify ?? viewerFrom;
   const owners = opts.owners ?? null;
   // In the desktop app every runner is the person's (This Mac and its SSH hosts): their sessions may reach each other (shared/peerLink.ts).
-  const relay = opts.relay ?? new Relay({ log, push: opts.push, owners, build: opts.build, peerLinks: !!local, appNotices: !!local });
+  const relay = opts.relay ?? new Relay({ log, push: opts.push, owners, build: opts.build, peerLinks: !!local || !!opts.peerLinks, appNotices: !!local });
   /**
    * Who may open the app: its owners, people it is shared with (editors and viewers, who see only
    * the runners shared with them: shared/access.ts), and with an owner map, anyone it lists
@@ -134,7 +155,14 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
     maxPayloadLength: 16 * 1024 * 1024,
     open(ws) {
       if (local && ws.data.viewer.tokenKey) tokenSockets.add(ws);
-      if (ws.data.kind === "browser") guard("browser open", () => relay.addBrowser(ws, browserUser(ws.data.viewer), PROTOCOL_VERSION, ws.data.viewer.id, ws.data.viewer.role));
+      if (ws.data.kind === "browser")
+        guard("browser open", () => {
+          const cloud = local?.cloud;
+          // The window (the cookie owner) is paired with the web app; the app client only hears the link's state.
+          if (cloud && !ws.data.viewer.tokenKey) ws.data.pair = cloud.attach(ws, (s) => relay.signedIn(s));
+          else if (cloud) ws.data.unwatch = cloud.watch(ws);
+          relay.addBrowser(ws.data.pair?.relaySock ?? ws, browserUser(ws.data.viewer), PROTOCOL_VERSION, ws.data.viewer.id, ws.data.viewer.role, { notices: !!ws.data.notices });
+        });
       // Its token's name limits which runner ids its hellos may claim (runnerIds.ts).
       else guard("runner open", () => relay.addRunner(ws, ws.data.viewer.name));
     },
@@ -145,15 +173,25 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
         if (m) guard("runner", () => relay.onRunnerMessage(ws, m));
         else if (bad) guard("runner", () => relay.malformedResult(ws, bad));
       } else {
+        const sock = ws.data.pair?.relaySock ?? ws;
         const m = parseBrowserMessage(raw);
         const bad = m ? null : malformedId(raw, "rpc");
-        if (m) guard("browser", () => relay.onBrowserMessage(ws, m));
-        else if (bad) guard("browser", () => relay.malformedRpc(ws, bad));
+        if (m)
+          guard("browser", () => {
+            // Paired with the web app: frames for its runners go there, the rest here.
+            const here = ws.data.pair ? ws.data.pair.route(m) : m;
+            if (here) relay.onBrowserMessage(sock, here);
+          });
+        else if (bad) guard("browser", () => relay.malformedRpc(sock, bad));
       }
     },
     close(ws) {
       tokenSockets.delete(ws);
-      guard("close", () => (ws.data.kind === "runner" ? relay.removeRunner(ws) : relay.removeBrowser(ws)));
+      guard("close", () => (ws.data.kind === "runner" ? relay.removeRunner(ws) : relay.removeBrowser(ws.data.pair?.relaySock ?? ws)));
+      guard("close", () => {
+        ws.data.pair?.close();
+        ws.data.unwatch?.();
+      });
     },
   };
 
@@ -189,7 +227,10 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
       // Local mode: signed out (no key) is 401, so the page shows that rather than reconnecting.
       if (local && !viewer) return new Response("unauthenticated", { status: 401 });
       if (!allowed(viewer)) return new Response("owners only", { status: 403 });
-      if (srv.upgrade(req, { data: { kind: "browser", viewer: viewer! } })) return;
+      // The web app: a socket may ask for runners' notifications (the desktop app's cloud bridge does),
+      // if it is an owner or an app user token. Local mode sends them to every browser anyway.
+      const notices = !local && url.searchParams.get("notices") === "1" && (isOwner(viewer) || viewer!.token === true);
+      if (srv.upgrade(req, { data: { kind: "browser", viewer: viewer!, ...(notices ? { notices: true } : {}) } })) return;
       return new Response("expected a WebSocket", { status: 426 });
     }
     if (url.pathname === "/api/runner") {
@@ -260,6 +301,7 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
   (sweep as { unref?: () => void }).unref?.();
   const stop = () => {
     clearInterval(sweep);
+    local?.cloud?.stop();
     stopTokenWatch?.();
     server.stop(true);
     if (socketServer) {

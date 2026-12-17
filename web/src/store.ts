@@ -76,6 +76,8 @@ interface State {
   pushKey?: string;
   /** the server's git build stamp (hello); absent when outside git or on older servers */
   serverBuild?: RunnerBuild;
+  /** the desktop app signed in to Foliation: what its link to the web app needs said (a version mismatch, a revoked sign-in) */
+  cloudNotice?: string;
   /** the last archive change made here: the sidebar patches its listSessions copies with it */
   archiveEdit?: { runnerId: string; sessionId: string; archived: boolean };
   /** an archive waiting on "Delete its worktree too?" (SPEC §4): ArchiveWorktreeDialog asks */
@@ -174,12 +176,14 @@ export function start() {
     const remembered = loadKnown(m.user.email).filter((k) => !before.some((r) => r.id === k.id));
     const runners = sortRunners([...before, ...remembered]);
     setHomeFolders(runners);
-    set((s) => ({ user: m.user, runners, stale: s.stale || m.protocol !== PROTOCOL_VERSION, pushKey: m.push?.publicKey, serverBuild: m.build }));
+    set((s) => ({ user: m.user, runners, stale: s.stale || m.protocol !== PROTOCOL_VERSION, pushKey: m.push?.publicKey, serverBuild: m.build, cloudNotice: undefined }));
     // The server forgot what this device looked at with its old socket.
     tellPresence(true);
     resub.hello();
     afterHello = true;
   });
+  // The desktop app's link to the web app on Foliation (server/src/cloudBridge.ts): a notice shows as a banner.
+  on("cloud", (m) => set({ cloudNotice: m.notice }));
   on("runners", (m) => {
     const before = get().runners;
     const runners = mergeRunners(before, m.runners, Date.now());

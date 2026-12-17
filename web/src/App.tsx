@@ -33,6 +33,7 @@ export function App() {
   const stale = useStore((s) => s.stale);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const runners = useStore((s) => s.runners);
+  const cloudNotice = useStore((s) => s.cloudNotice);
   const paused = useMemo(() => pausedRunners(runners), [runners]);
   const peerStartsLater = usePeerStartBannerDue();
   const route = useRoute();
@@ -43,6 +44,9 @@ export function App() {
       <Banner status="info" container="section" collapsible={false} title="Tether was updated." endContent={<Button label="Reload" size="sm" onClick={() => location.reload()} />} />
     ) : link !== "open" && everOpen ? (
       <Banner status="error" container="section" collapsible={false} title={navigator.onLine ? "Reconnecting…" : "Offline · reconnecting…"} />
+    ) : cloudNotice ? (
+      // The Mac app's link to the web app (a version mismatch, a revoked sign-in): its computers are hidden, and it says why.
+      <Banner status="warning" container="section" collapsible={false} title={cloudNotice} />
     ) : paused.length ? (
       <PausedBanner runners={paused} />
     ) : peerStartsLater ? (

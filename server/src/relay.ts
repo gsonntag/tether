@@ -84,6 +84,8 @@ interface BrowserConn {
   attaches: Set<string>;
   /** what this device looks at (presence) */
   presence?: { deviceId: string; runnerId?: string; sessionId?: string };
+  /** it asked for runners' notifications (`/api/ws?notices=1`: the desktop app's cloud bridge) */
+  notices?: boolean;
 }
 
 interface Pending {
@@ -242,9 +244,10 @@ export class Relay {
   /**
    * `viewerId`: the signed-in person's id (the identity token's sub), which renew tickets must match.
    * `role`: their Foliation role on the app; app owners manage every runner (without an owner map).
+   * `notices`: runners' notifications go to this socket even where appNotices is off (app.ts decides who may ask).
    */
-  addBrowser(sock: Socket, user: User, protocol: number, viewerId = "", role = "owner") {
-    const b: BrowserConn = { viewerId, email: user.email, role, deadline: this.now() + this.reauthMs, subs: new Map(), attaches: new Set() };
+  addBrowser(sock: Socket, user: User, protocol: number, viewerId = "", role = "owner", opts: { notices?: boolean } = {}) {
+    const b: BrowserConn = { viewerId, email: user.email, role, deadline: this.now() + this.reauthMs, subs: new Map(), attaches: new Set(), ...(opts.notices ? { notices: true } : {}) };
     this.browsers.set(sock, b);
     this.out(sock, { t: "hello", user, protocol, ...(this.push ? { push: { publicKey: this.push.publicKey } } : {}), ...(this.build ? { build: this.build } : {}) });
     this.out(sock, { t: "runners", runners: this.runnerList(b) });
@@ -418,6 +421,12 @@ export class Relay {
     return false;
   }
 
+  /** Whether this browser socket is connected and its sign-in hasn't run out (the cloud bridge asks before forwarding). */
+  signedIn(sock: Socket): boolean {
+    const b = this.browsers.get(sock);
+    return !!b && this.now() < b.deadline;
+  }
+
   /** Closes every browser socket whose sign-in wasn't renewed in time (app.ts calls this often). */
   sweep() {
     const now = this.now();
@@ -477,10 +486,10 @@ export class Relay {
         return;
       }
       case "notify": {
-        if (!this.appNotices) return;
         const r = this.runners.get(runnerId)!;
         const frame = JSON.stringify({ t: "notify", runnerId, n: m.n } satisfies ServerToBrowser);
-        for (const [s, b] of this.browsers) if (this.access(b, r)) this.raw(s, frame);
+        // Local mode: every browser that sees the runner. Otherwise only sockets that asked (?notices=1).
+        for (const [s, b] of [...this.browsers]) if ((this.appNotices || b.notices) && this.access(b, r)) this.raw(s, frame);
         return;
       }
       case "peer": {

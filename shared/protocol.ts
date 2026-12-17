@@ -150,7 +150,24 @@ export interface RunnerInfo {
    * only to the server each came through, and the relay strips it for anyone but its owners.
    */
   peerStarts?: PeerStartRequest[];
+  /**
+   * Set by the desktop app's local server (server/src/cloudBridge.ts): this runner isn't connected
+   * here but reached through the web app on Foliation. Never sent by a runner (shared/wire.ts drops it).
+   */
+  via?: "cloud";
 }
+
+/**
+ * The desktop app's link to the web app on Foliation (server/src/cloudBridge.ts), as its local server
+ * sees it: `off` no sign-in file, `idle` signed in but no window to pair, `connecting`, `connected`,
+ * `unreachable` (several tries failed), `expired` (the app token ran out; the app mints a new one),
+ * `signedOut` (Foliation refused the token), `forbidden` (the account may not open the web app),
+ * `revoked` (Foliation closed the link with 4401), `mismatch` (the web app speaks another protocol).
+ */
+export type CloudLinkState = "off" | "idle" | "connecting" | "connected" | "unreachable" | "expired" | "signedOut" | "forbidden" | "revoked" | "mismatch";
+
+/** Close code Foliation's edge uses for a socket whose app user or service token was revoked. */
+export const CLOSE_TOKEN_REVOKED = 4401;
 
 /** Another server a runner also serves: what kind, its label, and whether the runner is connected to it now. */
 export interface RunnerUpstream {
@@ -736,8 +753,14 @@ export type ServerToBrowser =
   | { t: "hello"; user: User; protocol: number; push?: { publicKey: string }; build?: RunnerBuild }
   /** every connected runner, sent on connect and whenever the set changes */
   | { t: "runners"; runners: RunnerInfo[] }
-  /** a runner's notification, for the desktop app (local mode only) */
+  /** a runner's notification: for the desktop app (local mode), or a cloud socket that asked (`/api/ws?notices=1`, owners and app user tokens) */
   | { t: "notify"; runnerId: string; n: AppNotice }
+  /**
+   * The desktop app only (local mode with a Foliation sign-in): the state of its link to the web app.
+   * `notice`: what the window should say, when there is something to say (a version mismatch, a
+   * revoked sign-in); absent, nothing to show. Never sent when the app isn't signed in to Foliation.
+   */
+  | { t: "cloud"; state: CloudLinkState; host?: string; notice?: string }
   | ResultMsg
   | { t: "event"; runnerId: string; sessionId: string; seq: number; event: SessionEvent }
   | { t: "summary"; runnerId: string; summary: SummaryUpdate }

@@ -217,6 +217,23 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   with the system's notifications (`desktop/electron/notices.cjs`): when a session needs you,
   finishes or fails, and `notify_person` notes (§9a). Not shown while the window is in front on that
   session; clicking one opens it.
+- **The web app's computers in the window (cloud bridge, `server/src/cloudBridge.ts`).** Only while
+  `TETHER_LOCAL_CLOUD` names a valid Foliation sign-in file (`{url, token: "fol_uat_…", expiresAt,
+  macRunnerId?}`, mode 600, read again when it changes; the desktop app writes it: no app sign-in UI
+  yet). For each window socket (never the app client's) the local server opens one socket to the web
+  app, `/api/ws?notices=1` with `Authorization: Bearer fol_uat_…`, renewed through the web app's
+  `/api/ws-ticket` every 2 minutes. The bridge is a client: who may use the local server is still
+  local mode's alone, and the web app's relay does all access control. An rpc or presence for a runner
+  only the web app has goes there, everything else here. The web app's runners join the window's list
+  marked `via: "cloud"` (`RunnerInfo.via`, never from a runner); one on both shows once, from here,
+  and This Mac's own cloud entry (`runner-local`, `macRunnerId`) never shows. A runner that switches
+  sides is listed offline in one frame and online in the next (the window subscribes again); its
+  subscriptions and terminals on the old side end. The web app's hello is checked: another protocol
+  version hides its runners. The window and the app client get a `cloud` frame with the link's state
+  (`CloudLinkState`), and a `notice` the window shows as a banner when there is something to say: a
+  version mismatch (with the rebuild hint), a revoked sign-in (Foliation's 4401: nothing redials until
+  the file has another token), or a token Foliation refused (tried again after 5 minutes). Without
+  the file nothing changes, not one frame.
 - **Packaging.** `node desktop/scripts/package.mjs [darwin-arm64] [linux-arm64]` builds `web/`, a
   runtime with a pinned Bun (`desktop/scripts/bun-release.json`), then `electron-forge package` into
   `desktop/out/`. A Mac build made on a Mac is signed ad hoc; there's no Developer ID yet.
@@ -1440,7 +1457,8 @@ event (with the message's text) and the queued message's id from `SessionActions
 
 - **Other computers (the Mac app).** While Tether on the Mac is open, its local server relays peer
   frames between its runners (`shared/peerLink.ts`; only between one person's runners, only with
-  peer links on, which only local mode turns on: the cloud app refuses them). `tether_sessions` also
+  peer links on: always in local mode, and in the web app unless `TETHER_PEER_LINKS=0`; with an owner
+  map, runners of tokens listing the same people only). `tether_sessions` also
   lists the other computers' sessions as `<id>@<runner>`, and `tether_send` and `tether_ask` reach
   them. The other runner checks what it would for one of its own (reach, permissions, caps); an ask
   waits there for that session's turn and its answer comes back over the link. The sender is named
