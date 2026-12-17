@@ -23,6 +23,8 @@
 // - The cloud bridge's token: an app user token (`fol_uat_`, POST /orgs/{org}/apps/{app}/user-token
 //   at the app's longest lifetime), written to userData/cloud.json `{url, token, expiresAt,
 //   macRunnerId?}` (mode 600) for the local server (TETHER_LOCAL_CLOUD, server/src/cloudBridge.ts).
+//   `macRunnerId` is This Mac's id on the web app (mac-web.cjs, `runner-mac-<slug>`), so the bridge
+//   never lists the Mac twice; cloud.json is written again when it changes.
 //   Minted again at 75 % of its life, and once when the bridge says the token was refused (4401,
 //   a 401 on the ticket, ran out), never more than twice in a row without the bridge connecting.
 // - States: signedOut(reason), signingIn, signedIn, needsApp (a full login that hasn't found its
@@ -229,7 +231,7 @@ const ms = (iso) => {
  * @param {{
  *   userData: string, safeStorage: any, env?: object, fetch?: typeof fetch, now?: () => number,
  *   log?: (l: string) => void, clientName?: string, version?: string,
- *   macRunnerId?: () => string | undefined,
+ *   macRunnerId?: () => string | undefined, macStatus?: () => object | undefined,
  *   setTimeout?: typeof setTimeout, clearTimeout?: typeof clearTimeout,
  *   minPollMs?: number, slowDownMs?: number, quickRetryMs?: number[], retryMinMs?: number, retryMaxMs?: number,
  *   bridgeRemintGapMs?: number, writeSecrets?: (path: string, data: Buffer | string) => void,
@@ -305,6 +307,9 @@ class Foliation extends EventEmitter {
       const d = this.flow.device;
       out.device = { userCode: d.userCode, verificationUri: d.verificationUri, expiresAt: d.expiresAt, scoped: d.scoped, app: this.flow.target ? `${this.flow.target.org}/${this.flow.target.slug}` : null, clientName: this.clientName };
     }
+    // This Mac on the web app (mac-web.cjs): shown signed in or out (it outlives the login).
+    const mac = this.o.macStatus?.();
+    if (mac) out.mac = mac;
     if (rec) {
       out.account = { email: rec.user.email, name: rec.user.name || '' };
       out.login = rec.grant ? 'app' : 'full';
@@ -893,6 +898,7 @@ class Foliation extends EventEmitter {
       if (url && host && new URL(url).host !== host) url = appOrigin(`${new URL(url).protocol}//${host}`);
       if (!url) throw new Error("The web app's address can't be used");
       if (expiresAt - now < 60_000) throw new Error('Foliation answered with an app token that runs out within a minute');
+      this.pinnedUrl = { app: `${app.org}/${app.slug}`, url };
       this.writeCloud({ url, token: j.token, expiresAt });
       this.uat = { id: tokenId(j.token), issuedAt: now, expiresAt, reminted: false };
       this.ok();
@@ -975,11 +981,30 @@ class Foliation extends EventEmitter {
     return this.resume();
   }
 
-  // TODO(T4): This Mac's id on the web app (`runner-mac-<slug>`, plan §3) once T4 mints its service
-  // token; o.macRunnerId returns it. The bridge then hides the Mac's own cloud entry.
+  /** cloud.json, with This Mac's id on the web app (o.macRunnerId, mac-web.cjs) so the bridge hides its cloud entry. */
   writeCloud({ url, token, expiresAt }) {
     const mac = this.o.macRunnerId?.();
     writePrivateJson(this.files.cloud, { url, token, expiresAt, ...(mac ? { macRunnerId: mac } : {}) });
+  }
+
+  /** cloud.json again, as it is but with This Mac's id now (it was minted, renamed or dropped). */
+  rewriteCloud() {
+    const c = readJson(this.files.cloud);
+    if (!c || !this.rec || typeof c.token !== 'string') return;
+    const mac = this.o.macRunnerId?.();
+    if ((c.macRunnerId ?? undefined) === mac) return;
+    this.writeCloud({ url: c.url, token: c.token, expiresAt: c.expiresAt });
+  }
+
+  /**
+   * The web app's address for a runner to dial: the host Foliation minted the bridge's token for,
+   * else the one it gave for the app, else the default one (<app>--<org>.<apps domain>).
+   */
+  appUrl() {
+    const app = this.rec?.app;
+    if (!app) return undefined;
+    if (this.pinnedUrl?.app === `${app.org}/${app.slug}`) return this.pinnedUrl.url;
+    return app.url ?? this.derivedUrl(app);
   }
 
   removeCloud() {
@@ -1044,4 +1069,4 @@ function computerName() {
   return require('node:os').hostname().replace(/\.local$/, '');
 }
 
-module.exports = { Foliation, SecretStore, parseAppAddress, baseUrlFrom, appOrigin, computerName, writeDurable, tokenId, NO_KEYCHAIN, PLAIN_MARK };
+module.exports = { Foliation, Ended, SecretStore, parseAppAddress, baseUrlFrom, appOrigin, computerName, writeDurable, tokenId, NO_KEYCHAIN, PLAIN_MARK };

@@ -4554,3 +4554,6 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-foliation-facts a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .t-foliation-confirm, .t-foliation-choose { display: flex; flex-direction: column; gap: 10px; }
 .t-foliation-next { opacity: 0.6; }
+.t-foliation-mac { display: flex; flex-direction: column; gap: 10px; }
+.t-foliation-mac .t-notify { align-items: flex-start; }
+.t-foliation-mac .t-notify input { margin-top: 3px; }

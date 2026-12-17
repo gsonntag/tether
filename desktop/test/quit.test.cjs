@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { isBusy, busySessions, busyState, describeBusy, quitFlow, BUTTONS, CHOICES, UNKNOWN_BUTTONS } = require('../electron/quit.cjs');
+const { isBusy, busySessions, busyState, describeBusy, quitFlow, webNote, BUTTONS, CHOICES, UNKNOWN_BUTTONS } = require('../electron/quit.cjs');
 
 const s = (o) => ({ id: 'claude:x', title: 'A session', status: 'idle', projectPath: '/p/proj', ...o });
 
@@ -27,6 +27,13 @@ test('the dialog\'s list and buttons', () => {
   const text = describeBusy([s({ title: 'Fix it', status: 'running' }), s({ title: '', queued: 3 }), s({ title: 'Later', scheduledAt: 5 })]);
   assert.equal(text, '• Fix it\n• proj (queued messages)\n• Later (a scheduled message)');
   assert.match(describeBusy(Array.from({ length: 9 }, (_, i) => s({ title: `S${i}`, status: 'running' }))), /and 3 more$/);
+});
+
+test('a Mac on the web app: stopping its runner takes it offline there, said on the stop choice', () => {
+  assert.equal(webNote(false), '');
+  assert.equal(webNote(undefined), '');
+  assert.equal(webNote(true, { stopLabel: 'Stop the runner', computer: 'This Mac' }), '\n\nStop the runner: This Mac goes offline in the web app until you open Tether again. Kept running, it stays there.');
+  assert.match(webNote(true, { stopLabel: 'Stop sessions' }), /^\n\nStop sessions: This Mac goes offline in the web app/);
 });
 
 function deps(o = {}) {

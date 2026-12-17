@@ -808,6 +808,27 @@ describe("a cloud upstream's own runner id and name (foliation-signin T1)", () =
     expect(C.hellos()[0]).toMatchObject({ id: "runner-mac-x", name: "gavins-mbp" });
   });
 
+  test("the desktop app's own name for its runner (TETHER_DEFAULT_NAME \"Local\") gives way to the file's; renamed to it, still", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tether-upstreams-appname-"));
+    const C = fakeServer(TB);
+    const updir = join(dir, "up");
+    mkdirSync(updir, { mode: 0o700 });
+    writeUpstream(updir, "cloud", { url: C.url, token: TB, kind: "cloud", runnerId: "runner-mac-x", name: "Gavin's MacBook Pro" });
+    const A2 = fakeServer(TA);
+    // As index.ts passes it with runner.json {name: "Local"} and TETHER_DEFAULT_NAME=Local.
+    const r = createRunner({ url: A2.url, token: TA, upstreamsDir: updir, upstreamsScanMs: 40, runnerId: "runner-local", name: "Local", defaultName: "gavins-mbp", nameTyped: false, appName: "Local", version: "0", detectHarnesses: async () => [], log: () => {}, prefsFile: join(dir, "runner.json"), connection: { backoff: () => 40 } });
+    stops.push(() => r.stop());
+    await r.start();
+    await until(() => C.hellos().length > 0 && A2.hellos().length > 0);
+    expect(A2.hellos()[0]).toMatchObject({ id: "runner-local", name: "Local" });
+    expect(C.hellos()[0]).toMatchObject({ id: "runner-mac-x", name: "Gavin's MacBook Pro" });
+    // Typed: everywhere. Renamed back to the app's own name: the web app shows the Mac's again.
+    await A2.rpc("n1", "setRunnerName", { name: "Studio" });
+    await until(() => C.hellos().at(-1)?.name === "Studio");
+    await A2.rpc("n2", "setRunnerName", { name: "Local" });
+    await until(() => C.hellos().at(-1)?.name === "Gavin's MacBook Pro" && A2.hellos().at(-1)?.name === "Local");
+  });
+
   test("without the fields nothing changes: the runner's id and name, no app URL of its own", async () => {
     const { A, B, r } = await mac({ file: {} });
     expect(B.hellos()[0]).toMatchObject({ id: "runner-local", name: "gavins-mbp" });

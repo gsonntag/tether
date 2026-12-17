@@ -1,14 +1,15 @@
 // Settings → Foliation (desktop app only: local mode with window.tetherDesktop.foliation). Signing
 // this Mac in to Foliation (desktop/electron/foliation.cjs) lets its server's cloud bridge reach the
-// web app, so computers on the web app show here too (server/src/cloudBridge.ts). The page only ever
+// web app, so computers on the web app show here too (server/src/cloudBridge.ts), and lets this Mac
+// itself be used from the web app (desktop/electron/mac-web.cjs: on by default). The page only ever
 // gets the sign-in's status from the app: never a token.
 
 import { useEffect, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Spinner } from "@astryxdesign/core/Spinner";
-import { bridgeError, foliationBridge, type FoliationBridge, type FoliationStatus } from "../desktop";
+import { bridgeError, foliationBridge, type FoliationBridge, type FoliationStatus, type MacOnWebStatus } from "../desktop";
 
-type Actions = Pick<FoliationBridge, "signIn" | "openVerification" | "cancel" | "chooseApp" | "enableUserTokens" | "retry" | "signOut">;
+type Actions = Pick<FoliationBridge, "signIn" | "openVerification" | "cancel" | "chooseApp" | "enableUserTokens" | "retry" | "signOut" | "setMacOnWeb" | "macRetry" | "takeMacOff">;
 
 /** Why a sign-in ended, in the page's words. */
 export function endedText(s: Pick<FoliationStatus, "reason" | "message" | "foliation">): string | undefined {
@@ -65,6 +66,173 @@ export function statusLine(s: FoliationStatus): StatusLine {
   return { dot: "busy", text: "Connecting to Foliation…" };
 }
 
+/** This Mac on the web app, as a status line (undefined: nothing to say, it's off). */
+export function macLine(m: MacOnWebStatus): StatusLine | undefined {
+  switch (m.state) {
+    case "connected":
+      return { dot: "on", text: `On the web app as ${m.name ?? "this Mac"}` };
+    case "connecting":
+      return { dot: "busy", text: "Connecting this Mac to the web app…" };
+    case "working":
+      return { dot: "busy", text: !m.want ? "Taking this Mac off the web app…" : m.onWeb ? "Renewing this Mac's web token…" : "Putting this Mac on the web app…", ...(m.message ? { detail: m.message } : {}) };
+    case "waitingRestart":
+      return { dot: "busy", text: "This Mac joins the web app when its runner next restarts", detail: "Its runner restarts when Tether updates it, or after you quit with Stop sessions and open Tether again." };
+    case "runnerOff":
+      return { dot: "off", text: "This Mac's runner isn't running, so it's offline in the web app" };
+    case "revoked":
+      return { dot: "attention", text: "This Mac's web token was revoked", detail: "It was revoked in Foliation, so the web app no longer lets this Mac in. Reconnect makes a new one." };
+    case "problem":
+      return { dot: "attention", text: m.message ?? "Foliation refused this Mac's web token." };
+  }
+  return m.message ? { dot: "off", text: m.message } : undefined;
+}
+
+const longDate = (t: number) => new Date(t).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+
+/** Signed in: the toggle "Use this Mac from the web app and your phone", what it means, and how it's going. */
+export function MacOnWebSection({ mac: m, app, actions }: { mac: MacOnWebStatus; app: string; actions: Actions }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const run = async (f: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await f();
+    } catch (e) {
+      setError(bridgeError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const line = m.want || m.onWeb || m.message ? macLine(m) : undefined;
+  const canToggle = !!actions.setMacOnWeb && !busy && m.state !== "working";
+  return (
+    <section className="t-credential-slot t-foliation-mac" aria-label="This Mac on the web app">
+      <label className="t-notify">
+        <input type="checkbox" checked={m.want} disabled={!canToggle} onChange={(e) => void run(() => actions.setMacOnWeb!(e.currentTarget.checked))} />
+        <span className="t-notify-text">
+          <span className="t-notify-title">Use this Mac from the web app and your phone</span>
+          <span className="t-credential-hint">Anyone who owns {app} on Foliation can run agents and shell commands on this Mac from the web.</span>
+        </span>
+      </label>
+      {line && (
+        <>
+          <div className="t-credential-title">
+            <span className={`t-host-dot ${line.dot}`} aria-hidden="true" />
+            <span>{line.text}</span>
+          </div>
+          {line.detail && <div className="t-credential-hint">{line.detail}</div>}
+        </>
+      )}
+      {m.tokens && m.tokens.length > 0 && <div className="t-credential-hint">Its service tokens now: {m.tokens.join(", ")}.</div>}
+      {m.state === "revoked" && actions.macRetry && (
+        <div className="t-credential-entry">
+          <Button label="Reconnect" variant="primary" isDisabled={busy} onClick={() => void run(() => actions.macRetry!())} />
+        </div>
+      )}
+      {m.state === "problem" && m.want && actions.macRetry && (
+        <div className="t-credential-entry">
+          <Button label="Try again" variant="secondary" isDisabled={busy} onClick={() => void run(() => actions.macRetry!())} />
+        </div>
+      )}
+      {m.onWeb && m.runnerId && (
+        <dl className="t-foliation-facts">
+          <dt>On the web app</dt>
+          <dd>
+            {m.name} ({m.runnerId}){m.host ? ` on ${m.host}` : ""}
+          </dd>
+          {m.expiresAt !== undefined && (
+            <>
+              <dt>Its token</dt>
+              <dd>Renewed by Tether 30 days before it runs out ({longDate(m.expiresAt)}).</dd>
+            </>
+          )}
+        </dl>
+      )}
+      {m.unrevoked && m.unrevoked.length > 0 && <div className="t-credential-hint">Not revoked yet: {m.unrevoked.join(", ")}. Tether revokes {m.unrevoked.length === 1 ? "it" : "them"} once Foliation answers.</div>}
+      {error && (
+        <div className="t-inline-status error" role="alert">
+          {error}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Signed out with this Mac still on the web app (its token outlives the login): say so, and offer to take it off. */
+export function MacStillOnWeb({ mac: m, actions }: { mac: MacOnWebStatus; actions: Actions }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  if (!m.onWeb) {
+    if (!m.unrevoked?.length) return null;
+    return <div className="t-credential-hint">This Mac&apos;s old web token{m.unrevoked.length === 1 ? "" : "s"} ({m.unrevoked.join(", ")}) couldn&apos;t be revoked: Tether revokes {m.unrevoked.length === 1 ? "it" : "them"} the next time you sign in, or revoke {m.unrevoked.length === 1 ? "it" : "them"} in Foliation (the web app&apos;s settings, Service tokens).</div>;
+  }
+  const line = macLine(m);
+  return (
+    <section className="t-credential-slot t-foliation-mac" aria-label="This Mac on the web app">
+      <div className="t-credential-title">
+        {line && <span className={`t-host-dot ${line.dot}`} aria-hidden="true" />}
+        <span>
+          This Mac is still on the web app{m.host ? ` ${m.host}` : ""}
+          {m.name ? ` as ${m.name}` : ""}
+        </span>
+      </div>
+      <div className="t-credential-hint">Its token doesn&apos;t depend on your Foliation sign-in, so anyone who owns the web app can still use this Mac from the web.</div>
+      {line && m.state !== "connected" && <div className="t-credential-hint">{line.text}.</div>}
+      {actions.takeMacOff && (
+        <div className="t-credential-entry">
+          <Button
+            label="Take this Mac off the web app"
+            variant="secondary"
+            isDisabled={busy}
+            onClick={() => {
+              setBusy(true);
+              setError(undefined);
+              void actions.takeMacOff!().then(
+                () => setBusy(false),
+                (e) => {
+                  setError(bridgeError(e));
+                  setBusy(false);
+                },
+              );
+            }}
+          />
+        </div>
+      )}
+      <div className="t-credential-hint">It leaves at once. Its token is revoked the next time you sign in (or revoke it in Foliation now).</div>
+      {error && (
+        <div className="t-inline-status error" role="alert">
+          {error}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Sign out's confirm: with this Mac on the web app, "Also take this Mac off the web app" (ticked). */
+export function SignOutConfirm({ mac, busy, onSignOut, onCancel }: { mac?: MacOnWebStatus; busy: boolean; onSignOut: (takeMacOff: boolean) => void; onCancel: () => void }) {
+  const [takeOff, setTakeOff] = useState(true);
+  const onWeb = !!mac && (mac.onWeb || mac.state === "working");
+  return (
+    <div className="t-foliation-confirm" role="group" aria-label="Sign out">
+      <div className="t-credential-hint">Sign out of Foliation? Tether ends this login in Foliation and forgets it here. Computers reached through Foliation disappear from this Mac until you sign in again.</div>
+      {onWeb && (
+        <label className="t-notify">
+          <input type="checkbox" checked={takeOff} disabled={busy} onChange={(e) => setTakeOff(e.currentTarget.checked)} />
+          <span className="t-notify-text">
+            <span className="t-notify-title">Also take this Mac off the web app</span>
+            <span className="t-credential-hint">{takeOff ? "Its web token is revoked first." : "This Mac stays on the web app: its token keeps working after you sign out."}</span>
+          </span>
+        </label>
+      )}
+      <div className="t-credential-entry">
+        <Button label="Sign Out" variant="primary" isDisabled={busy} onClick={() => onSignOut(onWeb ? takeOff : true)} />
+        <Button label="Cancel" variant="secondary" onClick={onCancel} />
+      </div>
+    </div>
+  );
+}
+
 /** Settings → Foliation, following the app's sign-in. */
 export function FoliationSettings() {
   const [bridge] = useState(foliationBridge);
@@ -112,6 +280,7 @@ export function FoliationView({ status: s, actions }: { status: FoliationStatus;
             {ended}
           </div>
         )}
+        {s.mac && <MacStillOnWeb mac={s.mac} actions={actions} />}
         <form
           className="t-credential-slot"
           onSubmit={(e) => {
@@ -280,13 +449,7 @@ export function FoliationView({ status: s, actions }: { status: FoliationStatus;
           <dd>{s.keychain === "plain" ? "A plain file (test mode)" : "This Mac's Keychain (encrypted)"}</dd>
         </dl>
         {confirm === "signOut" ? (
-          <div className="t-foliation-confirm" role="group" aria-label="Sign out">
-            <div className="t-credential-hint">Sign out of Foliation? Tether ends this login in Foliation and forgets it here. Computers reached through Foliation disappear from this Mac until you sign in again.</div>
-            <div className="t-credential-entry">
-              <Button label="Sign Out" variant="primary" isDisabled={busy} onClick={() => void run(async () => { await actions.signOut(); setConfirm(undefined); })} />
-              <Button label="Cancel" variant="secondary" onClick={() => setConfirm(undefined)} />
-            </div>
-          </div>
+          <SignOutConfirm mac={s.mac} busy={busy} onSignOut={(takeMacOff) => void run(async () => { await actions.signOut(takeMacOff); setConfirm(undefined); })} onCancel={() => setConfirm(undefined)} />
         ) : (
           <div className="t-credential-entry">
             <Button label="Sign out" variant="secondary" isDisabled={busy} onClick={() => setConfirm("signOut")} />
@@ -294,14 +457,8 @@ export function FoliationView({ status: s, actions }: { status: FoliationStatus;
         )}
         {errorLine}
       </section>
+      {s.mac && s.app && s.state !== "needsApp" && <MacOnWebSection mac={s.mac} app={appName ?? "the web app"} actions={actions} />}
       <section className="t-credential-slot t-foliation-next" aria-label="Coming next" aria-disabled="true">
-        <label className="t-notify">
-          <input type="checkbox" disabled />
-          <span className="t-notify-text">
-            <span className="t-notify-title">Use this Mac from the web app and your phone</span>
-            <span className="t-inline-status">Coming next.</span>
-          </span>
-        </label>
         <div className="t-credential-hint">Your computers: moving hosts from SSH to Foliation is coming next.</div>
       </section>
     </div>

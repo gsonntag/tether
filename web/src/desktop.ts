@@ -126,8 +126,32 @@ export type FoliationState = "signedOut" | "signingIn" | "signedIn" | "needsApp"
 /** The local server's link to the web app (server/src/cloudBridge.ts, shared/protocol.ts CloudLinkState). */
 export type FoliationLink = "off" | "idle" | "connecting" | "connected" | "unreachable" | "expired" | "signedOut" | "forbidden" | "revoked" | "mismatch";
 
+/**
+ * This Mac on the web app (desktop/electron/mac-web.cjs): its runner also dials the web app as
+ * `runner-mac-<slug>`. `state`: off, working (asking Foliation), waitingRestart (its runner joins at
+ * its next restart), runnerOff, connecting, connected, revoked (its token was revoked: Reconnect),
+ * problem (Foliation refused; `message` says why).
+ */
+export interface MacOnWebStatus {
+  want: boolean;
+  onWeb: boolean;
+  state: "off" | "working" | "waitingRestart" | "runnerOff" | "connecting" | "connected" | "revoked" | "problem";
+  runnerId?: string | null;
+  /** the Mac's name on the web app */
+  name?: string;
+  /** the web app's host it dials */
+  host?: string;
+  expiresAt?: number;
+  message?: string;
+  /** the web app's token names, when it has too many */
+  tokens?: string[];
+  /** this Mac's earlier tokens not revoked yet */
+  unrevoked?: string[];
+}
+
 export interface FoliationStatus {
   state: FoliationState;
+  mac?: MacOnWebStatus;
   reason?: string;
   message?: string;
   /** how the login is kept: the macOS Keychain, plain (tests only), or null (it can't be) */
@@ -156,7 +180,12 @@ export interface FoliationBridge {
   chooseApp(address: string): Promise<void>;
   enableUserTokens(): Promise<void>;
   retry(): Promise<void>;
-  signOut(): Promise<void>;
+  /** `takeMacOff` (default true): This Mac leaves the web app and its token is revoked first */
+  signOut(takeMacOff?: boolean): Promise<void>;
+  /** absent in an app from before "This Mac on the web app" */
+  setMacOnWeb?(on: boolean): Promise<void>;
+  macRetry?(): Promise<void>;
+  takeMacOff?(): Promise<void>;
   onChanged(fn: (s: FoliationStatus) => void): () => void;
 }
 

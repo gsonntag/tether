@@ -73,6 +73,8 @@ export interface RunnerOptions {
   defaultName?: string;
   /** `name` was typed in Tether (runner.json `name`): it wins over a cloud upstream's own name. Absent: `name` differs from `defaultName` */
   nameTyped?: boolean;
+  /** a name an app gave this runner (TETHER_DEFAULT_NAME, the desktop app's "Local"): renamed to it, it still isn't typed */
+  appName?: string;
   version: string;
   /** git build stamp read at startup; absent outside a git checkout or on fallback */
   build?: RunnerBuild;
@@ -276,7 +278,7 @@ export function createRunner(o: RunnerOptions) {
   ops.register("setRunnerName", async (a, ctx) => {
     const typed = cleanRunnerName(a?.name);
     prefs.setName(typed);
-    typedName = !!typed;
+    typedName = !!typed && typed !== cleanRunnerName(o.appName);
     name = typed || o.defaultName || o.name;
     // A repeated hello on the same connection just updates what the browsers see.
     await helloAll();
