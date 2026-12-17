@@ -4553,7 +4553,6 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-foliation-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .t-foliation-facts a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .t-foliation-confirm, .t-foliation-choose { display: flex; flex-direction: column; gap: 10px; }
-.t-foliation-next { opacity: 0.6; }
 /* Hosts through Foliation: Settings → Foliation "Your computers", the checklist after signing in, a host's Connect through. */
 .t-foliation-computers { display: flex; flex-direction: column; gap: 8px; }
 .t-computer-row { align-items: center; }
@@ -4568,3 +4567,6 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-computer-off { cursor: default; color: var(--t-muted); }
 .t-connect-through { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
 .t-connect-through-head { font-size: 12.5px; font-weight: 600; color: var(--t-body); }
+.t-foliation-mac { display: flex; flex-direction: column; gap: 10px; }
+.t-foliation-mac .t-notify { align-items: flex-start; }
+.t-foliation-mac .t-notify input { margin-top: 3px; }

@@ -99,7 +99,7 @@ export function requestStillOpen(look: { requests: string[] } | undefined, reque
 
 export class Notifier {
   constructor(
-    private ctx: Pick<ModuleContext, "session" | "viewersOf" | "runnerId" | "log" | "notifyApp">,
+    private ctx: Pick<ModuleContext, "session" | "viewersOf" | "runnerId" | "log" | "notifyApp" | "upstreamIdentity">,
     private store: SubscriptionStore,
     private sender: Sender,
   ) {}
@@ -113,12 +113,14 @@ export class Notifier {
     this.ctx.notifyApp?.({ kind: p.kind, title: p.title, body: p.body, ...(p.sessionId ? { sessionId: p.sessionId } : {}), ...(p.tag ? { tag: p.tag } : {}), ...(skip.size ? { viewed: true } : {}) });
     // Web Push carries only what it always did.
     if (!this.sender.ready() || p.kind === "message") return;
-    const payload: PushPayload = { ...p, kind: p.kind, runnerId: this.ctx.runnerId, ts: Date.now() };
+    const ts = Date.now();
+    const kind = p.kind;
     await Promise.all(
       this.store
         .list()
         .filter((s) => !skip.has(s.deviceId))
-        .map((s) => this.sender.send(s, payload).then((gone) => gone && this.store.remove(s.endpoint))),
+        // The id the device's server knows this runner by: its link opens the session there.
+        .map((s) => this.sender.send(s, { ...p, kind, runnerId: this.sender.identity?.(subUpstream(s))?.runnerId ?? runnerIdVia(this.ctx, subUpstream(s)), ts }).then((gone) => gone && this.store.remove(s.endpoint))),
     );
   }
 
@@ -167,15 +169,20 @@ export class Notifier {
   }
 }
 
+/** The id the server `upstream` knows this runner by (a cloud upstream's own, core/upstreams.ts), else the runner's. */
+export const runnerIdVia = (ctx: Pick<ModuleContext, "runnerId" | "upstreamIdentity">, upstream: string) => ctx.upstreamIdentity?.(upstream).runnerId ?? ctx.runnerId;
+
 export const pushModule: Module = {
   name: "push",
   start(ctx) {
     const store = new SubscriptionStore(join(ctx.dataDir, "push.json"));
-    const sender = new PushSender(() => ctx.appUrl, ctx.log, (e) => endpointProblem(e, DEV), DEV);
+    // Signed as the server that gave the keys: its app URL is the VAPID subject's fallback.
+    const sender = new PushSender((u) => ctx.upstreamIdentity?.(u).appUrl ?? ctx.appUrl, ctx.log, (e) => endpointProblem(e, DEV), DEV);
     const n = new Notifier(ctx, store, sender);
     const later = (ms: number, f: () => Promise<void>) => setTimeout(() => void f().catch((e) => ctx.log(`notify failed: ${e?.message ?? e}`)), ms);
     const offs = [
-      ctx.bus.on("connected", ({ push, upstream }) => sender.setKeys(push, upstream)),
+      // With its keys, what that server knows this runner by (a cloud upstream's own id and app URL).
+      ctx.bus.on("connected", ({ push, upstream }) => sender.setKeys(push, upstream, ctx.upstreamIdentity?.(upstream))),
       ctx.bus.on("requestOpened", ({ request }) => void later(REQUEST_DELAY_MS, () => n.request(request))),
       // waiting: the end the turn would have told, held back while the chain tried the next step.
       ctx.bus.on("fallbackStatus", ({ sessionId, status, error }) => void (status === "waiting"
@@ -210,7 +217,7 @@ export const pushModule: Module = {
       const sub = store.get(str(a.endpoint, "endpoint"));
       if (!sub) throw new Error("This device isn't subscribed on this runner.");
       if (!sender.ready(subUpstream(sub))) throw new Error("The app has no push keys yet (TETHER_VAPID_PUBLIC_KEY, TETHER_VAPID_PRIVATE_KEY).");
-      const gone = await sender.send(sub, { kind: "test", title: "Tether notifications work", body: "You'll hear from your agents here.", runnerId: ctx.runnerId, ts: Date.now(), tag: "test" }, true);
+      const gone = await sender.send(sub, { kind: "test", title: "Tether notifications work", body: "You'll hear from your agents here.", runnerId: sender.identity(subUpstream(sub))?.runnerId ?? runnerIdVia(ctx, subUpstream(sub)), ts: Date.now(), tag: "test" }, true);
       if (gone) store.remove(sub.endpoint);
       return null;
     });

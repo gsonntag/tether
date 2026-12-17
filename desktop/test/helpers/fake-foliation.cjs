@@ -11,10 +11,13 @@
 //   DELETE /api/v1/cli/token     revokes the bearer's family
 //   GET  /api/v1/me, GET /api/v1/orgs/{org}/apps, GET|PATCH /api/v1/orgs/{org}/apps/{app}
 //   POST /api/v1/orgs/{org}/apps/{app}/user-token   (off/owners/editors/viewers, TTL clamp, 60/h)
-//   GET|POST /api/v1/orgs/{org}/apps/{app}/service-tokens, DELETE …/{id}  (name_taken, 20 live)
+//   GET|POST /api/v1/orgs/{org}/apps/{app}/service-tokens, DELETE …/{id}, POST …/{id}/rotate
+//                                (name_taken, 20 live, service_tokens disabled; `rotate: false` is a
+//                                Foliation without rotate)
 // An app_grant login may only use its app's routes (403 token_scope elsewhere).
 // Control API (tests and the screenshot script): GET /_fake/state, POST /_fake/set {…options},
-// /_fake/approve, /_fake/revoke-family {all|family}, /_fake/revoke-uat {all}, /_fake/advance {ms}.
+// /_fake/approve, /_fake/revoke-family {all|family}, /_fake/revoke-uat {all}, /_fake/advance {ms},
+// /_fake/svc-valid {token} → {name, app} of a live service token, /_fake/revoke-svc {name}.
 //
 //   const fake = await startFakeFoliation({ apps: [{ org: 'acme', slug: 'tether', url: 'http://127.0.0.1:20511' }] })
 //   fake.url, fake.requests, fake.revokeFamily(), fake.uatValid(token), fake.close()
@@ -42,6 +45,10 @@ function startFakeFoliation(opts = {}) {
     cap: 90 * DAY,
     mintLimit: 60,
     clockSkew: 0, // how far Foliation's clock (and its answers) are ahead of the Mac's
+    serviceTokens: 'allowed', // allowed | disabled (the org policy)
+    rotate: true, // false: a Foliation without POST …/service-tokens/{id}/rotate
+    loseAnswer: 0, // the next N service token creates/rotates happen, but their answer is lost
+    svcDelayMs: 0, // service token creates/rotates answer this much later
     ...opts,
   };
   let offset = 0;
@@ -233,9 +240,11 @@ function startFakeFoliation(opts = {}) {
       uats.set(token, { family: who.family, app: `${a.org}/${a.slug}`, expiresAt });
       return send(res, 201, { token, expires_at: new Date(expiresAt + o.clockSkew).toISOString(), app: { org: a.org, slug: a.slug, host: new URL(appUrl(a)).host } });
     }
-    if (rest === '/service-tokens' && req.method === 'GET') return send(res, 200, [...svc.entries()].filter(([, s]) => s.app === `${a.org}/${a.slug}` && (!scoped || s.name.startsWith('runner-'))).map(([id, s]) => ({ id, name: s.name, role: s.role, expires_at: new Date(s.expiresAt).toISOString() })));
+    if (rest === '/service-tokens' && req.method === 'GET') return send(res, 200, [...svc.entries()].filter(([, s]) => s.app === `${a.org}/${a.slug}` && (!scoped || s.name.startsWith('runner-'))).map(([id, s]) => ({ id, name: s.name, role: s.role, created_at: new Date(s.createdAt ?? 0).toISOString(), expires_at: new Date(s.expiresAt).toISOString(), status: s.expiresAt > now() ? 'live' : 'expired' })));
+    if (o.svcDelayMs && req.method === 'POST' && /^\/service-tokens/.test(rest)) await new Promise((r) => setTimeout(r, o.svcDelayMs));
     if (rest === '/service-tokens' && req.method === 'POST') {
       if (a.role !== 'owner') return err(res, 403, 'forbidden');
+      if (o.serviceTokens === 'disabled') return err(res, 403, 'service_tokens_disabled');
       if (!SVC_NAME.test(body.name ?? '')) return err(res, 400, 'invalid_name');
       if (scoped && !body.name.startsWith('runner-')) return err(res, 403, 'token_scope');
       const mine = [...svc.values()].filter((s) => s.app === `${a.org}/${a.slug}`);
@@ -243,9 +252,24 @@ function startFakeFoliation(opts = {}) {
       if (mine.length >= 20) return err(res, 409, 'limit_service_tokens');
       const id = randomUUID();
       const token = rand('fol_svc_');
-      const s = { app: `${a.org}/${a.slug}`, name: body.name, role: body.role ?? 'editor', expiresAt: now() + (body.expires_in_days ?? 365) * DAY, token };
+      const s = { app: `${a.org}/${a.slug}`, name: body.name, role: body.role ?? 'editor', createdAt: now(), expiresAt: now() + (body.expires_in_days ?? 365) * DAY, token };
       svc.set(id, s);
-      return send(res, 201, { id, name: s.name, role: s.role, expires_at: new Date(s.expiresAt).toISOString(), token });
+      if (o.loseAnswer) return o.loseAnswer--, req.socket.destroy();
+      return send(res, 201, { id, name: s.name, role: s.role, created_at: new Date(s.createdAt).toISOString(), expires_at: new Date(s.expiresAt).toISOString(), token });
+    }
+    const rot = /^\/service-tokens\/([^/]+)\/rotate$/.exec(rest);
+    if (rot && req.method === 'POST' && o.rotate) {
+      if (a.role !== 'owner') return err(res, 403, 'forbidden');
+      if (o.serviceTokens === 'disabled') return err(res, 403, 'service_tokens_disabled');
+      const old = svc.get(rot[1]);
+      if (!old || old.app !== `${a.org}/${a.slug}`) return err(res, 404, 'not_found');
+      if (scoped && !old.name.startsWith('runner-')) return err(res, 403, 'token_scope');
+      svc.delete(rot[1]);
+      const id = randomUUID();
+      const s = { ...old, createdAt: now(), expiresAt: now() + (body.expires_in_days ?? 365) * DAY, token: rand('fol_svc_') };
+      svc.set(id, s);
+      if (o.loseAnswer) return o.loseAnswer--, req.socket.destroy();
+      return send(res, 201, { id, name: s.name, role: s.role, created_at: new Date(s.createdAt).toISOString(), expires_at: new Date(s.expiresAt).toISOString(), token: s.token });
     }
     const one = /^\/service-tokens\/([^/]+)$/.exec(rest);
     if (one && req.method === 'DELETE') {
@@ -279,6 +303,10 @@ function startFakeFoliation(opts = {}) {
         return send(res, 200, { now: now() });
       case '/_fake/uat-valid':
         return send(res, 200, { ok: uatValid(body.token, body.app) });
+      case '/_fake/svc-valid':
+        return send(res, 200, svcValid(body.token) ?? {});
+      case '/_fake/revoke-svc':
+        return send(res, 200, { revoked: revokeService(body.name) });
     }
     return err(res, 404, 'not_found');
   }
@@ -291,6 +319,19 @@ function startFakeFoliation(opts = {}) {
       uats: uats.size,
       serviceTokens: [...svc.values()].map((s) => ({ name: s.name, app: s.app })),
     };
+  }
+
+  /** A live service token's {name, app} (the fake edge asks this), else undefined. */
+  function svcValid(token) {
+    if (typeof token !== 'string') return undefined;
+    for (const s of svc.values()) if (s.token === token && s.expiresAt > now() && o.serviceTokens !== 'disabled') return { name: s.name, app: s.app };
+    return undefined;
+  }
+  /** Revokes the service tokens named `name` (as an owner would in the dashboard); how many. */
+  function revokeService(name) {
+    let n = 0;
+    for (const [id, s] of svc) if (s.name === name) svc.delete(id), n++;
+    return n;
   }
 
   /** Whether an app user token is live (the fake edge asks this). */
@@ -334,6 +375,9 @@ function startFakeFoliation(opts = {}) {
         revokeFamily,
         revokeUats: () => uats.clear(),
         uatValid,
+        svc,
+        svcValid,
+        revokeService,
         state,
         /** the access token's family is live (the token is the newest of a live login) */
         accessValid: (t) => {

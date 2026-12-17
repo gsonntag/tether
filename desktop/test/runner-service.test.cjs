@@ -40,6 +40,9 @@ test('the runner\'s environment: every separation setting, its id, PATH; test kn
     TETHER_DATA_DIR: join(home, '.tether-desktop', 'data'),
     TETHER_TMUX_SOCKET: 'tether-desktop',
     TMUX_TMPDIR: join(home, '.tether-desktop', 'tmux'),
+    // Its own upstreams.d (This Mac on the web app, mac-web.cjs), empty unless that is on.
+    TETHER_UPSTREAMS_DIR: '1',
+    TETHER_DEFAULT_NAME: 'Local',
     TETHER_FAKE_HARNESS: '1',
     TETHER_FAKE_SLOW_MS: '9',
   });
@@ -137,9 +140,16 @@ test('launchd: bootstrap at start, print for status, bootout and the plist remov
   calls.length = 0;
   assert.equal(await svc.ensure(runtime, { PATH: '/usr/bin' }), 'running');
   assert.deepEqual(calls, ['launchctl print gui/501/dev.tether.desktop.runner']);
-  // An update: restarted onto the new runtime.
-  assert.equal(await svc.ensure({ ...runtime, id: '0.2.0-def' }, { PATH: '/usr/bin' }), 'restarted');
+  assert.equal(svc.servesUpstreams(), false, 'started without TETHER_UPSTREAMS_DIR');
+  // A new environment alone (TETHER_UPSTREAMS_DIR) doesn't restart it: that waits for its next restart.
+  calls.length = 0;
+  assert.equal(await svc.ensure(runtime, { PATH: '/usr/bin', TETHER_UPSTREAMS_DIR: '1' }), 'running');
+  assert.equal(svc.servesUpstreams(), false);
+  // An update: restarted onto the new runtime, with the new environment.
+  assert.equal(await svc.ensure({ ...runtime, id: '0.2.0-def' }, { PATH: '/usr/bin', TETHER_UPSTREAMS_DIR: '1' }), 'restarted');
   assert.equal(svc.saved().runtimeId, '0.2.0-def');
+  assert.equal(svc.servesUpstreams(), true, 'service.json says it serves upstreams now');
+  assert.match(readFileSync(plist, 'utf8'), /<key>TETHER_UPSTREAMS_DIR<\/key>\n\t\t<string>1<\/string>/);
   await svc.stop();
   assert.ok(calls.includes('launchctl bootout gui/501/dev.tether.desktop.runner'));
   assert.ok(!existsSync(plist), 'the plist is removed: it doesn\'t start again at login');

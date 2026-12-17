@@ -231,6 +231,14 @@ the web app's app tokens are off, the page offers **Turn on for owners**. **Sign
 login in Foliation and forgets it here. `TETHER_FOLIATION_URL` points the app at another Foliation
 (https, or http to this computer for a fake one).
 
+**Use this Mac from the web app and your phone** (Settings → Foliation, on by default once signed in):
+This Mac also appears in the web app, under its own name (as `runner-mac-<name>`), for as long as its
+runner runs, including after you quit with **Keep running in background**. Anyone who owns the web app
+on Foliation can then run agents and shell commands on this Mac from the web. Tether makes it a
+Foliation service token (one of the web app's 20) and renews it by itself; turning this off removes it.
+**Sign out** takes the Mac off the web app too unless you untick that. A Mac whose runner was started
+by an older Tether joins at its runner's next restart (Tether's next update).
+
 After signing in, **Your computers on Foliation** lists your hosts: a host joined to a runner that is
 already on the web app (below) is ticked, since nothing changes on it; hosts where Tether installed its
 own runner need changes there (coming next) and stay on SSH. Ticked hosts are reached through the web
@@ -444,6 +452,7 @@ Runner (`runner.env` in production, or the shell in dev):
 | `TETHER_URL_FILE` | | instead of the two above (the desktop app): a JSON file read before every dial, `{"url": "http://127.0.0.1:<port>", "token": "…"}` or `{"socket": "/abs/path/app.sock", "token": "…"}`. Missing or broken: the runner keeps retrying, never exits |
 | `TETHER_DESKTOP_RUNNER` | | `1` (implied by `TETHER_URL_FILE`): a runner the desktop app starts. It refuses to start unless it has its own `TETHER_CONFIG_DIR` and `TETHER_DATA_DIR` (not `~/.config/tether`), its own `TETHER_TMUX_SOCKET` (not `tether`), a private `TMUX_TMPDIR` (owned by you, mode 0700, made when missing; not `/tmp`) and `TETHER_RUNNER_ID`. Codex's daemon (`CODEX_DAEMON_SOCKET`, by default `~/.codex`'s) stays shared with other runners on purpose |
 | `TETHER_RUNNER_ID` | | fixes the runner's id (written to `runner.json`), e.g. to match a `runner-<name>` token |
+| `TETHER_DEFAULT_NAME` | | a name an app wrote into `runner.json` itself (the desktop app's `Local`): not counted as typed, so a cloud upstream file's `name` shows on that server |
 | `TETHER_CONFIG_DIR` | `~/.config/tether` | where `runner.json` (mode 600), prefs, notices and module data live |
 | `TETHER_DATA_DIR` | `TETHER_CONFIG_DIR` | stored keys and private Codex hosts (keep the path short: it holds a Unix socket) |
 | `CLAUDE_BIN`, `CODEX_BIN`, `AGY_BIN` | `claude`, `codex`, `agy` | harness binaries, if not on `PATH` |
@@ -453,7 +462,7 @@ Runner (`runner.env` in production, or the shell in dev):
 | `TETHER_FAKE_HARNESS` | | `1`, with `TETHER_DEV=1` or as a desktop runner only (refused otherwise): a scripted harness under Claude Code's id instead of real ones (tests, the desktop app's smoke test); its sessions are kept under `TETHER_DATA_DIR`. A message saying "slow" works for `TETHER_FAKE_SLOW_MS` (60 s) |
 | `TETHER_HIDE_PROJECTS` | | folders to leave out of the session lists |
 | `TETHER_PEERS` | | `0` turns off session-to-session messaging |
-| `TETHER_UPSTREAMS_DIR` | | opt-in: also serve the servers named in this folder (absolute path; `1` for `TETHER_CONFIG_DIR/upstreams.d`; unset or `0`: none, the runner serves its one server as always). One `<name>.json` each (name of `a-z0-9-`), in `TETHER_URL_FILE`'s format plus optional `"kind"` (`cloud` or `desktop`) and `"label"`; mode 600, yours, not a link. Made with mode 700 when missing (and closed to 700 when it is yours and open to others; never your home folder itself), read again every 5 s: a new file connects, a removed one disconnects, no restart. A file for the same server as the runner's own or another file is refused. `stopAll`/`resumeAll` are only taken from the runner's own server. Every server here gets the same rights as the runner's own, its owners included, so only put files here for servers you trust. With it the runner also writes `~/.local/state/tether/runners/<runnerId>.json` (no secrets) so the desktop app can find it |
+| `TETHER_UPSTREAMS_DIR` | | opt-in: also serve the servers named in this folder (absolute path; `1` for `TETHER_CONFIG_DIR/upstreams.d`; unset or `0`: none, the runner serves its one server as always). One `<name>.json` each (name of `a-z0-9-`), in `TETHER_URL_FILE`'s format plus optional `"kind"` (`cloud` or `desktop`) and `"label"`, and for a `cloud` file with a `url`, optional `"runnerId"` (`runner-` and 1–40 of `a-z0-9-`, not `runner-local`; a bad one refuses the file) and `"name"`: what that server knows this runner by (hello, ping, push), a typed name still winning; mode 600, yours, not a link. Made with mode 700 when missing (and closed to 700 when it is yours and open to others; never your home folder itself), read again every 5 s: a new file connects, a removed one disconnects, no restart. A file for the same server as the runner's own or another file is refused. `stopAll`/`resumeAll` are only taken from the runner's own server. Every server here gets the same rights as the runner's own, its owners included, so only put files here for servers you trust. With it the runner also writes `~/.local/state/tether/runners/<runnerId>.json` (no secrets) so the desktop app can find it |
 | `TETHER_UPSTREAMS_MAX` | 8 | the most servers from that folder; more are refused with a log line |
 | `TETHER_DISCOVERY_DIR` | `~/.local/state/tether/runners` | where that discovery file goes (tests, dev runners) |
 | `TETHER_MAX_LIVE_SESSIONS` | no limit | the most sessions kept live at once; one more is refused with a clear error. Subagents and restart rejoins don't count. For shared hosts |

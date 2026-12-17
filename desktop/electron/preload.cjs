@@ -73,7 +73,14 @@ const foliation = Object.freeze({
   /** Turns on the web app's app tokens for owners (the page confirmed first). */
   enableUserTokens: () => invoke('foliation:enable-user-tokens'),
   retry: () => invoke('foliation:retry'),
-  signOut: () => invoke('foliation:sign-out'),
+  /** Signs out; `takeMacOff` (default true): This Mac leaves the web app and its token is revoked first. */
+  signOut: (takeMacOff) => invoke('foliation:sign-out', takeMacOff !== false),
+  /** This Mac on the web app (mac-web.cjs): the toggle. */
+  setMacOnWeb: (on) => invoke('foliation:set-mac-on-web', on === true),
+  /** A new token for This Mac (its token was revoked), or try again after a refusal. */
+  macRetry: () => invoke('foliation:mac-retry'),
+  /** Signed out with This Mac still on the web app: take it off (its token is revoked once signed in again). */
+  takeMacOff: () => invoke('foliation:take-mac-off'),
   onChanged: (fn) => listen('foliation:changed', fn),
 });
 

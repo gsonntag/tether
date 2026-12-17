@@ -10,7 +10,7 @@ import { capEvent, guardFrame } from "../../../shared/limits";
 import { redactValue } from "../credentials";
 import { parsePeerFrame, parsePeerRunners, type PeerLinkFrame, type PeerRunner } from "../../../shared/peerLink";
 import { describeEndpoint, dialTarget, type Endpoint } from "./endpoint";
-import { CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_RUNNER_ID, type AzureCopyRequest, type PushKeys, type ResultMsg, type RunnerInfo, type RunnerToServer, type ServerToRunner } from "../../../shared/protocol";
+import { CLOSE_PROTOCOL, CLOSE_REPLACED, CLOSE_RUNNER_ID, CLOSE_TOKEN_REVOKED, type AzureCopyRequest, type PushKeys, type ResultMsg, type RunnerInfo, type RunnerToServer, type ServerToRunner } from "../../../shared/protocol";
 
 export interface ConnectionOptions {
   /** the app's base URL, e.g. https://tether--me.foliation.dev or http://localhost:8790 (or `endpoint`) */
@@ -50,6 +50,13 @@ export interface ConnectionOptions {
   protocolBackoffMs?: number;
   /** how long to wait after the server refused our runner id for this token */
   runnerIdBackoffMs?: number;
+  /** how long to wait after the server said our token was revoked (CLOSE_TOKEN_REVOKED), and between dials with that token */
+  revokedBackoffMs?: number;
+  /**
+   * Whether the token is known revoked changed, when no onState says so (a refusal before the
+   * welcome, a new token read): the others' hellos say it (upstreams[].error)
+   */
+  onRevoked?: (revoked: boolean) => void;
   /** the wait before dial number `attempt` + 1 (tests); backoffDelay by default */
   backoff?: (attempt: number) => number;
   WebSocket?: typeof WebSocket;
@@ -75,6 +82,11 @@ export class Connection {
   private idRefusal = "";
   /** the last endpoint problem logged, so retries don't repeat it */
   private epProblem = "";
+  /**
+   * The token the server said was revoked (CLOSE_TOKEN_REVOKED), until a welcome or a different
+   * token: every dial with it is retried only rarely.
+   */
+  private revokedToken?: string;
   private readonly log: (line: string) => void;
   private readonly WS: typeof WebSocket;
   private readonly fetch: typeof fetch;
@@ -89,6 +101,33 @@ export class Connection {
 
   get connected() {
     return this.ready;
+  }
+
+  /** The server said this connection's token was revoked, and no other token has been read since. */
+  get revoked(): boolean {
+    return this.revokedToken !== undefined;
+  }
+
+  /**
+   * The endpoint now holds `token` (upstreams.ts reads its file every few seconds): when that
+   * replaces a revoked one, it is dialed now rather than after the long backoff.
+   */
+  tokenRead(token: string) {
+    if (this.revokedToken === undefined || token === this.revokedToken || this.stopped) return;
+    this.setRevoked(undefined);
+    if (this.ws) return; // a dial with it is under way
+    clearTimeout(this.retry);
+    this.attempt = 0;
+    this.dial();
+  }
+
+  /** Sets what's known revoked; true when that changed. */
+  private setRevoked(token: string | undefined, quiet = false): boolean {
+    if (this.revokedToken === token) return false;
+    const was = this.revokedToken !== undefined;
+    this.revokedToken = token;
+    if (!quiet && was !== (token !== undefined)) this.opts.onRevoked?.(token !== undefined);
+    return was !== (token !== undefined);
   }
 
   start() {
@@ -144,6 +183,8 @@ export class Connection {
       return this.scheduleRetry();
     }
     this.epProblem = "";
+    // Another token than the revoked one: nothing is known against it.
+    if (this.revokedToken !== undefined && ep.token !== this.revokedToken) this.setRevoked(undefined);
     const target = dialTarget(ep);
     let opened = false;
     let sock: WebSocket;
@@ -198,6 +239,8 @@ export class Connection {
         this.ready = true;
         this.attempt = 0;
         this.idRefusal = "";
+        // Said by the onState below (every other server hears hello again).
+        this.setRevoked(undefined, true);
         this.log(`connected to ${describeEndpoint(ep)} as ${this.helloName}`);
         this.opts.onState?.(true, m.push);
       } else if (m.t === "viewers") this.opts.onViewers?.(m.sessions ?? {});
@@ -220,8 +263,24 @@ export class Connection {
       clearTimeout(dialTimer);
       if (this.ws !== sock) return;
       const was = this.ready;
+      if (ev.code === CLOSE_TOKEN_REVOKED && !this.stopped) {
+        // Foliation's edge: the service token was revoked (or stopped being valid). Only a new token
+        // helps, so say so once per token and retry rarely; a new token in the file is dialed at
+        // once (tokenRead). Marked before the drop, so the onState it causes already says it.
+        const first = this.revokedToken !== ep.token;
+        // Connected: the drop's onState(false) says it to the others; else onRevoked does.
+        this.setRevoked(ep.token, was);
+        this.drop(sock);
+        const wait = this.opts.revokedBackoffMs ?? 5 * 60_000;
+        if (first) this.log(`the server says this runner's token is no longer valid (${ev.reason || "revoked"}). It needs a new token. Retrying in ${wait / 1000}s.`);
+        return this.scheduleRetry(wait);
+      }
       this.drop(sock);
       if (this.stopped) return;
+      if (this.revokedToken !== undefined && this.revokedToken === ep.token && !opened) {
+        // Still the revoked token: the server refuses it before the socket opens (HTTP 401).
+        return this.scheduleRetry(this.opts.revokedBackoffMs ?? 5 * 60_000);
+      }
       if (ev.code === CLOSE_REPLACED) {
         // Another runner said hello with our id. Reconnecting right away would only replace it in
         // turn, and the two would take turns forever: wait long, and say why.
