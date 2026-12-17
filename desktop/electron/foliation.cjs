@@ -615,6 +615,7 @@ class Foliation extends EventEmitter {
     this.rec = undefined;
     this.uat = undefined;
     this.link = undefined;
+    this.pinnedUrl = undefined;
     for (const name of [...this.timers.keys()]) this.cancel(name);
     this.saveState({ ended: { reason, at: this.now(), ...(email ? { email } : {}) } });
     this.set('signedOut', { reason });
@@ -1047,6 +1048,7 @@ class Foliation extends EventEmitter {
     this.store.wipe();
     this.rec = undefined;
     this.link = undefined;
+    this.pinnedUrl = undefined;
     this.saveState({ ended: revoked ? undefined : { reason: 'signout_offline', at: this.now() } });
     this.log(`foliation: signed out${revoked ? '' : " (Foliation wasn't reached)"}`);
     this.set('signedOut', revoked ? {} : { reason: 'signout_offline' });

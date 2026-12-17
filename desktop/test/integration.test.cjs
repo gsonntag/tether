@@ -226,8 +226,9 @@ test('This Mac on the web app: the runner joins the web app from the file within
     await fake.close();
     await server.stop().catch(() => {});
     await web.stop().catch(() => {});
-    await svc.stop().catch(() => {});
+    // Read before stop(), which removes service.json.
     const pid = svc.saved().pid;
+    await svc.stop().catch(() => {});
     if (pid && alive(pid)) process.kill(pid, 'SIGKILL');
     if (!process.env.TEST_KEEP) rmSync(root, { recursive: true, force: true });
   }

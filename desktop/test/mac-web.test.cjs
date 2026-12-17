@@ -441,3 +441,62 @@ test('toggled off with a lost create pending: that token is found and revoked to
   assert.deepEqual(live(s.fake), []);
   assert.equal(read(s.state).mac.pending, undefined);
 });
+
+test('Foliation unreachable before the first token: the toggle can still be turned off, and stays off', async () => {
+  const s = await setup({ signIn: false, mac: { retryMinMs: 100, retryMaxMs: 200 } });
+  s.fake.options.serviceTokens = 'allowed';
+  s.fake.options.down = false;
+  await s.f.signIn('https://tether--acme.localhost');
+  await until('signed in', () => s.f.state === 'signedIn');
+  // From here Foliation answers nothing for service tokens.
+  s.fake.options.status = 503;
+  await s.mac.setWant(false);
+  await s.mac.setWant(true).catch(() => {});
+  await until('trying again', () => /Trying again/.test(s.mac.status().message ?? ''));
+  assert.equal(s.mac.status().busy, false, 'nothing under way between tries: the toggle works');
+  await s.mac.setWant(false);
+  s.fake.options.status = 0;
+  await sleep(500);
+  assert.ok(!existsSync(s.file));
+  assert.deepEqual(live(s.fake), []);
+});
+
+test('a token revoked while the runner was away (refused at the upgrade, no 4401): Foliation is asked, and it shows as revoked', async () => {
+  const s = await setup({ mac: { deadCheckMs: 50 } });
+  await onWeb(s);
+  const label = read(s.file).label;
+  s.fake.advance(5 * 60_000);
+  s.mac.runnerInfo(hello(label, { connected: false }));
+  await sleep(300);
+  assert.equal(s.mac.status().state, 'connecting', 'still live: just down');
+  s.fake.revokeService(NAME);
+  s.fake.advance(6 * 60_000);
+  s.mac.runnerInfo(undefined);
+  s.mac.runnerInfo(hello(label, { connected: false }));
+  await until('revoked', () => s.mac.status().state === 'revoked');
+  await s.mac.retry();
+  assert.equal(s.mac.status().state, 'connecting');
+  assert.deepEqual(live(s.fake), [NAME]);
+});
+
+test('near its end and revoked elsewhere: not rotated into a new one without the person', async () => {
+  const s = await setup();
+  await onWeb(s);
+  s.mac.save({ token: { ...read(s.state).mac.token, expiresAt: s.fake.now() + 29 * DAY } });
+  s.fake.revokeService(NAME);
+  await s.mac.kick();
+  assert.deepEqual(live(s.fake), [], 'nothing new made');
+  s.mac.runnerInfo(hello(read(s.file).label, { connected: false }));
+  assert.equal(s.mac.status().state, 'revoked');
+});
+
+test('a token kept from another Foliation is not reused for this one', async () => {
+  const s = await setup();
+  await onWeb(s);
+  const t = read(s.state).mac.token;
+  assert.equal(t.baseUrl, s.fake.url);
+  s.mac.save({ token: { ...t, baseUrl: 'https://other.foliation.example' } });
+  await s.mac.kick();
+  assert.notEqual(read(s.state).mac.token.id, t.id);
+  assert.equal(read(s.state).mac.token.baseUrl, s.fake.url);
+});

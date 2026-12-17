@@ -105,7 +105,8 @@ export function MacOnWebSection({ mac: m, app, actions }: { mac: MacOnWebStatus;
     }
   };
   const line = m.want || m.onWeb || m.message ? macLine(m) : undefined;
-  const canToggle = !!actions.setMacOnWeb && !busy && m.state !== "working";
+  // Only while a request is under way: waiting to try again, it can always be turned off.
+  const canToggle = !!actions.setMacOnWeb && !busy && !m.busy;
   return (
     <section className="t-credential-slot t-foliation-mac" aria-label="This Mac on the web app">
       <label className="t-notify">
@@ -150,6 +151,7 @@ export function MacOnWebSection({ mac: m, app, actions }: { mac: MacOnWebStatus;
         </dl>
       )}
       {m.unrevoked && m.unrevoked.length > 0 && <div className="t-credential-hint">Not revoked yet: {m.unrevoked.join(", ")}. Tether revokes {m.unrevoked.length === 1 ? "it" : "them"} once Foliation answers.</div>}
+      {m.abandoned && m.abandoned.length > 0 && <div className="t-credential-hint">This sign-in can&apos;t revoke this Mac&apos;s old token{m.abandoned.length === 1 ? "" : "s"} in another web app: {m.abandoned.join(", ")}. Revoke {m.abandoned.length === 1 ? "it" : "them"} in Foliation (that web app&apos;s settings, Service tokens).</div>}
       {error && error !== m.message && (
         <div className="t-inline-status error" role="alert">
           {error}

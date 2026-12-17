@@ -144,6 +144,10 @@ test("this Mac's states: waiting for a restart, runner off, revoked (Reconnect),
   expect(limit).toContain("already has the most service tokens");
   expect(limit).toContain("Its service tokens now: runner, runner-host-a.");
   expect(macHtml({ ...mac, unrevoked: ["runner-mac-old"] })).toContain("Not revoked yet: runner-mac-old.");
+  expect(macHtml({ ...mac, abandoned: ["runner-mac-old (beta/tether)"] })).toContain("runner-mac-old (beta/tether). Revoke it in Foliation");
+  // Waiting to try again (Foliation unreachable): it can still be turned off; only a request under way holds it.
+  expect(macHtml({ ...mac, onWeb: false, state: "working", busy: false, message: "Foliation didn't answer. Trying again." })).not.toMatch(/<input type="checkbox"[^>]*disabled/);
+  expect(macHtml({ ...mac, onWeb: false, state: "working", busy: true })).toMatch(/<input type="checkbox"[^>]*disabled/);
 });
 
 test("sign out: with this Mac on the web app, \"Also take this Mac off the web app\" (ticked); without, no tick box", () => {

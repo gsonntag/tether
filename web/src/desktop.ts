@@ -147,6 +147,10 @@ export interface MacOnWebStatus {
   tokens?: string[];
   /** this Mac's earlier tokens not revoked yet */
   unrevoked?: string[];
+  /** this Mac's earlier tokens in another web app this sign-in can't revoke ("name (org/app)") */
+  abandoned?: string[];
+  /** a request to Foliation is under way: the toggle waits for it */
+  busy?: boolean;
 }
 
 export interface FoliationStatus {
