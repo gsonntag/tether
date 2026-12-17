@@ -107,6 +107,22 @@ signs afresh) every 2 minutes and sends it as `renew`. A socket without a valid 
 minutes is closed (`CLOSE_REAUTH`), so a revoked share loses access within minutes. A runner's
 service token named N may claim the runner id N or `N:*`; the original token `runner` may also
 claim any id not starting with `runner-` (`CLOSE_RUNNER_ID` otherwise; server/src/runnerIds.ts).
+An app user token (`tok`: `Authorization: Bearer fol_uat_…`, which Foliation's edge checks and turns
+into the person's identity) connects as that person, with their role and runner shares, and renews
+the same way; the Mac app's cloud bridge connects like this (§3a). A browser socket may ask for
+runners' `notify` frames with `/api/ws?notices=1`, which only owners and app user tokens get. The
+Mac app names each service token it makes after the runner it is for, so the rule above binds it:
+`runner-mac-<slug>` for a Mac on the web app, and an own-mode host's own runner id (a host whose id
+starts with `runner-mac-` is renamed `runner-host-<slug>` first). Only the app's owners and org admins
+can make service tokens in Foliation. With peer links on (`TETHER_PEER_LINKS`, §9a) the relay
+forwards peer frames only between one person's runners, and never to or from `runner-local`: only
+the Mac's own server can say which token holds that id.
+
+**Who may connect to the Mac app** (local mode, §3a) doesn't change when it signs in with Foliation.
+The window proves itself with the per-launch key and runners with `runner-tokens.json`. The local
+server never checks a Foliation identity: `TETHER_LOCAL` with `FOLIATION_ISSUER` refuses to start.
+Signed in, the app's main process holds the Foliation login. The cloud bridge connects out to the web
+app as a client, and the web app's relay decides what that link may do.
 
 **One runner, several servers (opt-in).** A runner dials its one server (`TETHER_URL`, or
 `TETHER_URL_FILE`), and with `TETHER_UPSTREAMS_DIR` also every server named by an endpoint file in
@@ -140,18 +156,22 @@ The connection's own events (`connected`, `disconnected`, `unwatched`, `viewers`
 
 ## 3a. The Mac app (`desktop/`)
 
-The same UI as the web app, with the Mac as the server and no Foliation. One repo: `desktop/` holds
-the Electron app; `server/`, `runner/` and `web/` are shared with the web app, which keeps working
-as it was. v1 covers this Mac and SSH hosts. Signing in with Foliation (Settings → Foliation, below)
-adds the web app's computers through the cloud bridge.
+The same UI as the web app, with the Mac as the server; it needs no Foliation account. One repo:
+`desktop/` holds the Electron app; `server/`, `runner/` and `web/` are shared with the web app, which
+keeps working as it was. v1 covers this Mac and SSH hosts. Signing in with Foliation (optional,
+Settings → Foliation, below) adds the web app's computers through the cloud bridge. It can also put
+This Mac on the web app and move hosts there, with SSH as their fallback.
 
 ```
 Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1) on 127.0.0.1:<port>
                        ▲ ws (token)                     ▲ Unix socket (TETHER_LOCAL_SOCKET)
                  Local runner (~/.tether-desktop)       └── ssh -R ── SSH host's runner (~/.tether)
+Signed in with Foliation (optional):
+  local server ── cloud bridge (fol_uat_) ──► web app ◄── its runners, This Mac (runner-mac-…), moved hosts
 ```
 
-- **Local mode** (`server/src/local.ts`). No sign-in: the window holds a per-launch key as the
+- **Local mode** (`server/src/local.ts`). No sign-in, even with the app signed in with Foliation
+  ("Who may connect to the Mac app", §3): the window holds a per-launch key as the
   `tether_local_key` cookie, and the server answers only `127.0.0.1:<port>`/`localhost:<port>` with
   exactly that Origin. Runner tokens are in `runner-tokens.json` (mode 600: `app` and one token per
   runner, named after its id: `runner-<name>` for a runner the app installed, or an existing runner's
@@ -253,6 +273,9 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   app-token setting and its `runner-*` service tokens, nothing else); without one, or from a Foliation
   without grants, it is a full `fol`-style login, and the page says which it holds. A full login finds
   the web app through `/me` (apps named `tether`; several: the person picks; none: an address).
+  App-scoped grants are Foliation's scoped login (F0), which Foliation is still adding. Until it has
+  them, every sign-in is a full login, which can do anything the account can, in every org. The
+  feature is not meant for release until F0 ships.
   - The login (`fol_pat_`, `fol_rt_`, expiries, the account, the web app) lives only in main, in
     `userData/foliation.bin`, encrypted with Electron's `safeStorage` (key in the macOS Keychain). No
     encryption, no sign-in (test-only `TETHER_TEST_PLAIN_SECRETS=1` allows a marked plain file, never
@@ -272,9 +295,13 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
     when the bridge's `cloud` frame says `revoked`, `signedOut` or `expired` (twice in a row at most
     before it connects). `user_tokens_disabled`: the page offers **Turn on for owners** (PATCH the app's
     `user_tokens`, after a confirm). Foliation unreachable: tried again from 5 s up to every 10 min.
-  - **Sign out:** `cloud.json` first (the bridge stops), `DELETE /cli/token` (after any refresh in
-    flight, so the newest token is revoked), then `foliation.bin`. Offline, the local copy goes anyway
-    and the page says the login stays in Foliation's CLI sessions until it runs out.
+  - **Sign out**, in order (main's `foliation:sign-out`): This Mac leaves the web app unless the person
+    unticks that (its file, then its token revoked: below); `cloud.json` (the bridge stops);
+    `DELETE /cli/token` (after any refresh in flight, so the newest token is revoked); `foliation.bin`;
+    then every host back on SSH (`hosts.signedOut`, below). Offline, the local copy goes anyway and the
+    page says the login stays in Foliation's CLI sessions until it runs out. A login that ends without
+    Sign out (revoked in Foliation, 90 days) stops the bridge and nothing else: the Mac stays on the
+    web app, and hosts set to Foliation (SSH if Foliation is down) use SSH.
   - The window gets only a status (state, account, web app, device code, link state), never a token.
 - **This Mac on the web app (`desktop/electron/mac-web.cjs`).** Opt-in, on by default once signed in:
   the toggle "Use this Mac from the web app and your phone" says "Anyone who owns <app> on Foliation can
@@ -301,8 +328,8 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
     runner not running, or `token_revoked` ("This Mac's web token was revoked", **Reconnect** makes a new
     one; never replaced without the person's click, and ignored for 2 minutes after a new token, while
     the old one's connection closes).
-  - **Sign out** asks "Also take this Mac off the web app" (ticked): the Mac's token is revoked and its
-    file removed before the login is revoked. Unticked, or when the login ends elsewhere, the Mac stays on
+  - **Sign out** asks "Also take this Mac off the web app" (ticked): as Off, before the login is
+    revoked. Unticked, or when the login ends elsewhere, the Mac stays on
     the web app (its token doesn't depend on the login); the signed-out page says so and offers **Take
     this Mac off the web app** (the file now, the token at the next sign-in).
   - Quitting with **Stop sessions** / **Stop the runner** says This Mac goes offline in the web app.
@@ -352,7 +379,8 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   - **Wording:** "Connecting to <host> via Foliation…" while it waits for the web app (beside "…via
     SSH…"); the host page's status says "Connected · Through Foliation" or "Over SSH while Foliation
     is down". Through Foliation a host has no Connect, Disconnect or Always connect.
-  - **After signing in,** a checklist "Your computers on Foliation": This Mac (T4), each host ticked
+  - **After signing in,** a checklist "Your computers on Foliation": This Mac (ticked; it sets the
+    toggle above), each host ticked
     when it needs no change on the host and the web app lists it, unticked with why otherwise (an own
     host can be ticked: "Needs changes on <host>: Tether restarts its runner there … and puts a web app
     token there"; two runners: its page's steps; not listed, not set up). Nothing moves before **Use Foliation for
@@ -363,8 +391,9 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
     remembers the web app's runners across reloads.
   - **Notifications:** runners reached through the web app notify with the system's notifications too
     (the app client is paired with the web app).
-  - **Sign out** takes every host back to SSH, connected now, with its own Always connect; the web
-    app's runners leave the window rather than staying listed offline.
+  - **Sign out** takes every host back to SSH, connected now, with its own Always connect (an own host
+    with a web app token keeps it, above); the web app's runners leave the window rather than staying
+    listed offline.
 - **Packaging.** `node desktop/scripts/package.mjs [darwin-arm64] [linux-arm64]` builds `web/`, a
   runtime with a pinned Bun (`desktop/scripts/bun-release.json`), then `electron-forge package` into
   `desktop/out/`. A Mac build made on a Mac is signed ad hoc; there's no Developer ID yet.
@@ -376,7 +405,8 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
 where the person chose **Install a separate runner**, has two runners (`tether-desktop-runner` too);
 both read the same `~/.claude` sessions, so one session can be worked on from both apps at once.
 Guest mode (above) avoids that. Moving the old desktop runner's Tether data (queues, keys) into the
-runner a host switched to is a merge tool, not written yet. Several Macs joining a runner a Mac
+runner a host switched to is `runner/scripts/merge-runner-state.ts`, run by hand (README "Moving a
+host to one runner") or from the host page's guided steps (above). Several Macs joining a runner a Mac
 installed itself still means Take over. Moving a session to another runner isn't planned now.
 
 ## 4. Domain model

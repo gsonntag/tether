@@ -5,6 +5,7 @@ Status: approved after four review rounds (Codex, Claude, Codex, Claude), 2026-1
 ## Goal
 
 1. **Tether for macOS.** A desktop app in which the user's own computer is the orchestrator. It runs agents on this Mac and on machines reached over SSH. Closing the app does not stop remote work; for local work, the user chooses. No Foliation sign-in.
+   - *v2 note (2026-12-17):* v2 drops "No Foliation sign-in". The Mac app may now sign in with Foliation. This is optional: Settings → Foliation adds the web app's computers through a cloud bridge, can put This Mac on the web app, and can move hosts there with SSH as their fallback. Local mode is unchanged: the local server still never checks a Foliation identity, and the window still uses its per-launch key. See SPEC §3 "Who may connect to the Mac app", SPEC §3a and README "Sign in with Foliation".
 2. **One redesign for web and desktop.** Tether's web UI gets Railyard's look (`~/projects/railway`, product "Railyard"). The web version stays on Foliation and keeps every feature.
 3. **Same harnesses everywhere:** Claude Code, Codex, Antigravity and OpenCode, driven by Tether's existing runner.
 
@@ -18,7 +19,7 @@ Decisions taken (the user accepted the defaults): sidebar as a Runner → projec
 Tether.app (Electron)
  ├─ window: Tether's web UI (web/dist), served by the local server
  ├─ main process: talks to the local server as a privileged client (quit dialog, host flows)
- ├─ local server: server/ in "local mode" (no Foliation), bundled Bun, 127.0.0.1, fixed port
+ ├─ local server: server/ in "local mode" (no Foliation identities; v2: an optional cloud bridge), bundled Bun, 127.0.0.1, fixed port
  ├─ This Mac: a tether runner, run as a launchd agent so it can outlive the app
  └─ SSH hosts: a tether runner on each host, connecting back through `ssh -R` to a Unix socket
 ```
