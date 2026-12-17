@@ -256,6 +256,17 @@ export class Upstreams {
     return this.ups.get(id)?.meta;
   }
 
+  /**
+   * Whether upstream `id` is a cloud app's server: `kind: "cloud"` here (its file, or a TETHER_URL
+   * primary), and connected to a server that said so in its welcome. Both, because the kind alone is
+   * this runner's guess (a TETHER_URL primary is "cloud" whatever it points at) and a server's word
+   * covers only the connection it was said on (shared/peerLink.ts isMacPeer).
+   */
+  cloudApp(id: string): boolean {
+    const u = this.ups.get(id);
+    return !!u && u.meta.kind === "cloud" && u.conn.cloudApp;
+  }
+
   /** Whether that upstream's server said its token was revoked (and no new one was read since). */
   revoked(id: string): boolean {
     return this.ups.get(id)?.conn.revoked ?? false;

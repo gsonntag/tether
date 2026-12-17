@@ -391,6 +391,7 @@ export function createRunner(o: RunnerOptions) {
         const m = u === INTERNAL ? undefined : up.meta(u);
         return { runnerId: idFor(u), ...(m?.runnerId && m.appUrl ? { appUrl: m.appUrl } : {}) };
       },
+      cloudApp: (u: string) => u !== INTERNAL && up.cloudApp(u),
       runnerInfo: {
         add: (f: (upstream: string) => Partial<RunnerInfo>) => {
           helloExtras.add(f);

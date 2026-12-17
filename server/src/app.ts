@@ -105,7 +105,7 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
   const identify = opts.identify ?? viewerFrom;
   const owners = opts.owners ?? null;
   // In the desktop app every runner is the person's (This Mac and its SSH hosts): their sessions may reach each other (shared/peerLink.ts).
-  const relay = opts.relay ?? new Relay({ log, push: opts.push, owners, build: opts.build, peerLinks: !!local, appNotices: !!local });
+  const relay = opts.relay ?? new Relay({ log, push: opts.push, owners, build: opts.build, peerLinks: !!local, appNotices: !!local, cloud: !local });
   /**
    * Who may open the app: its owners, people it is shared with (editors and viewers, who see only
    * the runners shared with them: shared/access.ts), and with an owner map, anyone it lists

@@ -77,6 +77,8 @@ export class Connection {
   private lastHeard = 0;
   private stopped = false;
   private ready = false;
+  /** this connection's server said in its welcome that it is a cloud app's (shared/protocol.ts) */
+  private cloud = false;
   private helloName = "";
   /** the last runner-id refusal explained in the log, so retries don't repeat it */
   private idRefusal = "";
@@ -101,6 +103,14 @@ export class Connection {
 
   get connected() {
     return this.ready;
+  }
+
+  /**
+   * Connected, to a server that said in its welcome that it is a cloud app's, not the desktop app's
+   * local one (shared/peerLink.ts isMacPeer). Per connection: a redial to another server asks again.
+   */
+  get cloudApp(): boolean {
+    return this.ready && this.cloud;
   }
 
   /** The server said this connection's token was revoked, and no other token has been read since. */
@@ -237,6 +247,7 @@ export class Connection {
         // Connected only now, and only now is the backoff reset: a server that accepts the socket
         // but refuses the hello must not be retried every second.
         this.ready = true;
+        this.cloud = m.cloud === true;
         this.attempt = 0;
         this.idRefusal = "";
         // Said by the onState below (every other server hears hello again).
@@ -335,6 +346,7 @@ export class Connection {
     if (!sock || this.ws !== sock) return;
     this.ws = undefined;
     clearInterval(this.heartbeat);
+    this.cloud = false;
     if (this.ready) {
       this.ready = false;
       this.opts.onState?.(false);

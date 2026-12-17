@@ -29,6 +29,39 @@ const OPS: ReadonlySet<string> = new Set<PeerLinkOp>(["list", "deliver", "start"
 export const MAC_RUNNER_ID = "runner-local";
 
 /**
+ * This Mac's runner on a cloud web app (Foliation, foliation-signin §3): its cloud upstream's own id
+ * there, `runner-mac-<slug>` (core/upstreams.ts `runnerId`). Never with `:`: a token named
+ * `runner-mac-x` may also claim `runner-mac-x:<anything>` (server/src/runnerIds.ts), and those
+ * aren't the Mac.
+ */
+export const MAC_CLOUD_ID = /^runner-mac-[a-z0-9-]+$/;
+
+/**
+ * Whether a peer frame the server says is from runner `from` comes from the person's Mac (#250's
+ * levels: the Mac starts sessions on its hosts without asking).
+ *
+ * - Through any server but a cloud app's (`cloud` false): only `runner-local`, as above.
+ * - Through a cloud app's server (`cloud`: the upstream is `kind: "cloud"` and its server said so in
+ *   `welcome`, core/upstreams.ts cloudApp): only `runner-mac-*`. There a runner id is the name of
+ *   the Foliation service token it connected with (runnerIds.ts: a token named N claims N or
+ *   `N:*`, and the owner token `runner` can never claim a `runner-` id), and only the app's owners
+ *   (and org admins) mint service tokens, picking their names. Those people can already run
+ *   anything on every runner of the app from the web, so letting a token they named `runner-mac-*`
+ *   start sessions on a host adds no power. The relay forwards peer frames only between one
+ *   person's runners (relay.ts sameTenant). Whoever mints them keeps the prefix to Macs: a host's
+ *   token is never named `runner-mac-*` (desktop/electron/hosts.cjs runnerIdFor), or that host
+ *   would pass as the Mac to the others.
+ * - Not on a local server, whatever its kind says: there token names come from the desktop app's
+ *   host names (a host called mac-mini was `runner-mac-mini` before hosts.cjs avoided it) or from
+ *   whoever edits the token file, and a runner whose TETHER_URL points at one still calls it
+ *   "cloud" (runner/src/index.ts). Only the server's own word (`welcome.cloud`) counts; a server
+ *   that doesn't say it (an older one, the desktop app's) leaves the rule off.
+ * - `runner-local` through a cloud app isn't the Mac: the Mac is `runner-mac-*` there (a cloud
+ *   upstream file may not use `runner-local`), and nothing on the web app ties that name to the Mac.
+ */
+export const isMacPeer = (from: string, cloud: boolean): boolean => (cloud ? MAC_CLOUD_ID.test(from) : from === MAC_RUNNER_ID);
+
+/**
  * What agents on the person's other computers may do on a runner (Settings → Runners, the Mac app):
  * `none`: its sessions aren't listed to or reachable from them; `message`: they may list and message
  * its sessions; `start`: also start a session there, each start asked of the person first. A start
@@ -44,9 +77,10 @@ export const isPeerAccess = (v: unknown): v is PeerAccess => typeof v === "strin
 export const peerAccessOf = (setting: unknown, runnerId: string): PeerAccess => (isPeerAccess(setting) ? setting : defaultPeerAccess(runnerId));
 
 /**
- * A start an agent on another computer asked for, waiting for the person (RunnerInfo.peerStarts,
- * only to the server it came through, so only that Mac's window shows it). Answered with the
- * `answerPeerStart` op; declined by itself at `expiresAt`.
+ * A start an agent on another computer asked for, waiting for the person (RunnerInfo.peerStarts, in
+ * the hello to every server the runner serves, each showing it to the runner's owners only: the
+ * Mac's window and the web app alike). Answered with the `answerPeerStart` op from any of them, the
+ * first answer winning; declined by itself at `expiresAt`.
  */
 export interface PeerStartRequest {
   id: string;

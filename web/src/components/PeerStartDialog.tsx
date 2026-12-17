@@ -153,7 +153,8 @@ export function usePeerStartBannerDue(): boolean {
 
 /**
  * The person's yes or no to a start an agent on another of their computers asked for (SPEC §9a,
- * RunnerInfo.peerStarts): the Mac app only. One at a time, oldest first; the runner declines it by
+ * RunnerInfo.peerStarts): wherever the person owns the runner (the Mac app, the web app; the first
+ * answer anywhere wins, and the request leaves every list). One at a time, oldest first; the runner declines it by
  * itself when its time is up, and the list follows the runner's hello. Always easy to leave: Later
  * (or Escape) puts it in the banner; "Ignore requests for" hides that runner's until Tether restarts.
  */

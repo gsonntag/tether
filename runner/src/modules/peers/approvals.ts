@@ -1,7 +1,10 @@
 // Starts that agents on the person's other computers ask for (SPEC §9a, tether_start with
 // `computer`) on a runner set to "Start sessions here, ask me first": each waits here for the
-// person's yes or no in the Mac app, shown through the runner's hello (RunnerInfo.peerStarts) to
-// the one server it came through, and as a notification. No answer within APPROVAL_MS is a no.
+// person's yes or no, shown through the runner's hello (RunnerInfo.peerStarts) to every server it
+// serves (each shows it to the runner's owners only: the Mac's window, the web app), and as a
+// notification. Any of them may answer (`answerPeerStart`, owners only there); the first answer
+// wins and the request leaves every server's list at once, so a second answer finds nothing. No
+// answer within APPROVAL_MS is a no.
 //
 // Limits per computer asking: PENDING_PER_SOURCE waiting at once and ASKS_PER_SOURCE in RATE_MS
 // (asked, whatever the answer, failed ones too), and PENDING_MAX for all, so an agent can't bury the
@@ -25,7 +28,7 @@ export type Decision = "approved" | "declined" | "expired" | "cancelled";
 
 interface Waiting {
   req: PeerStartRequest;
-  /** the server it came through: only that one shows it, and only that one's answer counts */
+  /** the server it came through: the asker's answer goes back that way, so it is withdrawn when the asker leaves it (prune) */
   upstream: string;
   /** what the asker calls it, so it can take it back (cancelStart) */
   ticket: string;
@@ -41,6 +44,8 @@ export class StartApprovals {
   private held = new Map<string, number>();
   /** `<runner>\n<ticket>` taken back after the answer */
   private late = new Set<string>();
+  /** how requests no longer waiting ended, so a second answer (from another server) says why it came too late */
+  private ended = new Map<string, Decision>();
   private seq = 0;
 
   constructor(
@@ -117,11 +122,17 @@ export class StartApprovals {
     return { id, decided };
   }
 
-  /** The person's answer, from server `upstream`: only the one the request came through may answer it. */
-  answer(id: string, approve: boolean, upstream: string, any = false) {
+  /**
+   * The person's answer, from any server (each lets only the runner's owners send it). The first
+   * answer settles it; any later one, from wherever, is refused.
+   */
+  answer(id: string, approve: boolean) {
     const w = this.waiting.get(id);
-    if (!w) throw new Error("That request isn't waiting any more: it was answered, withdrawn or timed out.");
-    if (!any && w.upstream !== upstream) throw new Error("That request came through another app: answer it there.");
+    if (!w) {
+      const d = this.ended.get(id);
+      if (d === "approved" || d === "declined") throw new Error(`That request was already ${d === "approved" ? "approved" : "declined"} (maybe in another window).`);
+      throw new Error("That request isn't waiting any more: it was answered, withdrawn or timed out.");
+    }
     this.settle(id, approve ? "approved" : "declined");
   }
 
@@ -144,9 +155,9 @@ export class StartApprovals {
     for (const [id, w] of [...this.waiting]) if (!reachable(w.req.fromRunner.id, w.upstream)) this.settle(id, "cancelled");
   }
 
-  /** What waits, for server `upstream`'s windows. */
-  list(upstream: string): PeerStartRequest[] {
-    return [...this.waiting.values()].filter((w) => w.upstream === upstream).map((w) => w.req);
+  /** What waits, for every server's windows (whichever server each came through). */
+  list(): PeerStartRequest[] {
+    return [...this.waiting.values()].map((w) => w.req);
   }
 
   /** Every request waiting (tests, shutdown). */
@@ -164,6 +175,8 @@ export class StartApprovals {
     if (!w) return;
     this.waiting.delete(id);
     clearTimeout(w.timer);
+    this.ended.set(id, d);
+    if (this.ended.size > 200) this.ended.delete(this.ended.keys().next().value!);
     w.done(d);
     this.o.changed();
   }

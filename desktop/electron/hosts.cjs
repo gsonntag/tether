@@ -59,15 +59,21 @@ function cleanName(name, alias) {
   return n || alias.replace(/^.*@/u, '');
 }
 
-/** `runner-<hostname-slug>`, unique among `taken`. */
+/**
+ * `runner-<hostname-slug>`, unique among `taken`. Never `runner-mac-…`: through a cloud web app that
+ * prefix is the person's Mac, which starts sessions on hosts without asking (shared/peerLink.ts
+ * isMacPeer), and a host keeps its id when it moves there. A host called mac or mac-… is
+ * `runner-host-mac…`.
+ */
 function runnerIdFor(hostname, taken) {
-  const slug =
+  let slug =
     String(hostname || 'host')
       .toLowerCase()
       .replace(/\..*$/u, '')
       .replace(/[^a-z0-9-]+/gu, '-')
       .replace(/^-+|-+$/gu, '')
       .slice(0, 32) || 'host';
+  if (slug === 'mac' || slug.startsWith('mac-')) slug = `host-${slug}`.slice(0, 32).replace(/-+$/u, '');
   let id = `runner-${slug}`;
   for (let n = 2; taken.has(id) || id === 'runner-local'; n++) id = `runner-${slug}-${n}`;
   return id;

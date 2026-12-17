@@ -70,7 +70,8 @@ test("malformed runner and browser frames are dropped and the server keeps worki
   for (const j of ['{"t":"rpc","id":"1","runnerId":"u1","op":"ping","args":"x"}', '{"t":"rpc"}', "{"]) browser.ws.send(j);
   runner.ws.send(JSON.stringify(hello));
   await until(() => browser.frames.some((m) => m.t === "runners" && m.runners.length === 1));
-  expect(runner.frames).toContainEqual({ t: "welcome" });
+  // Not the desktop app's local server: it says so (shared/peerLink.ts isMacPeer).
+  expect(runner.frames).toContainEqual({ t: "welcome", cloud: true });
   // A malformed rpc whose id parses is answered at once instead of timing out.
   browser.ws.send('{"t":"rpc","id":"bad1","runnerId":"u1","op":7}');
   await until(() => browser.frames.some((m) => m.t === "result" && m.id === "bad1"));

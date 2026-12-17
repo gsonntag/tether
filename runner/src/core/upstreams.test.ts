@@ -38,7 +38,7 @@ async function until(cond: () => boolean, ms = 8000) {
 }
 
 /** A stand-in for a relay: records what the runner sends, and talks back. */
-function fakeServer(token: string, o: { onHello?: (ws: ServerWebSocket<unknown>) => boolean; push?: PushKeys; tokens?: () => string[] } = {}) {
+function fakeServer(token: string, o: { onHello?: (ws: ServerWebSocket<unknown>) => boolean; push?: PushKeys; tokens?: () => string[]; cloud?: () => boolean } = {}) {
   const frames: any[] = [];
   const results = new Map<string, any>();
   let sock: ServerWebSocket<unknown> | undefined;
@@ -59,7 +59,7 @@ function fakeServer(token: string, o: { onHello?: (ws: ServerWebSocket<unknown>)
         const m = JSON.parse(String(raw));
         frames.push(m);
         if (m.t === "ping") ws.send(JSON.stringify({ t: "pong" }));
-        if (m.t === "hello" && (o.onHello?.(ws) ?? true)) ws.send(JSON.stringify({ t: "welcome", ...(o.push ? { push: o.push } : {}) }));
+        if (m.t === "hello" && (o.onHello?.(ws) ?? true)) ws.send(JSON.stringify({ t: "welcome", ...(o.push ? { push: o.push } : {}), ...(o.cloud?.() ? { cloud: true } : {}) }));
         if (m.t === "result") results.set(m.id, m);
       },
       close: (ws) => void (sock === ws && (sock = undefined)),
@@ -994,5 +994,48 @@ describe("a cloud upstream's own runner id and name (foliation-signin T1)", () =
     await Bun.sleep(300);
     expect(A.dials).toBe(dials);
     expect(logs.some((l) => l.startsWith("the server says this runner's token is no longer valid"))).toBe(true);
+  });
+});
+
+describe("a cloud app's server, by its own word (foliation-signin T8)", () => {
+  // Through a cloud app's server, `runner-mac-*` is the person's Mac (shared/peerLink.ts isMacPeer):
+  // only where this runner calls the upstream "cloud" and that server said so in its welcome.
+  test("kind cloud and the server's welcome, both; a drop forgets it until the next welcome", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tether-upstreams-cloudapp-"));
+    const prefsFile = join(dir, "runner.json");
+    saveConfig({ runnerId: "runner-dev" }, prefsFile);
+    const says = { a: false, b: true, c: true };
+    const T = "token-0123456789abcdef";
+    // A: the primary, "cloud" by TETHER_URL's guess (a local server, say). B: a desktop file whose server says cloud. C: a cloud file.
+    const A = fakeServer(T, { cloud: () => says.a });
+    const B = fakeServer(T, { cloud: () => says.b });
+    const C = fakeServer(T, { cloud: () => says.c });
+    const updir = join(dir, "upstreams.d");
+    mkdirSync(updir, { mode: 0o700 });
+    writeUpstream(updir, "desktop-b", { url: B.url, token: T, kind: "desktop", label: "Tether on mac" });
+    writeUpstream(updir, "cloud-c", { url: C.url, token: T, kind: "cloud", label: "tether--me.example.dev" });
+    const r = createRunner({ url: A.url, token: T, primaryMeta: { kind: "cloud", label: "127.0.0.1" }, upstreamsDir: updir, upstreamsScanMs: 40, runnerId: "runner-dev", name: "dev", version: "0", detectHarnesses: async () => [], prefsFile, log: () => {}, connection: { backoff: () => 40, dialTimeoutMs: 1000 } });
+    stops.push(() => r.stop());
+    await r.start();
+    await until(() => ["primary", "desktop-b", "cloud-c"].every((u) => r.upstreams.connected(u)));
+    // A "cloud" primary whose server doesn't say so (a local one, an older one): not a cloud app's.
+    expect(r.upstreams.cloudApp(PRIMARY)).toBe(false);
+    // A server that says so, but a desktop upstream here: not either.
+    expect(r.upstreams.cloudApp("desktop-b")).toBe(false);
+    expect(r.upstreams.cloudApp("cloud-c")).toBe(true);
+    expect(r.look.cloudApp!("cloud-c")).toBe(true);
+    expect(r.look.cloudApp!("internal")).toBe(false);
+    expect(r.upstreams.cloudApp("nope")).toBe(false);
+    // Its word is the connection's: gone with it, and asked again by the next server it reaches.
+    says.c = false;
+    const nc = C.connects;
+    C.drop();
+    await until(() => C.connects > nc && r.upstreams.connected("cloud-c") && C.hellos().length >= 2);
+    expect(r.upstreams.cloudApp("cloud-c")).toBe(false);
+    // The primary's server, now saying so (a real cloud app behind TETHER_URL), counts after its next welcome.
+    says.a = true;
+    const na = A.connects;
+    A.drop();
+    await until(() => A.connects > na && r.upstreams.connected(PRIMARY) && r.upstreams.cloudApp(PRIMARY));
   });
 });
