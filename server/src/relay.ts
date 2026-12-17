@@ -45,6 +45,12 @@ export interface RelayOptions {
   peerLinks?: boolean;
   /** runners' notifications go to the browsers that see them (the desktop app shows them). On in local mode. */
   appNotices?: boolean;
+  /**
+   * Runner ids never linked as peers: neither listed to others nor able to send or receive peer
+   * frames. The web app passes MAC_RUNNER_ID: only the Mac's own server guarantees which token holds
+   * that id, and runners trust it to start sessions without asking (shared/peerLink.ts).
+   */
+  unlinkedPeerIds?: readonly string[];
 }
 
 /** A browser socket's sign-in lasts this long from connecting, then as long as its latest ticket. */
@@ -152,7 +158,10 @@ export class Relay {
     this.owners = opts.owners ?? null;
     this.peerLinks = !!opts.peerLinks;
     this.appNotices = !!opts.appNotices;
+    this.unlinked = new Set(opts.unlinkedPeerIds ?? []);
   }
+
+  private readonly unlinked: ReadonlySet<string>;
 
   private readonly peerLinks: boolean;
   private readonly appNotices: boolean;
@@ -163,7 +172,8 @@ export class Relay {
   private sendPeerRunners() {
     if (!this.peerLinks) return;
     for (const [id, r] of this.runners) {
-      const others = [...this.runners.values()].filter((o) => o.info.id !== id && this.sameTenant(r, o)).map((o) => ({ id: o.info.id, name: o.info.name }));
+      if (this.unlinked.has(id)) continue;
+      const others = [...this.runners.values()].filter((o) => o.info.id !== id && !this.unlinked.has(o.info.id) && this.sameTenant(r, o)).map((o) => ({ id: o.info.id, name: o.info.name }));
       const frame = JSON.stringify({ t: "peerRunners", runners: others } satisfies ServerToRunner);
       if (this.peersSent.get(id) === frame) continue;
       this.peersSent.set(id, frame);
@@ -496,7 +506,8 @@ export class Relay {
         // Only between runners of one person, and only where peer links are on; anything else answers like an offline runner.
         const from = this.runners.get(runnerId)!;
         const to = this.runners.get(m.to);
-        if (this.peerLinks && to && to !== from && this.sameTenant(from, to)) return this.out(to.sock, { t: "peer", from: runnerId, m: m.m });
+        const linked = this.peerLinks && !this.unlinked.has(runnerId) && !this.unlinked.has(m.to);
+        if (linked && to && to !== from && this.sameTenant(from, to)) return this.out(to.sock, { t: "peer", from: runnerId, m: m.m });
         if (m.m.k === "req") this.out(sock, { t: "peer", from: m.to, m: { k: "res", rid: m.m.rid, ok: false, error: this.peerLinks ? "That computer isn't connected." : "Sessions on other computers can be reached only through Tether on your Mac." } });
         return;
       }

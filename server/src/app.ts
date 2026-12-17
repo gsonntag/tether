@@ -9,6 +9,7 @@ import { Relay } from "./relay";
 import { listedTenant, type RunnerOwners } from "./tenancy";
 import { localCsp, localHostOk, localOriginOk, serveStatic } from "./local";
 import type { CloudBridge, CloudPairing } from "./cloudBridge";
+import { MAC_RUNNER_ID } from "../../shared/peerLink";
 import { chmodSync, existsSync, lstatSync, unlinkSync } from "node:fs";
 
 type Conn = {
@@ -126,7 +127,8 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
   const identify = opts.identify ?? viewerFrom;
   const owners = opts.owners ?? null;
   // In the desktop app every runner is the person's (This Mac and its SSH hosts): their sessions may reach each other (shared/peerLink.ts).
-  const relay = opts.relay ?? new Relay({ log, push: opts.push, owners, build: opts.build, peerLinks: !!local || !!opts.peerLinks, appNotices: !!local });
+  // On the web app, runner-local is never a peer: which token holds that id is guaranteed only on the Mac (shared/peerLink.ts).
+  const relay = opts.relay ?? new Relay({ log, push: opts.push, owners, build: opts.build, peerLinks: !!local || !!opts.peerLinks, appNotices: !!local, ...(local ? {} : { unlinkedPeerIds: [MAC_RUNNER_ID] }) });
   /**
    * Who may open the app: its owners, people it is shared with (editors and viewers, who see only
    * the runners shared with them: shared/access.ts), and with an owner map, anyone it lists

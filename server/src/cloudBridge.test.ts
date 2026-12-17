@@ -510,6 +510,17 @@ describe("the web app (not local mode)", () => {
     await cloudRunner(on, "runner-alice", "runner-alice");
     await until(() => b.frames.some((m) => m.t === "peerRunners" && m.runners.some((x: any) => x.id === "runner-alice")));
 
+    // runner-local is the Mac only on the Mac's own server: on the web app it is never a peer, so a
+    // token named that can't start sessions elsewhere without asking (shared/peerLink.ts).
+    const fake = await cloudRunner(on, "runner-local", "runner-local");
+    await Bun.sleep(100);
+    expect(b.frames.filter((m) => m.t === "peerRunners").at(-1).runners.map((x: any) => x.id)).toEqual(["runner-alice"]);
+    expect(fake.frames.some((m) => m.t === "peerRunners")).toBe(false);
+    send(fake, { t: "peer", to: "host-b", m: { k: "req", rid: "r1", op: "start", args: {} } });
+    await until(() => fake.frames.some((m) => m.t === "peer" && m.m.k === "res" && m.m.rid === "r1"));
+    expect(fake.frames.find((m) => m.t === "peer").m.ok).toBe(false);
+    expect(b.frames.some((m) => m.t === "peer")).toBe(false);
+
     // Two tenants (an owner map): each runner reaches only its own person's.
     const owners = new Map([["runner", new Set(["o@x"])], ["runner-alice", new Set(["alice@x"])]]);
     const split = cloudApp({ peerLinks: true, owners });
