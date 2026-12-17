@@ -179,7 +179,7 @@ export function ComputersSheet({ status, onClose }: { status: FoliationStatus; o
         )}
         <div className="t-dialog-actions">
           <Button label="Not now" variant="secondary" isDisabled={busy} onClick={onClose} />
-          <Button label={busy ? "Moving…" : "Use Foliation for the ticked"} variant="primary" isDisabled={busy} onClick={() => void apply()} />
+          <Button label={busy ? "Moving…" : "Use Foliation for the ticked"} variant="primary" isDisabled={busy || connecting} onClick={() => void apply()} />
         </div>
       </div>
     </Dialog>
