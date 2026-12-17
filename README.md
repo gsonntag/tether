@@ -223,9 +223,10 @@ keeps working while the app is closed. Every ssh is strict about host keys and i
 
 **Sign in with Foliation** (Settings → Foliation, optional): enter your web app's address (like
 `https://tether--yourorg.foliation.dev`) and **Sign in with Foliation**, then enter the code shown in
-Foliation (**Open Foliation**). With the address Tether asks for access to that web app only; leave
-it empty for a full Foliation login (needed with a Foliation that has no app-scoped sign-in yet; the
-page says which one Tether holds). The login is kept encrypted with the Keychain in the app's data
+Foliation (**Open Foliation**). With the address Tether asks for access to that web app only:
+Foliation's page asks "Allow Tether on <app>?", and an owner of the web app or an admin of its
+organization approves it. Leave the address empty for a full Foliation login (the page says which
+one Tether holds). The login is kept encrypted with the Keychain in the app's data
 folder, never in `fol`'s config. Once signed in, the web app's computers appear in the sidebar. If
 the web app's app tokens are off, the page offers **Turn on for owners**. **Sign out** revokes the
 login in Foliation and forgets it here. `TETHER_FOLIATION_URL` points the app at another Foliation

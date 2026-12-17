@@ -4,10 +4,15 @@
 //
 // - Sign-in is Foliation's device flow (POST /cli/device, then POST /cli/token every `interval`,
 //   slowing down on `slow_down`, ending on `expired_token` / `access_denied`). With a web app
-//   address it asks for an **app-scoped grant** (F0: `grant: {kind: "app", org, app, client_name}`),
-//   which may only mint app user tokens for that app, read and switch on its app tokens, and manage
-//   its runner-* service tokens. A Foliation without grants answers with a plain CLI login (or 400s
-//   the field, and the app asks again without it): the page then says it holds a full login.
+//   address it asks for an **app-scoped grant** (Foliation's shipped F0, contracts/cli-sessions.md:
+//   `grant: {kind: "app", org, app, client_name: "Tether"}`, the Mac's name as `device_label`). Only an
+//   owner of that web app or an admin of its org can approve it, on Foliation's page "Allow Tether on
+//   <app>?". The login may then only read the app, change its `user_tokens` setting, mint app user
+//   tokens for it, manage its `runner-*` service tokens and revoke itself (403 token_scope elsewhere).
+//   Foliation says it honoured the grant by echoing `grant` in the /cli/token answer: a login without
+//   it (a Foliation from before F0, which ignores the field) is revoked at once and not kept, and a
+//   400 (bad_request, invalid_slug) is shown, never retried as a full login. Without an address the
+//   person chose a full login, which finds the web app through /me.
 // - The login (`fol_pat_` + `fol_rt_`, their expiries, when they came, the account, the web app) is
 //   kept in userData/foliation.bin, encrypted with Electron's safeStorage (its key is in the macOS
 //   Keychain). Without encryption the app refuses to sign in, unless the test-only
@@ -51,7 +56,9 @@ const PLAIN_MARK = 'TETHER-TEST-PLAIN-1\n';
 const ACCESS = /^fol_pat_[A-Za-z0-9_-]{16,256}$/;
 const REFRESH = /^fol_rt_[A-Za-z0-9_-]{16,256}$/;
 const USER_TOKEN = /^fol_uat_[A-Za-z0-9_-]{16,256}$/;
-const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+/** Foliation's org and app slugs (store.ValidSlug): 1-30 lower-case letters, digits and single dashes. */
+const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?$/;
+const SLUG = { test: (s) => typeof s === 'string' && SLUG_RE.test(s) && !s.includes('--') };
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const DEAD_REFRESH = new Set(['refresh_expired', 'refresh_reused', 'refresh_invalid']);
 /** At most this many orgs are searched for the web app after a full login. */
@@ -228,7 +235,7 @@ const ms = (iso) => {
  *
  * @param {{
  *   userData: string, safeStorage: any, env?: object, fetch?: typeof fetch, now?: () => number,
- *   log?: (l: string) => void, clientName?: string, version?: string,
+ *   log?: (l: string) => void, clientName?: string, deviceLabel?: string, version?: string,
  *   macRunnerId?: () => string | undefined,
  *   setTimeout?: typeof setTimeout, clearTimeout?: typeof clearTimeout,
  *   minPollMs?: number, slowDownMs?: number, quickRetryMs?: number[], retryMinMs?: number, retryMaxMs?: number,
@@ -257,7 +264,10 @@ class Foliation extends EventEmitter {
     this.now = o.now ?? Date.now;
     this.setT = o.setTimeout ?? setTimeout;
     this.clearT = o.clearTimeout ?? clearTimeout;
+    /** grant.client_name: Foliation's consent page asks "Allow <clientName> on <app>?" */
     this.clientName = (o.clientName || 'Tether').slice(0, 64);
+    /** device_label: which Mac, in Foliation's sessions list (`Tether · <app> · <label>`); never on the consent page */
+    this.deviceLabel = String(o.deviceLabel || this.clientName).slice(0, 64);
     /** the login (foliation.bin), in memory */
     this.rec = undefined;
     this.state = 'signedOut';
@@ -308,7 +318,6 @@ class Foliation extends EventEmitter {
     if (rec) {
       out.account = { email: rec.user.email, name: rec.user.name || '' };
       out.login = rec.grant ? 'app' : 'full';
-      if (!rec.grant) out.grantAsked = !!rec.grantAsked;
       if (rec.app) out.app = { org: rec.app.org, slug: rec.app.slug, url: rec.app.url ?? null };
       out.link = this.link ?? null;
       if (this.userTokens) out.userTokens = this.userTokens;
@@ -632,17 +641,14 @@ class Foliation extends EventEmitter {
     this.set('signingIn');
     try {
       const base = this.defaultBase;
-      let scoped = !!target;
+      const scoped = !!target;
       const grant = target ? { grant: { kind: 'app', org: target.org, app: target.slug, client_name: this.clientName } } : {};
-      let r = await this.http('POST', '/cli/device', { body: grant, base, signal: flow.abort.signal });
-      if (target && r.status === 400 && r.code === 'invalid_slug') throw new Error("Foliation doesn't accept that web app address.");
-      if (target && r.status === 400) {
-        // A Foliation from before app grants: a plain login (the page says so).
-        this.log('foliation: this Foliation has no app-scoped sign-in; asking for a full login');
-        scoped = false;
-        r = await this.http('POST', '/cli/device', { body: {}, base, signal: flow.abort.signal });
-      }
+      const r = await this.http('POST', '/cli/device', { body: grant, base, signal: flow.abort.signal });
       if (this.flow !== flow) return this.status();
+      // Foliation checks only the grant's syntax here (the app itself when it is approved). A 400 is
+      // never asked again without the grant: that would turn it into a full login.
+      if (target && r.status === 400 && r.code === 'invalid_slug') throw new Error("Foliation doesn't accept that web app address.");
+      if (target && r.status === 400) throw new Error(`Foliation refused the sign-in for ${target.org}/${target.slug}${r.message ? `: ${String(r.message).slice(0, 200)}` : '.'}`);
       const j = r.json;
       if (r.status !== 200 || !j || typeof j.device_code !== 'string' || typeof j.user_code !== 'string') throw new Error(r.message || `Foliation answered ${r.status}`);
       let uri;
@@ -681,7 +687,7 @@ class Foliation extends EventEmitter {
       if (this.now() >= d.expiresAt) return this.flowEnded(flow, 'expired');
       let r;
       try {
-        r = await this.http('POST', '/cli/token', { body: { device_code: d.deviceCode, ...(label ? { device_label: this.clientName } : {}) }, base: d.base, signal: flow.abort.signal });
+        r = await this.http('POST', '/cli/token', { body: { device_code: d.deviceCode, ...(label ? { device_label: this.deviceLabel } : {}) }, base: d.base, signal: flow.abort.signal });
       } catch {
         if (!live()) return;
         continue;
@@ -752,6 +758,12 @@ class Foliation extends EventEmitter {
     const t = this.tokens(j);
     if (!t || !j.user || typeof j.user.email !== 'string') return this.flowEnded(flow, 'error', 'Foliation answered with something that is not a login.');
     const grant = j.grant && j.grant.kind === 'app' && SLUG.test(j.grant.org ?? '') && SLUG.test(j.grant.app ?? '') ? { org: j.grant.org, app: j.grant.app, client_name: String(j.grant.client_name ?? '') } : null;
+    if (flow.target && !grant) {
+      // Asked for one web app, given a full login (a Foliation from before app grants ignores the
+      // field): never kept. Revoked at once; the person can sign in without an address on purpose.
+      void this.http('DELETE', '/cli/token', { token: t.access, base: flow.device.base }).catch(() => {});
+      return this.flowEnded(flow, 'error', `${new URL(flow.device.base).host} gave Tether a full Foliation login instead of one for ${flow.target.org}/${flow.target.slug} only, so Tether didn't keep it. Leave the address empty to sign in with a full login on purpose.`);
+    }
     const rec = {
       v: 1,
       loginId: randomUUID(),
@@ -759,8 +771,6 @@ class Foliation extends EventEmitter {
       ...t,
       user: { id: String(j.user.id ?? ''), email: j.user.email, name: String(j.user.name ?? '') },
       grant,
-      /** whether an app grant was asked for (a full login then means this Foliation has none) */
-      grantAsked: !!flow.target,
       app: null,
     };
     try {
@@ -776,10 +786,8 @@ class Foliation extends EventEmitter {
     this.log(`foliation: signed in (${grant ? `app grant for ${grant.org}/${grant.app}` : 'full login'})`);
     this.set('signedIn');
     this.every();
-    // The grant's web app, or the one named (a Foliation without grants gave a full login), is
-    // checked and its address kept; with neither, a full login looks for it.
-    const target = grant ? { org: grant.org, slug: grant.app } : flow.target;
-    if (target) return void this.useApp(target).catch((e) => this.afterError('useApp', e));
+    // The grant's web app is checked and its address kept; a full login looks for it.
+    if (grant) return void this.useApp({ org: grant.org, slug: grant.app }).catch((e) => this.afterError('useApp', e));
     void this.resume();
   }
 

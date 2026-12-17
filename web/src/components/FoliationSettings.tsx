@@ -124,7 +124,7 @@ export function FoliationView({ status: s, actions }: { status: FoliationStatus;
             <input className="t-search" placeholder="https://tether--yourorg.foliation.dev" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={address} disabled={busy} onChange={(e) => setAddress(e.currentTarget.value)} />
           </label>
           <div className="t-credential-hint">
-            With the address, Tether asks Foliation for access to that web app only. Leave it empty to sign in with your full Foliation login, and Tether finds the web app for you.
+            With the address, Tether asks Foliation for access to that web app only; an owner of the web app or an admin of its organization approves it. Leave it empty to sign in with your full Foliation login, and Tether finds the web app for you.
           </div>
           {!s.keychain && <div className="t-inline-status error">This Mac's Keychain isn't available to Tether, so it can't keep a Foliation sign-in safely.</div>}
           {s.keychain === "plain" && <div className="t-inline-status">Test mode: the sign-in is kept without encryption.</div>}
@@ -161,7 +161,7 @@ export function FoliationView({ status: s, actions }: { status: FoliationStatus;
               </div>
               {d.scoped ? (
                 <div className="t-credential-hint">
-                  Check that the page says “Allow {d.clientName} on {appSlug}?” An older Foliation asks “Sign in to the Foliation CLI?” instead: that is a full login, with everything your account can do.
+                  Check that the page says “Allow {d.clientName} on {appSlug}?” and names the app {d.app}. Only an owner of {d.app} or an admin of its organization can approve it.
                 </div>
               ) : (
                 <div className="t-credential-hint">
@@ -268,11 +268,10 @@ export function FoliationView({ status: s, actions }: { status: FoliationStatus;
           <dt>Access</dt>
           <dd>
             {s.login === "app" ? (
-              <>This web app only: Tether may get app tokens for it and manage its runner tokens, nothing else.</>
+              <>This web app only: Tether may read it, get app tokens for it, change who may get them, and add or remove computers (runner tokens). Nothing else, and no other app.</>
             ) : (
               <>
-                Full Foliation login: Tether can do anything your account can, in every organization.{" "}
-                {s.grantAsked ? `${s.foliation} doesn't offer a sign-in for one web app yet.` : "Sign out and sign in with the web app's address for access to that web app only."}
+                Full Foliation login: Tether can do anything your account can, in every organization. Sign out and sign in with the web app's address for access to that web app only.
               </>
             )}
           </dd>

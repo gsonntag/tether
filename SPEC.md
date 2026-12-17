@@ -239,10 +239,17 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
 - **Sign in with Foliation (Settings → Foliation, `desktop/electron/foliation.cjs`).** Only in the
   desktop app (local mode with `window.tetherDesktop.foliation`). Foliation's device flow: the page
   shows the code in large type and **Open Foliation** (Foliation's own `/cli/verify`; a page on another
-  site is refused). With a web app address it asks for an **app-scoped grant**
-  (`grant: {kind: "app", org, app, client_name: "Tether on <Mac>"}`: app user tokens for that app, its
-  app-token setting and its `runner-*` service tokens, nothing else); without one, or from a Foliation
-  without grants, it is a full `fol`-style login, and the page says which it holds. A full login finds
+  site is refused). With a web app address it asks for Foliation's **app-scoped grant** (shipped,
+  Foliation's contracts/cli-sessions.md "App-scoped device grants": `POST /cli/device`
+  `{grant: {kind: "app", org, app, client_name: "Tether"}}`, the Mac's name as `device_label` at
+  `/cli/token`). Foliation's page asks "Allow Tether on <app>?" and only an owner of the app or an
+  admin of its org can approve it (anyone else sees "Cannot approve sign-in"; the code runs out). The
+  login may then only read the app, change its `user_tokens` setting, mint app user tokens for it,
+  list/create/revoke/rotate its `runner-*` service tokens and revoke itself; anything else is
+  `403 token_scope`. Foliation says it honoured the grant by echoing `grant` in the `/cli/token`
+  answer: a login without it (a Foliation from before the grant ignores the field) is revoked at once
+  and not kept, and a `400` (`bad_request`, `invalid_slug`) is shown, never retried without the
+  grant. With no address the person asked for a full `fol`-style login, and the page says so; it finds
   the web app through `/me` (apps named `tether`; several: the person picks; none: an address).
   - The login (`fol_pat_`, `fol_rt_`, expiries, the account, the web app) lives only in main, in
     `userData/foliation.bin`, encrypted with Electron's `safeStorage` (key in the macOS Keychain). No
