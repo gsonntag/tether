@@ -47,6 +47,8 @@ function startFakeFoliation(opts = {}) {
     clockSkew: 0, // how far Foliation's clock (and its answers) are ahead of the Mac's
     serviceTokens: 'allowed', // allowed | disabled (the org policy)
     rotate: true, // false: a Foliation without POST …/service-tokens/{id}/rotate
+    loseAnswer: 0, // the next N service token creates/rotates happen, but their answer is lost
+    svcDelayMs: 0, // service token creates/rotates answer this much later
     ...opts,
   };
   let offset = 0;
@@ -238,7 +240,8 @@ function startFakeFoliation(opts = {}) {
       uats.set(token, { family: who.family, app: `${a.org}/${a.slug}`, expiresAt });
       return send(res, 201, { token, expires_at: new Date(expiresAt + o.clockSkew).toISOString(), app: { org: a.org, slug: a.slug, host: new URL(appUrl(a)).host } });
     }
-    if (rest === '/service-tokens' && req.method === 'GET') return send(res, 200, [...svc.entries()].filter(([, s]) => s.app === `${a.org}/${a.slug}` && (!scoped || s.name.startsWith('runner-'))).map(([id, s]) => ({ id, name: s.name, role: s.role, expires_at: new Date(s.expiresAt).toISOString() })));
+    if (rest === '/service-tokens' && req.method === 'GET') return send(res, 200, [...svc.entries()].filter(([, s]) => s.app === `${a.org}/${a.slug}` && (!scoped || s.name.startsWith('runner-'))).map(([id, s]) => ({ id, name: s.name, role: s.role, created_at: new Date(s.createdAt ?? 0).toISOString(), expires_at: new Date(s.expiresAt).toISOString(), status: s.expiresAt > now() ? 'live' : 'expired' })));
+    if (o.svcDelayMs && req.method === 'POST' && /^\/service-tokens/.test(rest)) await new Promise((r) => setTimeout(r, o.svcDelayMs));
     if (rest === '/service-tokens' && req.method === 'POST') {
       if (a.role !== 'owner') return err(res, 403, 'forbidden');
       if (o.serviceTokens === 'disabled') return err(res, 403, 'service_tokens_disabled');
@@ -249,9 +252,10 @@ function startFakeFoliation(opts = {}) {
       if (mine.length >= 20) return err(res, 409, 'limit_service_tokens');
       const id = randomUUID();
       const token = rand('fol_svc_');
-      const s = { app: `${a.org}/${a.slug}`, name: body.name, role: body.role ?? 'editor', expiresAt: now() + (body.expires_in_days ?? 365) * DAY, token };
+      const s = { app: `${a.org}/${a.slug}`, name: body.name, role: body.role ?? 'editor', createdAt: now(), expiresAt: now() + (body.expires_in_days ?? 365) * DAY, token };
       svc.set(id, s);
-      return send(res, 201, { id, name: s.name, role: s.role, expires_at: new Date(s.expiresAt).toISOString(), token });
+      if (o.loseAnswer) return o.loseAnswer--, req.socket.destroy();
+      return send(res, 201, { id, name: s.name, role: s.role, created_at: new Date(s.createdAt).toISOString(), expires_at: new Date(s.expiresAt).toISOString(), token });
     }
     const rot = /^\/service-tokens\/([^/]+)\/rotate$/.exec(rest);
     if (rot && req.method === 'POST' && o.rotate) {
@@ -262,9 +266,10 @@ function startFakeFoliation(opts = {}) {
       if (scoped && !old.name.startsWith('runner-')) return err(res, 403, 'token_scope');
       svc.delete(rot[1]);
       const id = randomUUID();
-      const s = { ...old, expiresAt: now() + (body.expires_in_days ?? 365) * DAY, token: rand('fol_svc_') };
+      const s = { ...old, createdAt: now(), expiresAt: now() + (body.expires_in_days ?? 365) * DAY, token: rand('fol_svc_') };
       svc.set(id, s);
-      return send(res, 201, { id, name: s.name, role: s.role, expires_at: new Date(s.expiresAt).toISOString(), token: s.token });
+      if (o.loseAnswer) return o.loseAnswer--, req.socket.destroy();
+      return send(res, 201, { id, name: s.name, role: s.role, created_at: new Date(s.createdAt).toISOString(), expires_at: new Date(s.expiresAt).toISOString(), token: s.token });
     }
     const one = /^\/service-tokens\/([^/]+)$/.exec(rest);
     if (one && req.method === 'DELETE') {

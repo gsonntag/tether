@@ -372,3 +372,72 @@ test('nothing happens signed out, or before a web app is chosen', async () => {
   assert.equal(s.fake.requests.length, 0);
   await assert.rejects(s.mac.setWant(true), /Sign in to Foliation first/);
 });
+
+test('sign out while a token is being made: the mint finishes first and is taken off; nothing is left on Foliation', async () => {
+  const s = await setup({ signIn: false, fake: { svcDelayMs: 300 } });
+  await s.f.signIn('https://tether--acme.localhost');
+  await until('the create under way', () => reqs(s.fake, 'POST', /\/service-tokens$/).length === 1);
+  assert.ok(!existsSync(s.file), 'not there yet');
+  await s.mac.signOut();
+  assert.equal(s.f.state, 'signedOut');
+  assert.ok(!existsSync(s.file));
+  assert.deepEqual(live(s.fake), []);
+  const order = s.fake.requests.filter((r) => r.method === 'DELETE').map((r) => r.path.replace(/[0-9a-f-]{36}$/, '<id>'));
+  assert.deepEqual(order, ['/api/v1/orgs/acme/apps/tether/service-tokens/<id>', '/api/v1/cli/token']);
+  // Nothing queued after the sign-out puts it back.
+  await s.mac.kick();
+  assert.ok(!existsSync(s.file));
+});
+
+test('the file doesn\'t hold the saved token (a crash between a rotation\'s save and the file): replaced, the saved one revoked', async () => {
+  const s = await setup();
+  await onWeb(s);
+  const before = read(s.file).token;
+  const t = read(s.state).mac.token;
+  assert.match(t.hash, /^[0-9a-f]{16}$/);
+  s.mac.save({ token: { ...t, hash: '0123456789abcdef' } });
+  await s.mac.kick();
+  assert.notEqual(read(s.file).token, before);
+  assert.equal(read(s.file).runnerId, NAME);
+  assert.ok(!s.fake.svc.has(t.id), 'the saved one is revoked');
+  assert.deepEqual(live(s.fake), [NAME]);
+});
+
+test('a create whose answer was lost: its token is found by name and time and revoked; the name stays this Mac\'s, one token left', async () => {
+  const s = await setup({ signIn: false, fake: { loseAnswer: 1 } });
+  await s.f.signIn('https://tether--acme.localhost');
+  await until('on the web', () => existsSync(s.file) && !s.mac.busy && !read(s.state).mac.pending, 5000);
+  assert.equal(read(s.file).runnerId, NAME);
+  assert.deepEqual(live(s.fake), [NAME]);
+  assert.deepEqual(s.fake.svcValid(read(s.file).token), { name: NAME, app: 'acme/tether' });
+  // Someone else's token of that name made at another time is never taken for this Mac's.
+  const t = await setup({ signIn: false });
+  t.fake.svc.set('other', { app: 'acme/tether', name: NAME, role: 'editor', createdAt: t.fake.now() - DAY, expiresAt: t.fake.now() + DAY, token: 'fol_svc_otherotherotherother' });
+  t.mac.save({ pending: { name: NAME, org: 'acme', slug: 'tether', at: t.fake.now() } });
+  await t.f.signIn('https://tether--acme.localhost');
+  await until('on the web', () => existsSync(t.file) && !t.mac.busy);
+  assert.equal(read(t.file).runnerId, `${NAME}-2`);
+  assert.ok(t.fake.svc.has('other'));
+});
+
+test('a rotation whose answer was lost: the token it made is found and revoked, one token left under the name', async () => {
+  const s = await setup();
+  await onWeb(s);
+  s.mac.save({ token: { ...read(s.state).mac.token, expiresAt: s.fake.now() + 29 * DAY } });
+  s.fake.options.loseAnswer = 1;
+  await s.mac.kick();
+  await until('settled', () => !s.mac.busy && !read(s.state).mac.pending && read(s.state).mac.token.expiresAt > s.fake.now() + 300 * DAY, 5000);
+  assert.equal(read(s.file).runnerId, NAME);
+  assert.deepEqual(live(s.fake), [NAME]);
+  assert.deepEqual(s.fake.svcValid(read(s.file).token), { name: NAME, app: 'acme/tether' });
+});
+
+test('toggled off with a lost create pending: that token is found and revoked too', async () => {
+  const s = await setup({ signIn: false, fake: { loseAnswer: 1 }, mac: { retryMinMs: 60_000 } });
+  await s.f.signIn('https://tether--acme.localhost');
+  await until('the lost create', () => existsSync(s.state) && !!read(s.state).mac?.pending && /Trying again/.test(s.mac.status().message ?? ''));
+  assert.deepEqual(live(s.fake), [NAME], 'made, its answer lost');
+  await s.mac.setWant(false);
+  assert.deepEqual(live(s.fake), []);
+  assert.equal(read(s.state).mac.pending, undefined);
+});
