@@ -59,8 +59,9 @@ export const CLOSE_RUNNER_ID = 4004;
  */
 export const CLOSE_REAUTH = 4005;
 /**
- * Close code Foliation's edge uses when the credential a socket was opened with stopped working
- * (a revoked service token: reason `service_token_invalid`). A runner's upstream backs off long.
+ * Close code Foliation's edge uses when the credential a socket was opened with stopped working: a
+ * revoked service token (`service_token_invalid`: a runner's upstream backs off long) or app user
+ * token (`user_token_invalid`: the desktop app's cloud bridge, server/src/cloudBridge.ts).
  */
 export const CLOSE_TOKEN_REVOKED = 4401;
 
@@ -170,9 +171,6 @@ export interface RunnerInfo {
  * `revoked` (Foliation closed the link with 4401), `mismatch` (the web app speaks another protocol).
  */
 export type CloudLinkState = "off" | "idle" | "connecting" | "connected" | "unreachable" | "expired" | "signedOut" | "forbidden" | "revoked" | "mismatch";
-
-/** Close code Foliation's edge uses for a socket whose app user or service token was revoked. */
-export const CLOSE_TOKEN_REVOKED = 4401;
 
 /** Another server a runner also serves: what kind, its label, and whether the runner is connected to it now. */
 export interface RunnerUpstream {
