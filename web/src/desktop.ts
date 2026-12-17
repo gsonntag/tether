@@ -291,6 +291,9 @@ export function hostPathLabel(h: Pick<HostView, "path" | "fallback">): string | 
   return undefined;
 }
 
+/** "Through Foliation" → "through Foliation", mid-sentence. */
+export const midSentence = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
+
 /**
  * What the page says about an SSH host whose runner isn't here yet, so its sessions read as on their
  * way, not gone: connecting (at launch, after sleep, a reconnect), failing and trying again (with

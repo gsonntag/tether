@@ -41,7 +41,7 @@ test("each row: a guest the web app lists is ticked (nothing on the host); own-m
   expect(computerRow(host({ onWebApp: false }), "connected")).toMatchObject({ movable: false, ticked: false, note: expect.stringContaining("doesn't list runner-devbox now") });
   expect(computerRow(host({ onWebApp: false }), "connecting")).toMatchObject({ movable: false, note: "Waiting for the web app…" });
   expect(computerRow(host({ setupDone: false }), "connected")).toMatchObject({ movable: false, ticked: false });
-  expect(computerRow(host({ via: "foliation", path: "foliation" }), "connected")).toEqual({ movable: false, ticked: true, note: "Foliation (SSH if Foliation is down) · through foliation" });
+  expect(computerRow(host({ via: "foliation", path: "foliation" }), "connected")).toEqual({ movable: false, ticked: true, note: "Foliation (SSH if Foliation is down) · now through Foliation" });
 });
 
 test("Your computers: Move to Foliation for a guest on the web app; own-mode said so; the web app's other runners with Hide, hidden ones with Show", () => {

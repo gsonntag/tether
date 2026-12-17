@@ -9,14 +9,14 @@ import { useMemo, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { Spinner } from "@astryxdesign/core/Spinner";
-import { bridgeError, foliationBridge, hostPathLabel, hostsBridge, useHosts, VIA_LABEL, viaOf, type FoliationStatus, type HostView } from "../desktop";
+import { bridgeError, foliationBridge, hostPathLabel, midSentence, hostsBridge, useHosts, VIA_LABEL, viaOf, type FoliationStatus, type HostView } from "../desktop";
 import { navigate } from "../route";
 import { useStore } from "../store";
 
 /** What a host's row says, and whether the checklist may tick it. */
 export function computerRow(h: HostView, link: FoliationStatus["link"]): { movable: boolean; ticked: boolean; note: string } {
   const via = viaOf(h);
-  if (via !== "ssh") return { movable: false, ticked: true, note: `${VIA_LABEL[via]}${hostPathLabel(h) ? ` · ${hostPathLabel(h)!.toLowerCase()}` : ""}` };
+  if (via !== "ssh") return { movable: false, ticked: true, note: `${VIA_LABEL[via]}${hostPathLabel(h) ? ` · now ${midSentence(hostPathLabel(h)!)}` : ""}` };
   if (!h.setupDone) return { movable: false, ticked: false, note: "Not set up yet: it stays on SSH." };
   if (h.use !== "guest") return { movable: false, ticked: false, note: `Needs changes on ${h.alias} — coming next. It stays on SSH.` };
   if (h.onWebApp) return { movable: true, ticked: true, note: `Its runner is on the web app already: nothing changes on ${h.alias}.` };

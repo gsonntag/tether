@@ -22,7 +22,7 @@ import { TermView } from "./TermView";
 import { harnessLoginHref, type HarnessLoginStatus } from "../../../shared/harnessLogin";
 import { HARNESS_LABELS, type HarnessId } from "../../../shared/transcript";
 import { rpc } from "../connection";
-import { alsoUsedBy, bridgeError, HOST_STATE_LABEL, hostConnection, hostDot, hostPathLabel, hostsBridge, splitSteps, useHosts, VIA_LABEL, viaOf, type HostAction, type HostStep, type HostVia, type HostView } from "../desktop";
+import { alsoUsedBy, bridgeError, HOST_STATE_LABEL, hostConnection, hostDot, hostPathLabel, hostsBridge, midSentence, splitSteps, useHosts, VIA_LABEL, viaOf, type HostAction, type HostStep, type HostVia, type HostView } from "../desktop";
 import type { RunnerInfo } from "../../../shared/protocol";
 import { navigate, openSession } from "../route";
 import { folderName, recentSessions } from "../sessionList";
@@ -642,7 +642,7 @@ function ConnectThrough({ host }: { host: HostView }) {
     <div className="t-connect-through" role="radiogroup" aria-label="Connect through">
       <div className="t-connect-through-head">
         Connect through
-        {now && <span className="t-host-quiet"> · now {now.toLowerCase()}</span>}
+        {now && <span className="t-host-quiet"> · now {midSentence(now)}</span>}
       </div>
       {VIA_ORDER.map((v) => (
         <label key={v} className="t-check-row">
