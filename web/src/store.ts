@@ -4,7 +4,7 @@
 import { noticeArrived } from "./noticeActions";
 import { create } from "zustand";
 import { checkBuild } from "./build";
-import { PROTOCOL_VERSION, type ArchiveWorktree, type RunnerBuild, type User, type WorktreeCleanup } from "../../shared/protocol";
+import { PROTOCOL_VERSION, type ArchiveWorktree, type CloudLinkState, type RunnerBuild, type RunnerInfo, type User, type WorktreeCleanup } from "../../shared/protocol";
 import { applySummary, emptySummary, type SummaryState } from "../../shared/summary";
 import type { HarnessId, ModelList, ProjectInfo, SessionSummary } from "../../shared/transcript";
 import { connect, on, onAuth, onLinkState, rpc, type AuthState, type LinkState } from "./connection";
@@ -19,7 +19,7 @@ import { SessionModel, type SessionView, type Verdict } from "./sessionModel";
 import { resubscriber, Subscriptions } from "./subscriptions";
 import { pendingSender, reconcile, type PendingSend } from "./pendingSends";
 import { loadRunnerFilter, saveRunnerFilter } from "./runnerFilter";
-import { desktopBridge, startHosts } from "./desktop";
+import { desktopBridge, hostsBridge, startHosts } from "./desktop";
 import { fetchLocal } from "./localMode";
 
 /** Messages per `history` page closing a gap (the runner's most). */
@@ -78,6 +78,8 @@ interface State {
   serverBuild?: RunnerBuild;
   /** the desktop app signed in to Foliation: what its link to the web app needs said (a version mismatch, a revoked sign-in) */
   cloudNotice?: string;
+  /** the desktop app: runners on the web app the person hid on this Mac (desktop/electron/hosts.cjs) */
+  hiddenCloud: string[];
   /** the last archive change made here: the sidebar patches its listSessions copies with it */
   archiveEdit?: { runnerId: string; sessionId: string; archived: boolean };
   /** an archive waiting on "Delete its worktree too?" (SPEC §4): ArchiveWorktreeDialog asks */
@@ -111,6 +113,7 @@ export const useStore = create<State>(() => ({
   views: {},
   pending: {},
   runnerFilter: loadRunnerFilter(),
+  hiddenCloud: [],
 }));
 
 useStore.subscribe((state, prev) => {
@@ -135,6 +138,50 @@ export function setRunnerFilter(runnerFilter?: string) {
 
 const set = useStore.setState;
 const get = useStore.getState;
+
+/** The server's last runner list as it came (hidden ones included): a runner shown again comes back from it. */
+let lastListed: RunnerInfo[] = [];
+/** A runner on the web app the person hid on this Mac (never one connected here). */
+const hiddenFromWeb = (r: Pick<RunnerInfo, "id" | "via">, hidden = get().hiddenCloud) => r.via === "cloud" && hidden.includes(r.id);
+/** Runners and their session lists gone from this window: `drop` says which. */
+function dropRunners(drop: (r: KnownRunner) => boolean) {
+  const gone = get().runners.filter(drop);
+  if (!gone.length) return;
+  const summaries = { ...get().summaries };
+  for (const r of gone) delete summaries[r.id];
+  const runners = get().runners.filter((r) => !drop(r));
+  saveKnown(runners, get().user?.email);
+  set({ runners, summaries });
+}
+
+/**
+ * The web app's runners the person hid on this Mac (Hide, from Home or Settings → Foliation): they go
+ * from the lists now, with their sessions; one shown again comes back from the server's last list.
+ */
+export function setHiddenCloud(ids: string[]) {
+  const was = get().hiddenCloud;
+  set({ hiddenCloud: ids });
+  dropRunners((r) => hiddenFromWeb(r, ids));
+  const shown = new Set(was.filter((id) => !ids.includes(id)));
+  const back = lastListed.filter((r) => r.via === "cloud" && shown.has(r.id) && !get().runners.some((k) => k.id === r.id));
+  if (!back.length) return;
+  set({ runners: mergeRunners(get().runners, [...get().runners.filter((r) => r.online), ...back], Date.now()) });
+  for (const r of back) refreshRunner(r.id);
+}
+
+/** The desktop app's link to the web app changed: its notice shows; signed out ("off"), the web app's runners go. */
+export function cloudLink(state: CloudLinkState, notice?: string) {
+  set({ cloudNotice: notice });
+  if (state === "off") dropRunners((r) => r.via === "cloud" && !r.online);
+}
+
+/** Follows the desktop app's hidden list (nothing in a browser or an older app). */
+function followHiddenCloud() {
+  const b = hostsBridge();
+  if (!b?.cloudHidden || !b.onCloudHiddenChanged) return;
+  b.onCloudHiddenChanged((ids) => setHiddenCloud(Array.isArray(ids) ? ids : []));
+  void b.cloudHidden().then((ids) => setHiddenCloud(ids), () => {});
+}
 
 export function start() {
   const markStale = () => set({ stale: true });
@@ -168,8 +215,9 @@ export function start() {
     if (local !== get().local) set({ local });
     if (local) void unregisterWorker();
   });
-  // The desktop app's SSH hosts (desktop.ts); nothing in a browser.
+  // The desktop app's SSH hosts (desktop.ts), and the web app's runners hidden there; nothing in a browser.
   startHosts();
+  followHiddenCloud();
   on("hello", (m) => {
     // The runners this person owns that this browser remembers (another person's never show).
     const before = get().user?.email === m.user.email ? get().runners : [];
@@ -183,10 +231,12 @@ export function start() {
     afterHello = true;
   });
   // The desktop app's link to the web app on Foliation (server/src/cloudBridge.ts): a notice shows as a banner.
-  on("cloud", (m) => set({ cloudNotice: m.notice }));
+  // Signed out (no sign-in file: "off"), the web app's runners go rather than linger offline.
+  on("cloud", (m) => cloudLink(m.state, m.notice));
   on("runners", (m) => {
     const before = get().runners;
-    const runners = mergeRunners(before, m.runners, Date.now());
+    lastListed = m.runners;
+    const runners = mergeRunners(before, m.runners.filter((r) => !hiddenFromWeb(r)), Date.now());
     // A runner that reconnected lost its routes on the server: its sessions need fresh snapshots.
     const back = reconnected(before, runners);
     resub.runners(back);
@@ -204,6 +254,8 @@ export function start() {
     if (!get().local) void syncPush(get().pushKey, runners.filter((r) => r.online && (back.includes(r.id) || !before.find((b) => b.id === r.id)?.online)).map((r) => r.id));
   });
   on("summary", (m) => {
+    // A runner hidden on this Mac: its list isn't kept.
+    if (get().hiddenCloud.includes(m.runnerId) && !get().runners.some((r) => r.id === m.runnerId)) return;
     const cur = get().summaries[m.runnerId] ?? emptySummary();
     const { state, relist } = applySummary(cur, m.summary);
     set((s) => ({ summaries: { ...s.summaries, [m.runnerId]: state } }));

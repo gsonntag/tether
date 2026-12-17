@@ -3,10 +3,11 @@
 // web app, so computers on the web app show here too (server/src/cloudBridge.ts). The page only ever
 // gets the sign-in's status from the app: never a token.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Spinner } from "@astryxdesign/core/Spinner";
-import { bridgeError, foliationBridge, type FoliationBridge, type FoliationStatus } from "../desktop";
+import { bridgeError, foliationBridge, useHosts, type FoliationBridge, type FoliationStatus } from "../desktop";
+import { ComputersSheet, YourComputers } from "./FoliationComputers";
 
 type Actions = Pick<FoliationBridge, "signIn" | "openVerification" | "cancel" | "chooseApp" | "enableUserTokens" | "retry" | "signOut">;
 
@@ -69,6 +70,16 @@ export function statusLine(s: FoliationStatus): StatusLine {
 export function FoliationSettings() {
   const [bridge] = useState(foliationBridge);
   const [status, setStatus] = useState<FoliationStatus>();
+  // A sign-in that just finished here offers the checklist of computers (once it has a web app).
+  const [offer, setOffer] = useState(false);
+  const prev = useRef<FoliationStatus["state"] | undefined>(undefined);
+  const hostCount = useHosts((h) => h.hosts.length);
+  useEffect(() => {
+    if (!status) return;
+    if (prev.current === "signingIn" && status.state !== "signingIn" && status.state !== "signedOut") setOffer(true);
+    if (status.state === "signedOut") setOffer(false);
+    prev.current = status.state;
+  }, [status?.state]);
   useEffect(() => {
     if (!bridge) return;
     const off = bridge.onChanged(setStatus);
@@ -77,10 +88,16 @@ export function FoliationSettings() {
   }, [bridge]);
   if (!bridge) return <div className="t-inline-status">Foliation sign-in needs the Tether app for Mac.</div>;
   if (!status) return <div className="t-inline-status">Loading…</div>;
-  return <FoliationView status={status} actions={bridge} />;
+  const sheet = offer && status.state === "signedIn" && !!status.app && (hostCount > 0 || !!bridge.setMacOnWeb);
+  return (
+    <>
+      <FoliationView status={status} actions={bridge} onReview={() => setOffer(true)} />
+      {sheet && <ComputersSheet status={status} onClose={() => setOffer(false)} />}
+    </>
+  );
 }
 
-export function FoliationView({ status: s, actions }: { status: FoliationStatus; actions: Actions }) {
+export function FoliationView({ status: s, actions, onReview }: { status: FoliationStatus; actions: Actions; onReview?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [address, setAddress] = useState(s.lastApp ?? "");
@@ -302,8 +319,8 @@ export function FoliationView({ status: s, actions }: { status: FoliationStatus;
             <span className="t-inline-status">Coming next.</span>
           </span>
         </label>
-        <div className="t-credential-hint">Your computers: moving hosts from SSH to Foliation is coming next.</div>
       </section>
+      {s.state === "signedIn" && <YourComputers status={s} onReview={onReview} />}
     </div>
   );
 }

@@ -231,6 +231,14 @@ the web app's app tokens are off, the page offers **Turn on for owners**. **Sign
 login in Foliation and forgets it here. `TETHER_FOLIATION_URL` points the app at another Foliation
 (https, or http to this computer for a fake one).
 
+After signing in, **Your computers on Foliation** lists your hosts: a host joined to a runner that is
+already on the web app (below) is ticked, since nothing changes on it; hosts where Tether installed its
+own runner need changes there (coming next) and stay on SSH. Ticked hosts are reached through the web
+app, and fall back to SSH when Foliation has been down for 30 seconds (back after 2 minutes). Each
+host's page has **Connect through**: Foliation (SSH if Foliation is down), Foliation only, or SSH only.
+The web app's other runners show by themselves; **Hide from this Mac** (right-click, or Home's card)
+hides one. Signing out takes every host back to SSH with its own Always connect.
+
 **A host that already runs Tether's runner** (the web app's `tether-runner`): the app can use that
 runner instead of installing a second one. The runner must take more than one app: set
 `TETHER_UPSTREAMS_DIR=1` in its `runner.env` (on a cloud runner, `~/.config/tether/runner.env`) and

@@ -32,6 +32,8 @@ import { OWNER_RUNNER_TOKEN } from "./runnerIds";
 export const LOCAL_KEY_COOKIE = "tether_local_key";
 /** The token file's name for the app's main process. */
 export const APP_TOKEN_NAME = "app";
+/** The app client's viewer id (the desktop app's main process, token "app"). */
+export const LOCAL_APP_ID = "local:app";
 /**
  * A runner token's name in local mode: a runner id, no ":" (runnerIds.ts), starting with a letter or
  * digit (never ".", "..", a leading dot or dash); never `app` or `runner`.
@@ -191,7 +193,7 @@ export function localIdentify(auth: LocalAuth): (req: Request) => Promise<Viewer
       const name = m ? auth.tokens.nameOf(m[1]!) : undefined;
       if (!name) return null;
       const tokenKey = TokenFile.keyOf(name, m![1]!);
-      if (name === APP_TOKEN_NAME) return { ...owner, id: "local:app", name: "Tether app", tokenKey };
+      if (name === APP_TOKEN_NAME) return { ...owner, id: LOCAL_APP_ID, name: "Tether app", tokenKey };
       return { id: `svc:local:${name}`, email: "", name, role: "editor", service: true, picture: "", tokenKey, localRunner: true };
     }
     const key = cookieValue(req.headers.get("cookie"), LOCAL_KEY_COOKIE);

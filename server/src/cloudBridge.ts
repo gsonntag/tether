@@ -6,7 +6,8 @@
 //   {"url": "https://<web app>", "token": "fol_uat_…", "expiresAt": <ms or ISO date>, "macRunnerId"?: "runner-mac-…"}
 // mode 600, read again whenever it changes; a file anyone else may read is refused, as the token file is.
 //
-// For each window socket (the cookie owner; never the app client's token sockets) the bridge opens one
+// For each window socket (the cookie owner) and the app client's (the desktop app's main process: hosts
+// reached through the web app, their notifications) the bridge opens one
 // socket to the web app, `wss://<app>/api/ws?notices=1` with `Authorization: Bearer fol_uat_…`, and
 // keeps it signed in through the web app's /api/ws-ticket with the same token (as app-client.cjs does).
 // It is a client of the web app, never a verifier: who may use this server is still local.ts's alone,
@@ -17,7 +18,8 @@
 // exactly one side, so nothing is renumbered; attach ids are the web app's own UUIDs.
 // Server → window: the local relay's `runners` frames are merged with the web app's last list (each
 // entry marked `via: "cloud"`); a runner on both shows once, from here (SSH first). The web app's
-// results, events, summaries, terminal output and notifications pass through; its hello is checked
+// results, events, summaries, terminal output and notifications pass through (a runner on both sides is
+// marked `alsoVia: "cloud"`); its hello is checked
 // (another protocol version: its runners are hidden and the window says why) and never forwarded.
 // A runner that changes sides is listed offline in one frame and online in the next, so the window
 // subscribes again; terminals on the old side end.
@@ -113,7 +115,7 @@ export class CloudBridge {
   private stamp = "";
   private complained = "";
   private readonly pairs = new Set<CloudPairing>();
-  /** app client sockets: they hear the link's state (the app re-mints on `revoked`), nothing else */
+  /** other token sockets: they hear the link's state, nothing else (the app client is paired, app.ts) */
   private readonly watchers = new Map<Socket, { last?: string }>();
   private blocked?: Blocked;
   /** the protocol the web app said it speaks, when that isn't ours */
@@ -181,7 +183,7 @@ export class CloudBridge {
     return p;
   }
 
-  /** An app client socket: it is told the link's state. Returns the stop. */
+  /** A token socket that isn't paired: it is told the link's state. Returns the stop. */
   watch(sock: Socket): () => void {
     this.watchers.set(sock, {});
     queueMicrotask(() => this.publish());
@@ -490,16 +492,21 @@ export class CloudPairing {
   emit(localRaw?: string): number | void {
     if (!this.local) return;
     const localIds = new Set(this.local.map((r) => r.id));
-    const cloud = this.helloOk ? this.cloud.filter((r) => !localIds.has(r.id) && !this.bridge.hidden(r.id)) : [];
+    const cloudAll = this.helloOk ? this.cloud.filter((r) => !this.bridge.hidden(r.id)) : [];
+    const cloud = cloudAll.filter((r) => !localIds.has(r.id));
+    // A runner on both is shown from here, marked as reachable through the web app too: the desktop
+    // app goes back from its SSH fallback once the web app has had it for a while (hosts.cjs).
+    const both = new Set(cloudAll.filter((r) => localIds.has(r.id)).map((r) => r.id));
+    const local = both.size ? this.local.map((r) => (both.has(r.id) ? { ...r, alsoVia: "cloud" as const } : r)) : this.local;
     const next = new Map<string, Side>([...this.local.map((r) => [r.id, "local"] as const), ...cloud.map((r) => [r.id, "cloud"] as const)]);
     for (const [id, side] of this.shown) if (side === "cloud" && next.get(id) !== "cloud") this.dropCloudRoutes(id);
     const flipped = new Set([...next].filter(([id, side]) => this.shown.has(id) && this.shown.get(id) !== side).map(([id]) => id));
-    const merged = [...this.local, ...cloud];
+    const merged = [...local, ...cloud];
     if (flipped.size) this.toWindow(JSON.stringify({ t: "runners", runners: merged.filter((r) => !flipped.has(r.id)) } satisfies ServerToBrowser));
     this.shown = next;
     // What the window looks at may be on the web app's side only now (its list just came, or a switch).
     this.sendCloudPresence();
-    const frame = localRaw && !cloud.length && !flipped.size ? localRaw : JSON.stringify({ t: "runners", runners: merged } satisfies ServerToBrowser);
+    const frame = localRaw && !cloud.length && !both.size && !flipped.size ? localRaw : JSON.stringify({ t: "runners", runners: merged } satisfies ServerToBrowser);
     // The web app's lists repeat what the window has whenever its other runners change: only changes go.
     if (!localRaw && frame === this.lastFrame) return;
     this.lastFrame = frame;

@@ -129,3 +129,36 @@ test("the switch's confirmation says what really happens: verified first, the ol
   // Not the old claim that the old runner's transcripts move under the new one.
   expect(html).not.toContain("show under");
 });
+
+test("Connect through: only once signed in; a guest the web app lists can move; through Foliation no Always connect, Connect or Disconnect", () => {
+  // Never signed in: nothing about Foliation.
+  expect(page({ ...base, link: null })).not.toContain("Connect through");
+  // Signed in, on SSH, the web app lists it: the choices, and what moving means.
+  let html = page({ ...base, link: "connected", via: "ssh", onWebApp: true, path: "ssh" }, {});
+  expect(html).toContain("Connect through");
+  expect(html).toContain("Foliation (SSH if Foliation is down)");
+  expect(html).toContain("Foliation only");
+  expect(html).toContain("SSH only");
+  expect(html).toContain("is on the web app already, so nothing changes on devbox");
+  expect(html).toContain("Always connect");
+  expect(html).not.toMatch(/<input[^>]*type="radio"[^>]*disabled/);
+  // Not on the web app: it stays on SSH, the Foliation choices are off.
+  html = page({ ...base, link: "connected", via: "ssh", onWebApp: false }, {});
+  expect(html).toContain("The web app doesn&#x27;t list instance-20260403-0633 now, so Dev box stays on SSH.");
+  expect(html.match(/<input[^>]*type="radio"[^>]*disabled/g)?.length).toBe(2);
+  // Through Foliation: connected that way; Always connect comes back with SSH.
+  html = page({ ...base, link: "connected", via: "foliation", onWebApp: true, path: "foliation", always: false, alwaysBefore: true }, { via: "cloud" });
+  expect(html).toContain("Connected · Through Foliation");
+  expect(html).toContain("Always connect (on) comes back with SSH only, and when you sign out of Foliation.");
+  expect(html).not.toContain("whenever Tether opens");
+  expect(html).not.toContain(">Disconnect<");
+  expect(html).not.toContain(">Connect<");
+  // Falling back: over SSH, and why.
+  html = page({ ...base, link: "unreachable", via: "foliation", onWebApp: false, path: "ssh", fallback: true }, {});
+  expect(html).toContain("Connected · Over SSH while Foliation is down");
+  expect(html).toContain("Foliation is down: over SSH until it has been back for 2 minutes");
+  // An own-mode host: needs changes on the host, coming next.
+  html = page({ ...base, use: "own", guest: null, link: "connected", via: "ssh" }, {});
+  expect(html).toContain("needs changes on devbox to be reached through Foliation");
+  expect(html.match(/<input[^>]*type="radio"[^>]*disabled/g)?.length).toBe(2);
+});

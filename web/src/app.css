@@ -4554,3 +4554,17 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-foliation-facts a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .t-foliation-confirm, .t-foliation-choose { display: flex; flex-direction: column; gap: 10px; }
 .t-foliation-next { opacity: 0.6; }
+/* Hosts through Foliation: Settings → Foliation "Your computers", the checklist after signing in, a host's Connect through. */
+.t-foliation-computers { display: flex; flex-direction: column; gap: 8px; }
+.t-computer-row { align-items: center; }
+.t-computer-row .t-share-email { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.t-computer-note { font-size: 12px; }
+.t-computer-hidden { opacity: 0.7; }
+.t-computers-sheet { display: flex; flex-direction: column; gap: 12px; }
+.t-computer-list { display: flex; flex-direction: column; gap: 10px; }
+.t-computer-pick { flex-wrap: wrap; }
+.t-computer-pick .t-host-quiet { flex-basis: 100%; padding-left: 22px; }
+.t-computer-pick .t-inline-status { flex-basis: 100%; padding-left: 22px; }
+.t-computer-off { cursor: default; color: var(--t-muted); }
+.t-connect-through { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.t-connect-through-head { font-size: 12.5px; font-weight: 600; color: var(--t-body); }

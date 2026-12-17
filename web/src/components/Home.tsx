@@ -205,9 +205,11 @@ function RunnerCard({ runner, linkOpen }: { runner: KnownRunner; linkOpen: boole
   // In the desktop app: the runner on this computer, or one of its SSH hosts.
   const local = useStore((s) => s.local);
   const isLocal = local && runner.id === LOCAL_RUNNER_ID;
-  const kind = isLocal ? "This computer" : local ? "SSH host" : undefined;
   // An SSH host's own state: "Not connected" (Connect in the menu), not a runner gone offline.
   const host = useHosts((s) => (local && !isLocal ? hostOfRunner(s.hosts, runner.id) : undefined));
+  // A host reached through Foliation, or a runner of the web app's this Mac never set up (it can be hidden).
+  const kind = isLocal ? "This computer" : !local ? undefined : host ? (host.path === "foliation" ? "Host · Foliation" : "SSH host") : runner.via === "cloud" ? "Web app" : "SSH host";
+  const hide = local && !host && runner.via === "cloud" && hostsBridge()?.setCloudHidden;
   const hostConn = host ? hostConnection(host) : undefined;
   const wait = hostWait(host, runner.online);
   const [renaming, setRenaming] = useState(false);
@@ -248,7 +250,8 @@ function RunnerCard({ runner, linkOpen }: { runner: KnownRunner; linkOpen: boole
     ...(host && hostConn === "disconnect" ? [<DropdownMenuItem key="disconnect" label="Disconnect" onClick={() => void hostsBridge()?.disconnect(host.id)} />] : []),
     ...(live && !isLocal ? [<DropdownMenuItem key="ping" label="Ping" onClick={() => void ping()} />] : []),
     ...(canRename ? [<DropdownMenuItem key="rename" label="Rename" isDisabled={renameBusy} onClick={() => { editingName.current = true; setRenaming(true); }} />] : []),
-    ...(linkOpen && !runner.online && !host ? [<DropdownMenuItem key="forget" label="Forget" onClick={() => forgetRunner(runner.id)} />] : []),
+    ...(linkOpen && !runner.online && !host && runner.via !== "cloud" ? [<DropdownMenuItem key="forget" label="Forget" onClick={() => forgetRunner(runner.id)} />] : []),
+    ...(hide ? [<DropdownMenuItem key="hide" label="Hide from this Mac" description="Settings → Foliation shows it again" onClick={() => void hostsBridge()?.setCloudHidden?.(runner.id, true).catch(() => {})} />] : []),
   ];
 
   return (

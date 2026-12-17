@@ -791,3 +791,50 @@ test('join: a folder moved or replaced while the file is being written gets noth
   await ssh.joinRunner(found, ep, INSTANCE);
   assert.ok(existsSync(join(c.upstreamsDir, `desktop-${INSTANCE}.json`)));
 });
+
+test('a guest moved to Foliation: nothing on the host changes; the tunnel ends, its file stays for the fallback, which comes back over SSH', async (t) => {
+  const f = fakeHost();
+  const home = f.homeOf();
+  const c = cloudRunner(t, home);
+  let now = 5_000_000;
+  const { hm, client, online } = manager(f, { now: () => now });
+  t.after(() => hm.shutdown());
+  const v = hm.add('devbox', 'Dev box');
+  await settle(hm);
+  const file = join(c.upstreamsDir, `desktop-${INSTANCE}.json`);
+  const joined = connectsWhenJoined(f, file, online);
+  await hm.chooseRunner(v.id, 'guest');
+  await joined;
+  await settle(hm);
+  assert.equal(hm.list()[0].state, 'connected');
+  const tunnelUp = () => hm.liveOf(v.id).tunnel?.wanted === true;
+  assert.ok(tunnelUp());
+  const calls = sshCalls(f).length;
+  // Everything of the runner's (and this computer's file in its folder) from here on: never changed.
+  const before = cloudSnapshot(home, c);
+  // The web app lists it too (the bridge marks it): moved. No ssh call touches the host for that.
+  client.runners.set(CLOUD_ID, { ...client.runners.get(CLOUD_ID), alsoVia: 'cloud' });
+  client.emit('runners');
+  await hm.setVia(v.id, 'foliation');
+  assert.equal(tunnelUp(), false, 'the tunnel ends');
+  assert.equal(sshCalls(f).length, calls, 'nothing run on the host');
+  assert.ok(existsSync(file), "this computer's file stays in the runner's folder");
+  // The bridge shows it from the web app now.
+  client.runners.set(CLOUD_ID, { id: CLOUD_ID, name: 'dev', via: 'cloud' });
+  client.emit('runners');
+  assert.deepEqual([hm.list()[0].state, hm.list()[0].path], ['connected', 'foliation']);
+  // Foliation goes down: after 30 s the tunnel connects again, to the same socket, and its runner comes here.
+  client.runners.delete(CLOUD_ID);
+  client.emit('runners');
+  now += 30_000;
+  hm.evaluatePaths();
+  assert.ok(tunnelUp(), 'the fallback');
+  while (!sshCalls(f).slice(calls).some((a) => a.includes('-R'))) await sleep(50);
+  const tunnel = sshCalls(f).slice(calls).find((a) => a.includes('-R'));
+  assert.equal(tunnel[tunnel.indexOf('-R') + 1].split(':')[0], `${home}/.tether/run/${INSTANCE}.sock`);
+  online(CLOUD_ID);
+  assert.deepEqual([hm.list()[0].state, hm.list()[0].path, hm.list()[0].fallback], ['connected', 'ssh', true]);
+  assert.ok(alive(c.proc.pid), 'the cloud runner runs on');
+  assert.deepEqual(cloudSnapshot(home, c), before);
+  assertCloudUnitUntouched(f.root);
+});

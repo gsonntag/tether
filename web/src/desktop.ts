@@ -52,6 +52,9 @@ export interface HostKeyScan {
   keys: { name: string; type: string; fingerprint: string }[];
 }
 
+/** How a host is reached (hosts.cjs "Connect through"): SSH only, Foliation falling back to SSH, or Foliation only. */
+export type HostVia = "ssh" | "foliation" | "foliation-only";
+
 export interface HostView {
   id: string;
   alias: string;
@@ -63,8 +66,20 @@ export interface HostView {
   guest: { name: string; service: string | null; upstreamsDir: string | null } | null;
   /** the runner already on the host, from its last check */
   existing: ExistingRunner | null;
-  /** connects whenever Tether opens; else only on Connect */
+  /** connects whenever Tether opens; else only on Connect (SSH only: through Foliation it comes back with SSH) */
   always: boolean;
+  /** Connect through (absent from an app before Foliation: SSH) */
+  via?: HostVia;
+  /** through Foliation: Always connect as it comes back with SSH */
+  alwaysBefore?: boolean | null;
+  /** how it is reached now: ssh (its runner is at this Mac's server), foliation (through the web app), or null */
+  path?: "ssh" | "foliation" | null;
+  /** through Foliation, but over SSH for now: the web app hasn't listed it for a while */
+  fallback?: boolean;
+  /** the web app on Foliation lists its runner now */
+  onWebApp?: boolean;
+  /** this Mac's link to the web app (null: not signed in this run) */
+  link?: FoliationLink | null;
   setupDone: boolean;
   state: HostState;
   busy: "setup" | "update" | "remove" | null;
@@ -105,6 +120,12 @@ export interface HostsBridge {
   disconnect(id: string): Promise<void>;
   setAlways(id: string, on: boolean): Promise<void>;
   remove(id: string, forget?: boolean): Promise<void>;
+  /** Connect through (absent from an app before Foliation). Moving to Foliation needs the web app to list its runner now. */
+  setVia?(id: string, via: HostVia): Promise<void>;
+  /** The web app's runners hidden on this Mac. */
+  cloudHidden?(): Promise<string[]>;
+  setCloudHidden?(runnerId: string, hidden: boolean): Promise<void>;
+  onCloudHiddenChanged?(fn: (ids: string[]) => void): () => void;
   openFix(id: string, fix: string, cols: number, rows: number): Promise<{ terminalId: string; command: string }>;
   fixInput(terminalId: string, data: string): Promise<void>;
   fixResize(terminalId: string, cols: number, rows: number): Promise<void>;
@@ -158,6 +179,8 @@ export interface FoliationBridge {
   retry(): Promise<void>;
   signOut(): Promise<void>;
   onChanged(fn: (s: FoliationStatus) => void): () => void;
+  /** This Mac on the web app (absent until the app has it) */
+  setMacOnWeb?(on: boolean): Promise<unknown>;
 }
 
 export interface DesktopBridge {
@@ -245,10 +268,27 @@ export function splitSteps(steps: HostStep[]) {
   return { passed, current, later };
 }
 
-/** Whether Connect or Disconnect applies to a host now (neither while it's set up, updated or removed). */
-export function hostConnection(h: Pick<HostView, "state" | "tunnel" | "busy">): "connect" | "disconnect" | undefined {
-  if (h.busy || h.state === "removing") return undefined;
+/** Whether Connect or Disconnect applies to a host now (neither while it's set up, updated or removed, nor through Foliation). */
+export function hostConnection(h: Pick<HostView, "state" | "tunnel" | "busy" | "via">): "connect" | "disconnect" | undefined {
+  if (h.busy || h.state === "removing" || viaOf(h) !== "ssh") return undefined;
   return h.state === "connected" || h.tunnel !== "stopped" ? "disconnect" : "connect";
+}
+
+/** A host's Connect through (SSH for an app before Foliation). */
+export const viaOf = (h: Pick<HostView, "via">): HostVia => h.via ?? "ssh";
+
+/** Connect through, in the page's words. */
+export const VIA_LABEL: Record<HostVia, string> = {
+  foliation: "Foliation (SSH if Foliation is down)",
+  "foliation-only": "Foliation only",
+  ssh: "SSH only",
+};
+
+/** How the host is reached now, in a few words ("Through Foliation", "Over SSH (Foliation is down)"), or undefined when it isn't. */
+export function hostPathLabel(h: Pick<HostView, "path" | "fallback">): string | undefined {
+  if (h.path === "foliation") return "Through Foliation";
+  if (h.path === "ssh") return h.fallback ? "Over SSH while Foliation is down" : "Over SSH";
+  return undefined;
 }
 
 /**
@@ -280,8 +320,17 @@ export function hostWait(host: HostView | undefined, runnerOnline: boolean | und
     case "disconnected":
       return { kind: "off", title: `${n} isn't connected`, trying: false };
   }
+  // Through Foliation (not falling back): waiting for the web app to list it.
+  if (viaOf(host) !== "ssh" && !host.fallback) {
+    if (host.failure) return { kind: "failed", title: `Couldn't reach ${n} through Foliation`, detail: host.failure, trying: true };
+    const why = host.link === "connected" ? "Waiting for the web app to list it." : "Waiting for Foliation.";
+    return { kind: "connecting", title: `Connecting to ${n} via Foliation…`, detail: viaOf(host) === "foliation" ? `${why} SSH takes over if it isn't there within 30 seconds.` : why, trying: true };
+  }
   // connecting, reconnecting, or connected with its runner not at this page yet
   const failure = host.failure || (host.tunnel === "down" ? host.detail : "");
-  if (failure) return { kind: "failed", title: `Couldn't reach ${n}`, detail: failure.replace(/\s*Trying again\.$/u, ""), trying: host.tunnel !== "down" };
-  return { kind: "connecting", title: `Connecting to ${n} via SSH…`, ...(host.tunnel === "up" || host.state === "connected" ? { detail: "Waiting for its runner." } : {}), trying: true };
+  const meanwhile = host.fallback ? "Foliation is down, so Tether uses SSH meanwhile." : "";
+  if (failure) return { kind: "failed", title: `Couldn't reach ${n}`, detail: [meanwhile, failure.replace(/\s*Trying again\.$/u, "")].filter(Boolean).join(" "), trying: host.tunnel !== "down" };
+  const waiting = host.tunnel === "up" || host.state === "connected" ? "Waiting for its runner." : "";
+  const detail = [meanwhile, waiting].filter(Boolean).join(" ");
+  return { kind: "connecting", title: `Connecting to ${n} via SSH…`, ...(detail ? { detail } : {}), trying: true };
 }

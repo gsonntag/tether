@@ -13,6 +13,16 @@
 // Quitting the app ends the tunnels only: the runners on hosts keep working and back off. When the
 // app opens again, only the hosts set to Always connect connect by themselves; the others wait for
 // Connect (on the host's page, or its row's menu in the sidebar).
+//
+// Signed in with Foliation (docs/notes/foliation-signin.md §4.2, §5), a guest host can be reached
+// through the web app instead (`via`, "Connect through"): its runner is already on the web app, so
+// nothing changes on the host. Its SSH tunnel stays off; this app's file in the runner's folder stays,
+// for the fallback. 'foliation': when the web app hasn't listed it for FALLBACK_MS (Foliation down, or
+// the runner's link to it), the tunnel connects; once the web app has listed it for RECOVER_MS straight,
+// the tunnel ends again (SSH is preferred while both are up: the local server shows it from here).
+// 'foliation-only' never tunnels. Its Always connect is kept (`alwaysBefore`) and comes back with SSH,
+// or when the person signs out of Foliation. Runners on the web app that aren't hosts here show by
+// themselves (the cloud bridge); the person can hide them (`hiddenCloud`).
 
 const { randomBytes } = require('node:crypto');
 const { EventEmitter } = require('node:events');
@@ -47,6 +57,16 @@ const HARNESS_NAMES = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Ant
 const NAME_MAX = 60;
 /** How long Connect waits for the host's runner to show up at the local server. */
 const RUNNER_WAIT_MS = 60_000;
+/** "Connect through": SSH only (as before Foliation), Foliation falling back to SSH, Foliation only. */
+const VIAS = new Set(['ssh', 'foliation', 'foliation-only']);
+/** A host reached through Foliation that the web app hasn't listed this long connects over SSH. */
+const FALLBACK_MS = 30_000;
+/** ...and goes back to Foliation once the web app has listed it this long without a break. */
+const RECOVER_MS = 120_000;
+/** A runner id as the wire takes it (shared/wire.ts isId), for the hidden list. */
+const RUNNER_ID = /^[^\0-\x1f\x7f]{1,128}$/u;
+const HIDDEN_MAX = 200;
+const viaOf = (h) => (VIAS.has(h.via) ? h.via : 'ssh');
 
 function validateHostId(id) {
   if (typeof id !== 'string' || !HOST_ID.test(id)) throw new Error('Invalid host.');
@@ -86,7 +106,7 @@ class HostManager extends EventEmitter {
   /**
    * @param {{ file: string, tokensFile: string, localSocket: string, client: any, runtime: any,
    *   cacheDirs: string[], env?: object, log?: (l: string) => void, sshPath?: string, keyscanPath?: string,
-   *   tunnelBackoff?: number[], runnerWaitMs?: number }} o
+   *   tunnelBackoff?: number[], runnerWaitMs?: number, now?: () => number, fallbackMs?: number, recoverMs?: number }} o
    */
   constructor(o) {
     super();
@@ -102,15 +122,29 @@ class HostManager extends EventEmitter {
     // `connect` (wanted connected) is for this run: at launch, what Always connect says.
     for (const h of this.hosts) {
       if (typeof h.always !== 'boolean') h.always = h.auto !== false && h.connect !== false;
-      h.connect = h.always;
+      if (h.via !== undefined && (!VIAS.has(h.via) || h.via === 'ssh')) delete h.via;
+      // Reached through Foliation: no tunnel at launch (the fallback starts one when it must).
+      h.connect = h.via ? false : h.always;
     }
+    /** runner ids on the web app the person hid here (not hosts) */
+    this.hiddenCloud = new Set((Array.isArray(saved?.hiddenCloud) ? saved.hiddenCloud : []).filter((id) => typeof id === 'string' && RUNNER_ID.test(id)).slice(0, HIDDEN_MAX));
+    this.now = o.now ?? Date.now;
+    /** the local server's link to the web app (its `cloud` frame), for what the pages say */
+    this.link = undefined;
     /** id → { steps, busy, scan, lingerCommand, error, tunnel, tunnelState, detail, ssh } (not saved) */
     this.live = new Map();
     this.locks = new Map();
     this.runtimeCache = undefined;
     this.release = undefined;
     this.closed = false;
-    o.client?.on('runners', () => this.changed());
+    o.client?.on('runners', () => {
+      this.evaluatePaths();
+      this.changed();
+    });
+    o.client?.on('cloud', (state) => {
+      this.link = state;
+      this.changed();
+    });
   }
 
   /** The token names hosts.json keeps (prepareTokens keeps these). */
@@ -121,7 +155,8 @@ class HostManager extends EventEmitter {
 
   save() {
     // A host in a Switch's trial (switchToExisting) is saved as it was until the switch is verified.
-    writePrivateJson(this.o.file, { hosts: this.hosts.map((h) => (this.live.get(h.id)?.switchSaved ? { ...h, ...this.live.get(h.id).switchSaved } : h)) });
+    const hosts = this.hosts.map((h) => (this.live.get(h.id)?.switchSaved ? { ...h, ...this.live.get(h.id).switchSaved } : h));
+    writePrivateJson(this.o.file, { hosts, ...(this.hiddenCloud.size ? { hiddenCloud: [...this.hiddenCloud] } : {}) });
   }
 
   host(id) {
@@ -142,9 +177,16 @@ class HostManager extends EventEmitter {
     this.save();
   }
 
-  /** The runner on a host as the local server knows it (online), or undefined. */
+  /** The runner on a host connected to the local server (over SSH), or undefined. Never one reached through the web app. */
   runnerOf(h) {
-    return h.runnerId ? this.o.client?.runners?.get(h.runnerId) : undefined;
+    const r = h.runnerId ? this.o.client?.runners?.get(h.runnerId) : undefined;
+    return r && r.via !== 'cloud' ? r : undefined;
+  }
+
+  /** Whether the web app on Foliation lists the host's runner now (the cloud bridge: shown from there, or here and there). */
+  onWebApp(h) {
+    const r = h.runnerId ? this.o.client?.runners?.get(h.runnerId) : undefined;
+    return !!r && (r.via === 'cloud' || r.alsoVia === 'cloud');
   }
 
   /** The runtime the app installs on hosts: its id and (lazily) the archive. */
@@ -192,14 +234,26 @@ class HostManager extends EventEmitter {
   view(h) {
     const l = this.liveOf(h.id);
     const runner = this.runnerOf(h);
+    const via = viaOf(h);
+    const web = this.onWebApp(h);
+    const throughWeb = via !== 'ssh' && web && !runner;
     let state;
     if (l.busy === 'remove') state = 'removing';
     else if (l.busy) state = 'setting_up';
-    else if (runner) state = 'connected';
+    else if (runner || throughWeb) state = 'connected';
     else if (!h.setupDone || l.steps.some((s) => s.status === 'failed' || s.status === 'action')) state = 'attention';
     else if (l.tunnelState === 'connecting' || l.tunnelState === 'up') state = 'connecting';
     else if (l.tunnelState === 'down') state = 'reconnecting';
+    // Through Foliation, waiting for the web app to list it (or for the fallback's tunnel).
+    else if (via !== 'ssh') state = 'connecting';
     else state = 'disconnected';
+    // Foliation only, and the web app hasn't listed it for a while: why, while it keeps waiting.
+    const webFailure =
+      via === 'foliation-only' && !runner && !web && h.setupDone && l.downSince !== undefined && this.now() - l.downSince >= (this.o.fallbackMs ?? FALLBACK_MS)
+        ? this.link === 'connected'
+          ? `The web app doesn't list ${h.runnerId} now: its runner isn't connected to Foliation. Connect through is set to Foliation only, so Tether doesn't use SSH.`
+          : `Foliation can't be reached from this Mac. Connect through is set to Foliation only, so Tether doesn't use SSH.`
+        : null;
     let appRuntime;
     try {
       appRuntime = this.runtimeCache?.id;
@@ -216,8 +270,20 @@ class HostManager extends EventEmitter {
       guest: guest && h.guest ? { name: h.guest.name ?? h.runnerId, service: h.guest.service ?? null, upstreamsDir: h.guest.upstreamsDir ?? null } : null,
       /** the runner already on the host, as the last check found it (own hosts may switch to it) */
       existing: existingView(l.existing),
-      /** connects when the app opens; else only on Connect */
+      /** connects when the app opens; else only on Connect (SSH only; through Foliation it comes back with SSH) */
       always: !!h.always,
+      /** Connect through: ssh (only), foliation (falling back to SSH), foliation-only */
+      via,
+      /** through Foliation: Always connect as it comes back with SSH */
+      alwaysBefore: via !== 'ssh' && typeof h.alwaysBefore === 'boolean' ? h.alwaysBefore : null,
+      /** how it is reached now: ssh (its runner is here), foliation (through the web app), or null (neither) */
+      path: runner ? 'ssh' : throughWeb ? 'foliation' : null,
+      /** through Foliation, but over SSH now: the web app hasn't listed it for a while */
+      fallback: via === 'foliation' && !!l.fallback,
+      /** the web app on Foliation lists its runner now */
+      onWebApp: web,
+      /** the local server's link to the web app (null: never signed in this run) */
+      link: this.link ?? null,
       setupDone: !!h.setupDone,
       state,
       busy: l.busy ?? null,
@@ -225,7 +291,7 @@ class HostManager extends EventEmitter {
       tunnel: l.tunnelState,
       detail: l.detail || '',
       /** why the last try to connect failed, while it keeps trying (cleared once up or stopped) */
-      failure: (l.tunnelState === 'connecting' || l.tunnelState === 'down') && l.tunnel?.failure ? l.tunnel.failure : null,
+      failure: webFailure ?? ((l.tunnelState === 'connecting' || l.tunnelState === 'down') && l.tunnel?.failure ? l.tunnel.failure : null),
       steps: l.steps,
       os: h.os ?? null,
       osVersion: h.osVersion ?? null,
@@ -365,12 +431,16 @@ class HostManager extends EventEmitter {
         l.ssh = undefined;
       }
       if (result.ok) {
-        this.patch(h, { setupDone: true, connect: true, ...(h.use ? {} : { use: 'own' }) });
+        // Through Foliation the check's tunnel ends again (unless the fallback wants it): the check
+        // only proved the SSH way still works.
+        this.patch(h, { setupDone: true, connect: viaOf(h) === 'ssh', ...(h.use ? {} : { use: 'own' }) });
+        if (!this.wantsTunnel(h)) this.stopTunnel(h);
         l.lingerCommand = undefined;
         this.log(`host ${h.alias}: ready`);
-      } else if (!this.runnerOf(h) && h.connect === false) {
+      } else if (!this.runnerOf(h) && !this.wantsTunnel(h)) {
         this.stopTunnel(h);
       }
+      this.evaluatePaths();
       this.changed();
       return result;
     });
@@ -749,9 +819,21 @@ class HostManager extends EventEmitter {
     });
   }
 
+  /** Whether the host's SSH tunnel should be up now: SSH only, as Connect and Disconnect left it; through Foliation, while it falls back. */
+  wantsTunnel(h) {
+    return viaOf(h) === 'ssh' ? h.connect !== false : !!this.liveOf(h.id).fallback;
+  }
+
   /** Connect: a host set up already connects; one that isn't runs its setup (which connects at the end). */
   async connect(id) {
     const h = this.host(id);
+    if (viaOf(h) !== 'ssh' && h.setupDone) {
+      // Through Foliation there is nothing to connect: only a fallback's tunnel tries again now.
+      const t = this.liveOf(id).fallback ? this.liveOf(id).tunnel : undefined;
+      if (t?.wanted) t.retryNow();
+      this.changed();
+      return;
+    }
     this.patch(h, { connect: true });
     if (!h.setupDone) return this.setup(id);
     // Already trying (Retry after a failed try): the next try starts now instead of after its wait.
@@ -767,6 +849,7 @@ class HostManager extends EventEmitter {
    */
   disconnect(id) {
     const h = this.host(id);
+    if (viaOf(h) !== 'ssh') throw new HostError(`${h.name} is reached through Foliation. To disconnect it, set Connect through to SSH only first.`, 'via_foliation');
     this.patch(h, { connect: false });
     this.stopTunnel(h);
     this.changed();
@@ -775,6 +858,8 @@ class HostManager extends EventEmitter {
   /** Always connect: on connects now (a host set up and not connected) and whenever the app opens. */
   setAlways(id, on) {
     const h = this.host(id);
+    // Through Foliation: kept for when it goes back to SSH.
+    if (viaOf(h) !== 'ssh') return void this.patch(h, { alwaysBefore: !!on });
     this.patch(h, { always: !!on });
     if (on && h.setupDone && !this.liveOf(id).busy && this.liveOf(id).tunnelState === 'stopped' && !this.runnerOf(h)) void this.connect(id).catch(() => {});
     this.changed();
@@ -783,15 +868,177 @@ class HostManager extends EventEmitter {
   /** At launch: the hosts set to Always connect connect; the rest wait for Connect. */
   startAll() {
     for (const h of this.hosts) {
-      if (h.setupDone && h.always) this.tunnelFor(h).start();
+      if (h.setupDone && h.always && viaOf(h) === 'ssh') this.tunnelFor(h).start();
     }
+    // Through Foliation: waits for the web app to list it, the fallback's clock starting now.
+    this.evaluatePaths();
     this.changed();
+  }
+
+  // ---- Foliation: "Connect through", the fallback, sign-out ------------------------------------
+
+  /**
+   * Connect through: 'ssh' (only), 'foliation' (falling back to SSH) or 'foliation-only'. Moving a
+   * host from SSH needs nothing on the host, so only a guest (its runner is the web app's) moves here,
+   * and only once the web app lists its runner now (the cloud bridge). Its Always connect is kept and
+   * its tunnel ends; this app's file in its runner's folder stays, for the fallback. Back to SSH: the
+   * tunnel connects now and Always connect is what it was.
+   */
+  async setVia(id, via) {
+    if (!VIAS.has(via)) throw new Error('Invalid choice.');
+    const h = this.host(id);
+    return this.withLock(id, async () => {
+      const was = viaOf(h);
+      if (via === was) return;
+      const l = this.liveOf(id);
+      if (via === 'ssh') {
+        this.backToSsh(h);
+        this.log(`host ${h.alias}: connects through SSH again`);
+      } else {
+        if (h.use !== 'guest' || !h.setupDone) {
+          throw new HostError(h.setupDone ? `${h.name} needs changes on ${h.alias} to be reached through Foliation (its runner isn't on the web app). Tether does that in a coming version; it stays on SSH.` : `${h.name} isn't set up yet.`, 'needs_host_change');
+        }
+        if (was === 'ssh') {
+          // Before anything changes: the web app has its runner now.
+          if (!this.onWebApp(h)) {
+            const where = this.link === 'connected' ? "the web app doesn't list it now (is its runner connected to the web app?)" : "this Mac isn't connected to the web app now";
+            throw new HostError(`${h.name} stays on SSH: ${where}.`, 'not_on_web_app');
+          }
+          this.patch(h, { via, alwaysBefore: !!h.always, always: false, connect: false });
+          l.fallback = false;
+          l.downSince = undefined;
+          l.upSince = this.now();
+          this.stopTunnel(h);
+          this.log(`host ${h.alias}: connects through Foliation${via === 'foliation-only' ? ' only' : ''} (${h.runnerId})`);
+        } else {
+          this.patch(h, { via });
+          this.log(`host ${h.alias}: connect through ${via}`);
+        }
+      }
+      this.evaluatePaths();
+      this.changed();
+    });
+  }
+
+  /** A host back on SSH only: its Always connect as it was, and its tunnel up now. */
+  backToSsh(h) {
+    const l = this.liveOf(h.id);
+    const always = typeof h.alwaysBefore === 'boolean' ? h.alwaysBefore : !!h.always;
+    delete h.via;
+    delete h.alwaysBefore;
+    this.patch(h, { always, connect: true });
+    l.fallback = false;
+    l.downSince = undefined;
+    l.upSince = undefined;
+    if (h.setupDone && !l.busy && !this.closed) {
+      const t = this.tunnelFor(h);
+      if (!t.wanted) t.start();
+    }
+  }
+
+  /** Signed out of Foliation (the person's Sign out): every host goes back to SSH, connected now, with its Always connect. */
+  signedOut() {
+    for (const h of this.hosts) {
+      if (viaOf(h) === 'ssh') continue;
+      this.backToSsh(h);
+      this.log(`host ${h.alias}: back on SSH (signed out of Foliation)`);
+    }
+    this.evaluatePaths();
+    this.changed();
+  }
+
+  /**
+   * The fallback, for hosts reached through Foliation: one the web app hasn't listed for FALLBACK_MS
+   * gets its SSH tunnel; once the web app has listed it for RECOVER_MS straight, the tunnel ends.
+   * Looked at whenever the runner list changes, and at the next deadline.
+   */
+  evaluatePaths() {
+    if (this.closed) return;
+    clearTimeout(this.pathTimer);
+    const now = this.now();
+    const fallbackMs = this.o.fallbackMs ?? FALLBACK_MS;
+    const recoverMs = this.o.recoverMs ?? RECOVER_MS;
+    let next = Infinity;
+    for (const h of this.hosts) {
+      const via = viaOf(h);
+      const l = this.liveOf(h.id);
+      if (via === 'ssh' || !h.setupDone) {
+        l.downSince = l.upSince = undefined;
+        continue;
+      }
+      const up = this.onWebApp(h);
+      if (up) {
+        l.downSince = undefined;
+        l.upSince ??= now;
+      } else {
+        l.upSince = undefined;
+        l.downSince ??= now;
+      }
+      if (l.busy) continue;
+      if (via === 'foliation-only') {
+        if (l.fallback) {
+          l.fallback = false;
+          this.stopTunnel(h);
+        }
+        // Its page says why once it has waited that long.
+        if (!up && now < l.downSince + fallbackMs) next = Math.min(next, l.downSince + fallbackMs);
+        continue;
+      }
+      if (!l.fallback && !up) {
+        const at = l.downSince + fallbackMs;
+        if (now >= at) {
+          l.fallback = true;
+          this.log(`host ${h.alias}: not on the web app for ${Math.round((now - l.downSince) / 1000)} s; connecting over SSH meanwhile`);
+          const t = this.tunnelFor(h);
+          if (!t.wanted) t.start();
+        } else next = Math.min(next, at);
+      } else if (l.fallback && up) {
+        const at = l.upSince + recoverMs;
+        if (now >= at) {
+          l.fallback = false;
+          this.log(`host ${h.alias}: on the web app again for ${Math.round((now - l.upSince) / 1000)} s; SSH tunnel ends`);
+          this.stopTunnel(h);
+        } else next = Math.min(next, at);
+      }
+    }
+    if (next < Infinity) {
+      this.pathTimer = setTimeout(() => {
+        this.evaluatePaths();
+        this.changed();
+      }, Math.max(0, next - now) + 5);
+      this.pathTimer.unref?.();
+    }
+  }
+
+  // ---- runners on the web app that aren't hosts here -------------------------------------------
+
+  /** The web app's runners the person hid on this Mac. */
+  cloudHidden() {
+    return [...this.hiddenCloud];
+  }
+
+  /** Hides (or shows again) a runner the web app lists that isn't one of these hosts. */
+  setCloudHidden(runnerId, hidden) {
+    if (typeof runnerId !== 'string' || !RUNNER_ID.test(runnerId) || runnerId === 'runner-local') throw new Error('Invalid runner.');
+    if (hidden) {
+      if (this.hosts.some((h) => h.runnerId === runnerId)) throw new HostError("That runner is one of your hosts here: remove the host instead.", 'is_host');
+      if (!this.hiddenCloud.has(runnerId) && this.hiddenCloud.size >= HIDDEN_MAX) throw new HostError(`At most ${HIDDEN_MAX} runners can be hidden.`, 'too_many');
+      this.hiddenCloud.add(runnerId);
+    } else this.hiddenCloud.delete(runnerId);
+    this.save();
+    this.emit('hidden', this.cloudHidden());
+  }
+
+  /** Whether a runner's notifications stay quiet here: hidden, and reached through the web app. */
+  hiddenNow(runnerId) {
+    return this.hiddenCloud.has(runnerId) && this.o.client?.runners?.get(runnerId)?.via === 'cloud';
   }
 
   /** Quitting: the tunnels end, the runners on hosts keep working. */
   shutdown() {
     this.closed = true;
     clearTimeout(this.changeTimer);
+    clearTimeout(this.pathTimer);
     for (const l of this.live.values()) {
       l.ssh?.cancel();
       l.tunnel?.stop();
@@ -857,4 +1104,4 @@ class HostManager extends EventEmitter {
   }
 }
 
-module.exports = { appInstance, existingView, guestLabel, HostManager, validateHostId, runnerIdFor, cleanName, HOST_ID };
+module.exports = { appInstance, existingView, guestLabel, HostManager, validateHostId, runnerIdFor, cleanName, HOST_ID, FALLBACK_MS, RECOVER_MS };

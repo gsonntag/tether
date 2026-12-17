@@ -3,6 +3,9 @@
 // harnesses its runner found with their versions and sign-in, its sessions, and the connection's
 // tools: Always connect, Connect or Disconnect, Check again, Update runner, Remove. A host that isn't
 // connected has Connect in its header too.
+// Signed in with Foliation, a guest host has "Connect through" (Foliation, SSH if Foliation is down;
+// Foliation only; SSH only): through Foliation it has no Connect, Disconnect or Always connect (that
+// comes back with SSH). An own-mode host needs changes on the host first (coming next).
 // A guest host (it uses the Tether runner already there, docs/notes/desktop-plan.md, "Guest mode") has no
 // Update runner: that runner is run by its own service, and Tether never updates, restarts or
 // removes it; Remove takes away only Tether's own file there. Its page says which other apps use the
@@ -19,7 +22,7 @@ import { TermView } from "./TermView";
 import { harnessLoginHref, type HarnessLoginStatus } from "../../../shared/harnessLogin";
 import { HARNESS_LABELS, type HarnessId } from "../../../shared/transcript";
 import { rpc } from "../connection";
-import { alsoUsedBy, bridgeError, HOST_STATE_LABEL, hostConnection, hostDot, hostsBridge, splitSteps, useHosts, type HostAction, type HostStep, type HostView } from "../desktop";
+import { alsoUsedBy, bridgeError, HOST_STATE_LABEL, hostConnection, hostDot, hostPathLabel, hostsBridge, splitSteps, useHosts, VIA_LABEL, viaOf, type HostAction, type HostStep, type HostVia, type HostView } from "../desktop";
 import type { RunnerInfo } from "../../../shared/protocol";
 import { navigate, openSession } from "../route";
 import { folderName, recentSessions } from "../sessionList";
@@ -83,7 +86,8 @@ function StatusSection({ host, runner }: { host: HostView; runner?: RunnerInfo }
   const { passed, current, later } = splitSteps(host.steps);
   const [showPassed, setShowPassed] = useState(false);
   const links = host.steps.flatMap((s) => s.links ?? []);
-  const status = host.state === "connected" ? "Connected" : host.state === "attention" && !current ? "Not set up yet" : HOST_STATE_LABEL[host.state];
+  const path = host.state === "connected" ? hostPathLabel(host) : undefined;
+  const status = host.state === "connected" ? (path ? `Connected · ${path}` : "Connected") : host.state === "attention" && !current ? "Not set up yet" : HOST_STATE_LABEL[host.state];
   return (
     <section className="t-section" aria-labelledby="t-host-status">
       <div className="t-section-head">
@@ -513,18 +517,22 @@ function ToolsSection({ host, runner }: { host: HostView; runner?: RunnerInfo })
     }
   };
   const connected = hostConnection(host) === "disconnect";
+  const ssh = viaOf(host) === "ssh";
   return (
     <section className="t-section" aria-labelledby="t-host-tools">
       <div className="t-section-head">
         <h2 id="t-host-tools">Connection and tools</h2>
       </div>
-      <label className="t-check-row">
-        <input type="checkbox" checked={host.always} onChange={(e) => void run(() => bridge.setAlways(host.id, e.currentTarget.checked))} />
-        Always connect
-        <span className="t-host-quiet">{host.always ? "whenever Tether opens" : "off: Tether connects only when you press Connect"}</span>
-      </label>
+      <ConnectThrough host={host} />
+      {ssh && (
+        <label className="t-check-row">
+          <input type="checkbox" checked={host.always} onChange={(e) => void run(() => bridge.setAlways(host.id, e.currentTarget.checked))} />
+          Always connect
+          <span className="t-host-quiet">{host.always ? "whenever Tether opens" : "off: Tether connects only when you press Connect"}</span>
+        </label>
+      )}
       <div className="t-fix-actions">
-        {connected ? <Button label="Disconnect" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => void run(() => bridge.disconnect(host.id))} /> : <Button label="Connect" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => void run(() => bridge.connect(host.id))} />}
+        {!ssh ? null : connected ? <Button label="Disconnect" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => void run(() => bridge.disconnect(host.id))} /> : <Button label="Connect" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => void run(() => bridge.connect(host.id))} />}
         <Button label="Check again" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => void run(() => bridge.check(host.id))} />
         {!guest && <Button label={host.busy === "update" ? "Updating…" : "Update runner"} size="sm" variant="secondary" isDisabled={busy || !!host.busy || !host.updateAvailable} onClick={() => void run(() => bridge.update(host.id))} />}
         <Button label="Remove host" size="sm" variant="secondary" isDisabled={busy || !!host.busy} onClick={() => setConfirm(true)} />
@@ -539,7 +547,7 @@ function ToolsSection({ host, runner }: { host: HostView; runner?: RunnerInfo })
         </div>
       )}
       <div className="t-host-quiet">
-        Quitting Tether (or Disconnect) leaves {host.name}'s runner working; it reconnects {host.always ? "when Tether opens" : "when you press Connect"}.
+        {ssh ? <>Quitting Tether (or Disconnect) leaves {host.name}'s runner working; it reconnects {host.always ? "when Tether opens" : "when you press Connect"}.</> : <>Quitting Tether leaves {host.name}'s runner working; it is there again whenever Tether runs.</>}
         {!guest && host.existing ? ` ${host.alias} also runs another Tether runner: both see the same harness sessions, so don't work in one session from both at once.` : ""}
       </div>
       {!guest && host.setupDone && host.existing?.state === "capable" && <SwitchToExisting host={host} />}
@@ -596,6 +604,72 @@ function ToolsSection({ host, runner }: { host: HostView; runner?: RunnerInfo })
         </div>
       )}
     </section>
+  );
+}
+
+const VIA_ORDER: HostVia[] = ["foliation", "foliation-only", "ssh"];
+
+/**
+ * Connect through (signed in with Foliation, or a host moved there): Foliation (SSH if Foliation is
+ * down), Foliation only, or SSH only. A guest's runner is the web app's already, so moving it changes
+ * nothing on the host; the app checks the web app lists it first. Own-mode hosts need changes on the
+ * host (coming next). Nothing shows in an app before Foliation, or never signed in.
+ */
+function ConnectThrough({ host }: { host: HostView }) {
+  const bridge = hostsBridge();
+  const via = viaOf(host);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const signedIn = !!host.link && host.link !== "off";
+  if (!bridge?.setVia || (via === "ssh" && !signedIn)) return null;
+  const guest = host.use === "guest" && host.setupDone;
+  // From SSH: only once the web app lists its runner (the app checks again).
+  const canMove = guest && (via !== "ssh" || !!host.onWebApp);
+  const pick = async (next: HostVia) => {
+    if (next === via) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await bridge.setVia!(host.id, next);
+    } catch (e) {
+      setError(bridgeError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const now = hostPathLabel(host);
+  return (
+    <div className="t-connect-through" role="radiogroup" aria-label="Connect through">
+      <div className="t-connect-through-head">
+        Connect through
+        {now && <span className="t-host-quiet"> · now {now.toLowerCase()}</span>}
+      </div>
+      {VIA_ORDER.map((v) => (
+        <label key={v} className="t-check-row">
+          <input type="radio" name={`via-${host.id}`} checked={via === v} disabled={busy || !!host.busy || (v !== "ssh" && !canMove)} onChange={() => void pick(v)} />
+          {VIA_LABEL[v]}
+          {v === "foliation" && via === v && host.fallback && <span className="t-host-quiet">Foliation is down: over SSH until it has been back for 2 minutes</span>}
+        </label>
+      ))}
+      {!guest ? (
+        <div className="t-host-quiet">
+          {host.setupDone ? `${host.name} needs changes on ${host.alias} to be reached through Foliation: its runner isn't on the web app. Coming next; it stays on SSH.` : `${host.name} isn't set up yet.`}
+        </div>
+      ) : via === "ssh" ? (
+        <div className="t-host-quiet">
+          {host.onWebApp
+            ? `${host.runnerId} is on the web app already, so nothing changes on ${host.alias}. Through Foliation its SSH connection stays off and comes back by itself when Foliation is down for 30 seconds.`
+            : `The web app doesn't list ${host.runnerId} now${host.link === "connected" ? "" : " (this Mac isn't connected to it)"}, so ${host.name} stays on SSH.`}
+        </div>
+      ) : (
+        <div className="t-host-quiet">Always connect{host.alwaysBefore === true ? " (on)" : host.alwaysBefore === false ? " (off)" : ""} comes back with SSH only, and when you sign out of Foliation.</div>
+      )}
+      {error && (
+        <div className="t-inline-status error" role="alert">
+          {error}
+        </div>
+      )}
+    </div>
   );
 }
 

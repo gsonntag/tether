@@ -42,6 +42,12 @@ const hosts = Object.freeze({
   setAlways: (id, on) => invoke('hosts:set-always', id, on),
   /** Stops the runner there and removes ~/.tether (a guest: only its own file and socket); `forget`: only take it off this list. */
   remove: (id, forget) => invoke('hosts:remove', id, !!forget),
+  /** Connect through: 'ssh' (only), 'foliation' (SSH if Foliation is down) or 'foliation-only'. */
+  setVia: (id, via) => invoke('hosts:set-via', id, via),
+  /** The web app's runners hidden on this Mac (their ids). */
+  cloudHidden: () => invoke('hosts:cloud-hidden'),
+  setCloudHidden: (runnerId, hidden) => invoke('hosts:set-cloud-hidden', runnerId, !!hidden),
+  onCloudHiddenChanged: (fn) => listen('hosts:cloud-hidden-changed', fn),
   /** An assisted fix's terminal: { terminalId, command }. */
   openFix: (id, fix, cols, rows) => invoke('hosts:open-fix', id, fix, cols, rows),
   fixInput: (terminalId, data) => invoke('hosts:fix-input', terminalId, data),

@@ -7,7 +7,7 @@ import { malformedId, parseBrowserMessage, parseRunnerMessage } from "../../shar
 import { browserUser, DEV, isOwner, isRunner, isSharedPerson, viewerFrom, type Viewer } from "./identity";
 import { Relay } from "./relay";
 import { listedTenant, type RunnerOwners } from "./tenancy";
-import { localCsp, localHostOk, localOriginOk, serveStatic } from "./local";
+import { LOCAL_APP_ID, localCsp, localHostOk, localOriginOk, serveStatic } from "./local";
 import type { CloudBridge, CloudPairing } from "./cloudBridge";
 import { MAC_RUNNER_ID } from "../../shared/peerLink";
 import { chmodSync, existsSync, lstatSync, unlinkSync } from "node:fs";
@@ -160,8 +160,10 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
       if (ws.data.kind === "browser")
         guard("browser open", () => {
           const cloud = local?.cloud;
-          // The window (the cookie owner) is paired with the web app; the app client only hears the link's state.
-          if (cloud && !ws.data.viewer.tokenKey) ws.data.pair = cloud.attach(ws, (s) => relay.signedIn(s));
+          // The window (the cookie owner) and the app's main process (the app client: it follows hosts
+          // reached through the web app and shows their notifications) are paired with the web app;
+          // other token sockets only hear the link's state.
+          if (cloud && (!ws.data.viewer.tokenKey || ws.data.viewer.id === LOCAL_APP_ID)) ws.data.pair = cloud.attach(ws, (s) => relay.signedIn(s));
           else if (cloud) ws.data.unwatch = cloud.watch(ws);
           relay.addBrowser(ws.data.pair?.relaySock ?? ws, browserUser(ws.data.viewer), PROTOCOL_VERSION, ws.data.viewer.id, ws.data.viewer.role, { notices: !!ws.data.notices });
         });

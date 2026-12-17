@@ -169,8 +169,12 @@ async function launch() {
       });
   });
   // Sessions that need you, finish or fail, and agents' notes for you: the system's notifications.
+  // The app client is paired with the web app too (server/src/cloudBridge.ts), so runners reached
+  // through Foliation notify here as well, except the ones the person hid on this Mac.
   const notices = new Notices({ Notification: electron.Notification, focused: () => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused(), open: openOn, log });
-  client.on('notify', (runnerId, n) => notices.show(runnerId, n));
+  client.on('notify', (runnerId, n) => {
+    if (!hosts?.hiddenNow(runnerId)) notices.show(runnerId, n);
+  });
   client.start();
 
   const send = (channel, payload) => {
@@ -186,6 +190,7 @@ async function launch() {
     log,
   });
   hosts.on('changed', (list) => send('hosts:changed', list));
+  hosts.on('hidden', (ids) => send('hosts:cloud-hidden-changed', ids));
   fixTerminals = new FixTerminals({ bun: runtime.bun, ptyHost: runtime.ptyHost, home: app.getPath('home'), send });
   registerHostHandlers();
 
@@ -245,6 +250,9 @@ function registerHostHandlers() {
   handle('hosts:disconnect', ['string'], (h) => hosts.disconnect(id(h)));
   handle('hosts:set-always', ['string', 'boolean'], (h, on) => hosts.setAlways(id(h), on));
   handle('hosts:remove', ['string', 'boolean'], (h, forget) => hosts.remove(id(h), { forget }));
+  handle('hosts:set-via', ['string', 'string'], (h, via) => hosts.setVia(id(h), via));
+  handle('hosts:cloud-hidden', [], () => hosts.cloudHidden());
+  handle('hosts:set-cloud-hidden', ['string', 'boolean'], (runnerId, hidden) => hosts.setCloudHidden(runnerId, hidden));
   handle('hosts:open-fix', ['string', 'string', 'int', 'int'], async (h, fix, cols, rows) => {
     id(h);
     validateFix(fix);
@@ -280,7 +288,14 @@ function registerFoliationHandlers() {
   handle('foliation:choose-app', ['string'], (address) => foliation.chooseApp(address));
   handle('foliation:enable-user-tokens', [], () => foliation.enableUserTokens());
   handle('foliation:retry', [], () => void foliation.retry());
-  handle('foliation:sign-out', [], () => foliation.signOut());
+  // Signing out takes every host back to SSH, connected now, with its own Always connect (hosts.cjs).
+  handle('foliation:sign-out', [], async () => {
+    try {
+      await foliation.signOut();
+    } finally {
+      hosts.signedOut();
+    }
+  });
 }
 
 function createWindow() {

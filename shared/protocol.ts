@@ -155,6 +155,11 @@ export interface RunnerInfo {
    * here but reached through the web app on Foliation. Never sent by a runner (shared/wire.ts drops it).
    */
   via?: "cloud";
+  /**
+   * Set by the desktop app's local server for a runner connected here that the web app on Foliation
+   * lists too (it is shown from here). Never sent by a runner (shared/wire.ts drops it).
+   */
+  alsoVia?: "cloud";
 }
 
 /**

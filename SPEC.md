@@ -221,13 +221,14 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
 - **The web app's computers in the window (cloud bridge, `server/src/cloudBridge.ts`).** Only while
   `TETHER_LOCAL_CLOUD` names a valid Foliation sign-in file (`{url, token: "fol_uat_…", expiresAt,
   macRunnerId?}`, mode 600, read again when it changes; the desktop app writes it after Settings →
-  Foliation's sign-in, below). For each window socket (never the app client's) the local server opens one socket to the web
+  Foliation's sign-in, below). For each window socket, and the app client's (the app's main process: it follows hosts
+  reached through Foliation and shows their notifications even with no window open), the local server opens one socket to the web
   app, `/api/ws?notices=1` with `Authorization: Bearer fol_uat_…`, renewed through the web app's
   `/api/ws-ticket` every 2 minutes. The bridge is a client: who may use the local server is still
   local mode's alone, and the web app's relay does all access control. An rpc or presence for a runner
   only the web app has goes there, everything else here. The web app's runners join the window's list
   marked `via: "cloud"` (`RunnerInfo.via`, never from a runner); one on both shows once, from here,
-  and This Mac's own cloud entry (`runner-local`, `macRunnerId`) never shows. A runner that switches
+  marked `alsoVia: "cloud"` (the app's SSH fallback looks at it), and This Mac's own cloud entry (`runner-local`, `macRunnerId`) never shows. A runner that switches
   sides is listed offline in one frame and online in the next (the window subscribes again); its
   subscriptions and terminals on the old side end. The web app's hello is checked: another protocol
   version hides its runners. The window and the app client get a `cloud` frame with the link's state
@@ -267,7 +268,35 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
     flight, so the newest token is revoked), then `foliation.bin`. Offline, the local copy goes anyway
     and the page says the login stays in Foliation's CLI sessions until it runs out.
   - The window gets only a status (state, account, web app, device code, link state), never a token.
-    This Mac on the web app (`macRunnerId`, T4) and moving hosts to Foliation (T5) come next.
+    This Mac on the web app (`macRunnerId`, T4) comes next.
+- **Hosts through Foliation (`desktop/electron/hosts.cjs` `via`, Settings → Foliation "Your computers",
+  the host page's Connect through).** Signed in, a host can be reached through the web app instead of
+  its SSH tunnel. **Connect through:** Foliation (SSH if Foliation is down; the default for a moved
+  host) / Foliation only / SSH only (as before). Only a **guest** host moves for now: its runner is the
+  web app's already, so nothing changes on the host. The app first checks that the web app lists its
+  runner now (through the cloud bridge); then its tunnel ends, its Always connect is kept (and comes
+  back with SSH only), and this app's file in the runner's folder stays for the fallback. Hosts this
+  app installed its own runner on need changes on the host (coming next): they are listed with that
+  note and stay on SSH.
+  - **Fallback:** a host set to Foliation that the web app hasn't listed for 30 s (Foliation down, or
+    its runner's link to it) connects its SSH tunnel; the same runner id comes back here and the bridge
+    shows it from here. It goes back to Foliation only once the web app has listed it for 2 minutes
+    without a break (the tunnel then ends). Foliation only never uses SSH; after 30 s its page says why.
+  - **Wording:** "Connecting to <host> via Foliation…" while it waits for the web app (beside "…via
+    SSH…"); the host page's status says "Connected · Through Foliation" or "Over SSH while Foliation
+    is down". Through Foliation a host has no Connect, Disconnect or Always connect.
+  - **After signing in,** a checklist "Your computers on Foliation": This Mac (T4), each host ticked
+    when it needs no change on the host and the web app lists it, unticked with why otherwise ("Needs
+    changes on <host> — coming next", not listed, not set up). Nothing moves before **Use Foliation for
+    the ticked**; unpicked hosts stay on SSH, and each host moves later from its page or "Your computers".
+  - **The web app's other runners** (never set up from this Mac) show by themselves. **Hide from this
+    Mac** (Home's card menu, the sidebar row's right-click, Settings → Foliation) keeps them out of the
+    lists and quiets their notifications; Settings → Foliation shows them again. The window never
+    remembers the web app's runners across reloads.
+  - **Notifications:** runners reached through the web app notify with the system's notifications too
+    (the app client is paired with the web app).
+  - **Sign out** takes every host back to SSH, connected now, with its own Always connect; the web
+    app's runners leave the window rather than staying listed offline.
 - **Packaging.** `node desktop/scripts/package.mjs [darwin-arm64] [linux-arm64]` builds `web/`, a
   runtime with a pinned Bun (`desktop/scripts/bun-release.json`), then `electron-forge package` into
   `desktop/out/`. A Mac build made on a Mac is signed ad hoc; there's no Developer ID yet.

@@ -247,13 +247,22 @@ describe("with a sign-in", () => {
     send(host, { t: "notify", n: { kind: "finished", title: "Done", body: "x" } });
     await until(() => w.frames.some((m) => m.t === "notify" && m.runnerId === "host-a"));
 
-    // The app client isn't paired: no web app runners, but it hears the link's state.
+    // The app client (the app's main process) is paired too: it follows the web app's runners (hosts
+    // moved to Foliation), gets their notifications (the system's) and its rpcs reach them.
     const app = await appClient(local);
     await until(() => cloudState(app)?.state === "connected");
-    expect(ids(app)).toEqual(["runner-local"]);
-    // A closed window closes its socket to the web app.
-    expect(cloud.relay.stats().browsers).toBe(1);
+    await until(() => ids(app).includes("host-a@cloud"));
+    expect(ids(app)).toEqual(["host-a@cloud", "runner-local"]);
+    send(host, { t: "notify", n: { kind: "finished", title: "Done again", body: "y" } });
+    await until(() => app.frames.some((m) => m.t === "notify" && m.runnerId === "host-a" && m.n.title === "Done again"));
+    send(app, { t: "rpc", id: "a1", runnerId: "host-a", op: "harnessLoginStatus", args: { harness: "claude" } });
+    await answer(host, "harnessLoginStatus", { state: "signedIn" });
+    await until(() => app.frames.some((m) => m.t === "result" && m.id === "a1"));
+    // Each closed window or app client closes its socket to the web app.
+    expect(cloud.relay.stats().browsers).toBe(2);
     w.ws.close();
+    await until(() => cloud.relay.stats().browsers === 1);
+    app.ws.close();
     await until(() => cloud.relay.stats().browsers === 0);
   });
 
@@ -269,6 +278,14 @@ describe("with a sign-in", () => {
     writeCloud(local.file, { url: cloud.url, token: GOOD, macRunnerId: "runner-mac-x" });
     const w = await window(local);
     await until(() => ids(w).includes("host-a@cloud"));
+    expect(ids(w)).toEqual(["host-a@cloud", "runner-dup", "runner-local"]);
+    // The one on both is marked as on the web app too (the app's SSH fallback looks at that); This Mac never is.
+    await until(() => listed(w).find((r: any) => r.id === "runner-dup")?.alsoVia === "cloud");
+    expect(listed(w).find((r: any) => r.id === "runner-local").alsoVia).toBeUndefined();
+    expect(listed(w).find((r: any) => r.id === "host-a").alsoVia).toBeUndefined();
+    // It leaves the web app: the mark goes.
+    cloudDup.ws.close();
+    await until(() => listed(w).find((r: any) => r.id === "runner-dup")?.alsoVia === undefined);
     expect(ids(w)).toEqual(["host-a@cloud", "runner-dup", "runner-local"]);
     send(w, { t: "rpc", id: "1", runnerId: "runner-dup", op: "ping", args: {} });
     await answer(dup, "ping");
@@ -488,18 +505,19 @@ describe("the web app ends the link", () => {
     writeCloud(local.file, { url: `http://127.0.0.1:${edge.port}`, token: GOOD });
     const w = await window(local);
     const app = await appClient(local);
-    await until(() => ids(w).includes("host-z@cloud"));
+    await until(() => ids(w).includes("host-z@cloud") && ids(app).includes("host-z@cloud"));
     for (const s of socks) s.close(4401, "user_token_invalid");
     await until(() => cloudState(w)?.state === "revoked");
     expect(ids(w)).toEqual([]);
     expect(cloudState(w).notice).toContain("revoked");
     await until(() => cloudState(app)?.state === "revoked");
     await Bun.sleep(250);
-    expect(dials).toBe(1);
+    // One socket each for the window and the app client, and no more.
+    expect(dials).toBe(2);
     // The app re-mints and writes the file: it connects again.
     writeCloud(local.file, { url: `http://127.0.0.1:${edge.port}`, token: OTHER });
-    await until(() => ids(w).includes("host-z@cloud"));
-    expect(dials).toBe(2);
+    await until(() => ids(w).includes("host-z@cloud") && ids(app).includes("host-z@cloud"));
+    expect(dials).toBe(4);
     await until(() => cloudState(w)?.state === "connected");
   });
 });
