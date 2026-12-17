@@ -259,7 +259,7 @@ export function createRunner(o: RunnerOptions) {
     ops.register("setSessionSource", async (a) => { await live.setSource(String(a.sessionId ?? ""), a.source); return null; });
   }
   // The level in force for agents on other computers (its default when never set): what the Mac app's Runners card shows.
-  const withPeerAccess = (s: RunnerSettings): RunnerSettings => ({ ...s, peerAccess: peerAccessOf(s.peerAccess, o.runnerId) });
+  const withPeerAccess = (s: RunnerSettings): RunnerSettings => ({ ...s, peerAccess: peerAccessOf(s.peerAccess) });
   ops.register("runnerSettings", () => withPeerAccess(prefs.settings()));
   ops.register("setRunnerSettings", (a) => withPeerAccess(prefs.setSettings({ ...(typeof a?.backgroundSubagents === "boolean" ? { backgroundSubagents: a.backgroundSubagents } : {}), ...(typeof a?.conciseReplies === "boolean" ? { conciseReplies: a.conciseReplies } : {}), ...(isPeerAccess(a?.peerAccess) ? { peerAccess: a.peerAccess } : {}) })));
   ops.register("setRunnerName", async (a) => {

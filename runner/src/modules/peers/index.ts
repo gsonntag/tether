@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { markTitle, parseSessionMessage, peerHops, peerVia, sessionMessage } from "../../../../shared/fromTether";
 import { MESSAGE_TEXT_MAX } from "../../../../shared/limits";
 import { matching, NOTIFY_PERSON, PEER_SERVER, PEER_TOOLS, reachable, statusWord } from "../../../../shared/peers";
-import { hasHidden, MAC_RUNNER_ID, oneLine, peerAccessOf, remoteId, splitRemote, type PeerAccess, type PeerLinkOp, type PeerRunner, type PeerStartRequest } from "../../../../shared/peerLink";
+import { hasHidden, isPeerOff, MAC_RUNNER_ID, oneLine, PEER_OFF, peerAccessOf, peerOffOn, remoteId, splitRemote, type PeerAccess, type PeerLinkOp, type PeerRunner, type PeerStartRequest } from "../../../../shared/peerLink";
 import { isSubscriptionSource } from "../../../../shared/credentials";
 import { runnerSettings } from "../../core/runnerSettings";
 import { sessionInstructions } from "./instructions";
@@ -148,9 +148,9 @@ export class Peers {
     this.approvals.stop();
   }
 
-  /** What agents on other computers may do here (Settings → Runners): its setting, else its default. */
+  /** What agents on other computers may do here (Settings → Runners): its setting, else nothing. */
   access(): PeerAccess {
-    return this.ctx.peerAccess?.() ?? peerAccessOf(runnerSettings().peerAccess, this.ctx.runnerId ?? "");
+    return this.ctx.peerAccess?.() ?? peerAccessOf(runnerSettings().peerAccess);
   }
 
   private saveAway() {
@@ -307,6 +307,8 @@ export class Peers {
           const list = Array.isArray(got?.rows) ? got.rows : [];
           return [`On ${r.name} (@${r.id}):`, ...(list.length ? list.map((x) => line(x, remoteId(x.id, r.id))) : ["  (no session matches)"]), ...more(got?.more ?? 0)];
         } catch (e) {
+          // Off there (the default): said plainly, with where the person turns it on.
+          if (isPeerOff((e as Error).message)) return [`On ${r.name} (@${r.id}): cross-computer access is off there, so its sessions aren't listed. The person can turn it on in Tether on their Mac: Settings → Runners → ${r.name}.`];
           return [`On ${r.name} (@${r.id}): couldn't list its sessions (${(e as Error).message})`];
         }
       }),
@@ -410,6 +412,7 @@ export class Peers {
       return { text: here(r.text) ?? "No answer.", ...(r.isError ? { isError: true } : {}) };
     } catch (e) {
       undo();
+      if (isPeerOff((e as Error).message)) return this.refused(from, `${peerOffOn(runner.name)} Nothing was sent.`);
       return { text: `${ask ? "The question" : "The message"} didn't reach ${target}: ${(e as Error).message}`, isError: true };
     } finally {
       close();
@@ -427,8 +430,9 @@ export class Peers {
     if (op === "report") return this.reportFrom(runner, a);
     if (op === "cancelStart") return this.approvals.cancel(runner.id, str(a.ticket)), null;
     // The rest is what this runner's setting allows (Settings → Runners), decided here, whatever the other runner says.
+    // Off (the default, for the Mac's own hosts too): nothing is listed, delivered or started.
     const access = this.access();
-    if (access === "none") throw new Error("The person doesn't let agents on other computers reach sessions on this one (Settings → Runners).");
+    if (access === "none") throw new Error(PEER_OFF);
     if (op === "start") return this.startFrom(runner, a, upstream, access);
     if (op === "list") {
       const rows = this.rows("", str(a.project), str(a.query));
@@ -676,6 +680,7 @@ export class Peers {
       undo();
       // Not waiting any more (a timeout, a dropped link): it mustn't start later without anyone to hear from it.
       void this.ctx.peerLink!.request(runner.id, "cancelStart", { ticket }, SEND_MS).catch(() => {});
+      if (isPeerOff((e as Error).message)) return this.refused(from, `${peerOffOn(runner.name)} Nothing was started.`, "a new session");
       return { text: `Nothing was started on ${runner.name}: ${(e as Error).message}`, isError: true };
     } finally {
       this.children.unreserve(owner);
@@ -684,7 +689,8 @@ export class Peers {
 
   /**
    * A start an agent on another computer asks for (`start`). The Mac starts sessions on its own
-   * SSH hosts without asking (it controls them already); anyone else needs this runner set to
+   * SSH hosts without asking (it controls them already), unless the host is set to Nothing
+   * (fromRemote refuses before this); anyone else needs this runner set to
    * "Start sessions here, ask me first" and the person's yes. Its mode is never looser than the
    * asker's nor this runner's default for that harness, and the person sees what they approve.
    */

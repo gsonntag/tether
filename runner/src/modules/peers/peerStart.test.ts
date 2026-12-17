@@ -5,7 +5,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { Msg, SessionSummary } from "../../../../shared/transcript";
-import { parsePeerFrame, peerAccessOf, defaultPeerAccess, type PeerAccess, type StartedFrom } from "../../../../shared/peerLink";
+import { isPeerOff, parsePeerFrame, PEER_OFF, peerAccessOf, type PeerAccess, type StartedFrom } from "../../../../shared/peerLink";
 import { parseSessionMessage } from "../../../../shared/fromTether";
 import { LEVELS } from "../../../../shared/move";
 import { claudeMove } from "../../adapters/claude/move";
@@ -18,6 +18,10 @@ const row = (id: string, title: string, o: Partial<SessionSummary> = {}): Sessio
 interface Opts {
   /** each session's mode (else "auto": judged) */
   modes?: Record<string, string>;
+  /**
+   * Its level. Left out: what these tests' person turned on (the Mac asks first, a host takes
+   * messages); `undefined` given: never set, so the default (off).
+   */
   access?: PeerAccess;
   /** Claude's default mode for a new session here (its settings) */
   defaultMode?: string;
@@ -40,13 +44,13 @@ function runner(runnerId: string, rows: SessionSummary[], o: Opts = {}) {
     return s ? { summary: s, status: s.status, requests: [], state: { mode: s.mode, queue: [], permissionMode: modes[id] ?? "auto" } as any, busy: false, background: false } : undefined;
   };
   const port = new PeerPort(() => false);
-  const state = { access: o.access };
+  const state = { access: "access" in o ? o.access : runnerId === "runner-local" ? ("start" as const) : ("message" as const) };
   const ctx: any = {
     runnerId,
     peerLink: port,
     log: () => {},
     session: look,
-    peerAccess: () => state.access ?? defaultPeerAccess(runnerId),
+    peerAccess: () => peerAccessOf(state.access),
     approvalMs: o.approvalMs,
     runnerInfo: { add: () => () => {}, changed: () => hellos.push(1) },
     notifyAppVia: (upstream: string, n: any) => notes.push({ upstream, n }),
@@ -123,13 +127,57 @@ async function until(f: () => boolean, ms = 1_000) {
 }
 
 describe("the setting", () => {
-  test("defaults: the Mac lets other computers' agents ask to start sessions; a host only takes messages", () => {
-    expect(defaultPeerAccess("runner-local")).toBe("start");
-    expect(defaultPeerAccess("runner-dev")).toBe("message");
-    expect(peerAccessOf("none", "runner-local")).toBe("none");
-    expect(peerAccessOf("start", "runner-dev")).toBe("start");
-    expect(peerAccessOf("everything", "runner-dev")).toBe("message");
-    expect(peerAccessOf(undefined, "runner-local:x")).toBe("message");
+  test("default: off everywhere, the Mac and its hosts alike; a level the person set is kept", () => {
+    expect(peerAccessOf(undefined)).toBe("none");
+    expect(peerAccessOf("everything")).toBe("none");
+    expect(peerAccessOf("none")).toBe("none");
+    expect(peerAccessOf("message")).toBe("message");
+    expect(peerAccessOf("start")).toBe("start");
+  });
+
+  test("never set: nothing listed, sent, asked or started there, and the tool says it's off and where to turn it on", async () => {
+    const mac = runner("runner-local", [row("claude:m1", "Mac work")], { access: undefined });
+    const dev = runner("runner-dev", [row("claude:d1", "Dev work")], { access: undefined });
+    net([mac, dev], { "runner-dev": "dev" });
+    const offAt = (name: string) => `Cross-computer access is off on ${name}: agents on the person's other computers can't list, message or start sessions there. It's off unless the person turns it on, in Tether on their Mac: Settings → Runners → ${name}`;
+    // The host's agent, at the Mac.
+    const listed = (await call(dev.peers, "claude:d1", "tether_sessions", {})).text;
+    expect(listed).toContain("On Local (@runner-local): cross-computer access is off there, so its sessions aren't listed. The person can turn it on in Tether on their Mac: Settings → Runners → Local.");
+    expect(listed).not.toContain("claude:m1");
+    for (const tool of ["tether_send", "tether_ask"]) {
+      const r = await call(dev.peers, "claude:d1", tool, { to: "claude:m1@runner-local", text: "hi" });
+      expect(r.isError).toBe(true);
+      expect(r.text).toStartWith(offAt("Local"));
+      expect(r.text).toEndWith("Nothing was sent.");
+    }
+    const s = await start(dev.peers, "claude:d1", { computer: "runner-local", project: "/p/app" });
+    expect(s.isError).toBe(true);
+    expect(s.text).toStartWith(offAt("Local"));
+    expect(s.text).toEndWith("Nothing was started.");
+    // The Mac's agent, at its host: the same (the Mac's no-ask start included).
+    expect((await call(mac.peers, "claude:m1", "tether_sessions", {})).text).toContain("On dev (@runner-dev): cross-computer access is off there");
+    const m = await call(mac.peers, "claude:m1", "tether_send", { to: "claude:d1@runner-dev", text: "hi" });
+    expect(m.text).toStartWith(offAt("dev"));
+    const ms = await start(mac.peers, "claude:m1", { computer: "runner-dev", project: "/p/app" });
+    expect(ms.isError).toBe(true);
+    expect(ms.text).toStartWith(offAt("dev"));
+    expect(mac.queued).toHaveLength(0);
+    expect(dev.queued).toHaveLength(0);
+    expect(mac.created).toHaveLength(0);
+    expect(dev.created).toHaveLength(0);
+    expect(mac.peers.approvals.size + dev.peers.approvals.size).toBe(0);
+    // A raw request gets the same refusal, readable as it is by a runner that names no computer.
+    await expect(raw(dev, mac, "list", {})).rejects.toThrow(PEER_OFF);
+    // Turned on, it goes.
+    mac.state.access = "message";
+    expect((await call(dev.peers, "claude:d1", "tether_send", { to: "claude:m1@runner-local", text: "hi" })).isError).toBeFalsy();
+  });
+
+  test("a runner from before (#250) at Nothing: its refusal reads as off too", () => {
+    expect(isPeerOff(PEER_OFF)).toBe(true);
+    expect(isPeerOff("The person doesn't let agents on other computers reach sessions on this one (Settings → Runners).")).toBe(true);
+    expect(isPeerOff("The person doesn't let agents on other computers start sessions on this one (Settings → Runners).")).toBe(false);
+    expect(isPeerOff("timed out")).toBe(false);
   });
 });
 
@@ -218,12 +266,12 @@ describe("a host's agent starting a session on the Mac (ask me first)", () => {
 
     mac.state.access = "none";
     const r2 = await start(dev.peers, "claude:d1", { computer: "runner-local", project: "/p/app" });
-    expect(r2.text).toContain("doesn't let agents on other computers reach sessions");
+    expect(r2.text).toContain("Cross-computer access is off on Local");
     const sent = await call(dev.peers, "claude:d1", "tether_send", { to: "claude:m1@runner-local", text: "hi" });
     expect(sent.isError).toBe(true);
-    expect(sent.text).toContain("doesn't let agents on other computers reach sessions");
+    expect(sent.text).toContain("Cross-computer access is off on Local");
     const listed = (await call(dev.peers, "claude:d1", "tether_sessions", {})).text;
-    expect(listed).toContain("On Local (@runner-local): couldn't list its sessions");
+    expect(listed).toContain("On Local (@runner-local): cross-computer access is off there");
     expect(listed).not.toContain("claude:m1");
     expect(mac.queued).toHaveLength(1);
     expect(mac.created).toHaveLength(0);
@@ -243,14 +291,16 @@ describe("the Mac starting a session on its own SSH host", () => {
     expect(dev.marked["claude:dev1"]).toEqual({ runnerId: "runner-local", computer: "Local", sessionId: "claude:m1@runner-local", title: "Mac work" });
   });
 
-  test("a host set to nothing refuses even the Mac", async () => {
-    const mac = runner("runner-local", [row("claude:m1", "Mac work")]);
-    const dev = runner("runner-dev", [], { access: "none" });
-    net([mac, dev]);
-    const r = await start(mac.peers, "claude:m1", { computer: "runner-dev", project: "/p/app" });
-    expect(r.isError).toBe(true);
-    expect(r.text).toContain("doesn't let agents on other computers reach sessions");
-    expect(dev.created).toHaveLength(0);
+  test("a host set to nothing, or never set (off by default), refuses even the Mac", async () => {
+    for (const access of ["none", undefined] as const) {
+      const mac = runner("runner-local", [row("claude:m1", "Mac work")]);
+      const dev = runner("runner-dev", [], { access });
+      net([mac, dev]);
+      const r = await start(mac.peers, "claude:m1", { computer: "runner-dev", project: "/p/app" });
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain("Cross-computer access is off on dev");
+      expect(dev.created).toHaveLength(0);
+    }
   });
 
   test("a confined Mac session can't widen itself onto the host: the folder rule holds without the person", async () => {

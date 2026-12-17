@@ -69,6 +69,8 @@ let app;
 let page;
 let client;
 let mainLog = '';
+/** Puts the host's "Agents on other computers can" back as it was, when the check changed it. */
+let restoreLevel;
 try {
   app = await electron.launch({ executablePath, env, timeout: 90_000 });
   app.process().stdout.on('data', (c) => (mainLog += c));
@@ -128,6 +130,14 @@ try {
   await until('the host session ready', async () => texts(await client.rpc(hostId, 'subscribe', { sessionId: dev.sessionId })).some((t) => /^assistant: .*ready/is.test(t)), 240_000, 1000);
   step(`a Claude session on ${alias}: ${dev.sessionId}`);
 
+  // Cross-computer access is opt-in, off by default: the host takes messages for this check, then goes back to what it was.
+  const level = (await client.rpc(hostId, 'runnerSettings', {}, 30_000)).peerAccess;
+  if (level === 'none') {
+    await client.rpc(hostId, 'setRunnerSettings', { peerAccess: 'message' }, 30_000);
+    restoreLevel = async () => client.rpc(hostId, 'setRunnerSettings', { peerAccess: level }, 30_000);
+    step(`${alias} set to take messages from other computers for the check (it was off)`);
+  }
+
   const macProject = checkFolder(join(home, 'tether'), 'peers');
   const mac = await client.rpc('runner-local', 'newSession', { harness: 'claude', projectPath: macProject, permissionMode: 'default' }, 60_000);
   const qualified = `${dev.sessionId}@${hostId}`;
@@ -165,6 +175,7 @@ try {
   if (page) await page.screenshot({ path: join(output, 'failure.png') }).catch(() => {});
   process.exitCode = 1;
 } finally {
+  if (restoreLevel) await restoreLevel().then(() => step(`${alias} back to Nothing`), (e) => note(`couldn't set ${alias} back to Nothing: ${e.message}`));
   client?.close();
   // Quit the way a person does, keeping the runners running.
   if (app) {
