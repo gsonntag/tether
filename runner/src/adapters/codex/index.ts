@@ -18,7 +18,7 @@ import { codexMove, importedMsgs } from "./move";
 import { codexFork } from "./fork";
 import { knownMode, modeOf, modelList, UNKNOWN_MODE, type CodexModel } from "./modes";
 import { remembered } from "./remember";
-import { assertThreadSource, isApiSource, privateBearerFile, sourceBilling, sourceHome, sourceProvider, sourceSocket } from "./sources";
+import { assertThreadSource, isApiSource, privateBearerFile, reapOrphanedHosts, sourceBilling, sourceHome, sourceProvider, sourceSocket, sweepPrivateHomes } from "./sources";
 
 /**
  * Quitting Codex's TUI without stopping the thread's turn: Ctrl-C clears what's typed (or, with an
@@ -44,6 +44,32 @@ async function fetchModels(): Promise<CodexModel[]> {
 }
 
 const toml = (v: string) => JSON.stringify(v);
+
+/** How often the private homes are swept again after the one at start. */
+const SWEEP_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * At start, private hosts an earlier runner left running with nothing on them are stopped once idle;
+ * then (and daily) every stopped private home is tidied (homes.ts). Never a whole home.
+ */
+function housekeeping(attached: (nativeId: string) => boolean): () => void {
+  // Under `bun test` DATA_DIR may be the person's own: tests call the parts on their own folders.
+  if (process.env.NODE_ENV === "test") return () => {};
+  let stopped = false;
+  const sweep = async () => {
+    const tidied = await sweepPrivateHomes(undefined, Date.now(), () => stopped);
+    const ids = Object.keys(tidied);
+    if (ids.length) console.log(`codex: tidied ${ids.length} stopped private home(s): ${ids.filter((id) => tidied[id]!.tmp).length} plugin cache(s) removed, ${ids.filter((id) => tidied[id]!.compacted.length).length} compacted`);
+  };
+  void (async () => {
+    const retired = await reapOrphanedHosts(attached);
+    if (retired.length) console.log(`codex: stopped ${retired.length} idle private host(s) left from before the restart`);
+    if (!stopped) await sweep();
+  })().catch((e) => console.log(`codex housekeeping: ${e?.message ?? e}`));
+  const timer = setInterval(() => void sweep().catch(() => {}), SWEEP_MS);
+  timer.unref?.();
+  return () => { stopped = true; clearInterval(timer); };
+}
 
 /** The stored turns, after what a move imported (not turns, so the daemon doesn't list it). */
 const fullHistory = async (nativeId: string, projectPath: string): Promise<Msg[]> => {
@@ -87,6 +113,7 @@ export const codexAdapter: Adapter = {
   },
   storedContext: (nativeId) => codexStoredContext(nativeId),
   planUsage: codexPlan,
+  housekeeping,
   usageStores: () => [{ dir: join(CODEX_HOME, "sessions") }, { dir: join(CODEX_HOME, "archived_sessions") }, { dir: join(DATA_DIR, "codex-keys"), private: true }],
   storedBilling: (nativeId) => codexStoredBilling(nativeId),
   watchHistory: (nativeId, projectPath, onChange) => watchThread(nativeId, projectPath, onChange, fullHistory),
