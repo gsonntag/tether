@@ -1,9 +1,14 @@
 // A fake Foliation control API for the Mac app's sign-in (docs/notes/foliation-signin.md §6 Tests (a)),
-// loopback only, no dependencies. It follows contracts/cli.md, cli-sessions.md (app grants, F0) and
-// app-user-tokens.md closely enough for desktop/electron/foliation.cjs:
+// loopback only, no dependencies. It follows Foliation's shipped contracts (cli.md, cli-sessions.md
+// "App-scoped device grants" (F0, foliation PR #202), app-user-tokens.md, service-tokens.md) closely
+// enough for desktop/electron/foliation.cjs:
 //   POST /api/v1/cli/device      {grant?}: a device code (auto-approved after `approveAfter` polls, or
-//                                denied / expired / left pending per `deviceMode`); `grants`: 'on'
-//                                (F0), 'ignore' (an older Foliation: a full login), 'reject' (400)
+//                                denied / expired / left pending per `deviceMode`). The grant is checked
+//                                as Foliation does: unknown fields, kind ≠ "app" or an empty client_name
+//                                → 400 bad_request; a bad org/app slug → 400 invalid_slug. An app grant
+//                                is approved only for an owner of an existing app (else it stays
+//                                pending, as Foliation's "Cannot approve sign-in" page leaves it).
+//                                `grants`: 'on' (F0), 'ignore' (a Foliation from before F0: a full login)
 //   POST /api/v1/cli/token       authorization_pending, slow_down (polled faster than the interval),
 //                                access_denied, expired_token, or the login (with `grant` for F0)
 //   POST /api/v1/cli/refresh     rotation; a used refresh token again revokes the family, except within
@@ -12,7 +17,9 @@
 //   GET  /api/v1/me, GET /api/v1/orgs/{org}/apps, GET|PATCH /api/v1/orgs/{org}/apps/{app}
 //   POST /api/v1/orgs/{org}/apps/{app}/user-token   (off/owners/editors/viewers, TTL clamp, 60/h)
 //   GET|POST /api/v1/orgs/{org}/apps/{app}/service-tokens, DELETE …/{id}  (name_taken, 20 live)
-// An app_grant login may only use its app's routes (403 token_scope elsewhere).
+// An app_grant login may only call DELETE /cli/token and, on its own app: GET, PATCH (user_tokens only),
+// POST user-token, GET|POST service-tokens, DELETE service-tokens/{id}, POST …/{id}/rotate, with
+// runner-* names only (403 token_scope otherwise).
 // Control API (tests and the screenshot script): GET /_fake/state, POST /_fake/set {…options},
 // /_fake/approve, /_fake/revoke-family {all|family}, /_fake/revoke-uat {all}, /_fake/advance {ms}.
 //
@@ -26,6 +33,10 @@ const { randomBytes, randomUUID } = require('node:crypto');
 const rand = (prefix) => `${prefix}${randomBytes(32).toString('base64url')}`;
 const DAY = 86_400_000;
 const SVC_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** Foliation's org and app slugs (store.ValidSlug). */
+const validSlug = (s) => typeof s === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?$/.test(s) && !s.includes('--');
+/** What an app_grant login may call on its own app (control/ci.go appGrantEndpoints). */
+const GRANT_ROUTES = [/^GET $/, /^PATCH $/, /^POST \/user-token$/, /^GET \/service-tokens$/, /^POST \/service-tokens$/, /^DELETE \/service-tokens\/[^/]+$/, /^POST \/service-tokens\/[^/]+\/rotate$/];
 
 function startFakeFoliation(opts = {}) {
   const o = {
@@ -33,7 +44,7 @@ function startFakeFoliation(opts = {}) {
     approveAfter: 1,
     interval: 1,
     expiresIn: 900,
-    grants: 'on', // on | ignore | reject
+    grants: 'on', // on | ignore (a Foliation from before F0)
     deviceLabel: 'on', // on | reject (a Foliation from before CLI sessions)
     down: false, // every /api request fails (connection reset)
     status: 0, // every /api request answers this status (e.g. 503)
@@ -135,13 +146,15 @@ function startFakeFoliation(opts = {}) {
 
     if (req.method === 'POST' && p === '/cli/device') {
       let grant;
-      if (body.grant !== undefined) {
-        if (o.grants === 'reject') return err(res, 400, 'bad_request', 'unknown field "grant"');
-        if (o.grants === 'on') {
-          const g = body.grant;
-          if (!g || g.kind !== 'app' || !SVC_NAME.test(g.org ?? '') || !SVC_NAME.test(g.app ?? '') || typeof g.client_name !== 'string' || g.client_name.length > 64) return err(res, 400, 'invalid_slug');
-          grant = { kind: 'app', org: g.org, app: g.app, client_name: g.client_name };
-        }
+      if (body.grant !== undefined && body.grant !== null && o.grants === 'on') {
+        const g = body.grant;
+        if (typeof g !== 'object' || Object.keys(g).some((k) => !['kind', 'org', 'app', 'client_name'].includes(k))) return err(res, 400, 'bad_request', 'invalid grant');
+        if (g.kind !== 'app') return err(res, 400, 'bad_request', 'grant.kind must be "app"');
+        if (!validSlug(g.org)) return err(res, 400, 'invalid_slug', `grant.org ${JSON.stringify(g.org)} must be 1-30 lowercase letters, digits or single hyphens`);
+        if (!validSlug(g.app)) return err(res, 400, 'invalid_slug', `grant.app ${JSON.stringify(g.app)} must be 1-30 lowercase letters, digits or single hyphens`);
+        const name = typeof g.client_name === 'string' ? g.client_name.trim().slice(0, 64) : '';
+        if (!name) return err(res, 400, 'bad_request', 'grant.client_name is required');
+        grant = { kind: 'app', org: g.org, app: g.app, client_name: name };
       }
       const code = rand('dc_');
       const userCode = `${randomBytes(2).toString('hex')}-${randomBytes(2).toString('hex')}`.toUpperCase();
@@ -163,6 +176,9 @@ function startFakeFoliation(opts = {}) {
         return err(res, 400, 'access_denied');
       }
       if (!d.approved && !(o.deviceMode === 'approve' && d.polls >= o.approveAfter)) return err(res, 400, 'authorization_pending');
+      // An app grant: only an owner of that live app may approve it; anyone else gets Foliation's
+      // "Cannot approve sign-in" page, and the login stays pending until it runs out.
+      if (d.grant && apps.get(`${d.grant.org}/${d.grant.app}`)?.role !== 'owner') return err(res, 400, 'authorization_pending');
       d.used = true;
       const id = randomUUID();
       families.set(id, { kind: d.grant ? 'app_grant' : 'cli', grant: d.grant, app: d.grant ? `${d.grant.org}/${d.grant.app}` : undefined, createdAt: now(), revoked: false, label: body.device_label });
@@ -201,7 +217,7 @@ function startFakeFoliation(opts = {}) {
     }
     const appRoute = /^\/orgs\/([^/]+)\/apps\/([^/]+)(\/.*)?$/.exec(p);
     const scoped = who.fam.kind === 'app_grant';
-    if (scoped && (!appRoute || `${appRoute[1]}/${appRoute[2]}` !== who.fam.app)) return err(res, 403, 'token_scope');
+    if (scoped && (!appRoute || `${appRoute[1]}/${appRoute[2]}` !== who.fam.app || !GRANT_ROUTES.some((re) => re.test(`${req.method} ${appRoute[3] ?? ''}`)))) return err(res, 403, 'token_scope');
     if (req.method === 'GET' && p === '/me') return send(res, 200, { user, orgs, invitations: [] });
     const list = /^\/orgs\/([^/]+)\/apps$/.exec(p);
     if (req.method === 'GET' && list) return send(res, 200, [...apps.values()].filter((a) => a.org === list[1] && a.role).map((a) => appView(a, a.role)));
@@ -211,10 +227,10 @@ function startFakeFoliation(opts = {}) {
     const rest = appRoute[3] ?? '';
     if (rest === '' && req.method === 'GET') return send(res, 200, appView(a, a.role));
     if (rest === '' && req.method === 'PATCH') {
-      if (scoped && Object.keys(body).some((k) => k !== 'user_tokens')) return err(res, 403, 'token_scope');
+      if (scoped && (body.user_tokens === undefined || Object.keys(body).some((k) => k !== 'user_tokens'))) return err(res, 403, 'token_scope', "this app grant can only change the app's user_tokens setting");
       if (a.role !== 'owner') return err(res, 403, 'forbidden');
       if (body.user_tokens !== undefined) {
-        if (!['off', 'owners', 'editors', 'viewers'].includes(body.user_tokens)) return err(res, 400, 'bad_request');
+        if (!['off', 'owners', 'editors', 'viewers'].includes(body.user_tokens)) return err(res, 400, 'invalid_setting');
         a.user_tokens = body.user_tokens;
       }
       return send(res, 200, appView(a, a.role));

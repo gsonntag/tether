@@ -223,9 +223,10 @@ keeps working while the app is closed. Every ssh is strict about host keys and i
 
 **Sign in with Foliation** (Settings → Foliation, optional): enter your web app's address (like
 `https://tether--yourorg.foliation.dev`) and **Sign in with Foliation**, then enter the code shown in
-Foliation (**Open Foliation**). With the address Tether asks for access to that web app only; leave
-it empty for a full Foliation login (needed with a Foliation that has no app-scoped sign-in yet; the
-page says which one Tether holds). The login is kept encrypted with the Keychain in the app's data
+Foliation (**Open Foliation**). With the address Tether asks for access to that web app only:
+Foliation's page asks "Allow Tether on <app>?", and an owner of the web app or an admin of its
+organization approves it. Leave the address empty for a full Foliation login (the page says which
+one Tether holds). The login is kept encrypted with the Keychain in the app's data
 folder, never in `fol`'s config. Once signed in, the web app's computers appear in the sidebar. If
 the web app's app tokens are off, the page offers **Turn on for owners**. **Sign out** revokes the
 login in Foliation and forgets it here. `TETHER_FOLIATION_URL` points the app at another Foliation
@@ -474,7 +475,7 @@ Server:
 | `TETHER_DEV_RUNNER_TOKEN` | dev mode: the runner token (default `dev`) |
 | `TETHER_DEV_PICTURE` | dev mode: a profile picture URL for the fake owner (default none), to try the account avatar |
 | `TETHER_LOCAL` | `1`: local mode, the desktop app's server (no Foliation, never dev mode). Needs `PORT` (fixed), `TETHER_LOCAL_KEY` (the per-launch browser key, sent as the `tether_local_key` cookie) and `TETHER_LOCAL_TOKENS` (`runner-tokens.json`, mode 600: `{"app": "…", "runner-<name>": "…"}`, read again when it changes; a runner token may be named after any runner id (letters, digits, `.`, `_`, `-`, starting with a letter or digit), e.g. an existing runner's `instance-…` id, except `app` and `runner`, and claims only that id or `<id>:<anything>`). Answers only `127.0.0.1:<port>`/`localhost:<port>` with exactly that Origin, and serves `TETHER_WEB_DIR` (default `web/dist`). `TETHER_LOCAL_SOCKET`: also a Unix socket for runners only (SSH tunnels). `TETHER_LOCAL_CLOUD`: an absolute path to a Foliation sign-in file (`{"url": "https://<web app>", "token": "fol_uat_…", "expiresAt": …}`, mode 600), with which the window also shows the web app's runners (SPEC §3a, cloud bridge) |
-| `TETHER_PEER_LINKS` | the web app: `0` stops forwarding peer frames between one person's runners (sessions reaching sessions on other computers, SPEC §9a). Default on. Local mode always forwards them |
+| `TETHER_PEER_LINKS` | the web app: `1` forwards peer frames between one person's runners (sessions reaching sessions on other computers, SPEC §9a). **Off by default** (opt in): unset or `0` forwards nothing. Any other value refuses to start. Local mode (the Mac app) always forwards them; each runner's own "Agents on other computers can" setting still applies |
 | `TETHER_RUNNER_OWNERS` | several tenants on one app: JSON `{"runner-<name>": ["email or user id", …]}`. Each person sees and drives only the runners of tokens listing them, and listed people may sign in with any app role. Unset: every app owner sees every runner. See [docs/multi-tenant-test-plan.md](docs/multi-tenant-test-plan.md) |
 
 ## Development (web app)
