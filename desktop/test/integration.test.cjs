@@ -200,7 +200,9 @@ test('This Mac on the web app: the runner joins the web app from the file within
     fol.start();
     mac.start();
     await fol.signIn('https://tether--acme.localhost');
-    await until('signed in', () => fol.state === 'signedIn' && fol.status().mac?.undecided === true);
+    // The web app known too: signedIn comes before the app is checked, and a transient failure there
+    // (a reset loopback connection on a loaded machine) retries it after 5 s.
+    await until('signed in', () => fol.state === 'signedIn' && !!fol.rec?.app && fol.status().mac?.undecided === true, 20_000);
     assert.ok(!existsSync(join(paths.runnerUpstreamsDir, 'cloud.json')), 'not on the web app before the pick');
     await mac.setWant(true);
     await until('the runner\'s file', () => existsSync(join(paths.runnerUpstreamsDir, 'cloud.json')));
