@@ -44,6 +44,28 @@ test("a delta for a part that was cut short is ignored, never appended after the
   expect(applyToWindow(w, { type: "delta", msgId: "m1", part: 0, text: "more" })).toEqual(w);
 });
 
+test("a delta for a part cut to its end is appended: the end is what it holds", () => {
+  const cut: Msg = { id: "m1", role: "assistant", ts: 0, parts: [{ type: "text", text: "abc", truncated: 100_000, cutStart: true }] };
+  const out = applyToWindow({ messages: [cut], hasOlder: false }, { type: "delta", msgId: "m1", part: 0, text: "more" });
+  expect(out.messages[0]!.parts[0]).toEqual({ type: "text", text: "abcmore", truncated: 100_000, cutStart: true });
+});
+
+test("a delta counts parts in the whole message, past the ones left out", () => {
+  const m: Msg = { id: "m1", role: "assistant", ts: 0, partsBefore: 5, parts: [{ type: "text", text: "a" }, { type: "text", text: "b" }] };
+  const w = { messages: [m], hasOlder: false };
+  expect(applyToWindow(w, { type: "delta", msgId: "m1", part: 6, text: "+" }).messages[0]!.parts).toEqual([{ type: "text", text: "a" }, { type: "text", text: "b+" }]);
+  // One for a part left out isn't there to change.
+  expect(applyToWindow(w, { type: "delta", msgId: "m1", part: 2, text: "+" })).toEqual(w);
+});
+
+test("a tool patch that says the output is whole clears cutStart; an old runner's cut clears it too", () => {
+  const part = { type: "tool" as const, id: "t", name: "Bash", kind: "shell" as const, input: {}, status: "running" as const, output: "end", truncated: 999_999, cutStart: true };
+  const w = { messages: [{ id: "m", role: "assistant" as const, ts: 0, parts: [part] }], hasOlder: false };
+  expect(applyToWindow(w, { type: "tool", msgId: "m", toolId: "t", patch: { output: "all", truncated: 0 } }).messages[0]!.parts[0]).not.toHaveProperty("cutStart");
+  expect(applyToWindow(w, { type: "tool", msgId: "m", toolId: "t", patch: { output: "start", truncated: 5_000_000 } }).messages[0]!.parts[0]).not.toHaveProperty("cutStart");
+  expect(applyToWindow(w, { type: "tool", msgId: "m", toolId: "t", patch: { output: "end2", truncated: 5_000_000, cutStart: true } }).messages[0]!.parts[0]).toMatchObject({ cutStart: true });
+});
+
 test("a tool patch clears flags an earlier, bigger value left", () => {
   const part = { type: "tool" as const, id: "t", name: "Bash", kind: "shell" as const, input: { preview: "…" }, inputTruncated: true, status: "running" as const, output: "x", truncated: 999_999 };
   const w = { messages: [{ id: "m", role: "assistant" as const, ts: 0, parts: [part] }], hasOlder: false };

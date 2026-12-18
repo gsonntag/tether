@@ -55,6 +55,12 @@ test("/copy takes the reply's parts as the page has them, fetching any cut short
   expect(fetched).toEqual([2]);
   // Not loaded on the page (an older reply): each part fetched.
   expect(await copyTextOf(undefined, [0], async () => ({ type: "text", text: "old" }))).toBe("old");
+  // Indexes count the whole message: the page's copy left its first 5 parts out.
+  const tail: Part[] = [{ type: "tool", id: "t", name: "Bash", kind: "shell", status: "done", input: {} }, { type: "text", text: "the answer" }];
+  const got: number[] = [];
+  expect(await copyTextOf(tail, [6], async (i) => (got.push(i), { type: "text", text: "fetched" }), 5)).toBe("the answer");
+  expect(await copyTextOf(tail, [2, 6], async (i) => (got.push(i), { type: "text", text: "earlier" }), 5)).toBe("earlier\n\nthe answer");
+  expect(got).toEqual([2]);
 });
 
 test("/export joins the file's slices", async () => {

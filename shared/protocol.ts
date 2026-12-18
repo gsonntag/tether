@@ -297,7 +297,8 @@ export interface Ops {
   subscribe: { args: { sessionId: string; limit?: number }; result: SessionSnapshot };
   /**
    * A part in full, when a snapshot or event cut it short (`truncated`, `inputTruncated`) or left
-   * it out (`partsOmitted`). It comes as a slice of its JSON from `offset`, at most about 1 MB per
+   * it out (`partsBefore`; `partsOmitted` from older runners). `part` counts the whole message. It
+   * comes as a slice of its JSON from `offset`, at most about 1 MB per
    * answer: ask again from `offset + chunk.length` until `done`, then parse the joined string
    * (shared/limits.ts `partChunk`).
    */
