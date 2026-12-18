@@ -122,6 +122,17 @@ export const logValue = (v: string, max = 80) =>
 const subKey = (runnerId: string, sessionId: string) => `${runnerId}\u0000${sessionId}`;
 const isTerminalOp = (op: string): op is (typeof TERMINAL_OPS)[number] => (TERMINAL_OPS as readonly string[]).includes(op);
 
+/**
+ * The web app's TETHER_PEER_LINKS: sessions on one person's runners reach each other through the web
+ * app only when it is "1" (opt in; unset or "0": off). Anything else throws (the server refuses to start).
+ */
+export function peerLinksFrom(env: Record<string, string | undefined>): boolean {
+  const v = env.TETHER_PEER_LINKS;
+  if (v === undefined || v === "" || v === "0") return false;
+  if (v === "1") return true;
+  throw new Error(`TETHER_PEER_LINKS must be "1" (on) or "0" (off; unset is off). Refusing to start.`);
+}
+
 export class Relay {
   private runners = new Map<string, RunnerConn>();
   private runnerOf = new Map<Socket, string>();
@@ -508,7 +519,7 @@ export class Relay {
         const to = this.runners.get(m.to);
         const linked = this.peerLinks && !this.unlinked.has(runnerId) && !this.unlinked.has(m.to);
         if (linked && to && to !== from && this.sameTenant(from, to)) return this.out(to.sock, { t: "peer", from: runnerId, m: m.m });
-        if (m.m.k === "req") this.out(sock, { t: "peer", from: m.to, m: { k: "res", rid: m.m.rid, ok: false, error: this.peerLinks ? "That computer isn't connected." : "Sessions on other computers can be reached only through Tether on your Mac." } });
+        if (m.m.k === "req") this.out(sock, { t: "peer", from: m.to, m: { k: "res", rid: m.m.rid, ok: false, error: this.peerLinks ? "That computer isn't connected." : "Sessions on other computers can be reached only through Tether on your Mac, or through the web app once its owner turns peer links on (TETHER_PEER_LINKS=1)." } });
         return;
       }
     }

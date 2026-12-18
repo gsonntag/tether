@@ -53,7 +53,8 @@ async function setup({ fake: fo = {}, env = {}, safeStorage = safe(), dir, ...mo
     env: { TETHER_FOLIATION_URL: fake.url, ...env },
     now: fake.now,
     log: (l) => logs.push(l),
-    clientName: 'Tether on Test Mac',
+    clientName: 'Tether',
+    deviceLabel: 'Test Mac',
     version: 'test',
     minPollMs: 10,
     slowDownMs: 200,
@@ -105,10 +106,11 @@ test('sign-in with an app-scoped grant: code, approval, the login encrypted, the
   assert.equal(st.device.app, 'acme/tether');
   await until('signed in', () => s.m.state === 'signedIn' && existsSync(s.files.cloud));
   const device = s.fake.requests.find((r) => r.path === '/api/v1/cli/device');
-  assert.deepEqual(device.body, { grant: { kind: 'app', org: 'acme', app: 'tether', client_name: 'Tether on Test Mac' } });
+  // Foliation's shipped grant (contracts/cli-sessions.md): "Allow Tether on tether?", the Mac's name as device_label.
+  assert.deepEqual(device.body, { grant: { kind: 'app', org: 'acme', app: 'tether', client_name: 'Tether' } });
   const fam = s.fake.state().families[0];
   assert.equal(fam.kind, 'app_grant');
-  assert.equal(fam.label, 'Tether on Test Mac');
+  assert.equal(fam.label, 'Test Mac');
   const status = s.m.status();
   assert.equal(status.login, 'app');
   assert.deepEqual(status.app, { org: 'acme', slug: 'tether', url: APP });
@@ -135,17 +137,67 @@ test('macRunnerId (T4 hook) goes into cloud.json when known', async () => {
   assert.equal(cloud(s.files).macRunnerId, 'runner-mac-test');
 });
 
-test('a Foliation without app grants: a full login, and the page says so', async () => {
-  for (const grants of ['ignore', 'reject']) {
-    const s = await signedIn({ fake: { grants } });
-    assert.equal(s.m.status().login, 'full', grants);
-    assert.equal(s.m.status().grantAsked, true, 'asked for a grant, got a full login');
-    assert.equal(s.fake.state().families[0].kind, 'cli');
-    const devices = s.fake.requests.filter((r) => r.path === '/api/v1/cli/device');
-    assert.equal(devices.length, grants === 'reject' ? 2 : 1);
-    assert.deepEqual(devices.at(-1).body, grants === 'reject' ? {} : devices[0].body);
-    assert.ok(s.fake.uatValid(cloud(s.files).token));
+test('a Foliation that ignores the grant (from before F0): the full login it gave is revoked, never kept or used', async () => {
+  const s = await setup({ fake: { grants: 'ignore' } });
+  s.m.start();
+  await s.m.signIn('acme/tether');
+  await until('refused', () => s.m.state === 'signedOut' && s.m.reason === 'error');
+  assert.match(s.m.status().message, /full Foliation login instead of one for acme\/tether only/);
+  await until('revoked', () => s.fake.state().families[0]?.revoked === true);
+  assert.equal(s.fake.state().families[0].kind, 'cli');
+  assert.equal(count(s.fake, 'POST', '/cli/device'), 1, 'never asked again without the grant');
+  assert.equal(count(s.fake, 'GET', '/me'), 0);
+  assert.ok(!existsSync(s.files.bin));
+  assert.ok(!existsSync(s.files.cloud));
+});
+
+test('a grant Foliation refuses (400) is shown, never asked again as a full login', async () => {
+  for (const [address, code, msg] of [
+    ['acme/this-slug-is-far-longer-than-thirty', undefined, /Use the address Foliation gave/],
+    ['acme/tether', 'bad_request', /Foliation refused the sign-in for acme\/tether: grant.client_name is required/],
+  ]) {
+    const s = await setup(code ? { clientName: ' ' } : {});
+    s.m.start();
+    const st = await s.m.signIn(address).catch((e) => ({ thrown: e.message }));
+    if (st.thrown) assert.match(st.thrown, msg);
+    else {
+      assert.equal(st.state, 'signedOut');
+      assert.match(st.message, msg);
+    }
+    assert.ok(count(s.fake, 'POST', '/cli/device') <= 1);
+    assert.equal(s.fake.state().families.length, 0);
   }
+});
+
+test('Foliation checks the slug: a bad one is invalid_slug, said as an address it does not take', async () => {
+  const s = await setup();
+  s.m.start();
+  // Passes this Mac's check (it is the parser's job), refused by Foliation's slug rule.
+  const http = s.m.http.bind(s.m);
+  s.m.http = (method, path, o) => http(method, path, path === '/cli/device' && o.body?.grant ? { ...o, body: { grant: { ...o.body.grant, org: 'Acme' } } } : o);
+  const st = await s.m.signIn('acme/tether');
+  assert.equal(st.state, 'signedOut');
+  assert.equal(st.message, "Foliation doesn't accept that web app address.");
+  assert.equal(count(s.fake, 'POST', '/cli/device'), 1);
+});
+
+test('only an owner (or org admin) can approve an app grant: an editor\'s sign-in waits and runs out', async () => {
+  const s = await setup({ fake: { apps: [{ org: 'acme', slug: 'tether', url: APP, role: 'editor' }], expiresIn: 1 } });
+  s.m.start();
+  await s.m.signIn('acme/tether');
+  await until('ran out', () => s.m.state === 'signedOut' && s.m.reason === 'expired', 4000);
+  assert.equal(s.fake.state().families.length, 0);
+});
+
+test('an app grant login gets 403 token_scope outside its app and routes', async () => {
+  const s = await signedIn();
+  const rec = decrypt(s.files);
+  const call = async (method, path, body) => (await s.m.http(method, path, { token: rec.access, body })).code;
+  assert.equal(await call('GET', '/me'), 'token_scope');
+  assert.equal(await call('GET', '/orgs/acme/apps'), 'token_scope');
+  assert.equal(await call('GET', '/orgs/acme/apps/tether/deployments'), 'token_scope');
+  assert.equal(await call('PATCH', '/orgs/acme/apps/tether', { user_token_max_ttl_s: 600 }), 'token_scope');
+  assert.equal(await call('POST', '/orgs/acme/apps/tether/service-tokens', { name: 'ci', role: 'editor' }), 'token_scope');
 });
 
 test('no address: a full login that finds the web app through /me, or asks when there are several', async () => {
@@ -153,7 +205,6 @@ test('no address: a full login that finds the web app through /me, or asks when 
   assert.equal(s.m.status().login, 'full');
   assert.ok(count(s.fake, 'GET', '/me') >= 1);
   assert.equal(s.m.status().lastApp, 'acme/tether', 'an address that is not <app>--<org> is kept as org/app');
-  assert.equal(s.m.status().grantAsked, false);
 
   const t = await setup({ fake: { apps: [{ org: 'acme', slug: 'tether', url: APP }, { org: 'beta', slug: 'tether', url: 'http://127.0.0.1:2' }], orgs: [{ slug: 'acme' }, { slug: 'beta' }] } });
   t.m.start();
@@ -428,9 +479,10 @@ test('app tokens off: userTokensOff (no cloud.json); turned on for owners after 
   assert.deepEqual(patch.body, { user_tokens: 'owners' });
   assert.ok(s.fake.uatValid(cloud(s.files).token));
 
+  // An editor: an app grant can't be approved by one (only owners and org admins), so a full login.
   const r = await setup({ fake: { apps: [{ org: 'acme', slug: 'tether', url: APP, role: 'editor' }] } });
   r.m.start();
-  await r.m.signIn('acme/tether');
+  await r.m.signIn('');
   await until('role', () => r.m.state === 'userTokensOff');
   assert.equal(r.m.status().userTokens, 'role');
   await assert.rejects(r.m.enableUserTokens(), /Only an owner/);
