@@ -14,6 +14,8 @@ export interface Hop {
   broadcast?: boolean;
   /** the chain came from another of the person's computers (fromTether.ts peerVia) */
   via?: boolean;
+  /** the runner the message came straight from, when it did (its sender was `<id>@<runner>`) */
+  viaRunner?: string;
 }
 
 export class PeerCaps {
@@ -33,6 +35,11 @@ export class PeerCaps {
   /** Whether `from`'s current turn is part of a chain that came from another computer. */
   viaFrom(from: string): boolean {
     return !!this.turns.get(from)?.via;
+  }
+
+  /** The computer `from`'s current turn came straight from, when a session there sent it; undefined when passed on or unknown. */
+  viaRunnerFrom(from: string): string | undefined {
+    return this.turns.get(from)?.viaRunner;
   }
 
   /** `id`'s turn now comes from that message (or, with none, from the person: hop 0). */

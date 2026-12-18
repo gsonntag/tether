@@ -25,6 +25,8 @@ function runner(runnerId: string, rows: SessionSummary[], modes: Record<string, 
   const ctx: any = {
     runnerId,
     peerLink: port,
+    // The person let other computers' agents message here (off by default: peerStart.test.ts).
+    peerAccess: () => "message",
     log: () => {},
     session: look,
     sessions: {

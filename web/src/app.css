@@ -3202,7 +3202,8 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   .t-composer-controls .t-chips .t-chip::before { border: 0; background: #292b31; }
   .t-chips .t-chip.t-chip-info::before { inset: 0; }
   .t-composer-controls .t-chips .t-chip.t-chip-info::before,
-  .t-composer-controls .t-chips .t-chip.t-fallback-chip::before { background: none; }
+  .t-composer-controls .t-chips .t-chip.t-fallback-chip::before,
+  .t-composer-controls .t-chips .t-chip.t-context-ring::before { background: none; }
   .t-header-meta { padding-bottom: 2px; margin-top: -8px; }
   .t-plus {
     all: unset;
@@ -4260,10 +4261,16 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-home-start-where { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
 .t-home-start .t-draft-note { margin: 0; }
 
-/* The context ring beside the session's settings, once the context is 70% full. */
-.t-chips .t-context-ring { gap: 5px; color: var(--t-attention); }
+/* The context ring beside the session's settings, whenever it's known: quiet, amber from 70%, red from 90%. */
+.t-chips .t-context-ring { gap: 5px; color: var(--t-quiet); }
+.t-chips .t-context-ring.warn { color: var(--t-attention); }
 .t-chips .t-context-ring.full { color: var(--t-failed); }
-.t-context-ring svg { width: 14px; height: 14px; flex: none; }
+.t-composer-controls .t-chip.t-context-ring { background: transparent; font-weight: 400; font-variant-numeric: tabular-nums; }
+.t-composer-controls .t-chip.t-context-ring.warn, .t-composer-controls .t-chip.t-context-ring.full { font-weight: 570; }
+.t-composer-controls button.t-chip.t-context-ring:not(.t-chip-off):hover { background: #292b31; }
+/* Its own slot after the settings' scroller: it never scrolls away. */
+.t-composer-controls > .t-chips.t-context-slot { flex: none; overflow: visible; margin-left: 3px; }
+.t-chip.t-context-ring > svg { width: 14px; height: 14px; flex: none; color: inherit; }
 .t-context-ring circle { fill: none; stroke-width: 2.2; }
 .t-context-ring .t-ring-track { stroke: currentColor; opacity: 0.25; }
 .t-context-ring .t-ring-fill { stroke: currentColor; stroke-linecap: round; }
@@ -4541,4 +4548,18 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
   flex-basis: 100%;
   color: var(--t-muted);
   font-size: 12px;
+}
+.t-peer-access-levels {
+  flex-basis: 100%;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--t-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.t-peer-access-levels b {
+  font-weight: 600;
+}
+.t-peer-access-levels li.on {
+  color: var(--t-text, inherit);
 }
