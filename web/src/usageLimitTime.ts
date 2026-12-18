@@ -72,8 +72,8 @@ const claudeReset =
 /** The written minute is cut, not rounded: a reset under a minute off can read just before the message, and is still that day's. */
 const SLACK_MS = 2 * 60_000;
 
-/** A time zone's wall clock at an instant. Throws on a zone Intl doesn't know. */
 const wallFormats = new Map<string, Intl.DateTimeFormat>();
+/** A time zone's wall clock at an instant. Throws on a zone Intl doesn't know. */
 function wallAt(ms: number, timeZone: string) {
   const p: Record<string, number> = {};
   let f = wallFormats.get(timeZone);
