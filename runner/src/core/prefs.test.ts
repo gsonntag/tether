@@ -45,20 +45,39 @@ test("Concise replies: on unless turned off, and only `false` is kept", () => {
   expect(p.setSettings({ conciseReplies: true })).toEqual({});
 });
 
-test("Agents on other computers: kept as set; runnerSettings answers the level in force (the Mac asks, a host takes messages)", async () => {
+test("Agents on other computers: off on a fresh runner, the Mac and a host alike; a level the person set is kept", async () => {
   const { createRunner } = await import("./runner");
-  for (const [runnerId, def] of [["runner-local", "start"], ["runner-dev", "message"]] as const) {
+  for (const runnerId of ["runner-local", "runner-dev"]) {
     const file = join(mkdtempSync(join(tmpdir(), "tether-prefs-")), "runner.json");
     saveConfig({ runnerId }, file);
     const r = createRunner({ url: "http://x", token: "t", runnerId, name: runnerId, version: "0", detectHarnesses: async () => [], adapters: [], prefsFile: file, core: { evictMs: 60_000 } });
     try {
-      expect(await r.ops.handle("runnerSettings", {})).toEqual({ ok: true, data: { peerAccess: def } });
-      expect(await r.ops.handle("setRunnerSettings", { peerAccess: "bogus" })).toEqual({ ok: true, data: { peerAccess: def } });
-      expect(await r.ops.handle("setRunnerSettings", { peerAccess: "none" })).toEqual({ ok: true, data: { peerAccess: "none" } });
-      expect(new Prefs(file).settings()).toEqual({ peerAccess: "none" });
-      // Set to its default, it stays set: a default may change, the person's choice doesn't.
-      expect(await r.ops.handle("setRunnerSettings", { peerAccess: def })).toEqual({ ok: true, data: { peerAccess: def } });
-      expect(new Prefs(file).settings()).toEqual({ peerAccess: def });
+      expect(await r.ops.handle("runnerSettings", {})).toEqual({ ok: true, data: { peerAccess: "none", peerOptIn: true } });
+      // Reading it writes nothing: an unset level stays unset.
+      expect(new Prefs(file).settings()).toEqual({});
+      expect(await r.ops.handle("setRunnerSettings", { peerAccess: "bogus" })).toEqual({ ok: true, data: { peerAccess: "none", peerOptIn: true } });
+      expect(new Prefs(file).settings()).toEqual({});
+      for (const level of ["start", "message", "none"] as const) {
+        expect(await r.ops.handle("setRunnerSettings", { peerAccess: level })).toEqual({ ok: true, data: { peerAccess: level, peerOptIn: true } });
+        expect(new Prefs(file).settings()).toEqual({ peerAccess: level });
+      }
+      // Another setting leaves it alone.
+      await r.ops.handle("setRunnerSettings", { peerAccess: "message" });
+      expect(await r.ops.handle("setRunnerSettings", { conciseReplies: false })).toEqual({ ok: true, data: { conciseReplies: false, peerAccess: "message", peerOptIn: true } });
+    } finally {
+      r.core.stop();
+    }
+  }
+});
+
+test("Agents on other computers: a level saved before the default changed (only ever the person's pick) is kept", async () => {
+  const { createRunner } = await import("./runner");
+  for (const [runnerId, level] of [["runner-local", "start"], ["runner-dev", "message"], ["runner-dev", "start"]] as const) {
+    const file = join(mkdtempSync(join(tmpdir(), "tether-prefs-")), "runner.json");
+    saveConfig({ runnerId, settings: { peerAccess: level } } as any, file);
+    const r = createRunner({ url: "http://x", token: "t", runnerId, name: runnerId, version: "0", detectHarnesses: async () => [], adapters: [], prefsFile: file, core: { evictMs: 60_000 } });
+    try {
+      expect(await r.ops.handle("runnerSettings", {})).toEqual({ ok: true, data: { peerAccess: level, peerOptIn: true } });
     } finally {
       r.core.stop();
     }

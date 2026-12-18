@@ -140,3 +140,44 @@ test("a move notice says its reset once: the ISO time in its words gives way to 
   expect(out).toContain("Claude hit a usage limit. Plan resets");
   expect(out).not.toContain("2026-12-19T01:30");
 });
+
+test("a failed reply whose earlier parts were left out still says its error once", () => {
+  const limit = "You've hit your 5-hour limit · resets 7:30am (UTC)";
+  const out = html({ id: "e5", role: "assistant", ts: 2, partsBefore: 12, parts: [{ type: "text", text: "Looking." }, { type: "text", text: limit }], error: limit });
+  expect(out.split("hit your 5-hour limit").length - 1).toBe(1);
+  expect(out).toContain('class="t-msg-error"');
+  expect(out).toContain("Looking.");
+  expect(out).toContain("12 earlier steps left out to load faster.");
+});
+
+test("a long reply shows its newest parts, Show earlier over them; a text cut to its end has its note on top", () => {
+  const out = html({
+    id: "a1",
+    role: "assistant",
+    ts: 2,
+    partsBefore: 43,
+    parts: [
+      { type: "text", text: "still reading files" },
+      { type: "text", text: "the final answer", truncated: 100_000, cutStart: true },
+    ],
+  });
+  expect(out).toContain("43 earlier steps left out to load faster.");
+  expect(out).toContain("Show earlier");
+  // The note on what's left out comes before what's shown, newest last.
+  expect(out.indexOf("43 earlier steps")).toBeLessThan(out.indexOf("still reading files"));
+  expect(out.indexOf("The start is left out to load faster.")).toBeLessThan(out.indexOf("the final answer"));
+  expect(out).not.toContain("Cut short to load faster.");
+});
+
+test("an older runner's cut (start kept, end left out) keeps its note after, with Show all", () => {
+  const out = html({ id: "a1", role: "assistant", ts: 2, partsOmitted: 2, parts: [{ type: "text", text: "the start", truncated: 100_000 }] });
+  expect(out.indexOf("the start")).toBeLessThan(out.indexOf("Cut short to load faster."));
+  expect(out).toContain("Show all");
+  expect(out).not.toContain("Show earlier");
+});
+
+test("a long notice cut to its end says its start is left out, over the text", () => {
+  const out = html({ id: "n1", role: "notice", level: "info", ts: 2, parts: [{ type: "text", text: "the last lines", truncated: 100_000, cutStart: true }] });
+  expect(out.indexOf("The start is left out to load faster.")).toBeLessThan(out.indexOf("the last lines"));
+  expect(out).toContain("Show earlier");
+});

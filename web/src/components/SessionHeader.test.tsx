@@ -114,9 +114,34 @@ test("a session shared to view only shows its source and settings, read-only, on
 // The context ring compacts (web/src/compact.ts).
 const full = { used: 164_000, total: 200_000 };
 
-test("the ring shows from 70% full", () => {
-  expect(renderToStaticMarkup(<ContextRing context={{ used: 120_000, total: 200_000 }} compact={{ go() {} }} />)).toBe("");
+test("the ring shows whenever the context is known: quiet, then amber from 70%, red from 90%", () => {
+  const low = renderToStaticMarkup(<ContextRing context={{ used: 46_000, total: 200_000 }} compact={{ go() {} }} />);
+  expect(low).toContain("23%");
+  expect(low).toContain('title="46k of 200k context · Click to compact"');
+  expect(low).not.toMatch(/t-context-ring (warn|full)/);
+  expect(renderToStaticMarkup(<ContextRing context={{ used: 1_000, total: 200_000 }} />)).toContain("1%");
+  expect(renderToStaticMarkup(<ContextRing context={{ used: 140_000, total: 200_000 }} />)).toContain("t-context-ring warn");
   expect(renderToStaticMarkup(<ContextRing context={full} />)).toContain("82%");
+  expect(renderToStaticMarkup(<ContextRing context={{ used: 190_000, total: 200_000 }} />)).toContain("t-context-ring full");
+  // The boundaries: amber from exactly 70%, red from exactly 90%.
+  const cls = (used: number) => renderToStaticMarkup(<ContextRing context={{ used, total: 200_000 }} />).match(/t-context-ring(?: (warn|full))?/)![1] ?? "";
+  expect([cls(138_000), cls(140_000), cls(178_000), cls(180_000)]).toEqual(["", "warn", "warn", "full"]);
+});
+
+test("an unknown context shows nothing, never a made-up 0%", () => {
+  expect(renderToStaticMarkup(<ContextRing compact={{ go() {} }} />)).toBe("");
+  expect(renderToStaticMarkup(<ContextRing context={{ used: 0, total: 200_000 }} compact={{ go() {} }} />)).toBe("");
+  expect(renderToStaticMarkup(<ContextRing context={{ used: 5_000, total: 0 }} />)).toBe("");
+  const html = render(session, { ...state, context: { used: 0, total: 200_000 } });
+  expect(html).not.toContain("t-context");
+  expect(html).not.toContain("0%");
+});
+
+test("the ring sits after the settings, out of their sideways scroller, and the header keeps no row for it", () => {
+  const html = render(session, { ...state, context: { used: 46_000, total: 200_000 } });
+  expect(html).toMatch(/data-testid="session-settings".*<\/div><div class="t-chips t-context-slot"><span [^>]*class="t-chip t-context-ring t-chip-info"/s);
+  // The header's meta line is for where it came from, subagents and side chats: none here.
+  expect(html).not.toContain("t-header-meta");
 });
 
 test("with nothing to compact with (view only, a subagent, an older runner) the ring is no button", () => {

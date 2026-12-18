@@ -88,7 +88,8 @@ so the runner's own `behind` count drives the note, with a server build comparis
 `MANAGE_OPS` that stay the owner's: sharing, name, keys, updates, runner settings, usage). Settings
 pages and runner pickers show only what the person's access allows (`shared/access.ts`); pages with no usable
 runners are hidden from the menu, and shared people see only their own device notifications. View never includes the git or files modules' ops (they read the folder,
-secrets too) or making short links. A runner not shared with you leaves no trace: the server never
+secrets too) or making short links. It does include `localImage` (§10 Images on the runner): only
+images the session's replies name, which a viewer reads anyway. A runner not shared with you leaves no trace: the server never
 lists it, and the browser remembers only runners you own (to show one that went offline), keyed by
 who is signed in, so a runner shared with you that leaves the list (unshared, or offline) is just
 gone, and a browser one person used shows another nothing. Which other servers a runner also
@@ -409,7 +410,9 @@ it drops after a compaction or a `/clear`. Unknown means absent, and nothing is 
 guesses a window, and a count over its window is unknown too. Live drivers report it during a turn;
 stored sessions and Claude's terminal mode read it from the store (`Adapter.storedContext`, on opening
 and on each store change). Subagents have none. A runner without the field shows no chip.
-From 70% full a ring beside the session's settings shows it ("84k of 200k context"). Pressing it
+Whenever it's known, a ring and its percentage sit after the session's settings in the composer's bar
+("23%"; tooltip "84k of 200k context · Click to compact"): quiet, amber from 70% full, red from 90%.
+A zero count is none yet and shows nothing, never "0%"; a draft has none. Pressing it
 compacts: it sends `/compact` as typed in the box now (§9 Commands and skills), so each harness does
 its own (Claude Code runs it, Codex `thread/compact/start`, OpenCode summarize, Antigravity its own
 `/compact`), pending in the chat, or queued behind a running turn (or for Back to Tether) as a typed
@@ -440,7 +443,7 @@ is dropped, so `plan` is always the plan's.
 adds `moveOptions` and `moveSession` (§15), the usage module `usage` (§10 Usage), the worktrees
 module `workspaceInfo`, `newWorktreeSession`, `listWorktrees`, `existingWorktreeSession` and `rerunSetup` (§4), the fork module `forkSession` (§16),
 the git module `gitDiff` (§10 Changes), `checkpoints` and `restoreCheckpoint` (§10 Checkpoints), the
-files module `listDir`, `readFile` and `findFiles` (§10 Files).
+files module `listDir`, `readFile` and `findFiles` (§10 Files), the images module `localImage` (§10 Images on the runner).
 
 ## 6. Adapters
 
@@ -989,6 +992,14 @@ isn't held, the composer keeps messaging the agent, and no "open in the terminal
 - **Before the first message.** A new session's draft has ❯_ (and ⌘J) too: the chosen folder's
   shells, in the same panel (no Diff yet). Shells belong to the folder, so the shell in front comes
   along when the first message starts the session there (not into a new worktree, another folder).
+  The folder is the one chosen in the draft's folder menu: with **New worktree** the repo's folder
+  (the worktree doesn't exist yet), with **No folder** the home folder. ❯_ waits until the folder is
+  known: a draft with no folder in its address stands on No folder only until the runner's projects
+  come in (one may become its folder), so it isn't offered before then. Choosing another folder (or
+  runner) while the panel is in view moves the panel there: that folder's first shell, or a new one.
+  The last folder's shells keep running and come back with it; a panel that was closed stays closed.
+  A shell tab's tooltip names its folder ("In /home/me/app"). This Mac's shells (below) stay in the
+  Mac's home folder.
 - **This Mac's shells on an SSH host** (the Mac app only, §3a). In a session or a draft on an SSH
   host's runner, + is a small menu: **New shell on <host>** (the folder's, as above) and **New shell
   on Local** (the Local runner's name): a shell in the Mac's home folder, made, listed, attached and
@@ -1440,17 +1451,35 @@ event (with the message's text) and the queued message's id from `SessionActions
 
 - **Other computers (the Mac app).** While Tether on the Mac is open, its local server relays peer
   frames between its runners (`shared/peerLink.ts`; only between one person's runners, only with
-  peer links on, which only local mode turns on: the cloud app refuses them). `tether_sessions` also
-  lists the other computers' sessions as `<id>@<runner>`, and `tether_send` and `tether_ask` reach
-  them. The other runner checks what it would for one of its own (reach, permissions, caps); an ask
+  peer links on, which only local mode turns on: the cloud app refuses them). Opt-in, off by
+  default: only a computer the person opened to other computers' agents (below) takes part.
+  `tether_sessions` also lists those computers' sessions as `<id>@<runner>`, and `tether_send` and
+  `tether_ask` reach them. The other runner checks what it would for one of its own (reach, permissions, caps); an ask
   waits there for that session's turn and its answer comes back over the link. The sender is named
-  `<id>@<runner>`, so a reply finds its way back.
+  `<id>@<runner>`, so a reply finds its way back, when the sender's computer takes messages too:
+  one at Nothing says so in `deliver` (`replies: false`), the receiving agent's hint then says
+  `tether_send` can't answer it instead of pointing back, and the sender's result says to use
+  `tether_ask` for an answer (an ask's answer rides the ask's own request).
 
 - **What other computers' agents may do (the Mac app's Settings → Runners).** Each runner's card has
   "Agents on other computers can:" **Nothing** (its sessions aren't listed to or reachable from
   other computers), **Message existing sessions** (list, `tether_send`, `tether_ask`), or **Start
   sessions here, ask me first** (also `tether_start` with `computer`, each start approved by the
-  person). The Mac (`runner-local`) defaults to asking first; an SSH host to messages only. It's
+  person). **Off by default:** every runner, the Mac and its SSH hosts alike, is at Nothing until
+  the person picks another level (`shared/peerLink.ts` DEFAULT_PEER_ACCESS). A saved level is kept as
+  set: only the card's select writes one (`setRunnerSettings` with `peerAccess`; reading the
+  setting writes nothing; the real-Mac check `desktop/smoke/mac-peers.mjs` opens a host only when
+  run with `TETHER_SMOKE_OPEN_HOST=1`, and sets it back), so a saved level is always the person's pick, even one equal to the
+  defaults before (#250: the Mac asking first, a host taking messages). The card says it's off by
+  default and what each level allows on that runner, the one in force marked. A runner from
+  before this (its `runnerSettings` answer has no `peerOptIn: true`) still treats an unset level as
+  on (the Mac: Start, a host: Message), so the card warns at any level but Nothing that it may be
+  on without the person's choosing: update it, or pick Nothing. At Nothing the
+  runner answers every `list`, `deliver` and `start` with one refusal (`PEER_OFF`); the asking
+  runner says it again naming that computer: `tether_sessions` shows "On <computer> (@<id>):
+  cross-computer access is off there…", and `tether_send`, `tether_ask` and `tether_start` answer
+  that it's off on that computer and the person can turn it on in Tether on their Mac, Settings →
+  Runners (the sender's transcript shows it as a held-back notice). It's
   the runner's own setting (`RunnerSettings.peerAccess`, `runnerSettings` answers the level in
   force, `setRunnerSettings` is owners only) and the runner that receives a request enforces it
   (`peers/index.ts` fromRemote), never the sender: the server stamps each forwarded frame with the
@@ -1464,11 +1493,19 @@ event (with the message's text) and the queued message's id from `SessionActions
   `@` in `tether_sessions`, or the computer's name; `project` is required and must be one of that
   computer's projects). The receiving runner decides: at **Nothing** or **Message existing sessions**
   it refuses, except that a session on the Mac may start one on its own SSH host without asking
-  (anything but Nothing there). Not a chain that came from another computer, though: a session
+  (Message existing sessions or Start sessions there; at Nothing, the default, the Mac can't reach
+  the host either). Not a chain that came from another computer, though: a session
   whose turn a host's message started (or a message passed on from one: its hint's `hop N, via
   another computer.`), or one a host started (or that one's children), unless the person took it
   over, sends `relayed`, and the host treats the start as any other computer's (asks, at Start).
-  Only the Mac can say `relayed`, so the host can believe it. Otherwise the start waits for the person: the runner keeps it
+  Only the Mac can say `relayed`, so the host can believe it. The Mac also says where the chain
+  began when it knows (`origin`: the computer whose session sent that turn, or that started the
+  session or a starter above it, or sent the turn such a starter was started from; not known for a
+  message passed on by another Mac session), and the
+  request keeps both (`PeerStartRequest.relayed`, `origin`, kept only from the Mac): the dialog says
+  "An agent on your Mac, passing on a request that started on <origin>" (or "on another computer")
+  with a **Started on** row (saying it's the host's report: a rogue host could invent one, but
+  approving it only starts a session on that host), and so does the notification. Otherwise the start waits for the person: the runner keeps it
   (`peers/approvals.ts`) and shows it in its hello (`RunnerInfo.peerStarts`) to the server it came
   through only, plus a system notification while the window isn't in front. The Mac app's dialog
   (`PeerStartDialog.tsx`) names the asking computer (its name and runner id) and session, the
@@ -1480,8 +1517,8 @@ event (with the message's text) and the queued message's id from `SessionActions
   a newly shown request); no answer in 10 minutes declines. A runner's hello can say anything (a
   rogue host's), so the window keeps it small and easy to leave: **Later** (or Escape) puts the
   requests in the banner (Review); **Ignore requests for <runner>** hides that runner's until Tether
-  restarts; requests no runner could have (from itself, or "from the Mac" shown by a host: the Mac
-  never asks) are left out; at most 3 per runner, ordered by when the window first saw them, gone
+  restarts; requests no runner could have (from itself, or "from the Mac" shown by a host without
+  `relayed`: the Mac asks a host only to pass on a chain from another computer) are left out; at most 3 per runner, ordered by when the window first saw them, gone
   after 12 minutes. The server takes `peerStarts` field by field (`shared/peerLink.ts`
   parsePeerStarts). The requesting call waits and says what happened; stopping it withdraws the request
   (`cancelStart`). Limits per asking computer (its token's namespace: `runner-dev` and `runner-dev:2` are one): 2
@@ -1657,6 +1694,15 @@ event (with the message's text) and the queued message's id from `SessionActions
   under the project's folder name, which opens that project's list; groups ordered by their newest
   session; same-named folders show parent folders until they differ; paging counts sessions, and older
   sessions from "Show more" join their groups), with projects below; pinned sessions flat above it. A
+  **Recent** section between Pinned and the runners lists the 5 newest sessions across runners (by
+  last activity; pinned and archived left out; the runner named on each row when there are several);
+  its header folds it, remembered per device (`tether.sidebar.recent`), and it's hidden when empty or
+  while searching or in a project's list. A session in Recent is also in the tree below; the open
+  session's subagents show under the tree's row, or under Recent's when the tree hides it. A runner
+  (or SSH host) folded closed still lists, under its unchanged header and with no extra line, its
+  sessions Home's inbox would show as needing you, working, or failed or finished unread
+  (`sessionList.ts` inboxKind / foldedRows; not watching or scheduled ones), newest first, as the
+  same rows; one read and idle drops out. Opened, it lists everything as before. A
   session in a worktree (`worktreeOf`, §4) is grouped, listed and counted under the repo's main
   checkout, not its worktree folder, and its row shows "⑂ <branch>" (the worktree folder's name from a
   runner that doesn't send `worktreeBranch`); Projects folds a worktree folder a session is known to be
@@ -1689,11 +1735,12 @@ event (with the message's text) and the queued message's id from `SessionActions
   shows beside the box. The reply that ends a
   finished turn has **Copy** (its answer: the text after its last tool call, parts cut for size
   fetched whole) beside Fork from here; both are icons (copy, a branch fork) shown under that reply at all times. The header has no subagent chip (subagents are under the
-  session in the sidebar) and no Context chip: how full the context is shows as a ring next to Model
-  from 70% full (tooltip "84k of 200k context"). Model, Effort, Mode and the plan chip are in the
-  composer's bar, always on one line: short of room they drop their names, the plan chip drops its
-  limits (in its menu), under 460px attaching and the shell prompt fold into "+" as on a phone, and
-  past that the row scrolls sideways. There's no key-hint line under the box. Pinned at the right:
+  session in the sidebar) and no Context chip: how full the context is shows in the composer's bar,
+  after the settings, as a ring and its percentage whenever it's known (§5 Live state). Model, Effort,
+  Mode and the plan chip are in the composer's bar, always on one line: short of room they drop their
+  names, the plan chip drops its limits (in its menu), under 460px attaching and the shell prompt fold
+  into "+" as on a phone, and past that the settings scroll sideways; the context ring stays put at
+  their end. There's no key-hint line under the box. Pinned at the right:
   **Diff** and **Terminal**. Always follow the bottom unless you scroll up.
 - **The plan menu:** the plan chip (what the session draws from, and on a plan its 5-hour window when
   known, "ChatGPT plan · 5h 10%"; its weekly window when there's no 5-hour figure or the week is at
@@ -2520,6 +2567,57 @@ redaction of its own secrets, its token and stored keys, which keeps those from 
 view of `/proc/self/environ` or a file holding one; it protects nothing else in a file.) All four
 ops read the folder, secrets included, so they need drive access and are never view-only
 (`VIEW_OPS`).
+
+### Images on the runner
+
+An agent's reply often names an image it made by a path on its computer:
+`![Logo concepts](/home/me/.gemini/antigravity-cli/brain/<id>/grid.jpg)`, `![](file:///tmp/a.png)`,
+`![](~/shots/a.png)`, or a path relative to the session's folder, and a link to one
+(`[grid.jpg](/home/me/…/grid.jpg)`). The browser isn't on that computer, so the runner reads the image
+for it: any harness, the web app and the Mac app, a runner on an SSH host too (it's an op like any).
+
+**What shows.** In a reply (not other Markdown: the Files tab's preview, plans, notices), an image
+whose source is such a path (shared/localImages.ts `localTarget`: absolute, `file://` with no host or
+`localhost`, `~/…`, relative; never a URL, `//host`, `~user`) loads from the session's runner at once
+and shows in the reply; pressing it opens it full size over the app (Escape, ×, or a press beside it
+closes). A link to such a path named like an image (png, jpg, jpeg, gif, webp) opens it the same
+way instead of leaving the app. http(s) images keep "Load image … from <host>". While the reply is
+still being written its images wait ("Image “alt”…"). When it can't show: "Image “alt” not found on
+<runner>.", "Image “alt” too large to show: 23.4 MB (the limit is 15.0 MB).", "<name> on <runner> isn't
+an image this shows (PNG, JPEG, GIF or WebP).", anything else with Retry; a runner from before it says to update it. The browser keeps
+each image per session (120 at most), so scrolling back doesn't read it again.
+
+**What the runner reads** (op `localImage { sessionId, src, offset?, version? }`, the images module,
+runner/src/modules/images): only
+- a source that is exactly the destination of a Markdown image or link (inline, its `]` closing an
+  unescaped `[` in the same paragraph, or a reference definition; never inside code) in the text of one of the session's agent replies (`namedSources`, `mayNameImages`):
+  not a path merely mentioned in prose or in code, nor one in a tool's output, thinking, a notice, or
+  a message a person, another session or a channel added. So the op can't be pointed at any other
+  file, by a viewer or anyone. (A subagent's own session is a session like any: its replies count
+  for it, as its view shows them);
+- the file itself: opened `O_NOFOLLOW | O_NONBLOCK`, so a link at the end is refused ("That's a link")
+  and a FIFO never blocks; it must be a regular file, and where the open handle really is (Linux:
+  `/proc/self/fd/N`; elsewhere the path resolved again, the same file) may not be under /proc, /sys or
+  /dev. Folders on the way may be links (macOS's /tmp is one). `..` in a source is the path it names;
+- an image by its bytes, whatever its name, well formed from start to end with the image data its
+  format requires (`imageType`): a PNG's chunks from IHDR to IEND at its end, with IDAT; a JPEG's
+  segments through a frame header (SOF) and a scan, then data and EOI at its end (padding aside); a
+  GIF's blocks, at least one image, to its trailer at its end; a WebP's RIFF chunks filling its RIFF
+  size, with a VP8 or VP8L bitstream (or animation frames). Never SVG: it's a document (scripts,
+  links), not just an image. Anything else answers `notImage` and none of its bytes. (What a
+  well-formed image carries inside, pixels or metadata, is the image's);
+- up to 15 MB (`tooBig` says its size), 768 KB a frame. The whole file is read and checked, and
+  its chunks served from those very bytes (kept 60 s, 64 MB in all), so a file rewritten meanwhile,
+  even to the same size and mtime, can't slip through. At most 2 files are read at once (32 more
+  wait; beyond that "Too many images are loading from this computer: try again in a moment.", with
+  Retry), and requests for a file being read wait for that read. Every chunk request is checked afresh (the
+  source named, the file opened as above) and must be of the first's `version` (device, inode, size,
+  mtime), else the browser reads it again once. Each reply text part's destinations are kept with the part (a part is
+  replaced when its text changes), so one image's chunks don't each parse the transcript.
+A missing file answers `missing` (a source with `%XX` is tried decoded too). The browser makes a
+`blob:` URL only of PNG, JPEG, GIF or WebP, whatever a runner answers: a `blob:` URL has the app's
+origin, so nothing that could carry script ever gets one. Owners, people who drive, and people
+who view may all use it (`VIEW_OPS`): it shows what the reply shows.
 
 ### Session names
 

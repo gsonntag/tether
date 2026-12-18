@@ -20,13 +20,16 @@ export function applyToWindow(w: TranscriptWindow, e: SessionEvent): TranscriptW
     }
     case "delta":
       return patchMsg(w, e.msgId, (m) => {
-        const part = m.parts[e.part];
-        // A part cut short holds only its start: the delta belongs after text this window doesn't
-        // have. It stays cut (still marked `truncated`); fullPart has the whole of it.
-        if (!part || part.truncated) return m;
-        if (part.type === "tool") return { ...m, parts: replaceAt(m.parts, e.part, { ...part, output: (part.output ?? "") + e.text }) };
+        // `e.part` counts the whole message; this copy may have left its oldest parts out.
+        const at = e.part - (m.partsBefore ?? 0);
+        const part = m.parts[at];
+        // A part cut short that holds only its start (from runners before `cutStart`): the delta
+        // belongs after text this window doesn't have. It stays cut; fullPart has the whole of it.
+        // One that holds its end takes the delta, still marked cut (its start is still left out).
+        if (!part || (part.truncated && !(part.type !== "image" && part.cutStart))) return m;
+        if (part.type === "tool") return { ...m, parts: replaceAt(m.parts, at, { ...part, output: (part.output ?? "") + e.text }) };
         if (part.type !== "text" && part.type !== "thinking") return m;
-        return { ...m, parts: replaceAt(m.parts, e.part, { ...part, text: part.text + e.text }) };
+        return { ...m, parts: replaceAt(m.parts, at, { ...part, text: part.text + e.text }) };
       });
     case "tool":
       return patchMsg(w, e.msgId, (m) => ({
@@ -66,11 +69,15 @@ function patchMsg(w: TranscriptWindow, id: string, fn: (m: Msg) => Msg): Transcr
 
 /**
  * A tool patch over a part. Patches always say whether output and input are cut (limits.ts
- * capToolPatch): "not cut" (0, false) clears the flag, so the part matches a fresh snapshot's.
+ * capToolPatch): "not cut" (0, false) clears the flag, so the part matches a fresh snapshot's; an
+ * output cut without `cutStart` (an older runner) kept its start.
  */
 export function patchTool(p: ToolPart, patch: Partial<ToolPart>): ToolPart {
   const out: ToolPart = { ...p, ...patch, type: "tool", id: p.id };
-  if (!out.truncated) delete out.truncated;
+  if (!out.truncated) {
+    delete out.truncated;
+    delete out.cutStart;
+  } else if (patch.truncated && !patch.cutStart) delete out.cutStart;
   if (!out.inputTruncated) delete out.inputTruncated;
   return out;
 }

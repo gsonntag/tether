@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { SessionSummary } from "../../shared/transcript";
-import { archivedSessions, childrenOf, folderChain, folderRows, folderTree, nodeOpen, revealIn, foldWorktrees, folderName, groupByProject, inProject, mergeRows, recentGroups, pinMenuLabel, recentSessions, setHomeFolders, splitPinned, waitingOn , inbox } from "./sessionList";
+import { archivedSessions, childrenOf, folderChain, folderRows, folderTree, nodeOpen, revealIn, foldWorktrees, folderName, groupByProject, inProject, mergeRows, recentGroups, pinMenuLabel, recentSessions, setHomeFolders, splitPinned, waitingOn , inbox, foldedRows, inboxKind, recentRows } from "./sessionList";
 
 const s = (id: string, updatedAt: number, extra: Partial<SessionSummary> = {}): SessionSummary => ({ id, harness: "claude", nativeId: id, projectPath: "/p/web", title: `T ${id}`, mode: "stored", status: "idle", updatedAt, ...extra });
 const summaries = {
@@ -251,4 +251,36 @@ test("the sidebar's tree: the runner's home folder is No folder, and holds no ot
   expect(tree[1]!.children!.map((f) => f.label)).toEqual(["sub"]);
   // without it (an older runner), the home folder is a folder like any other, named after it
   expect(folderTree(rows, [], "recent").map((f) => f.label)).toEqual(["me"]);
+});
+
+test("a closed runner keeps what's working, needs the person, or finished unread; read and idle drops out", () => {
+  const row = (id: string, at: number, extra: Partial<SessionSummary> = {}) => ({ ...s(id, at, extra), runnerId: "a" });
+  const list = [
+    row("work", 9, { status: "running" }),
+    row("ask", 8, { requests: 1, status: "running" }),
+    row("tui", 7, { status: "waiting" }),
+    row("done", 6, { unread: "finished" }),
+    row("fail", 5, { unread: "failed" }),
+    row("read", 4),
+    row("watch", 3, { watching: { kind: "pr" } as any }),
+    row("later", 2, { scheduledAt: 99 }),
+    row("gone", 1, { status: "running", missing: true }),
+  ];
+  expect(foldedRows(list).map((r) => r.id)).toEqual(["work", "ask", "tui", "done", "fail"]);
+  // the same rule as Home's inbox
+  expect(list.map((r) => inboxKind(r))).toEqual(["working", "needs", "needs", "finished", "failed", undefined, "watching", "scheduled", "working"]);
+  // finished but its background subagents still run: working (shownStatus), so it stays
+  expect(foldedRows([row("bg", 1, { unread: "finished", backgroundSubagents: 1, status: "running" })]).map((r) => r.id)).toEqual(["bg"]);
+  // once it's read (and idle) it leaves; once it starts again it's back
+  const done = row("done", 6, { unread: "finished" });
+  expect(foldedRows([done])).toHaveLength(1);
+  expect(foldedRows([{ ...done, unread: undefined }])).toHaveLength(0);
+  expect(foldedRows([{ ...done, unread: undefined, status: "running" }])).toHaveLength(1);
+});
+
+test("Recent: the newest five, pinned and archived left out", () => {
+  const row = (id: string, at: number, extra: Partial<SessionSummary> = {}) => ({ ...s(id, at, extra), runnerId: at % 2 ? "a" : "b" });
+  const list = [row("p", 10, { pinned: 1 }), row("a9", 9), row("ar", 8, { archived: true }), row("a7", 7), row("a6", 6), row("a5", 5), row("a4", 4), row("a3", 3)];
+  expect(recentRows(list).map((r) => r.id)).toEqual(["a9", "a7", "a6", "a5", "a4"]);
+  expect(recentRows([])).toEqual([]);
 });
