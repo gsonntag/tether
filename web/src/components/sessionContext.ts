@@ -68,23 +68,24 @@ export function useRowState<T>(key: string, initial: T): [T, (next: T | ((prev: 
 }
 
 /**
- * Parts of one message fetched whole (`fullPart`), by index: a part cut short, or one the message
- * left out. `load(i)` fetches one; loading and error say how it went. A copy of a part whose
- * content has changed since (it was still growing) is dropped: Show all fetches it again.
+ * Parts of one message fetched whole (`fullPart`), by index in the whole message: a part cut short,
+ * or one the message left out (`partAt` undefined). `load(i)` fetches one; loading and error say how
+ * it went. A copy of a part whose content has changed since (it was still growing) is dropped: Show
+ * all fetches it again.
  */
-export function useFullParts(msgId: string, parts: Part[]) {
+export function useFullParts(msgId: string, partAt: (i: number) => Part | undefined) {
   const { runnerId, sessionId } = useSessionCtx();
   const [stored, setStored] = useRowState<Record<number, { rev: string; part: Part }>>(`full:${msgId}`, {});
   const [loading, setLoading] = useRowState<number[]>(`loading:${msgId}`, []);
   const [error, setError] = useRowState<string | undefined>(`error:${msgId}`, undefined);
   const full: Record<number, Part> = {};
-  for (const [i, e] of Object.entries(stored)) if (e.rev === partRev(parts[Number(i)])) full[Number(i)] = e.part;
+  for (const [i, e] of Object.entries(stored)) if (e.rev === partRev(partAt(Number(i)))) full[Number(i)] = e.part;
   const load = async (indexes: number[]) => {
     setError(undefined);
     setLoading((l) => [...l, ...indexes]);
     try {
       for (const part of indexes) {
-        const rev = partRev(parts[part]);
+        const rev = partRev(partAt(part));
         const got = await fetchFullPart((offset) => rpc(runnerId, "fullPart", { sessionId, msgId, part, offset }));
         setStored((f) => ({ ...f, [part]: { rev, part: got } }));
       }

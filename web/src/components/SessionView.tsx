@@ -375,7 +375,7 @@ export function SessionView({ runnerId, sessionId }: { runnerId: string; session
       case "copy": {
         setActionResult(msg.id, "busy");
         const reply = view.window?.messages.find((m) => m.id === a.msgId);
-        void copyTextOf(reply?.parts, a.parts, (i) => fetchFullPart((offset) => rpc(runnerId, "fullPart", { sessionId, msgId: a.msgId, part: i, offset })))
+        void copyTextOf(reply?.parts, a.parts, (i) => fetchFullPart((offset) => rpc(runnerId, "fullPart", { sessionId, msgId: a.msgId, part: i, offset })), reply?.partsBefore)
           .then((text) => (text ? copyText(text) : false))
           .then((ok) => setActionResult(msg.id, ok ? "done" : "failed"), () => setActionResult(msg.id, "failed"));
         return;

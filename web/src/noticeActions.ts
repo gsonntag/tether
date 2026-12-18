@@ -80,13 +80,14 @@ export function doneLabel(a: NoticeAction, r: ActionResult | undefined): string 
 // ---------- the work, apart from the page ----------
 
 /**
- * A reply's text for `/copy`: its parts as the page has them, any cut short fetched whole
- * (`fetchPart`), joined as Copy joins them.
+ * A reply's text for `/copy`: its parts as the page has them, any cut short or left out fetched
+ * whole (`fetchPart`), joined as Copy joins them. `indexes` count the whole message; the page's
+ * copy may have left its first `before` parts out (Msg.partsBefore).
  */
-export async function copyTextOf(parts: Part[] | undefined, indexes: number[], fetchPart: (i: number) => Promise<Part>): Promise<string> {
+export async function copyTextOf(parts: Part[] | undefined, indexes: number[], fetchPart: (i: number) => Promise<Part>, before = 0): Promise<string> {
   const out: string[] = [];
   for (const i of indexes) {
-    const have = parts?.[i];
+    const have = i >= before ? parts?.[i - before] : undefined;
     const p = have && !have.truncated ? have : await fetchPart(i);
     if (p.type === "text" && p.text.trim()) out.push(p.text.trim());
   }

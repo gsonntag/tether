@@ -85,6 +85,8 @@ export interface Child {
   remote?: { runner: string; computer: string; title: string; approved?: boolean };
   /** its start came in a chain from another computer: its reports say so too (fromTether.ts peerVia) */
   via?: boolean;
+  /** the computer that chain came straight from, when its starter's turn named one (the person's dialog says where a relayed start began) */
+  viaRunner?: string;
   /** its current turn's chain came from another computer */
   turnVia?: boolean;
 }
@@ -294,10 +296,10 @@ export class Children {
    * Starts a child for `from`. `hops`/`count`: the peer caps' chain count and rate slot (given back
    * when nothing started).
    */
-  async start(from: string, a: StartArgs, hops: number, undo: () => void, via = false): Promise<PeerAnswer> {
+  async start(from: string, a: StartArgs, hops: number, undo: () => void, via = false, viaRunner?: string): Promise<PeerAnswer> {
     const owner = this.ownerOf(from);
     try {
-      return await this.make(from, a, hops, via);
+      return await this.make(from, a, hops, via, viaRunner);
     } catch (e) {
       undo();
       return { text: `Nothing was started: ${(e as Error).message}`, isError: true };
@@ -361,7 +363,7 @@ export class Children {
     else this.pending.delete(owner);
   }
 
-  private async make(from: string, a: StartArgs, hops: number, via = false): Promise<PeerAnswer> {
+  private async make(from: string, a: StartArgs, hops: number, via = false, viaRunner?: string): Promise<PeerAnswer> {
     const me = await this.look(from);
     if (!me) throw new Error("Tether can't find this session.");
     // The caller's own level (a side chat's is read only), but its session is the starter.
@@ -370,7 +372,7 @@ export class Children {
     const plan = await this.plan(a, { level, own: me.summary.projectPath });
     const title = (starter === from ? me : this.ctx.session(starter))?.summary.title || "Untitled";
     const hint = `a session's agent started you, not the person. Your final reply each turn goes back to it automatically; it may follow up. The starter's permissions: ${LEVEL_WORDS[level]}.`;
-    const made = await this.launch(plan, { id: starter, title, depth: (this.kids[starter]?.depth ?? 0) + 1, hops, via }, hint);
+    const made = await this.launch(plan, { id: starter, title, depth: (this.kids[starter]?.depth ?? 0) + 1, hops, via, ...(via && viaRunner ? { viaRunner } : {}) }, hint);
     if (made.isError) return made;
     return { text: `${made.text}\nIt works on its own. Each time it finishes a turn, its reply comes to you as a message from it. Follow up with tether_send to ${made.id}, or start a fresh session for new context. When you're done with it, archive it with tether_archive to ${made.id}: until then it's in the person's sidebar.` };
   }
@@ -455,7 +457,7 @@ export class Children {
    * with `remote`) and sends it the prompt as a message from its starter. The answer's first line
    * names it as `"<title>" (<id>)`.
    */
-  async launch(plan: StartPlan, parent: { id: string; title: string; depth: number; hops: number; via?: boolean; remote?: Child["remote"] }, hint: string): Promise<PeerAnswer & { id?: string }> {
+  async launch(plan: StartPlan, parent: { id: string; title: string; depth: number; hops: number; via?: boolean; viaRunner?: string; remote?: Child["remote"] }, hint: string): Promise<PeerAnswer & { id?: string }> {
     const s = this.ctx.sessions;
     const { harness, folder, existing, mode, source, model, effort, title, prompt } = plan;
     let made: WorktreeMade | undefined;
@@ -463,7 +465,7 @@ export class Children {
     if (existing) joined = await this.ctx.ops!.call("existingWorktreeSession", { harness, projectPath: folder, worktree: existing, source, permissionMode: mode, ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
     if (plan.newWorktree) made = await this.ctx.ops!.call("newWorktreeSession", { harness, projectPath: folder, source, permissionMode: mode, ...(model ? { model } : {}), ...(effort ? { effort } : {}), name: title || prompt });
     const id = made?.sessionId ?? joined?.sessionId ?? (await s.create({ harness, projectPath: folder, source, permissionMode: mode, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }));
-    this.kids[id] = { parent: parent.id, depth: parent.depth, reports: 0, hops: parent.hops, ...(parent.via ? { via: true } : {}), ...(parent.remote ? { remote: parent.remote } : {}) };
+    this.kids[id] = { parent: parent.id, depth: parent.depth, reports: 0, hops: parent.hops, ...(parent.via ? { via: true, ...(parent.viaRunner ? { viaRunner: parent.viaRunner } : {}) } : {}), ...(parent.remote ? { remote: parent.remote } : {}) };
     this.save();
     if (parent.remote) s.setStartedFrom?.(id, { runnerId: parent.remote.runner, computer: parent.remote.computer, sessionId: parent.id, title: parent.remote.title, ...(parent.remote.approved ? { approved: true } : {}) });
     if (title) await s.rename(id, title).catch(() => {});
