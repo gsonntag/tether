@@ -9,7 +9,7 @@
 // NO_STEPS=1 one from before checkpoint steps (turns only, no ⋯ on tool cards).
 // TETHER_TOKEN (default "dev") and RUNNER_HOME (default /home/me): for a local-mode server (the Mac
 // app's), whose tokens are per runner, with a second fake as the Local runner.
-// CONTEXT_USED=164000: every session's context in use (of 200k; from 70% the ring shows, and pressing
+// CONTEXT_USED=164000: every session's context in use (of 200k; the ring shows it, amber from 70%; pressing
 // it sends /compact, which compacts here: a notice, and the context drops).
 // FAKE_PEER_STARTS='[…]' (shared/peerLink.ts PeerStartRequest, or `1` for a canned one) puts hello's
 // `peerStarts`: starts agents on other computers asked for, for the Mac app's approval dialog;

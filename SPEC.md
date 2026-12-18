@@ -409,7 +409,9 @@ it drops after a compaction or a `/clear`. Unknown means absent, and nothing is 
 guesses a window, and a count over its window is unknown too. Live drivers report it during a turn;
 stored sessions and Claude's terminal mode read it from the store (`Adapter.storedContext`, on opening
 and on each store change). Subagents have none. A runner without the field shows no chip.
-From 70% full a ring beside the session's settings shows it ("84k of 200k context"). Pressing it
+Whenever it's known, a ring and its percentage sit after the session's settings in the composer's bar
+("23%"; tooltip "84k of 200k context · Click to compact"): quiet, amber from 70% full, red from 90%.
+A zero count is none yet and shows nothing, never "0%"; a draft has none. Pressing it
 compacts: it sends `/compact` as typed in the box now (§9 Commands and skills), so each harness does
 its own (Claude Code runs it, Codex `thread/compact/start`, OpenCode summarize, Antigravity its own
 `/compact`), pending in the chat, or queued behind a running turn (or for Back to Tether) as a typed
@@ -1718,11 +1720,12 @@ event (with the message's text) and the queued message's id from `SessionActions
   it does ("Using Bash", else "Claude is working…"), the turn's only spinner. The reply that ends a
   finished turn has **Copy** (its answer: the text after its last tool call, parts cut for size
   fetched whole) beside Fork from here; both are icons (copy, a branch fork) shown under that reply at all times. The header has no subagent chip (subagents are under the
-  session in the sidebar) and no Context chip: how full the context is shows as a ring next to Model
-  from 70% full (tooltip "84k of 200k context"). Model, Effort, Mode and the plan chip are in the
-  composer's bar, always on one line: short of room they drop their names, the plan chip drops its
-  limits (in its menu), under 460px attaching and the shell prompt fold into "+" as on a phone, and
-  past that the row scrolls sideways. There's no key-hint line under the box. Pinned at the right:
+  session in the sidebar) and no Context chip: how full the context is shows in the composer's bar,
+  after the settings, as a ring and its percentage whenever it's known (§5 Live state). Model, Effort,
+  Mode and the plan chip are in the composer's bar, always on one line: short of room they drop their
+  names, the plan chip drops its limits (in its menu), under 460px attaching and the shell prompt fold
+  into "+" as on a phone, and past that the settings scroll sideways; the context ring stays put at
+  their end. There's no key-hint line under the box. Pinned at the right:
   **Diff** and **Terminal**. Always follow the bottom unless you scroll up.
 - **The plan menu:** the plan chip (what the session draws from, and on a plan its 5-hour window when
   known, "ChatGPT plan · 5h 10%"; its weekly window when there's no 5-hour figure or the week is at
