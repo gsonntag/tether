@@ -989,6 +989,14 @@ isn't held, the composer keeps messaging the agent, and no "open in the terminal
 - **Before the first message.** A new session's draft has ❯_ (and ⌘J) too: the chosen folder's
   shells, in the same panel (no Diff yet). Shells belong to the folder, so the shell in front comes
   along when the first message starts the session there (not into a new worktree, another folder).
+  The folder is the one chosen in the draft's folder menu: with **New worktree** the repo's folder
+  (the worktree doesn't exist yet), with **No folder** the home folder. ❯_ waits until the folder is
+  known: a draft with no folder in its address stands on No folder only until the runner's projects
+  come in (one may become its folder), so it isn't offered before then. Choosing another folder (or
+  runner) while the panel is in view moves the panel there: that folder's first shell, or a new one.
+  The last folder's shells keep running and come back with it; a panel that was closed stays closed.
+  A shell tab's tooltip names its folder ("In /home/me/app"). This Mac's shells (below) stay in the
+  Mac's home folder.
 - **This Mac's shells on an SSH host** (the Mac app only, §3a). In a session or a draft on an SSH
   host's runner, + is a small menu: **New shell on <host>** (the folder's, as above) and **New shell
   on Local** (the Local runner's name): a shell in the Mac's home folder, made, listed, attached and
@@ -1487,7 +1495,14 @@ event (with the message's text) and the queued message's id from `SessionActions
   whose turn a host's message started (or a message passed on from one: its hint's `hop N, via
   another computer.`), or one a host started (or that one's children), unless the person took it
   over, sends `relayed`, and the host treats the start as any other computer's (asks, at Start).
-  Only the Mac can say `relayed`, so the host can believe it. Otherwise the start waits for the person: the runner keeps it
+  Only the Mac can say `relayed`, so the host can believe it. The Mac also says where the chain
+  began when it knows (`origin`: the computer whose session sent that turn, or that started the
+  session or a starter above it, or sent the turn such a starter was started from; not known for a
+  message passed on by another Mac session), and the
+  request keeps both (`PeerStartRequest.relayed`, `origin`, kept only from the Mac): the dialog says
+  "An agent on your Mac, passing on a request that started on <origin>" (or "on another computer")
+  with a **Started on** row (saying it's the host's report: a rogue host could invent one, but
+  approving it only starts a session on that host), and so does the notification. Otherwise the start waits for the person: the runner keeps it
   (`peers/approvals.ts`) and shows it in its hello (`RunnerInfo.peerStarts`) to the server it came
   through only, plus a system notification while the window isn't in front. The Mac app's dialog
   (`PeerStartDialog.tsx`) names the asking computer (its name and runner id) and session, the
@@ -1499,8 +1514,8 @@ event (with the message's text) and the queued message's id from `SessionActions
   a newly shown request); no answer in 10 minutes declines. A runner's hello can say anything (a
   rogue host's), so the window keeps it small and easy to leave: **Later** (or Escape) puts the
   requests in the banner (Review); **Ignore requests for <runner>** hides that runner's until Tether
-  restarts; requests no runner could have (from itself, or "from the Mac" shown by a host: the Mac
-  never asks) are left out; at most 3 per runner, ordered by when the window first saw them, gone
+  restarts; requests no runner could have (from itself, or "from the Mac" shown by a host without
+  `relayed`: the Mac asks a host only to pass on a chain from another computer) are left out; at most 3 per runner, ordered by when the window first saw them, gone
   after 12 minutes. The server takes `peerStarts` field by field (`shared/peerLink.ts`
   parsePeerStarts). The requesting call waits and says what happened; stopping it withdraws the request
   (`cancelStart`). Limits per asking computer (its token's namespace: `runner-dev` and `runner-dev:2` are one): 2
