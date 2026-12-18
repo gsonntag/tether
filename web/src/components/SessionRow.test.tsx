@@ -126,6 +126,9 @@ test("a worktree session shows its branch: beside its main checkout's name, or a
   const grouped = renderToStaticMarkup(<SessionRow row={wt} now={2} selected={false} hideProject />);
   expect(grouped).not.toContain('<span class="t-proj">web</span>');
   expect(grouped).toContain("tether/fix");
+  // the branch is in the meta (it keeps its room), not in the folder's part, which gives way to the title
+  expect(grouped.slice(grouped.indexOf('class="t-row-meta"'))).toContain("⑂ tether/fix");
+  expect(flat.slice(flat.indexOf('class="t-row-where"'), flat.indexOf('class="t-row-meta"'))).not.toContain("tether/fix");
 });
 
 test("session rows in the sidebar have plain title text with no payment-source marker or differentiator", () => {

@@ -258,7 +258,6 @@ export function SessionRow({ row, now, selected, child, runnerLabel, canPin, hid
           </span>
           <span className="t-row-where">
             {!child && !hideProject && <span className="t-proj">{folderName(projectOf(row))}</span>}
-            {wt && <span className="t-proj t-wt" title={`In the worktree ${row.projectPath}`}>⑂ {wt}</span>}
             {runnerLabel && !child && <span className="t-proj t-row-host">{runnerLabel}</span>}
           </span>
           <span className="t-row-meta">
@@ -269,6 +268,7 @@ export function SessionRow({ row, now, selected, child, runnerLabel, canPin, hid
               // An agent on another of the person's computers started it (SPEC §9a).
               <span className="t-spawned" title={`Started by an agent on ${row.startedFrom.computer}`}>from {row.startedFrom.computer}</span>
             ) : null}
+            {wt && <span className="t-proj t-wt" title={`In the worktree ${row.projectPath}`}>⑂ {wt}</span>}
             {archived && <span className="t-archived">Archived</span>}
             {row.missing && <span className="t-archived">Not found on this computer</span>}
             {needsYou && <span className="t-needs">Needs you</span>}

@@ -1662,11 +1662,12 @@ event (with the message's text) and the queued message's id from `SessionActions
   runner that doesn't send `worktreeBranch`); Projects folds a worktree folder a session is known to be
   in (any the browser knows, whatever the search) into its main checkout; `listSessions` for a main
   checkout also lists the sessions in each worktree runner.json records with it as `repo`, of any age.
-  A row outside its folder's group (Pinned, Recent, a search, a project's list) ends in the folder's
+  A row outside its folder's group (Pinned, a search, a project's list) ends in the folder's
   name, not the computer's. The row's tooltip gives the title and the folder's path ("~/folder"), and
   the computer ("on <computer>") when the list mixes several; on touch screens, which have no tooltip,
   that computer follows the folder on the row. The title keeps its room: the folder (and the computer
-  after it) only gets what the title leaves, so it truncates and vanishes before the title is cut.
+  after it) only gets what the title leaves, so it truncates and vanishes before the title is cut; a
+  worktree's "⑂ <branch>" and the time stay.
   Search results and a project's list stay flat. A folder inside another listed folder of the same
   runner (path containment, not a name prefix) sits under it, labelled by the path from it; the
   runner's home folder holds none. New session (the sidebar's button, ⌘N, a host page, or the "+" on
