@@ -44,7 +44,8 @@ export interface AppOptions {
   owners?: RunnerOwners | null;
   /**
    * The web app (not local mode): forward peer frames between one person's runners (relay.ts
-   * sameTenant), so sessions reach each other across computers through Foliation (TETHER_PEER_LINKS).
+   * sameTenant), so sessions reach each other across computers through Foliation (TETHER_PEER_LINKS=1;
+   * off unless set: opt in).
    * Local mode always does.
    */
   peerLinks?: boolean;

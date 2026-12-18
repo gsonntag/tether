@@ -147,7 +147,8 @@ class HostWebTokens {
     if (r.status !== 200 || !Array.isArray(r.json)) return false;
     this.listed = true;
     const skew = r.serverNow !== undefined ? r.serverNow - this.now() : 0;
-    const mine = r.json.find((x) => x && x.name === lost.name && typeof x.id === 'string' && Math.abs(ms(x.created_at) - skew - lost.at) <= PENDING_WINDOW_MS);
+    // Foliation lists revoked tokens for 30 days too (status "revoked"): only one still standing is taken.
+    const mine = r.json.find((x) => x && x.name === lost.name && typeof x.id === 'string' && x.status !== 'revoked' && Math.abs(ms(x.created_at) - skew - lost.at) <= PENDING_WINDOW_MS);
     if (!mine) return false;
     const d = await this.call('DELETE', `/orgs/${app.org}/apps/${app.slug}/service-tokens/${encodeURIComponent(mine.id)}`);
     if (d.status !== 204 && d.status !== 200 && d.status !== 404) return false;

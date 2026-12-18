@@ -119,9 +119,10 @@ async function launch() {
   // and a saved login is refreshed when due and gets a fresh web app token. safeStorage keeps its key
   // in the macOS Keychain; Tether refuses to keep a login without it.
   // This Mac's id on the web app goes into cloud.json (the bridge hides it), and the page's status
-  // has This Mac's part (mac-web.cjs).
+  // has This Mac's part (mac-web.cjs). Foliation's consent page asks "Allow Tether on <app>?"; the
+  // Mac's name is the login's device_label.
   const macName = computerName();
-  foliation = new Foliation({ userData: paths.userData, safeStorage: electron.safeStorage, version: app.getVersion(), clientName: `Tether on ${macName}`, log, macRunnerId: () => macWeb?.cloudRunnerId(), macStatus: () => macWeb?.status() });
+  foliation = new Foliation({ userData: paths.userData, safeStorage: electron.safeStorage, version: app.getVersion(), clientName: 'Tether', deviceLabel: macName, log, macRunnerId: () => macWeb?.cloudRunnerId(), macStatus: () => macWeb?.status() });
   foliation.start();
 
   server = new LocalServer({ runtime, port, key, tokensFile: paths.tokensFile, logFile: paths.serverLog, pidFile: paths.serverPidFile, socket: paths.serverSocket, cloudFile: paths.cloudFile });

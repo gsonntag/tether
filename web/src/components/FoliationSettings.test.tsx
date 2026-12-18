@@ -48,13 +48,15 @@ test("a sign-in that ended says why", () => {
 });
 
 test("signing in: the code in large type, Open Foliation, Cancel, and what the approval page says", () => {
-  const device = { userCode: "WDJB-MJHT", verificationUri: "https://console.foliation.dev/cli/verify", expiresAt: Date.now() + 15 * 60_000, scoped: true, app: "acme/tether", clientName: "Tether on Gavin's Mac" };
+  const device = { userCode: "WDJB-MJHT", verificationUri: "https://console.foliation.dev/cli/verify", expiresAt: Date.now() + 15 * 60_000, scoped: true, app: "acme/tether", clientName: "Tether" };
   const h = html({ ...base, state: "signingIn", device });
   expect(h).toContain('class="t-foliation-code-value"');
   expect(h).toContain("WDJB-MJHT");
   expect(h).toContain("Open Foliation");
   expect(h).toContain("Cancel");
-  expect(h).toContain("Allow Tether on Gavin&#x27;s Mac on tether?");
+  expect(h).toContain("Allow Tether on tether?");
+  expect(h).toContain("Only an owner of acme/tether or an admin of its organization can approve it");
+  expect(h).not.toContain("older Foliation");
   expect(h).toContain("15 minutes");
   const full = html({ ...base, state: "signingIn", device: { ...device, scoped: false, app: null } });
   expect(full).toContain("Sign in to the Foliation CLI?");
@@ -74,10 +76,9 @@ test("signed in: Connected, the account, the web app link, which login it is, Si
   expect(h).toContain("Keychain");
   expect(h).toContain("Sign out");
   expect(h).not.toContain("Coming next");
-  const full = html({ ...signedIn, login: "full", grantAsked: false });
+  const full = html({ ...signedIn, login: "full" });
   expect(full).toContain("Full Foliation login: Tether can do anything your account can");
   expect(full).toContain("sign in with the web app&#x27;s address");
-  expect(html({ ...signedIn, login: "full", grantAsked: true })).toContain("console.foliation.dev doesn&#x27;t offer a sign-in for one web app yet");
   // Never a token.
   expect(h).not.toMatch(/fol_(pat|rt|uat)_/);
 });

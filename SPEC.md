@@ -269,14 +269,20 @@ Signed in with Foliation (optional):
 - **Sign in with Foliation (Settings → Foliation, `desktop/electron/foliation.cjs`).** Only in the
   desktop app (local mode with `window.tetherDesktop.foliation`). Foliation's device flow: the page
   shows the code in large type and **Open Foliation** (Foliation's own `/cli/verify`; a page on another
-  site is refused). With a web app address it asks for an **app-scoped grant**
-  (`grant: {kind: "app", org, app, client_name: "Tether on <Mac>"}`: app user tokens for that app, its
-  app-token setting and its `runner-*` service tokens, nothing else); without one, or from a Foliation
-  without grants, it is a full `fol`-style login, and the page says which it holds. A full login finds
+  site is refused). With a web app address it asks for Foliation's **app-scoped grant** (shipped,
+  Foliation's contracts/cli-sessions.md "App-scoped device grants": `POST /cli/device`
+  `{grant: {kind: "app", org, app, client_name: "Tether"}}`, the Mac's name as `device_label` at
+  `/cli/token`). Foliation's page asks "Allow Tether on <app>?" and only an owner of the app or an
+  admin of its org can approve it (anyone else sees "Cannot approve sign-in"; the code runs out). The
+  login may then only read the app, change its `user_tokens` setting, mint app user tokens for it,
+  list/create/revoke/rotate its `runner-*` service tokens and revoke itself; anything else is
+  `403 token_scope`. Foliation says it honoured the grant by echoing `grant` in the `/cli/token`
+  answer: a login without it (a Foliation from before the grant ignores the field) is revoked at once
+  and not kept, and a `400` (`bad_request`, `invalid_slug`) is shown, never retried without the
+  grant. With no address the person asked for a full `fol`-style login, and the page says so; it finds
   the web app through `/me` (apps named `tether`; several: the person picks; none: an address).
-  App-scoped grants are Foliation's scoped login (F0), which Foliation is still adding. Until it has
-  them, every sign-in is a full login, which can do anything the account can, in every org. The
-  feature is not meant for release until F0 ships.
+  Checked against Foliation's shipped API (foliation PR #202, deployed on console.foliation.dev:
+  `/cli/device` answers a malformed grant with `400 bad_request` / `invalid_slug`).
   - The login (`fol_pat_`, `fol_rt_`, expiries, the account, the web app) lives only in main, in
     `userData/foliation.bin`, encrypted with Electron's `safeStorage` (key in the macOS Keychain). No
     encryption, no sign-in (test-only `TETHER_TEST_PLAIN_SECRETS=1` allows a marked plain file, never
@@ -1631,7 +1637,8 @@ event (with the message's text) and the queued message's id from `SessionActions
 
 - **Other computers (the Mac app).** While Tether on the Mac is open, its local server relays peer
   frames between its runners (`shared/peerLink.ts`; only between one person's runners, only with
-  peer links on: always in local mode, and in the web app unless `TETHER_PEER_LINKS=0`; with an owner
+  peer links on: always in local mode, and in the web app only when its owner opts in with
+  `TETHER_PEER_LINKS=1` (off by default; cross-computer messaging is never on by default); with an owner
   map, runners of tokens listing the same people only). `tether_sessions` also
   lists the other computers' sessions as `<id>@<runner>`, and `tether_send` and `tether_ask` reach
   them. The other runner checks what it would for one of its own (reach, permissions, caps); an ask
@@ -1648,7 +1655,8 @@ event (with the message's text) and the queued message's id from `SessionActions
   (`peers/index.ts` fromRemote), never the sender: the server stamps each forwarded frame with the
   sending connection's runner id, which its token is bound to (`runnerIds.ts`), and only the Mac's
   own token may be `runner-local` (`shared/peerLink.ts` MAC_RUNNER_ID). The web app shows nothing
-  of this and nothing changes there (the cloud relays no peer frames). Threat model: the Mac
+  of this and nothing changes there (the cloud relays no peer frames unless its owner set
+  `TETHER_PEER_LINKS=1`). Threat model: the Mac
   installs and controls its hosts, so the Mac reaching a host adds no power; a host reaching the
   Mac is the escalation the setting guards (a prompt-injected or rogue agent on a less-trusted box),
   and host to host is no wider than before.
