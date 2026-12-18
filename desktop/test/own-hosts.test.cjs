@@ -138,7 +138,7 @@ async function until(what, fn, ms = 5000) {
 async function signedIn(t) {
   const fake = await startFakeFoliation({ interval: 0, apps: [{ org: 'acme', slug: 'tether', url: 'https://tether--acme.foliation.dev' }] });
   const userData = mkdtempSync(join(tmpdir(), 'tether-hostweb-'));
-  const f = new Foliation({ userData, safeStorage: safe, env: { TETHER_FOLIATION_URL: fake.url }, now: fake.now, clientName: 'Tether on Test Mac', minPollMs: 10, retryMinMs: 50, retryMaxMs: 200, bridgeRemintGapMs: 0 });
+  const f = new Foliation({ userData, safeStorage: safe, env: { TETHER_FOLIATION_URL: fake.url }, now: fake.now, clientName: 'Tether', deviceLabel: 'Test Mac', minPollMs: 10, retryMinMs: 50, retryMaxMs: 200, bridgeRemintGapMs: 0 });
   t.after(async () => {
     f.stop();
     await fake.close();
@@ -182,6 +182,21 @@ test('a lost answer: the token Foliation made is found by name and time, revoked
   const again = await s.web.mint('runner-devbox');
   assert.notEqual(again.id, lost.id);
   assert.ok(s.logs.some((l) => /made by a request of this Mac's whose answer was lost/.test(l)));
+});
+
+test('a lost answer: a token Foliation still lists as revoked is never taken for it', async (t) => {
+  const s = await signedIn(t);
+  // This Mac's earlier token of that name, revoked a moment ago (Foliation lists it for 30 days),
+  // and someone else's live one made yesterday.
+  const old = await s.web.mint('runner-devbox');
+  assert.equal(await s.web.revoke(old), true);
+  s.fake.svc.set('theirs', { app: 'acme/tether', name: 'runner-devbox', role: 'editor', createdAt: s.fake.now() - 86_400_000, expiresAt: s.fake.now() + 86_400_000, token: 'fol_svc_theirstheirstheirstheirs' });
+  s.web.save({ pending: [{ name: 'runner-devbox', org: 'acme', slug: 'tether', at: s.fake.now() }] });
+  const deletes = () => s.fake.requests.filter((r) => r.method === 'DELETE').length;
+  const before = deletes();
+  await assert.rejects(s.web.mint('runner-devbox'), /that this Mac didn't make/);
+  assert.equal(deletes(), before, 'the revoked row is not "found again" and deleted');
+  assert.ok(s.fake.svc.has('theirs'));
 });
 
 test("signed out: a host's token can't be revoked now, so it is remembered and revoked at the next sign-in", async (t) => {
