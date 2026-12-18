@@ -806,8 +806,12 @@ export type ServerToRunner =
   | { t: "detach"; attachIds: string[] }
   /** no browser watches these sessions any more */
   | { t: "unwatched"; sessionIds: string[] }
-  /** the hello was accepted: the runner is connected from here on. `push`: the app's VAPID keys */
-  | { t: "welcome"; push?: PushKeys }
+  /**
+   * the hello was accepted: the runner is connected from here on. `push`: the app's VAPID keys.
+   * `cloud`: this is a cloud app's server, not the desktop app's local one (nor dev mode): its runners' ids are
+   * the names of service tokens only the app's owners mint (shared/peerLink.ts isMacPeer)
+   */
+  | { t: "welcome"; push?: PushKeys; cloud?: true }
   /**
    * Which devices look at which of this runner's sessions right now (presence), all of it, sent on
    * connect and whenever it changes.

@@ -133,6 +133,8 @@ describe("runner tokens", () => {
       const r = await open(`ws://${base}/api/runner`, auth);
       r.ws.send(JSON.stringify(hello(id)));
       await until(() => r.frames.some((m) => m.t === "welcome"));
+      // Never "a cloud app's" here: a local token's name proves nothing about which computer holds it (shared/peerLink.ts isMacPeer).
+      expect(r.frames.find((m) => m.t === "welcome").cloud).toBeUndefined();
       r.ws.close();
     }
     for (const id of ["instance-x", "runner-other", "runner-macx", "runner"]) {

@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { Msg, SessionSummary } from "../../../../shared/transcript";
-import { parsePeerFrame, parsePeerRunners, remoteId, splitRemote } from "../../../../shared/peerLink";
+import { isMacPeer, parsePeerFrame, parsePeerRunners, remoteId, splitRemote } from "../../../../shared/peerLink";
 import { parseSessionMessage } from "../../../../shared/fromTether";
 import { claudeMove } from "../../adapters/claude/move";
 import { PeerPort } from "../../core/peerPort";
@@ -169,5 +169,32 @@ describe("notify_person", () => {
     expect((await call(mac.peers, "claude:m1", "notify_person", { message: "  " })).isError).toBe(true);
     expect((await call(mac.peers, "claude:m1", "notify_person", { message: "x".repeat(600) })).isError).toBe(true);
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe("the port with several servers (foliation-signin T8)", () => {
+  test("which sender is the Mac: runner-local through a local server, runner-mac-* through a cloud app's, nothing else", () => {
+    expect(isMacPeer("runner-local", false)).toBe(true);
+    expect(isMacPeer("runner-mac-gavins-mbp", false)).toBe(false);
+    expect(isMacPeer("runner-mac-gavins-mbp", true)).toBe(true);
+    for (const id of ["runner-local", "runner-mac", "runner-mac-", "runner-mac-x:2", "runner-macx", "runner-mac-X", "runner-mac-x\n", "xrunner-mac-x", "runner"]) expect(isMacPeer(id, true)).toBe(false);
+  });
+
+  test("a request's args are made for the server it goes through; `through` pins that server", async () => {
+    const sent: { u: string; m: any }[] = [];
+    const port = new PeerPort((u, m) => (sent.push({ u, m }), true));
+    port.gotRunners("cloud", [{ id: "runner-dev", name: "dev" }]);
+    void port.request("runner-dev", "list", (via) => ({ via }), 50).catch(() => {});
+    void port.request("runner-dev", "cancelStart", { ticket: "t" }, 50, "primary").catch(() => {});
+    expect(sent.map((x) => [x.u, x.m.m.op, x.m.m.args])).toEqual([
+      ["cloud", "list", { via: "cloud" }],
+      ["primary", "cancelStart", { ticket: "t" }],
+    ]);
+    // An answer counts only from the server it was asked through.
+    const asked = port.request("runner-dev", "list", {}, 200);
+    const rid = sent.at(-1)!.m.m.rid;
+    port.gotFrame("primary", "runner-dev", { k: "res", rid, ok: true, data: "wrong way" });
+    port.gotFrame("cloud", "runner-dev", { k: "res", rid, ok: true, data: "ok" });
+    expect(await asked).toBe("ok");
   });
 });

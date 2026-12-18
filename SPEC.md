@@ -144,7 +144,11 @@ the others (kind, label, connected, and `error: "token_revoked"` for one whose s
 (hello, `ping`, and the id and app URL of pushes to devices that subscribed through it), so a Mac's
 runner is `runner-local` at home and `runner-mac-<slug>` on the web app. A name typed in Tether
 still wins everywhere (but not one an app wrote itself, `TETHER_DEFAULT_NAME`: the desktop app's
-"Local" gives way to the Mac's name on the web app); peers and the runner's own files keep the runner's id. A server that closes
+"Local" gives way to the Mac's name on the web app); the runner's own files keep the runner's id, and
+peer frames name this runner's sessions by its id on the server they go through (§9a). A cloud app's
+server (not local or dev mode) says `cloud: true` in its `welcome`; an upstream counts as a cloud
+app's only when it is `kind: "cloud"` here and its current connection's server said so
+(`Upstreams.cloudApp`). A server that closes
 an upstream with `4401` (Foliation: `service_token_invalid`, a revoked service token) is redialed
 only every 5 minutes, and at once when its file holds a new token. Such a runner writes a non-secret discovery
 file, `~/.local/state/tether/runners/<runnerId>.json`, for desktop apps to find it. Without the
@@ -1697,9 +1701,18 @@ event (with the message's text) and the queued message's id from `SessionActions
   force, `setRunnerSettings` is owners only) and the runner that receives a request enforces it
   (`peers/index.ts` fromRemote), never the sender: the server stamps each forwarded frame with the
   sending connection's runner id, which its token is bound to (`runnerIds.ts`), and only the Mac's
-  own token may be `runner-local` (`shared/peerLink.ts` MAC_RUNNER_ID). The web app shows nothing
-  of this and nothing changes there (the cloud relays no peer frames unless its owner set
-  `TETHER_PEER_LINKS=1`). Threat model: the Mac
+  own token may be `runner-local` (`shared/peerLink.ts` MAC_RUNNER_ID). Through a cloud app's server
+  (§3: `kind: "cloud"` and its `welcome` said `cloud`), the Mac is `runner-mac-*` instead (its cloud
+  upstream's id; `runner-local` there isn't, nor `runner-mac-x:2`): a runner id there is the name of
+  the Foliation service token it connected with, which only the app's owners mint (and who can run
+  anything on its runners from the web already). Hosts are never given `runner-mac-*` ids
+  (`hosts.cjs` makes a host called mac-mini `runner-host-mac-mini`), and a runner other than the
+  Mac app's own (`runner-local`) never goes to a cloud server as one: such an upstream file is
+  refused, and a runner whose own id is one refuses a `cloud` primary at start. A local server, or
+  a cloud one that doesn't say so, never lends the rule (`isMacPeer`), and peer frames count only
+  after the welcome. A Mac never starts what another
+  computer asks for without asking, whatever its id there. Through the web app, peer frames flow only when its owner set `TETHER_PEER_LINKS=1` (off by
+  default). Threat model: the Mac
   installs and controls its hosts, so the Mac reaching a host adds no power; a host reaching the
   Mac is the escalation the setting guards (a prompt-injected or rogue agent on a less-trusted box),
   and host to host is no wider than before.
@@ -1720,15 +1733,18 @@ event (with the message's text) and the queued message's id from `SessionActions
   "An agent on your Mac, passing on a request that started on <origin>" (or "on another computer")
   with a **Started on** row (saying it's the host's report: a rogue host could invent one, but
   approving it only starts a session on that host), and so does the notification. Otherwise the start waits for the person: the runner keeps it
-  (`peers/approvals.ts`) and shows it in its hello (`RunnerInfo.peerStarts`) to the server it came
-  through only, plus a system notification while the window isn't in front. The Mac app's dialog
+  (`peers/approvals.ts`) and shows it in its hello (`RunnerInfo.peerStarts`) to every server it
+  serves (each shows it to the runner's owners only: the Mac's window and the web app alike), plus
+  a system notification (to every server; the Mac app shows it while the window isn't in front).
+  The Mac app's dialog
   (`PeerStartDialog.tsx`) names the asking computer (its name and runner id) and session, the
   folder (and worktree), harness, model and effort, mode with what it allows, the billing (an API
   key called out) and the first message (cut at 400 characters, Show all; Approve works on a longer
   one only once it was shown in full). The asking session's name and id are its computer's word
   (Tether checks which computer asks, not which of its sessions), and the dialog says so. **Approve and start** or
-  **Decline** (`answerPeerStart`, owners only, and only from that server; the buttons wait 0.8 s for
-  a newly shown request); no answer in 10 minutes declines. A runner's hello can say anything (a
+  **Decline** (`answerPeerStart`, owners only, from any of those servers: the first answer wins and
+  the request leaves every server's hello at once, and a later answer is refused, "already
+  approved"; the buttons wait 0.8 s for a newly shown request); no answer in 10 minutes declines. A runner's hello can say anything (a
   rogue host's), so the window keeps it small and easy to leave: **Later** (or Escape) puts the
   requests in the banner (Review); **Ignore requests for <runner>** hides that runner's until Tether
   restarts; requests no runner could have (from itself, or "from the Mac" shown by a host without
@@ -1736,8 +1752,9 @@ event (with the message's text) and the queued message's id from `SessionActions
   after 12 minutes. The server takes `peerStarts` field by field (`shared/peerLink.ts`
   parsePeerStarts). The requesting call waits and says what happened; stopping it withdraws the request
   (`cancelStart`). Limits per asking computer (its token's namespace: `runner-dev` and `runner-dev:2` are one): 2
-  waiting, 4 asked per 10 minutes (failed ones too, so probing folders is limited), 6 waiting in
-  all. A first message over 20,000 characters is refused, and so is any first message, title, model,
+  waiting, 4 asked per 10 minutes (failed ones too, so probing folders is limited), 6 waiting and
+  12 asked per 10 minutes in all (a computer known by other ids on other servers can't be told
+  apart, so these bound it). A first message over 20,000 characters is refused, and so is any first message, title, model,
   effort, project, source or worktree with characters a person can't see (controls but tab and
   newline, format characters such as bidi overrides, zero-width and Unicode tags, variation
   selectors, other default-ignorables): what the person approves is what the session gets. The

@@ -15,7 +15,7 @@ import { CostLedger } from "../costs";
 import type { SessionCost } from "../../../shared/costs";
 import { testAzure } from "../adapters/codex/upstream";
 import { PROTOCOL_VERSION, type AzureCopyRequest, type HarnessInfo, type RunnerBuild, type RunnerInfo, type RunnerSettings } from "../../../shared/protocol";
-import { isPeerAccess, peerAccessOf, type StartedFrom } from "../../../shared/peerLink";
+import { isPeerAccess, MAC_CLOUD_ID, peerAccessOf, type StartedFrom } from "../../../shared/peerLink";
 import { parseSessionId, sessionId } from "../../../shared/ids";
 import type { ForkedFrom } from "../../../shared/fork";
 import type { SessionPrefs } from "../config";
@@ -108,6 +108,11 @@ export interface RunnerOptions {
 }
 
 export function createRunner(o: RunnerOptions) {
+  // `runner-mac-*` on a cloud app is the person's Mac, which starts sessions on hosts without asking
+  // (shared/peerLink.ts isMacPeer). Only the Mac app's own runner is known by one there, through its
+  // cloud file's runnerId (upstreams.ts); a runner whose own id is one stays off a "cloud" primary.
+  if ((o.primaryMeta?.kind ?? "cloud") === "cloud" && MAC_CLOUD_ID.test(o.runnerId))
+    throw new Error(`runner id ${o.runnerId} is a name for the Mac app's own runner on a web app; give this runner another id (TETHER_CONFIG_DIR/runner.json runnerId) and its server a token of that name`);
   const originalLog = o.log ?? ((line: string) => console.log(line));
   o = { ...o, log: (line) => originalLog(redact(line)) };
   const bus = new EventBus<CoreEvents>();
@@ -160,7 +165,7 @@ export function createRunner(o: RunnerOptions) {
     ...(prefs.shared().length ? { shared: prefs.shared() } : {}),
     // Owners only, as `shared` is (the relay strips it for anyone else).
     ...(up.multiHome && up.list(u).length ? { upstreams: up.list(u) } : {}),
-    // What modules add (the peers module's starts waiting for the person: that server's only).
+    // What modules add (the peers module's starts waiting for the person, the same for every server).
     ...Object.assign({}, ...[...helloExtras].map((f) => f(u))),
   });
   /** modules' parts of hello, per server (ModuleContext.runnerInfo) */
@@ -173,6 +178,7 @@ export function createRunner(o: RunnerOptions) {
     ...(o.upstreamsMax !== undefined ? { max: o.upstreamsMax } : {}),
     ...(o.upstreamsScanMs !== undefined ? { scanMs: o.upstreamsScanMs } : {}),
     log: o.log!,
+    runnerId: o.runnerId,
     hello: helloInfo,
     ...(o.connection ? { connection: o.connection } : {}),
     events: {
@@ -409,6 +415,7 @@ export function createRunner(o: RunnerOptions) {
         const m = u === INTERNAL ? undefined : up.meta(u);
         return { runnerId: idFor(u), ...(m?.runnerId && m.appUrl ? { appUrl: m.appUrl } : {}) };
       },
+      cloudApp: (u: string) => u !== INTERNAL && up.cloudApp(u),
       runnerInfo: {
         add: (f: (upstream: string) => Partial<RunnerInfo>) => {
           helloExtras.add(f);

@@ -184,6 +184,8 @@ export interface ModuleContext {
    * and `appUrl` for every server.
    */
   upstreamIdentity?(u: string): { runnerId: string; appUrl?: string };
+  /** Whether upstream `u` is a cloud app's server (core/upstreams.ts cloudApp). Absent: none is. */
+  cloudApp?(u: string): boolean;
   /** the app's URL (TETHER_URL, or TETHER_URL_FILE's now: index.ts makes it a getter, so read it when used) */
   readonly appUrl: string;
   /** where attachments are kept (CONFIG_DIR/attachments) */

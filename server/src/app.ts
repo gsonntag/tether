@@ -129,7 +129,7 @@ export function startApp(opts: AppOptions): { server: Server<Conn>; socketServer
   const owners = opts.owners ?? null;
   // In the desktop app every runner is the person's (This Mac and its SSH hosts): their sessions may reach each other (shared/peerLink.ts).
   // On the web app, runner-local is never a peer: which token holds that id is guaranteed only on the Mac (shared/peerLink.ts).
-  const relay = opts.relay ?? new Relay({ log, push: opts.push, owners, build: opts.build, peerLinks: !!local || !!opts.peerLinks, appNotices: !!local, ...(local ? {} : { unlinkedPeerIds: [MAC_RUNNER_ID] }) });
+  const relay = opts.relay ?? new Relay({ log, push: opts.push, owners, build: opts.build, peerLinks: !!local || !!opts.peerLinks, appNotices: !!local, cloud: !local && !dev, ...(local ? {} : { unlinkedPeerIds: [MAC_RUNNER_ID] }) });
   /**
    * Who may open the app: its owners, people it is shared with (editors and viewers, who see only
    * the runners shared with them: shared/access.ts), and with an owner map, anyone it lists

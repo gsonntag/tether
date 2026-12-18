@@ -51,6 +51,12 @@ export interface RelayOptions {
    * that id, and runners trust it to start sessions without asking (shared/peerLink.ts).
    */
   unlinkedPeerIds?: readonly string[];
+  /**
+   * A cloud app's server, not the desktop app's local one: said in `welcome`, so a runner knows its
+   * runners' ids are owner-minted service token names (shared/peerLink.ts isMacPeer). Off in local
+   * and dev mode.
+   */
+  cloud?: boolean;
 }
 
 /** A browser socket's sign-in lasts this long from connecting, then as long as its latest ticket. */
@@ -170,12 +176,14 @@ export class Relay {
     this.peerLinks = !!opts.peerLinks;
     this.appNotices = !!opts.appNotices;
     this.unlinked = new Set(opts.unlinkedPeerIds ?? []);
+    this.cloud = !!opts.cloud;
   }
 
   private readonly unlinked: ReadonlySet<string>;
 
   private readonly peerLinks: boolean;
   private readonly appNotices: boolean;
+  private readonly cloud: boolean;
   /** the peerRunners frame last sent to each runner, so only changes go out */
   private peersSent = new Map<string, string>();
 
@@ -607,7 +615,7 @@ export class Relay {
     // Its share list may have changed: whoever lost access loses its routes now.
     const now = this.runners.get(id)!;
     for (const [s, b] of [...this.browsers]) this.reconcile(s, b, now);
-    this.out(sock, { t: "welcome", ...(this.push ? { push: this.push } : {}) });
+    this.out(sock, { t: "welcome", ...(this.push ? { push: this.push } : {}), ...(this.cloud ? { cloud: true as const } : {}) });
     // A new connection starts with no viewers and no peers: tell it all of them.
     if (prev?.sock !== sock) (this.viewersSent.delete(id), this.peersSent.delete(id));
     this.sendViewers(id);
