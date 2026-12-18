@@ -1,9 +1,11 @@
 // Size limits on the wire, all in UTF-8 bytes (what the socket carries), never UTF-16 characters.
 // Every frame must stay well under the relay's limits (16 MB payload, a send buffer closed past
 // 12 MB), or a socket would be closed and reopened forever on the same snapshot. So:
-//   - part content is cut short (text, thinking and tool output to 64 KB, images over 1 MB
-//     travel without data) and tool and request inputs are trimmed, all marked;
-//   - a message keeps its parts up to 1 MB and marks the rest `partsOmitted`;
+//   - part content is cut short (text, thinking and tool output to their last 64 KB, images over
+//     1 MB travel without data) and tool and request inputs are trimmed, all marked;
+//   - a message keeps its newest parts up to 1 MB and marks the older ones `partsBefore`;
+// What's cut is always the oldest: a long reply or output shows its end, the newest, and the
+// reader asks for the rest (fullPart), as a transcript shows its newest messages and pages back.
 //   - snapshot, reset and history pages are cut at 2 MB as well as by count;
 //   - `fullPart` returns any part whole, in slices of about 1 MB;
 //   - last resort, `guardFrame` turns any frame over 4 MB into an error answer or a `resync`.
@@ -20,7 +22,7 @@ export const IMAGE_DATA_MAX = 1024 * 1024;
 export const INPUT_STRING_MAX = 8 * 1024;
 /** A tool or request input whose JSON is still longer than this travels as a preview. */
 export const INPUT_JSON_MAX = 64 * 1024;
-/** A message carries parts up to about this many bytes; the rest are `partsOmitted`. */
+/** A message carries its newest parts up to about this many bytes; the older are `partsBefore`. */
 export const MESSAGE_BYTES_MAX = 1024 * 1024;
 /** A snapshot, reset or history page carries at most about this many bytes of messages. */
 export const PAGE_BYTES_MAX = 2 * 1024 * 1024;
@@ -63,7 +65,31 @@ export function cutBytes(s: string, max: number): string {
   return s;
 }
 
-const cut = (text: string) => cutBytes(text, PART_TEXT_MAX);
+/**
+ * The longest suffix of `s` that fits in `max` UTF-8 bytes (never splitting a surrogate pair),
+ * begun at a line when one starts near its front, so Markdown isn't read from mid-line.
+ */
+export function cutBytesEnd(s: string, max: number): string {
+  if (s.length * 3 <= max || utf8Length(s) <= max) return s;
+  let bytes = 0;
+  let i = s.length;
+  while (i > 0) {
+    const c = s.charCodeAt(i - 1);
+    const pair = c >= 0xdc00 && c <= 0xdfff && i > 1 && s.charCodeAt(i - 2) >= 0xd800 && s.charCodeAt(i - 2) <= 0xdbff;
+    const w = c < 0x80 ? 1 : c < 0x800 ? 2 : pair ? 4 : 3;
+    if (bytes + w > max) break;
+    bytes += w;
+    i -= pair ? 2 : 1;
+  }
+  const out = s.slice(i);
+  const nl = out.indexOf("\n");
+  return nl >= 0 && nl < LINE_SEEK ? out.slice(nl + 1) : out;
+}
+/** How far into a cut text's end a line start is looked for. */
+const LINE_SEEK = 1024;
+
+/** Text, thinking or output cut to its end, the newest. */
+const cut = (text: string) => cutBytesEnd(text, PART_TEXT_MAX);
 const over = (text: string, max: number) => text.length > max / 3 && utf8Length(text) > max;
 /** Bytes of a value's JSON. */
 const size = (v: unknown) => utf8Length(JSON.stringify(v) ?? "");
@@ -97,7 +123,7 @@ export function capInput(input: unknown): { value: unknown; truncated: boolean }
 
 function capTool<T extends Partial<ToolPart>>(p: T): T {
   let out = p;
-  if (p.output && over(p.output, PART_TEXT_MAX)) out = { ...out, output: cut(p.output), truncated: p.output.length };
+  if (p.output && over(p.output, PART_TEXT_MAX)) out = { ...out, output: cut(p.output), truncated: p.output.length, cutStart: true };
   if (p.input !== undefined) {
     const c = capInput(p.input);
     if (c.truncated) out = { ...out, input: c.value, inputTruncated: true };
@@ -108,7 +134,8 @@ function capTool<T extends Partial<ToolPart>>(p: T): T {
 /**
  * A tool patch as it travels. Unlike a whole part, a patch is spread over a part that may carry
  * flags from an earlier, bigger value: so a patch that sets `output` always says whether it is cut
- * (`truncated`, 0 when whole) and one that sets `input` always says `inputTruncated`.
+ * (`truncated`, 0 when whole, which clears `cutStart` too) and one that sets `input` always says
+ * `inputTruncated`.
  */
 export function capToolPatch(p: Partial<ToolPart>): Partial<ToolPart> {
   const out = capTool(p);
@@ -123,7 +150,7 @@ export function capPart(p: Part): Part {
   switch (p.type) {
     case "text":
     case "thinking":
-      return over(p.text, PART_TEXT_MAX) ? { ...p, text: cut(p.text), truncated: p.text.length } : p;
+      return over(p.text, PART_TEXT_MAX) ? { ...p, text: cut(p.text), truncated: p.text.length, cutStart: true } : p;
     case "image":
       return p.data.length > IMAGE_DATA_MAX ? { ...p, data: "", truncated: p.data.length } : p;
     case "tool":
@@ -131,20 +158,23 @@ export function capPart(p: Part): Part {
   }
 }
 
-/** Every part capped, and parts beyond MESSAGE_BYTES_MAX left out (always at least one kept). */
+/**
+ * Every part capped, and the newest parts that fit MESSAGE_BYTES_MAX kept (always at least the
+ * last): the older ones are left out, counted in `partsBefore`. A long turn shows where it is now.
+ */
 export function capMessage(m: Msg): Msg {
   const parts = m.parts.map(capPart);
   let bytes = 0;
-  let keep = 0;
-  for (const p of parts) {
-    const s = size(p);
-    if (keep > 0 && bytes + s > MESSAGE_BYTES_MAX) break;
+  let from = parts.length;
+  while (from > 0) {
+    const s = size(parts[from - 1]);
+    if (from < parts.length && bytes + s > MESSAGE_BYTES_MAX) break;
     bytes += s;
-    keep++;
+    from--;
   }
-  const omitted = parts.length - keep;
-  if (!omitted && parts.every((p, i) => p === m.parts[i])) return m;
-  return omitted ? { ...m, parts: parts.slice(0, keep), partsOmitted: omitted } : { ...m, parts };
+  if (!from && parts.every((p, i) => p === m.parts[i])) return m;
+  // A message already capped (its own `partsBefore`) counts on from there.
+  return from ? { ...m, parts: parts.slice(from), partsBefore: (m.partsBefore ?? 0) + from } : { ...m, parts };
 }
 
 export function capRequest(r: Request): Request {

@@ -41,10 +41,11 @@ function useRunnerShells(runnerId: string, projectPath: string | undefined, enab
   const create = async () => {
     if (!projectPath) throw new Error("There's no folder for a shell here.");
     const sh = await rpc(runnerId, "newShell", { projectPath });
-    setList((l) => ({ for: key, shells: [...(l?.for === key ? l.shells : []).filter((x) => x.id !== sh.id), sh] }));
+    // Another folder's list by now (the draft's folder changed meanwhile): that one stays as it is.
+    setList((l) => (l && l.for !== key ? l : { for: key, shells: [...(l?.shells ?? []).filter((x) => x.id !== sh.id), sh] }));
     return sh;
   };
-  const drop = (id: string) => setList((l) => ({ for: key, shells: (l?.for === key ? l.shells : []).filter((x) => x.id !== id) }));
+  const drop = (id: string) => setList((l) => (l && l.for !== key ? l : { for: key, shells: (l?.shells ?? []).filter((x) => x.id !== id) }));
   return { shells, loaded, create, drop };
 }
 
@@ -69,6 +70,8 @@ export function useShells({
   const [error, setError] = useState<string>();
   const tabNow = useRef(panel?.tab);
   tabNow.current = panel?.tab;
+  const placeNow = useRef("");
+  placeNow.current = `${runnerId}\u0000${projectPath ?? ""}`;
   const hostName = useStore((s) => {
     const r = s.runners.find((x) => x.id === runnerId);
     return r?.name || r?.hostname || runnerId;
@@ -102,12 +105,15 @@ export function useShells({
   const newShell = (auto = false) => {
     if (!projectPath) return;
     setError(undefined);
+    const asked = `${runnerId}\u0000${projectPath}`;
     host.create().then(
       (sh) => {
+        // Made for a folder this panel has since left (a draft's folder changed): it stays there, out of the way.
+        if (placeNow.current !== asked) return;
         if (auto) setPanel((p) => shellOpened(p, sh.id, true));
         else toTab(sh.id);
       },
-      (e) => setError((e as Error).message),
+      (e) => placeNow.current === asked && setError((e as Error).message),
     );
   };
   /** + New shell on this Mac: in its home folder, through the Local runner. */

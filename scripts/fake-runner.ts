@@ -9,12 +9,12 @@
 // NO_STEPS=1 one from before checkpoint steps (turns only, no ⋯ on tool cards).
 // TETHER_TOKEN (default "dev") and RUNNER_HOME (default /home/me): for a local-mode server (the Mac
 // app's), whose tokens are per runner, with a second fake as the Local runner.
-// CONTEXT_USED=164000: every session's context in use (of 200k; from 70% the ring shows, and pressing
+// CONTEXT_USED=164000: every session's context in use (of 200k; the ring shows it, amber from 70%; pressing
 // it sends /compact, which compacts here: a notice, and the context drops).
 // FAKE_PEER_STARTS='[…]' (shared/peerLink.ts PeerStartRequest, or `1` for a canned one) puts hello's
 // `peerStarts`: starts agents on other computers asked for, for the Mac app's approval dialog;
-// answerPeerStart takes one off. runnerSettings answers peerAccess as a real runner does (runner-local:
-// "start", else "message", until set).
+// answerPeerStart takes one off. runnerSettings answers peerAccess as a real runner does ("none"
+// until set).
 // FAKE_UPSTREAMS='[{"kind":"cloud","label":"…","connected":true}]' puts hello's `upstreams` (the other
 // servers a runner also serves), FAKE_BUILD='{"commit":"…","date":"…","dirty":false,"behind":3}' its build.
 //
@@ -45,7 +45,7 @@ import type { MoveOptions } from "../shared/move";
 import { PROTOCOL_VERSION, type RunnerSettings, type ShellInfo, type SummaryUpdate } from "../shared/protocol";
 import type { Billing, HarnessCapabilities, HarnessId, LiveState, ModelList, Msg, Part, PlanUsage, QueuedMessage, Request, SessionEvent, SessionSummary, ToolPart } from "../shared/transcript";
 import { addTotals, emptyTotals, USAGE_DAYS_MAX, type UsageReport, type UsageTotals } from "../shared/usage";
-import { defaultPeerAccess, type PeerStartRequest } from "../shared/peerLink";
+import { peerAccessOf, type PeerStartRequest } from "../shared/peerLink";
 
 const url = process.env.TETHER_URL ?? "http://127.0.0.1:8791";
 const runnerId = process.argv[2] ?? "fake";
@@ -1633,10 +1633,10 @@ async function handle(op: string, a: any): Promise<unknown> {
     case "renameHarnessAccount":
       return { ...LOGINS.claude, displayName: a.displayName };
     case "runnerSettings":
-      return { ...settings, peerAccess: settings.peerAccess ?? defaultPeerAccess(runnerId) };
+      return { ...settings, peerAccess: peerAccessOf(settings.peerAccess), peerOptIn: true };
     case "setRunnerSettings":
       settings = { ...settings, ...a };
-      return { ...settings, peerAccess: settings.peerAccess ?? defaultPeerAccess(runnerId) };
+      return { ...settings, peerAccess: peerAccessOf(settings.peerAccess), peerOptIn: true };
     case "answerPeerStart":
       peerStarts = peerStarts.filter((p) => p.id !== a.id);
       conn.send({ t: "hello", runner: await (conn as any).opts.hello() });

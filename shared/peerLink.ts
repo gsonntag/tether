@@ -32,16 +32,36 @@ export const MAC_RUNNER_ID = "runner-local";
  * What agents on the person's other computers may do on a runner (Settings → Runners, the Mac app):
  * `none`: its sessions aren't listed to or reachable from them; `message`: they may list and message
  * its sessions; `start`: also start a session there, each start asked of the person first. A start
- * from the Mac on one of its SSH hosts (anything but `none` there) needs no asking: the Mac controls
- * its hosts already. The runner that receives a request decides (runner/src/modules/peers).
+ * from the Mac on one of its SSH hosts (`message` or `start` there) needs no asking: the Mac controls
+ * its hosts already; at `none` the Mac can't reach the host either. The runner that receives a
+ * request decides (runner/src/modules/peers).
+ *
+ * Cross-computer access is opt-in: every runner, the Mac and its hosts alike, is `none` until the
+ * person picks another level. A saved level is always the person's choice (only the card's select
+ * writes it), so it's kept as set.
  */
 export type PeerAccess = "none" | "message" | "start";
 export const PEER_ACCESS: readonly PeerAccess[] = ["none", "message", "start"];
-/** The Mac: agents on its hosts may ask to start sessions on it. A host: messages only, as before. */
-export const defaultPeerAccess = (runnerId: string): PeerAccess => (runnerId === MAC_RUNNER_ID ? "start" : "message");
+/** Every runner's level until the person picks one: off. */
+export const DEFAULT_PEER_ACCESS: PeerAccess = "none";
 export const isPeerAccess = (v: unknown): v is PeerAccess => typeof v === "string" && (PEER_ACCESS as readonly string[]).includes(v);
-/** A runner's level: its setting, else its default. */
-export const peerAccessOf = (setting: unknown, runnerId: string): PeerAccess => (isPeerAccess(setting) ? setting : defaultPeerAccess(runnerId));
+/** A runner's level: its setting, else off. */
+export const peerAccessOf = (setting: unknown): PeerAccess => (isPeerAccess(setting) ? setting : DEFAULT_PEER_ACCESS);
+
+/**
+ * What a runner at `none` answers another computer's list, message, question or start. Readable as
+ * it is (a runner from before this names no computer), and recognised by the asking runner, which
+ * says it again naming that computer (peerOffOn).
+ */
+export const PEER_OFF =
+  'Cross-computer access is off on the computer you tried to reach: agents on the person\'s other computers can\'t list, message or start sessions there. It\'s off unless the person turns it on, in Tether on their Mac: Settings → Runners, "Agents on other computers can".';
+/** What a runner at `none` said before PEER_OFF (#250). */
+const PEER_OFF_BEFORE = "The person doesn't let agents on other computers reach sessions on this one";
+/** Whether another runner's refusal says its cross-computer access is off. */
+export const isPeerOff = (error: string) => error === PEER_OFF || error.startsWith(PEER_OFF_BEFORE);
+/** PEER_OFF as the asking agent reads it: naming the computer. */
+export const peerOffOn = (computer: string) =>
+  `Cross-computer access is off on ${computer}: agents on the person's other computers can't list, message or start sessions there. It's off unless the person turns it on, in Tether on their Mac: Settings → Runners → ${computer}, "Agents on other computers can". Don't try to get around it; if it matters, tell the person in your reply.`;
 
 /**
  * A start an agent on another computer asked for, waiting for the person (RunnerInfo.peerStarts,
@@ -54,6 +74,13 @@ export interface PeerStartRequest {
   fromRunner: { id: string; name: string };
   /** the session asking, as that computer named it */
   fromSession: { id: string; title: string };
+  /**
+   * The Mac passing on a chain that came from another computer (SPEC §9a `relayed`): asked like any
+   * computer's start, though it's from the Mac. Only the Mac sends it; the runner keeps it only then.
+   */
+  relayed?: true;
+  /** where that chain started, when the Mac knows: the Mac's word for it */
+  origin?: { id: string; name: string };
   /** where it would run on this runner */
   folder: string;
   /** "new" or an existing worktree's path, when asked for */
@@ -95,6 +122,12 @@ export const oneLine = (v: unknown, max: number): string | undefined => {
   return t || undefined;
 };
 
+const relayedOrigin = (v: unknown): { origin?: { id: string; name: string } } => {
+  if (!isObj(v)) return {};
+  const id = isId(v.id) ? oneLine(v.id, 200) : undefined;
+  return id ? { origin: { id, name: oneLine(v.name, 200) ?? id } } : {};
+};
+
 /** hello's `peerStarts`, rebuilt from the fields that count; a malformed entry is left out. */
 export function parsePeerStarts(v: unknown): PeerStartRequest[] {
   if (!Array.isArray(v)) return [];
@@ -122,6 +155,8 @@ export function parsePeerStarts(v: unknown): PeerStartRequest[] {
       id,
       fromRunner: { id: runnerId, name: oneLine(r.fromRunner.name, 200) ?? runnerId },
       fromSession: { id: sessionId, title: oneLine(r.fromSession.title, 200) ?? "" },
+      // Only the Mac passes requests on: `relayed` on anyone else's would name the Mac falsely.
+      ...(r.relayed === true && runnerId === MAC_RUNNER_ID ? { relayed: true as const, ...relayedOrigin(r.origin) } : {}),
       folder,
       ...opt("worktree", 4096),
       harness,
