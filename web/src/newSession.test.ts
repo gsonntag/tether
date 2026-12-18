@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Attachment } from "../../shared/attachments";
-import { agentChoices, draftSettings, draftTarget, FOLDERS_KEY, HARNESS_KEY, isNoFolder, NO_FOLDER, pickHarness, remembered, rememberSetting, tildePath, rememberStart, RUNNER_KEY, runnerFolder, startableHarnesses, startSession, type DraftWorld, type StartDeps } from "./newSession";
+import { agentChoices, draftSettings, draftTarget, FOLDERS_KEY, HARNESS_KEY, isNoFolder, NO_FOLDER, pickHarness, remembered, rememberSetting, tildePath, rememberStart, RUNNER_KEY, runnerFolder, runnerFolderKnown, startableHarnesses, startSession, type DraftWorld, type StartDeps } from "./newSession";
 import { formatRoute, parseRoute } from "./route";
 
 
@@ -52,6 +52,22 @@ test("New session opens where the page is, else where the last one started, else
   expect(runnerFolder("b", { ...w, store: memory() })).toBe("/q/x");
   // no runner online: nothing
   expect(draftTarget({ page: "home" }, { ...w, runners: [{ id: "off", online: false }] })).toBeUndefined();
+});
+
+test("a runner's folder is known once it was used there or its projects are in, not while No folder only stands in", () => {
+  const store = memory();
+  // nothing remembered, projects not in yet: No folder is a stand-in (a draft's shell waits)
+  expect(runnerFolder("b", { runners: [{ id: "b", online: true }], projects: {}, store })).toBe(NO_FOLDER);
+  expect(runnerFolderKnown("b", { projects: {}, store })).toBe(false);
+  // its projects in, even none: that No folder is the answer
+  expect(runnerFolderKnown("b", { projects: { b: [] }, store })).toBe(true);
+  expect(runnerFolderKnown("b", { projects: { b: [project("/q/x", 3)] }, store })).toBe(true);
+  // another runner's projects don't count
+  expect(runnerFolderKnown("b", { projects: { a: [] }, store })).toBe(false);
+  // a folder used last there (No folder too) is the answer before its projects come
+  rememberStart({ runnerId: "b", folder: NO_FOLDER, harness: "claude", mode: "default" }, store);
+  expect(runnerFolderKnown("b", { projects: {}, store })).toBe(true);
+  expect(runnerFolderKnown("a", { projects: {}, store })).toBe(false);
 });
 
 test("No folder: remembered when it was last used, and the runner's home folder is No folder", () => {

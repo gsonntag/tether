@@ -989,6 +989,14 @@ isn't held, the composer keeps messaging the agent, and no "open in the terminal
 - **Before the first message.** A new session's draft has ❯_ (and ⌘J) too: the chosen folder's
   shells, in the same panel (no Diff yet). Shells belong to the folder, so the shell in front comes
   along when the first message starts the session there (not into a new worktree, another folder).
+  The folder is the one chosen in the draft's folder menu: with **New worktree** the repo's folder
+  (the worktree doesn't exist yet), with **No folder** the home folder. ❯_ waits until the folder is
+  known: a draft with no folder in its address stands on No folder only until the runner's projects
+  come in (one may become its folder), so it isn't offered before then. Choosing another folder (or
+  runner) while the panel is in view moves the panel there: that folder's first shell, or a new one.
+  The last folder's shells keep running and come back with it; a panel that was closed stays closed.
+  A shell tab's tooltip names its folder ("In /home/me/app"). This Mac's shells (below) stay in the
+  Mac's home folder.
 - **This Mac's shells on an SSH host** (the Mac app only, §3a). In a session or a draft on an SSH
   host's runner, + is a small menu: **New shell on <host>** (the folder's, as above) and **New shell
   on Local** (the Local runner's name): a shell in the Mac's home folder, made, listed, attached and
