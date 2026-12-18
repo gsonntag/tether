@@ -38,16 +38,19 @@ async function until(cond: () => boolean, ms = 8000) {
 }
 
 /** A stand-in for a relay: records what the runner sends, and talks back. */
-function fakeServer(token: string, o: { onHello?: (ws: ServerWebSocket<unknown>) => boolean; push?: PushKeys } = {}) {
+function fakeServer(token: string, o: { onHello?: (ws: ServerWebSocket<unknown>) => boolean; push?: PushKeys; tokens?: () => string[]; cloud?: () => boolean } = {}) {
   const frames: any[] = [];
   const results = new Map<string, any>();
   let sock: ServerWebSocket<unknown> | undefined;
   let connects = 0;
+  let dials = 0;
   const server: Server<unknown> = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     fetch(req, srv) {
-      if (req.headers.get("authorization") !== `Bearer ${token}`) return new Response("no", { status: 403 });
+      if (req.headers.get("upgrade")) dials++;
+      const ok = o.tokens ? o.tokens() : [token];
+      if (!ok.some((t) => req.headers.get("authorization") === `Bearer ${t}`)) return new Response("no", { status: 401 });
       return srv.upgrade(req, { data: undefined }) ? undefined : new Response("expected a WebSocket", { status: 426 });
     },
     websocket: {
@@ -56,7 +59,7 @@ function fakeServer(token: string, o: { onHello?: (ws: ServerWebSocket<unknown>)
         const m = JSON.parse(String(raw));
         frames.push(m);
         if (m.t === "ping") ws.send(JSON.stringify({ t: "pong" }));
-        if (m.t === "hello" && (o.onHello?.(ws) ?? true)) ws.send(JSON.stringify({ t: "welcome", ...(o.push ? { push: o.push } : {}) }));
+        if (m.t === "hello" && (o.onHello?.(ws) ?? true)) ws.send(JSON.stringify({ t: "welcome", ...(o.push ? { push: o.push } : {}), ...(o.cloud?.() ? { cloud: true } : {}) }));
         if (m.t === "result") results.set(m.id, m);
       },
       close: (ws) => void (sock === ws && (sock = undefined)),
@@ -71,6 +74,10 @@ function fakeServer(token: string, o: { onHello?: (ws: ServerWebSocket<unknown>)
     get connects() {
       return connects;
     },
+    /** WebSocket upgrades asked for, refused ones too */
+    get dials() {
+      return dials;
+    },
     connected: () => !!sock,
     send,
     of: (t: string) => frames.filter((f) => f.t === t),
@@ -78,6 +85,8 @@ function fakeServer(token: string, o: { onHello?: (ws: ServerWebSocket<unknown>)
     hellos: () => frames.filter((f) => f.t === "hello").map((f) => f.runner),
     /** Drops the socket from the server's side (the runner reconnects). */
     drop: () => sock?.close(1000, "bye"),
+    /** Closes the socket from the server's side with a code. */
+    close: (code: number, reason: string) => sock?.close(code, reason),
     async rpc(id: string, op: string, args: unknown = {}, loginOwner?: string) {
       results.delete(id);
       send({ t: "rpc", id, op, args, ...(loginOwner ? { loginOwner } : {}) });
@@ -723,5 +732,367 @@ describe("review round 3: push keys per server", () => {
     const t = await A.rpc("t1", "pushTest", { endpoint: "https://142.250.1.1/phone" });
     expect(t.ok).toBe(false);
     expect(t.error).toContain("no push keys yet");
+  });
+});
+
+describe("a cloud upstream's own runner id and name (foliation-signin T1)", () => {
+  const TA = "token-a-0123456789abcdef";
+  const TB = "token-b-0123456789abcdef";
+  const TB2 = "token-b2-0123456789abcdef";
+
+  /** This Mac's runner: its own server (A, the desktop app) and the web app (B, a cloud upstream file). */
+  async function mac(o: { file?: Record<string, unknown>; push?: { a?: PushKeys; b?: PushKeys }; tokensB?: () => string[]; onHelloB?: (ws: ServerWebSocket<unknown>) => boolean; revokedBackoffMs?: number; typedName?: boolean; beforeStart?: (r: ReturnType<typeof createRunner>) => void } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "tether-upstreams-cloud-"));
+    const prefsFile = join(dir, "runner.json");
+    saveConfig({ runnerId: "runner-local", ...(o.typedName ? { name: "Typed" } : {}) }, prefsFile);
+    const A = fakeServer(TA, { push: o.push?.a });
+    const B = fakeServer(TB, { push: o.push?.b, ...(o.tokensB ? { tokens: o.tokensB } : {}), ...(o.onHelloB ? { onHello: o.onHelloB } : {}) });
+    const updir = join(dir, "upstreams.d");
+    mkdirSync(updir, { mode: 0o700 });
+    const file = (body: Record<string, unknown>) => writeUpstream(updir, "cloud", { url: B.url, token: TB, kind: "cloud", label: "tether--me.example.dev", ...body });
+    file(o.file ?? { runnerId: "runner-mac-gavins-mbp", name: "Gavin's MacBook Pro" });
+    const logs: string[] = [];
+    const r = createRunner({
+      url: A.url,
+      token: TA,
+      primaryMeta: { kind: "desktop", label: "Tether desktop app" },
+      upstreamsDir: updir,
+      upstreamsScanMs: 40,
+      runnerId: "runner-local",
+      name: o.typedName ? "Typed" : "gavins-mbp",
+      defaultName: "gavins-mbp",
+      version: "0",
+      detectHarnesses: async () => [],
+      prefsFile,
+      log: (l) => logs.push(l),
+      connection: { backoff: () => 40, dialTimeoutMs: 1000, revokedBackoffMs: o.revokedBackoffMs ?? 60_000 },
+    });
+    stops.push(() => r.stop());
+    o.beforeStart?.(r);
+    await r.start();
+    await until(() => r.upstreams.connected(PRIMARY) && r.upstreams.connected("cloud"));
+    return { A, B, r, logs, file, updir };
+  }
+
+  test("hello, ping and rename: the cloud gets its own id and name, the desktop app the runner's", async () => {
+    const { A, B, r } = await mac();
+    expect(A.hellos()[0]).toMatchObject({ id: "runner-local", name: "gavins-mbp" });
+    expect(B.hellos()[0]).toMatchObject({ id: "runner-mac-gavins-mbp", name: "Gavin's MacBook Pro" });
+    expect((await A.rpc("p1", "ping")).data.runnerId).toBe("runner-local");
+    expect((await B.rpc("p2", "ping")).data.runnerId).toBe("runner-mac-gavins-mbp");
+    // A module's own call, and what peers and the runner's files use: the runner's id.
+    expect((await r.ops.call("ping", {} as never)) as any).toMatchObject({ runnerId: "runner-local" });
+    expect(r.look.upstreamIdentity(PRIMARY)).toEqual({ runnerId: "runner-local" });
+    expect(r.look.upstreamIdentity("cloud")).toEqual({ runnerId: "runner-mac-gavins-mbp", appUrl: B.url });
+    // A name typed in Tether (from either server) is the runner's everywhere; a blank one goes back to each server's own.
+    expect((await B.rpc("n1", "setRunnerName", { name: "Studio" })).data).toEqual({ name: "Studio" });
+    await until(() => A.hellos().at(-1)?.name === "Studio" && B.hellos().at(-1)?.name === "Studio");
+    expect(B.hellos().at(-1).id).toBe("runner-mac-gavins-mbp");
+    expect((await B.rpc("n2", "setRunnerName", { name: "" })).data).toEqual({ name: "Gavin's MacBook Pro" });
+    await until(() => A.hellos().at(-1)?.name === "gavins-mbp" && B.hellos().at(-1)?.name === "Gavin's MacBook Pro");
+  });
+
+  test("a name already typed at startup wins over the file's, even one equal to the default", async () => {
+    const { B } = await mac({ typedName: true });
+    expect(B.hellos()[0]).toMatchObject({ id: "runner-mac-gavins-mbp", name: "Typed" });
+    const dir = mkdtempSync(join(tmpdir(), "tether-upstreams-typed-"));
+    const C = fakeServer(TB);
+    const updir = join(dir, "up");
+    mkdirSync(updir, { mode: 0o700 });
+    writeUpstream(updir, "cloud", { url: C.url, token: TB, kind: "cloud", runnerId: "runner-mac-x", name: "File name" });
+    const A2 = fakeServer(TA);
+    const r = createRunner({ url: A2.url, token: TA, upstreamsDir: updir, upstreamsScanMs: 40, runnerId: "runner-local", name: "gavins-mbp", defaultName: "gavins-mbp", nameTyped: true, version: "0", detectHarnesses: async () => [], log: () => {}, prefsFile: join(dir, "runner.json"), connection: { backoff: () => 40 } });
+    stops.push(() => r.stop());
+    await r.start();
+    await until(() => C.hellos().length > 0);
+    expect(C.hellos()[0]).toMatchObject({ id: "runner-mac-x", name: "gavins-mbp" });
+  });
+
+  test("the desktop app's own name for its runner (TETHER_DEFAULT_NAME \"Local\") gives way to the file's; renamed to it, still", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tether-upstreams-appname-"));
+    const C = fakeServer(TB);
+    const updir = join(dir, "up");
+    mkdirSync(updir, { mode: 0o700 });
+    writeUpstream(updir, "cloud", { url: C.url, token: TB, kind: "cloud", runnerId: "runner-mac-x", name: "Gavin's MacBook Pro" });
+    const A2 = fakeServer(TA);
+    // As index.ts passes it with runner.json {name: "Local"} and TETHER_DEFAULT_NAME=Local.
+    const r = createRunner({ url: A2.url, token: TA, upstreamsDir: updir, upstreamsScanMs: 40, runnerId: "runner-local", name: "Local", defaultName: "gavins-mbp", nameTyped: false, appName: "Local", version: "0", detectHarnesses: async () => [], log: () => {}, prefsFile: join(dir, "runner.json"), connection: { backoff: () => 40 } });
+    stops.push(() => r.stop());
+    await r.start();
+    await until(() => C.hellos().length > 0 && A2.hellos().length > 0);
+    expect(A2.hellos()[0]).toMatchObject({ id: "runner-local", name: "Local" });
+    expect(C.hellos()[0]).toMatchObject({ id: "runner-mac-x", name: "Gavin's MacBook Pro" });
+    // Typed: everywhere. Renamed back to the app's own name: the web app shows the Mac's again.
+    await A2.rpc("n1", "setRunnerName", { name: "Studio" });
+    await until(() => C.hellos().at(-1)?.name === "Studio");
+    await A2.rpc("n2", "setRunnerName", { name: "Local" });
+    await until(() => C.hellos().at(-1)?.name === "Gavin's MacBook Pro" && A2.hellos().at(-1)?.name === "Local");
+  });
+
+  test("without the fields nothing changes: the runner's id and name, no app URL of its own", async () => {
+    const { A, B, r } = await mac({ file: {} });
+    expect(B.hellos()[0]).toMatchObject({ id: "runner-local", name: "gavins-mbp" });
+    expect((await B.rpc("p", "ping")).data.runnerId).toBe("runner-local");
+    expect(r.look.upstreamIdentity("cloud")).toEqual({ runnerId: "runner-local" });
+    expect(A.hellos().at(-1).upstreams).toEqual([{ kind: "cloud", label: "tether--me.example.dev", connected: true }]);
+  });
+
+  test("the fields on a desktop or socket file are ignored, said once; a bad id refuses the file", async () => {
+    const { B, r, logs, file } = await mac({ file: { kind: "desktop", runnerId: "runner-mac-x", name: "N" } });
+    expect(B.hellos()[0]).toMatchObject({ id: "runner-local", name: "gavins-mbp" });
+    await Bun.sleep(200);
+    expect(logs.filter((l) => l.includes('upstream cloud: runnerId and name ignored: only a "cloud" upstream with a url may carry them')).length).toBe(1);
+    // Fixed: said again only if it comes back.
+    file({ runnerId: "runner-mac-x" });
+    await until(() => B.hellos().at(-1)?.id === "runner-mac-x");
+    expect(r.upstreams.meta("cloud")).toMatchObject({ runnerId: "runner-mac-x" });
+
+    const d = mkdtempSync(join(tmpdir(), "tether-upstreams-ids-"));
+    const read = (body: object) => readUpstreamFile(writeUpstream(d, "f", body));
+    expect(read({ socket: "/s", token: TB, kind: "cloud", runnerId: "runner-mac-x" }).ignored).toContain("ignored");
+    expect(read({ url: "https://a.example", token: TB, kind: "cloud", runnerId: "runner-mac-x", appUrl: "https://app.example" }).meta).toMatchObject({ runnerId: "runner-mac-x", appUrl: "https://app.example" });
+    expect(read({ url: "https://a.example", token: TB, kind: "cloud", name: " A\nlong  name " }).meta).toEqual({ kind: "cloud", name: "A long name" });
+    for (const bad of ["runner-local", "Runner-X", "runner-", `runner-${"a".repeat(41)}`, "mac-x", "runner-a:b", 5, null])
+      expect(() => read({ url: "https://a.example", token: TB, kind: "cloud", runnerId: bad })).toThrow("runnerId must be");
+    expect(read({ url: "https://a.example", token: TB, kind: "cloud", runnerId: `runner-${"a".repeat(40)}` }).meta.runnerId).toHaveLength(47);
+  });
+
+  test("a bad id refuses the file: a connected upstream disconnects at once, and never comes back with it", async () => {
+    const { r, logs, file, B } = await mac({ file: {} });
+    const connects = B.connects;
+    file({ runnerId: "runner-local" });
+    await until(() => !r.upstreams.ids().includes("cloud") && !B.connected());
+    expect(logs.filter((l) => l.includes("runnerId must be")).length).toBe(1);
+    await Bun.sleep(300);
+    expect(B.connects).toBe(connects);
+  });
+
+  test("a new id reconnects that upstream with it; the other stays", async () => {
+    const { A, B, file } = await mac();
+    const a = A.connects;
+    const b = B.connects;
+    file({ runnerId: "runner-mac-renamed" });
+    await until(() => B.connects > b && B.hellos().at(-1)?.id === "runner-mac-renamed");
+    expect(A.connects).toBe(a);
+  });
+
+  test("push: each device gets the id of the server it subscribed through, signed as that server", async () => {
+    const ka = { ...webpush.generateVAPIDKeys(), subject: "" };
+    const kb = { ...webpush.generateVAPIDKeys(), subject: "" };
+    const dataDir = mkdtempSync(join(tmpdir(), "tether-push-cloud-"));
+    const sent: { endpoint: string; runnerId: string }[] = [];
+    let ctxOf!: any;
+    const { A, B } = await mac({
+      file: { runnerId: "runner-mac-x", appUrl: "https://tether--me.example.dev" },
+      push: { a: ka, b: kb },
+      beforeStart: (r) => {
+        ctxOf = { bus: r.bus, ops: r.ops, dataDir, log: () => {}, runnerId: "runner-local", appUrl: "https://primary.example", ...r.look };
+        const stop = pushModule.start(ctxOf);
+        if (typeof stop === "function") stops.push(stop);
+      },
+    });
+    const sub = (path: string) => ({ deviceId: path, subscription: { endpoint: `https://142.250.1.1/${path}`, keys: { p256dh: "p", auth: "a" } } });
+    expect((await A.rpc("sa", "pushSubscribe", sub("laptop"))).ok).toBe(true);
+    expect((await B.rpc("sb", "pushSubscribe", sub("phone"))).ok).toBe(true);
+    // Each subscription, as the Notifier sends it.
+    const store = new SubscriptionStore(join(dataDir, "push.json"));
+    const n = new Notifier({ ...ctxOf, session: () => undefined, viewersOf: () => [] }, store, { ready: () => true, send: async (s, p) => (sent.push({ endpoint: s.endpoint, runnerId: p.runnerId }), false) });
+    await n.notify({ kind: "finished", title: "t", body: "b" });
+    expect(Object.fromEntries(sent.map((s) => [s.endpoint.split("/").pop(), s.runnerId]))).toEqual({ laptop: "runner-local", phone: "runner-mac-x" });
+    // The VAPID subject (no server subject): the cloud's app URL for its device, the runner's for the other.
+    const subjects: string[] = [];
+    const real = webpush.generateRequestDetails;
+    (webpush as any).generateRequestDetails = (s: any, payload: any, opts: any) => (subjects.push(opts.vapidDetails.subject), real(s, payload, opts));
+    stops.push(() => void ((webpush as any).generateRequestDetails = real));
+    const sender = new PushSender((u) => ctxOf.upstreamIdentity(u).appUrl ?? ctxOf.appUrl, () => {}, async () => undefined, true);
+    sender.setKeys(ka, PRIMARY);
+    sender.setKeys(kb, "cloud");
+    const dev = () => {
+      const d = createECDH("prime256v1");
+      d.generateKeys();
+      return { p256dh: d.getPublicKey().toString("base64url"), auth: randomBytes(16).toString("base64url") };
+    };
+    const svc = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(null, { status: 201 }) });
+    stops.push(() => svc.stop(true));
+    await sender.send({ deviceId: "p", endpoint: `http://127.0.0.1:${svc.port}/p`, keys: dev(), upstream: "cloud", addedAt: 0 }, { kind: "finished", title: "t", body: "b", runnerId: "runner-mac-x", ts: 0 });
+    await sender.send({ deviceId: "l", endpoint: `http://127.0.0.1:${svc.port}/l`, keys: dev(), upstream: PRIMARY, addedAt: 0 }, { kind: "finished", title: "t", body: "b", runnerId: "runner-local", ts: 0 });
+    expect(subjects).toEqual(["https://tether--me.example.dev", "https://primary.example"]);
+  });
+
+  test("push: a server's devices keep the id it gave keys under, after its file is gone", async () => {
+    const kb = { ...webpush.generateVAPIDKeys(), subject: "" };
+    class Cap extends PushSender {
+      sent: string[] = [];
+      override async send(_s: any, p: any) {
+        this.sent.push(p.runnerId);
+        return false;
+      }
+    }
+    let sender!: Cap;
+    const { B, r, updir } = await mac({ push: { b: kb }, beforeStart: (r) => {
+      sender = new Cap("https://primary.example", () => {});
+      r.bus.on("connected", ({ push, upstream }) => sender.setKeys(push, upstream, r.look.upstreamIdentity(upstream)));
+    } });
+    expect(sender.identity("cloud")).toEqual({ runnerId: "runner-mac-gavins-mbp", appUrl: B.url });
+    rmSync(join(updir, "cloud.json"));
+    await until(() => !r.upstreams.ids().includes("cloud"));
+    expect(r.look.upstreamIdentity("cloud")).toEqual({ runnerId: "runner-local" });
+    const store = new SubscriptionStore();
+    store.add({ deviceId: "phone", endpoint: "https://142.250.1.1/p", keys: { p256dh: "p", auth: "a" }, upstream: "cloud" });
+    const n = new Notifier({ runnerId: "runner-local", log: () => {}, session: () => undefined, viewersOf: () => [], upstreamIdentity: r.look.upstreamIdentity }, store, sender);
+    await n.notify({ kind: "finished", title: "t", body: "b" });
+    expect(sender.sent).toEqual(["runner-mac-gavins-mbp"]);
+  });
+
+  test("4401 service_token_invalid: that upstream backs off long, the others' hello says token_revoked; a new token in the file connects at once", async () => {
+    let revoke = false;
+    let accepted = [TB];
+    const { A, B, r, logs, file } = await mac({
+      tokensB: () => accepted,
+      onHelloB: (ws) => (revoke ? (ws.close(4401, "service_token_invalid"), false) : true),
+    });
+    revoke = true;
+    B.drop();
+    await until(() => r.upstreams.revoked("cloud"));
+    accepted = []; // its redials are refused before the upgrade, as Foliation's edge does (HTTP 401)
+    await until(() => A.hellos().at(-1)?.upstreams?.[0]?.error === "token_revoked");
+    expect(A.hellos().at(-1).upstreams).toEqual([{ kind: "cloud", label: "tether--me.example.dev", connected: false, error: "token_revoked" }]);
+    const dials = B.dials;
+    await Bun.sleep(400);
+    expect(B.dials).toBe(dials);
+    expect(logs.filter((l) => l.includes("[upstream cloud] the server says this runner's token is no longer valid (service_token_invalid)")).length).toBe(1);
+    expect(r.upstreams.connected(PRIMARY)).toBe(true);
+    // The Mac mints a new token: read at the next scan, dialed now.
+    revoke = false;
+    accepted = [TB2];
+    file({ token: TB2, runnerId: "runner-mac-gavins-mbp" });
+    await until(() => r.upstreams.connected("cloud"), 2000);
+    expect(r.upstreams.revoked("cloud")).toBe(false);
+    await until(() => A.hellos().at(-1)?.upstreams?.[0]?.connected === true && !A.hellos().at(-1).upstreams[0].error);
+  });
+
+  test("an open, welcomed socket closed with 4401 (the edge's recheck) is marked revoked and not redialed", async () => {
+    let accepted = [TB];
+    const { A, B, r } = await mac({ tokensB: () => accepted });
+    const connects = B.connects;
+    accepted = [];
+    B.close(4401, "service_token_invalid");
+    await until(() => r.upstreams.revoked("cloud") && !r.upstreams.connected("cloud"));
+    await until(() => A.hellos().at(-1)?.upstreams?.[0]?.error === "token_revoked");
+    await Bun.sleep(300);
+    expect(B.connects).toBe(connects);
+  });
+
+  test("a token refused at the upgrade while known revoked keeps the long backoff", async () => {
+    let accepted = [TB];
+    let revoke = false;
+    const { B, r } = await mac({ revokedBackoffMs: 250, tokensB: () => accepted, onHelloB: (ws) => (revoke ? (ws.close(4401, "service_token_invalid"), false) : true) });
+    revoke = true;
+    B.drop();
+    await until(() => r.upstreams.revoked("cloud"));
+    accepted = [];
+    const dials = B.dials;
+    await Bun.sleep(1100);
+    // Every 250 ms, not every 40 ms (the ordinary backoff here).
+    expect(B.dials - dials).toBeGreaterThanOrEqual(2);
+    expect(B.dials - dials).toBeLessThanOrEqual(5);
+    expect(r.upstreams.revoked("cloud")).toBe(true);
+  });
+
+  test("the same close on a connection without the new fields (the primary) backs off long too", async () => {
+    let revoke = false;
+    const dir = mkdtempSync(join(tmpdir(), "tether-upstreams-revoke-"));
+    const A = fakeServer(TA, { onHello: (ws) => (revoke ? (ws.close(4401, "service_token_invalid"), false) : true) });
+    const logs: string[] = [];
+    const r = createRunner({ url: A.url, token: TA, runnerId: "runner-y", name: "box", version: "0", detectHarnesses: async () => [], log: (l) => logs.push(l), prefsFile: join(dir, "runner.json"), connection: { backoff: () => 40, revokedBackoffMs: 60_000 } });
+    stops.push(() => r.stop());
+    await r.start();
+    await until(() => r.upstreams.connected());
+    revoke = true;
+    A.drop();
+    await until(() => r.upstreams.revoked(PRIMARY));
+    const dials = A.dials;
+    await Bun.sleep(300);
+    expect(A.dials).toBe(dials);
+    expect(logs.some((l) => l.startsWith("the server says this runner's token is no longer valid"))).toBe(true);
+  });
+});
+
+describe("a cloud app's server, by its own word (foliation-signin T8)", () => {
+  // Through a cloud app's server, `runner-mac-*` is the person's Mac (shared/peerLink.ts isMacPeer):
+  // only where this runner calls the upstream "cloud" and that server said so in its welcome.
+  test("kind cloud and the server's welcome, both; a drop forgets it until the next welcome", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tether-upstreams-cloudapp-"));
+    const prefsFile = join(dir, "runner.json");
+    saveConfig({ runnerId: "runner-dev" }, prefsFile);
+    const says = { a: false, b: true, c: true };
+    const T = "token-0123456789abcdef";
+    // A: the primary, "cloud" by TETHER_URL's guess (a local server, say). B: a desktop file whose server says cloud. C: a cloud file.
+    const A = fakeServer(T, { cloud: () => says.a });
+    const B = fakeServer(T, { cloud: () => says.b });
+    const C = fakeServer(T, { cloud: () => says.c });
+    const updir = join(dir, "upstreams.d");
+    mkdirSync(updir, { mode: 0o700 });
+    writeUpstream(updir, "desktop-b", { url: B.url, token: T, kind: "desktop", label: "Tether on mac" });
+    writeUpstream(updir, "cloud-c", { url: C.url, token: T, kind: "cloud", label: "tether--me.example.dev" });
+    const r = createRunner({ url: A.url, token: T, primaryMeta: { kind: "cloud", label: "127.0.0.1" }, upstreamsDir: updir, upstreamsScanMs: 40, runnerId: "runner-dev", name: "dev", version: "0", detectHarnesses: async () => [], prefsFile, log: () => {}, connection: { backoff: () => 40, dialTimeoutMs: 1000 } });
+    stops.push(() => r.stop());
+    await r.start();
+    await until(() => ["primary", "desktop-b", "cloud-c"].every((u) => r.upstreams.connected(u)));
+    // A "cloud" primary whose server doesn't say so (a local one, an older one): not a cloud app's.
+    expect(r.upstreams.cloudApp(PRIMARY)).toBe(false);
+    // A server that says so, but a desktop upstream here: not either.
+    expect(r.upstreams.cloudApp("desktop-b")).toBe(false);
+    expect(r.upstreams.cloudApp("cloud-c")).toBe(true);
+    expect(r.look.cloudApp!("cloud-c")).toBe(true);
+    expect(r.look.cloudApp!("internal")).toBe(false);
+    expect(r.upstreams.cloudApp("nope")).toBe(false);
+    // Its word is the connection's: gone with it, and asked again by the next server it reaches.
+    says.c = false;
+    const nc = C.connects;
+    C.drop();
+    await until(() => C.connects > nc && r.upstreams.connected("cloud-c") && C.hellos().length >= 2);
+    expect(r.upstreams.cloudApp("cloud-c")).toBe(false);
+    // The primary's server, now saying so (a real cloud app behind TETHER_URL), counts after its next welcome.
+    says.a = true;
+    const na = A.connects;
+    A.drop();
+    await until(() => A.connects > na && r.upstreams.connected(PRIMARY) && r.upstreams.cloudApp(PRIMARY));
+  });
+});
+
+describe("runner-mac-* on a web app is the Mac app's runner alone (foliation-signin T8)", () => {
+  const T = "token-0123456789abcdef";
+  test("a cloud file may make only runner-local runner-mac-*; a runner whose own id is one stays off cloud servers", async () => {
+    const d = mkdtempSync(join(tmpdir(), "tether-upstreams-macid-"));
+    const f = (name: string, body: object) => writeUpstream(d, name, { url: "https://a.example", token: T, ...body });
+    // The Mac app's runner: fine.
+    expect(readUpstreamFile(f("a", { kind: "cloud", runnerId: "runner-mac-x" }), undefined, "runner-local").meta.runnerId).toBe("runner-mac-x");
+    // A host claiming the Mac's name there, or a host whose own id is one going there under it: refused.
+    expect(() => readUpstreamFile(f("b", { kind: "cloud", runnerId: "runner-mac-x" }), undefined, "runner-dev")).toThrow("needs another runnerId");
+    expect(() => readUpstreamFile(f("c", { kind: "cloud" }), undefined, "runner-mac-mini")).toThrow("needs another runnerId");
+    // Under another id, or to a desktop app (a local server, where the name means nothing): fine.
+    expect(readUpstreamFile(f("d", { kind: "cloud", runnerId: "runner-mini" }), undefined, "runner-mac-mini").meta.runnerId).toBe("runner-mini");
+    expect(readUpstreamFile(f("e", { kind: "desktop" }), undefined, "runner-mac-mini").meta.kind).toBe("desktop");
+    expect(readUpstreamFile(f("g", { kind: "cloud", runnerId: "runner-macbox" }), undefined, "runner-dev").meta.runnerId).toBe("runner-macbox");
+    // Through a runner: such a file never connects, and the log says why.
+    const C = fakeServer(T);
+    const updir = join(d, "up");
+    mkdirSync(updir, { mode: 0o700 });
+    writeUpstream(updir, "cloud", { url: C.url, token: T, kind: "cloud", runnerId: "runner-mac-x" });
+    const A = fakeServer(T);
+    const logs: string[] = [];
+    const r = createRunner({ url: A.url, token: T, primaryMeta: { kind: "desktop", label: "Tether desktop app" }, upstreamsDir: updir, upstreamsScanMs: 40, runnerId: "runner-dev", name: "dev", version: "0", detectHarnesses: async () => [], log: (l) => logs.push(l), prefsFile: join(d, "runner.json"), connection: { backoff: () => 40 } });
+    stops.push(() => r.stop());
+    await r.start();
+    await until(() => logs.some((l) => l.includes("needs another runnerId")));
+    await Bun.sleep(150);
+    expect(C.connects).toBe(0);
+    // A "cloud" primary (TETHER_URL) for a runner whose own id is a Mac's name: refused at once; to a desktop app, fine.
+    const opts = { url: A.url, token: T, runnerId: "runner-mac-mini", name: "mini", version: "0", detectHarnesses: async () => [], log: () => {}, prefsFile: join(d, "runner2.json") };
+    expect(() => createRunner(opts)).toThrow("is a name for the Mac app's own runner");
+    expect(() => createRunner({ ...opts, primaryMeta: { kind: "cloud", label: "x" } })).toThrow("is a name for the Mac app's own runner");
+    const ok = createRunner({ ...opts, primaryMeta: { kind: "desktop", label: "Tether desktop app" } });
+    expect(ok.upstreams.ids()).toEqual(["primary"]);
   });
 });

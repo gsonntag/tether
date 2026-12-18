@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { bridgeError, desktopBridge, HOST_STATE_LABEL, hostConnection, hostDot, hostOfRunner, hostWait, splitSteps, type HostStep, type HostView } from "./desktop";
+import { bridgeError, desktopBridge, HOST_STATE_LABEL, hostConnection, hostDot, hostOfRunner, hostPathLabel, hostWait, splitSteps, viaOf, type HostStep, type HostView } from "./desktop";
 
 test("no bridge in a browser (or a test): nothing desktop shows", () => {
   expect(desktopBridge()).toBeUndefined();
@@ -68,4 +68,26 @@ test("a host whose runner isn't here yet: connecting, couldn't reach (why; Retry
   expect(hostWait(h({ state: "attention", tunnel: "stopped", error: "Another computer set it up." }), false)).toEqual({ kind: "attention", title: "Dev box needs attention", detail: "Another computer set it up.", trying: false });
   expect(hostWait(h({ state: "attention", tunnel: "stopped", steps: [{ id: "reach", label: "Reach", status: "failed", message: "ssh: no route" }] }), false)?.detail).toBe("ssh: no route");
   expect(hostWait(h({ state: "disconnected", tunnel: "stopped" }), false)).toEqual({ kind: "off", title: "Dev box isn't connected", trying: false });
+});
+
+test("a host reached through Foliation: no Connect or Disconnect; waiting says via Foliation; falling back says why it's on SSH", () => {
+  const h = (over: Partial<HostView>): HostView =>
+    ({ id: "h_1", alias: "devbox", name: "Dev box", runnerId: "runner-devbox", setupDone: true, state: "connecting", busy: null, tunnel: "stopped", detail: "", failure: null, steps: [], error: null, via: "foliation", fallback: false, link: "connected", ...over }) as HostView;
+  expect(hostConnection(h({ state: "connected" }))).toBeUndefined();
+  expect(hostConnection(h({ via: "ssh", state: "connected" }))).toBe("disconnect");
+  // Waiting for the web app to list it (the SSH wording is for the fallback only).
+  expect(hostWait(h({}), false)).toEqual({ kind: "connecting", title: "Connecting to Dev box via Foliation…", detail: "Waiting for the web app to list it. SSH takes over if it isn't there within 30 seconds.", trying: true });
+  expect(hostWait(h({ link: "unreachable" }), false)?.detail).toBe("Waiting for Foliation. SSH takes over if it isn't there within 30 seconds.");
+  expect(hostWait(h({ via: "foliation-only", link: "connecting" }), false)?.detail).toBe("Waiting for Foliation.");
+  // Foliation only, gone a while: why, while it keeps waiting.
+  expect(hostWait(h({ via: "foliation-only", failure: "The web app doesn't list runner-devbox now." }), false)).toEqual({ kind: "failed", title: "Couldn't reach Dev box through Foliation", detail: "The web app doesn't list runner-devbox now.", trying: true });
+  // The fallback: SSH's wording, saying why.
+  expect(hostWait(h({ fallback: true, tunnel: "connecting" }), false)).toEqual({ kind: "connecting", title: "Connecting to Dev box via SSH…", detail: "Foliation is down, so Tether uses SSH meanwhile.", trying: true });
+  expect(hostWait(h({ fallback: true, tunnel: "down", state: "reconnecting", failure: "ssh: no route" }), false)).toMatchObject({ kind: "failed", detail: "Foliation is down, so Tether uses SSH meanwhile. ssh: no route", trying: false });
+  // Through Foliation and on the web app: nothing to say.
+  expect(hostWait(h({ state: "connected", path: "foliation" }), true)).toBeUndefined();
+  expect(hostPathLabel({ path: "foliation" })).toBe("Through Foliation");
+  expect(hostPathLabel({ path: "ssh", fallback: true })).toBe("Over SSH while Foliation is down");
+  expect(hostPathLabel({ path: null })).toBeUndefined();
+  expect(viaOf({})).toBe("ssh");
 });

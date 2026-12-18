@@ -7,6 +7,11 @@
 // server, owner rights) and resumeAll once the runner connects.
 // SSH hosts (PR 4, hosts.cjs): the list, each host's setup and its tunnel; the window drives them
 // through the preload bridge (hosts:*), every call checked here.
+// Foliation sign-in (foliation.cjs): the login in the Keychain-encrypted foliation.bin, the web app
+// token in cloud.json for the local server's cloud bridge; the window drives it (foliation:*) and
+// only ever sees its status.
+// This Mac on the web app (mac-web.cjs): opt-in, on by default once signed in; its runner's
+// upstreams.d/cloud.json with a `runner-mac-<slug>` service token, and the state from its hello.
 // At quit: the dialog in quit.cjs. Hosts' tunnels end; their runners keep working.
 
 const electron = require('electron');
@@ -15,7 +20,7 @@ const { app, BrowserWindow, ipcMain, session, shell } = electron;
 const os = require('node:os');
 const { dirname, join } = require('node:path');
 
-const { desktopPaths, RUNNER_ID } = require('./paths.cjs');
+const { desktopPaths, RUNNER_ID, RUNNER_NAME } = require('./paths.cjs');
 const { prepareTokens, privateDir, randomSecret, writeUrlFile } = require('./secrets.cjs');
 const { isPortFree, loadOrChoosePort, pickPort, savePort } = require('./port.cjs');
 const { LocalServer, endStaleServer } = require('./local-server.cjs');
@@ -23,23 +28,25 @@ const { findRuntime, installRunnerRuntime } = require('./runtime.cjs');
 const { resolveShellEnv, runnerPath, userShell } = require('./shell-env.cjs');
 const { RunnerService, ensureRunner, prepareRunnerHome, runnerEnv } = require('./runner-service.cjs');
 const { AppClient } = require('./app-client.cjs');
-const { busyState, describeBusy, quitFlow, BUTTONS, CHOICES, UNKNOWN_BUTTONS } = require('./quit.cjs');
+const { busyState, describeBusy, quitFlow, webNote, BUTTONS, CHOICES, UNKNOWN_BUTTONS } = require('./quit.cjs');
 const { crashLimiter, messageBox, quitsWhenAllClosed, shouldResume } = require('./lifecycle.cjs');
 const { appOrigin, guardContents, secureSession, webPreferences } = require('./security.cjs');
 const { assertAppFrame, checkArgs } = require('./bridge-guard.cjs');
 const { HostManager, validateHostId } = require('./hosts.cjs');
 const { FixTerminals } = require('./fix-terminal.cjs');
 const { validateFix } = require('./host-assist.cjs');
+const { Foliation, computerName } = require('./foliation.cjs');
+const { MacOnWeb } = require('./mac-web.cjs');
+const { HostWebTokens } = require('./host-web.cjs');
 
 const PRODUCT_NAME = 'Tether';
 /** The window's storage partition: persistent, so the page's localStorage outlives a launch. */
 const PARTITION = 'persist:tether';
 /** The cookie the local server reads (server/src/local.ts LOCAL_KEY_COOKIE). */
 const LOCAL_KEY_COOKIE = 'tether_local_key';
-/** The local runner's name, as the sidebar, Home and other computers' sessions show it. */
-const RUNNER_NAME = 'Local';
 /** This machine, mid-sentence in the app's own dialogs. */
 const THIS_COMPUTER = process.platform === 'darwin' ? 'this Mac' : 'this computer';
+const THIS_COMPUTER_CAP = process.platform === 'darwin' ? 'This Mac' : 'This computer';
 
 app.setName(PRODUCT_NAME);
 /** The main process's log: stdout (tests, a terminal) and, once the data folder is known, logs/main.log. */
@@ -67,6 +74,10 @@ let progressWindow;
 let runnerPathVar;
 let hosts;
 let fixTerminals;
+let foliation;
+let macWeb;
+/** own-mode hosts' web app tokens (host-web.cjs) */
+let hostWeb;
 
 if (!app.requestSingleInstanceLock()) {
   // Another Tether owns the port and the runner: show its window instead.
@@ -104,11 +115,24 @@ async function launch() {
   const key = randomSecret();
   writeUrlFile(paths.urlFile, port, tokens.runner);
 
-  server = new LocalServer({ runtime, port, key, tokensFile: paths.tokensFile, logFile: paths.serverLog, pidFile: paths.serverPidFile, socket: paths.serverSocket });
+  // The Foliation sign-in, before the server reads cloud.json: a file left without a login is removed,
+  // and a saved login is refreshed when due and gets a fresh web app token. safeStorage keeps its key
+  // in the macOS Keychain; Tether refuses to keep a login without it.
+  // This Mac's id on the web app goes into cloud.json (the bridge hides it), and the page's status
+  // has This Mac's part (mac-web.cjs). Foliation's consent page asks "Allow Tether on <app>?"; the
+  // Mac's name is the login's device_label.
+  const macName = computerName();
+  foliation = new Foliation({ userData: paths.userData, safeStorage: electron.safeStorage, version: app.getVersion(), clientName: 'Tether', deviceLabel: macName, log, macRunnerId: () => macWeb?.cloudRunnerId(), macStatus: () => macWeb?.status() });
+  foliation.start();
+
+  server = new LocalServer({ runtime, port, key, tokensFile: paths.tokensFile, logFile: paths.serverLog, pidFile: paths.serverPidFile, socket: paths.serverSocket, cloudFile: paths.cloudFile });
   await server.start();
   log(`local server on ${origin}`);
 
   runnerService = new RunnerService({ paths, home: app.getPath('home'), log });
+  // This Mac on the web app: its runner's upstreams.d/cloud.json, while signed in and switched on.
+  macWeb = new MacOnWeb({ foliation, upstreamsDir: paths.runnerUpstreamsDir, computerName: macName, runnerUpstreams: () => runnerService.servesUpstreams(), log });
+  hostWeb = new HostWebTokens({ foliation, log });
   const saved = runnerService.saved();
   const runnerRuntime = installRunnerRuntime(runtime, paths.runtimesDir, { keep: [saved.runtimeId] });
   prepareRunnerHome(paths, RUNNER_NAME);
@@ -140,6 +164,8 @@ async function launch() {
   /** whether this launch has looked at the runner's pause (its first connection) */
   let checked = false;
   client.on('runner', (info) => {
+    // Its hello's `upstreams` say how its link to the web app is (Settings → Foliation).
+    macWeb.runnerInfo(info);
     if (!info) return log('runner disconnected');
     log(`runner connected${info.paused ? ` (paused: ${info.paused})` : ''}`);
     if (checked) return;
@@ -157,8 +183,12 @@ async function launch() {
       });
   });
   // Sessions that need you, finish or fail, and agents' notes for you: the system's notifications.
+  // The app client is paired with the web app too (server/src/cloudBridge.ts), so runners reached
+  // through Foliation notify here as well, except the ones the person hid on this Mac.
   const notices = new Notices({ Notification: electron.Notification, focused: () => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused(), open: openOn, log });
-  client.on('notify', (runnerId, n) => notices.show(runnerId, n));
+  client.on('notify', (runnerId, n) => {
+    if (!hosts?.hiddenNow(runnerId)) notices.show(runnerId, n);
+  });
   client.start();
 
   const send = (channel, payload) => {
@@ -171,11 +201,38 @@ async function launch() {
     client,
     runtime,
     cacheDirs: [paths.downloadsDir, join(__dirname, '..', 'build', 'downloads')],
+    web: hostWeb,
     log,
   });
   hosts.on('changed', (list) => send('hosts:changed', list));
+  hosts.on('hidden', (ids) => send('hosts:cloud-hidden-changed', ids));
   fixTerminals = new FixTerminals({ bun: runtime.bun, ptyHost: runtime.ptyHost, home: app.getPath('home'), send });
   registerHostHandlers();
+
+  let hostWebKey;
+  let hostsSignedIn = hostWeb.signedIn();
+  foliation.on('changed', (status) => {
+    send('foliation:changed', status);
+    macWeb.loginChanged();
+    // Hosts' tokens that couldn't be revoked before: at each new sign-in (or web app). The host pages
+    // then stop saying a token waits (`webTokenLeft`).
+    const key = foliation.rec?.app ? `${foliation.rec.loginId}|${foliation.rec.app.org}/${foliation.rec.app.slug}|${foliation.state}` : '';
+    if (key && key !== hostWebKey && hostWeb.signedIn()) void hostWeb.retry().finally(() => hosts.changed());
+    hostWebKey = key;
+    // The host pages say what a moved host's Take off can do signed in or out (`signedIn`).
+    if (hostWeb.signedIn() !== hostsSignedIn) {
+      hostsSignedIn = hostWeb.signedIn();
+      hosts.changed();
+    }
+  });
+  macWeb.on('changed', () => foliation.changed());
+  client.on('cloud', (state) => foliation.linkState(state));
+  electron.powerMonitor.on('resume', () => {
+    foliation.wake();
+    macWeb.wake();
+  });
+  macWeb.start();
+  registerFoliationHandlers();
   // Computing the runner's upload (its id says whether a host needs an update) takes a moment.
   setImmediate(() => {
     try {
@@ -228,16 +285,62 @@ function registerHostHandlers() {
   handle('hosts:disconnect', ['string'], (h) => hosts.disconnect(id(h)));
   handle('hosts:set-always', ['string', 'boolean'], (h, on) => hosts.setAlways(id(h), on));
   handle('hosts:remove', ['string', 'boolean'], (h, forget) => hosts.remove(id(h), { forget }));
+  handle('hosts:set-via', ['string', 'string'], (h, via) => hosts.setVia(id(h), via));
+  // Own mode on Foliation (hosts.cjs moveOwn), and the guided move to one runner (confirm, then its terminal).
+  handle('hosts:move-to-foliation', ['string', 'string'], (h, via) => hosts.moveOwn(id(h), via));
+  handle('hosts:leave-web-app', ['string'], (h) => hosts.leaveWebApp(id(h)));
+  handle('hosts:check-idle', ['string'], (h) => hosts.checkIdle(id(h)));
+  handle('hosts:web-tokens', [], () => hostWeb.status());
+  handle('hosts:confirm-move-step', ['string', 'string'], (h, step) => hosts.confirmMoveStep(id(h), step));
+  handle('hosts:cloud-hidden', [], () => hosts.cloudHidden());
+  handle('hosts:set-cloud-hidden', ['string', 'boolean'], (runnerId, hidden) => hosts.setCloudHidden(runnerId, hidden));
   handle('hosts:open-fix', ['string', 'string', 'int', 'int'], async (h, fix, cols, rows) => {
     id(h);
     validateFix(fix);
     const command = await hosts.assistedCommand(h, fix);
-    const terminalId = fixTerminals.open({ command, cols, rows, onExit: () => hosts.afterAssist(h) });
+    const terminalId = fixTerminals.open({ command, cols, rows, onExit: (code) => hosts.afterAssist(h, fix, code) });
     return { terminalId, command: command.display };
   });
   handle('hosts:fix-input', ['string', 'string'], (t, data) => fixTerminals.input(t, data));
   handle('hosts:fix-resize', ['string', 'int', 'int'], (t, cols, rows) => fixTerminals.resize(t, cols, rows));
   handle('hosts:fix-close', ['string'], (t) => fixTerminals.close(t));
+}
+
+/** Settings → Foliation (preload.cjs `foliation`): checked as the host calls are; answers carry no token. */
+function registerFoliationHandlers() {
+  const handle = (channel, types, fn) =>
+    ipcMain.handle(channel, async (event, ...args) => {
+      assertAppFrame(event, mainWindow, origin);
+      checkArgs(args, types);
+      try {
+        return await fn(...args);
+      } catch (e) {
+        throw new Error(e?.message ? String(e.message).slice(0, 500) : 'That did not work.');
+      }
+    });
+  handle('foliation:status', [], () => foliation.status());
+  handle('foliation:sign-in', ['string?'], (address) => foliation.signIn(address ?? undefined));
+  handle('foliation:open-verification', [], () => {
+    // Only the page the device flow got from Foliation (its origin was checked against Foliation's).
+    const uri = foliation.verificationUri();
+    if (uri) void shell.openExternal(uri).catch(() => {});
+  });
+  handle('foliation:cancel', [], () => foliation.cancelSignIn());
+  handle('foliation:choose-app', ['string'], (address) => foliation.chooseApp(address));
+  handle('foliation:enable-user-tokens', [], () => foliation.enableUserTokens());
+  handle('foliation:retry', [], () => void foliation.retry());
+  // Sign out takes This Mac off the web app too (its token revoked first), unless unticked, and every
+  // host back to SSH, connected now, with its own Always connect (hosts.cjs).
+  handle('foliation:sign-out', ['boolean'], async (takeMacOff) => {
+    try {
+      await macWeb.signOut({ takeOff: takeMacOff });
+    } finally {
+      hosts.signedOut();
+    }
+  });
+  handle('foliation:set-mac-on-web', ['boolean'], (on) => macWeb.setWant(on));
+  handle('foliation:mac-retry', [], () => macWeb.retry());
+  handle('foliation:take-mac-off', [], () => macWeb.takeOffNow());
 }
 
 function createWindow() {
@@ -339,7 +442,7 @@ async function decideQuit() {
       const res = await box({
         type: 'question',
         message: `Tether can't tell whether sessions on ${THIS_COMPUTER} are running.`,
-        detail: `${why[0].toUpperCase()}${why.slice(1)}.\n\nStop its runner (sessions are stopped first if it answers; if they can't be confirmed stopped, its terminals are closed too), or keep it running in the background. Sessions on other computers keep running either way.`,
+        detail: `${why[0].toUpperCase()}${why.slice(1)}.\n\nStop its runner (sessions are stopped first if it answers; if they can't be confirmed stopped, its terminals are closed too), or keep it running in the background. Sessions on other computers keep running either way.${webNote(macWeb?.onWeb(), { stopLabel: 'Stop the runner', computer: THIS_COMPUTER_CAP })}`,
         buttons: UNKNOWN_BUTTONS,
         defaultId: 1,
         cancelId: 2,
@@ -351,7 +454,7 @@ async function decideQuit() {
       const res = await box({
         type: 'question',
         message: `Sessions are still running on ${THIS_COMPUTER}.`,
-        detail: `${describeBusy(busy)}\n\nStop them, or keep them running in the background: reopen Tether to see how they went. Sessions on other computers keep running either way.`,
+        detail: `${describeBusy(busy)}\n\nStop them, or keep them running in the background: reopen Tether to see how they went. Sessions on other computers keep running either way.${webNote(macWeb?.onWeb(), { stopLabel: 'Stop sessions', computer: THIS_COMPUTER_CAP })}`,
         buttons: BUTTONS,
         defaultId: 1,
         cancelId: 2,
@@ -414,6 +517,10 @@ async function decideQuit() {
 
 /** The app's own parts end; This Mac's runner keeps running unless the quit flow stopped it. */
 async function shutdown() {
+  // A Foliation refresh in flight is saved before quitting (the crash path covers the rest).
+  await foliation?.settle(5000);
+  foliation?.stop();
+  macWeb?.stop();
   fixTerminals?.closeAll();
   hosts?.shutdown();
   client?.close();

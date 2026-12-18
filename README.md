@@ -17,8 +17,10 @@ Mac app ──► local server (127.0.0.1) ◄── Local runner, and SSH hosts
 
 ## Run the Mac app
 
-The Mac app is its own server: no Foliation account, deploy or sign-in. Build it on the Mac that
-will run it.
+The Mac app is its own server: no Foliation account, deploy or sign-in needed. Build it on the Mac
+that will run it. Optionally, [Sign in with Foliation](#sign-in-with-foliation) (Settings →
+Foliation) adds your web app's computers, lets you use this Mac from the web app and your phone,
+and can move your hosts there.
 
 **You need** on the Mac: git, [Node](https://nodejs.org) 22.13 or later with npm, and
 [Bun](https://bun.sh) to build (the app bundles its own pinned Bun to run). For the agents: `tmux`
@@ -51,6 +53,7 @@ the Local runner only if the runner itself changed (a turn in progress continues
 - [Run the Mac app](#run-the-mac-app)
 - [Features](#features)
 - [Desktop app](#desktop-app)
+  - [Sign in with Foliation](#sign-in-with-foliation)
 - [Architecture](#architecture)
 - [Setup (web app)](#setup-web-app)
 - [Configuration](#configuration)
@@ -198,8 +201,9 @@ bundles Bun and runs the same `server/`, `runner/` and `web/` code locally. SPEC
 [`docs/notes/desktop-plan.md`](docs/notes/desktop-plan.md) has the plan it was built from.
 
 **Local mode.** At launch the app starts `server/` in local mode (`TETHER_LOCAL=1`) on a fixed
-port on `127.0.0.1`, with no Foliation sign-in: the window gets a per-launch key as a cookie, and
-runners get tokens from `runner-tokens.json`. It starts this Mac's runner, **Local**, from a copy of
+port on `127.0.0.1`, with no sign-in (also when the app is [signed in with
+Foliation](#sign-in-with-foliation)): the window gets a per-launch key as a cookie, and runners get
+tokens from `runner-tokens.json`. It starts this Mac's runner, **Local**, from a copy of
 the runtime in `~/.tether-desktop` (launchd agent `dev.tether.desktop.runner` on macOS, a systemd user
 unit or a detached process on Linux), with its own config and data folders and tmux socket
 (`tether-desktop`), so it never touches another runner on the same machine. Quitting with sessions
@@ -225,7 +229,9 @@ runner instead of installing a second one. The runner must take more than one ap
 `TETHER_UPSTREAMS_DIR=1` in its `runner.env` (on a cloud runner, `~/.config/tether/runner.env`) and
 restart it (`systemctl --user restart tether-runner`); it then writes
 `~/.local/state/tether/runners/<id>.json`, which is how the app finds it. The app never edits
-`runner.env` or restarts that runner for you. Setup then asks once:
+`runner.env` or restarts that runner for you; only the guided steps of a
+[move to one runner](#moving-a-host-to-one-runner) do, each after your confirm and Enter. Setup then
+asks once:
 
 - **Use the runner already on <host>** (recommended): nothing is installed. The app writes one file,
   `desktop-<instance>.json` (mode 600), in the runner's `upstreams.d` folder (it checks that the
@@ -272,11 +278,116 @@ There's no Developer ID signing or notarization yet. `smoke/mac-real.mjs`, `smok
 `smoke/mac-peers.mjs` drive the packaged app on a real Mac (real harnesses, a real SSH host, sessions
 across computers).
 
+### Sign in with Foliation
+
+Optional. It's in Settings → Foliation, in the Mac app only. Signed in, the Mac app also shows your
+Foliation web app's computers. It can put **This Mac** on the web app, so you can use it from a
+browser and your phone, and it can reach your hosts through the web app with SSH as the fallback.
+Who may use the Mac app itself doesn't change: the local server never checks a Foliation identity.
+SPEC §3a has the details.
+
+**Signing in.** Enter your web app's address (like `https://tether--yourorg.foliation.dev`) and
+click **Sign in with Foliation**. Then click **Open Foliation** and enter the code the page shows.
+- **With an address, Tether asks for a login scoped to that web app** (Foliation's app-scoped
+  sign-in). Foliation's page asks "Allow Tether on <app>?", and only an owner of the web app or an
+  admin of its organization can approve it. The login can read that app, make app tokens for it,
+  change who may get them, and add or remove its `runner-*` service tokens (your computers), and
+  nothing else. If Foliation answers with a full login instead (a Foliation without app-scoped
+  sign-in), Tether revokes it at once and doesn't keep it.
+- **Leave the address empty for a full login** (anything your account can do, in every org). Tether
+  then finds the web app itself: apps named
+  `tether`, and you pick one if there are several.
+- The page always says which kind of login Tether holds.
+- The login is encrypted with the Keychain in the app's data folder. It is never in `fol`'s config,
+  and the window never sees a token.
+- If the web app's app tokens are off, the page offers **Turn on for owners**, after a confirm.
+- `TETHER_FOLIATION_URL` points the app at another Foliation (https, or http to this computer for a
+  fake one).
+
+**Use this Mac from the web app and your phone.** This toggle turns on when you confirm the checklist
+after signing in with This Mac ticked (below), or when you turn it on yourself. Nothing joins at
+sign-in.
+- This Mac then appears in the web app under its own name, as `runner-mac-<name>`. It stays there
+  for as long as its runner runs, including after you quit with **Keep running in background**. In
+  the Mac app it is still **Local**.
+- The toggle says what that means: "Anyone who owns <app> on Foliation can run agents and shell
+  commands on this Mac from the web."
+- Tether makes the Mac a Foliation service token (one of the web app's 20) and renews it by itself.
+  Turning the toggle off removes the token.
+- If someone revokes the token in Foliation, the page says so. **Reconnect** makes a new one; Tether
+  never does that without your click.
+- A Mac whose runner was started by an older Tether joins at the runner's next restart, which is
+  Tether's next update.
+
+**Your computers.** Right after you sign in, a checklist, **Your computers on Foliation**, lists
+This Mac and your hosts.
+- This Mac is ticked by default. It joins the web app only when you click **Use Foliation for the
+  ticked** with it ticked. Untick it to keep it off.
+- **Not now** (or closing the checklist) changes nothing: This Mac stays off the web app. Settings →
+  Foliation then says "not picked yet", with the toggle off and **Pick computers for Foliation…**.
+- Ticked: a host that joined a runner the web app already has
+  ([guest mode](#desktop-app), above). Nothing changes on such a host.
+- Unticked, with what moving it involves: a host where Tether installed its own runner.
+- No host moves until you click **Use Foliation for the ticked**. Every other host stays on SSH, and
+  you can move it later from its page or from Settings → Foliation.
+- Once you are signed in, each host's page has **Connect through**: Foliation (SSH if Foliation is down), Foliation
+  only, or SSH only.
+- A host set to Foliation (SSH if Foliation is down) connects over SSH when the web app hasn't listed
+  it for 30 seconds. It goes back once the web app has listed it for 2 minutes straight. Foliation
+  only never uses SSH.
+- To move, a host must be connected over SSH at that moment: a joined host's runner has to confirm
+  it is the one on the web app, and Tether makes the changes on its own hosts over SSH.
+- The web app's other runners show by themselves, and their notifications come as Mac notifications.
+  **Hide from this Mac** (right-click in the sidebar, or Home's card) hides one.
+
+**Move to Foliation for a host where Tether installed its own runner.** Start it from the host's
+page, or tick the host in the checklist.
+1. Its runner must be this app's version. If not, use **Update runner** first.
+2. If the runner doesn't take more than one app yet, Tether restarts it with `TETHER_UPSTREAMS_DIR=1`
+   in `~/.tether/runner.env`, and only when nothing runs there.
+3. Tether makes a Foliation service token named after the runner id (one of the web app's 20). A host
+   whose id starts with `runner-mac-` (a name the web app keeps for your Mac) first gets
+   `runner-host-mac-…`, and one longer than Foliation's 40 characters is cut short. Either way,
+   links to its old sessions stop working.
+4. Tether puts the token in `~/.tether/config/upstreams.d/cloud.json` on the host (mode 600).
+5. Once the web app lists the host, its SSH connection ends.
+
+Its sessions and settings stay where they are: it is the same runner. **Take off the web app** on its
+page removes that file and revokes the token, and so does Remove.
+
+A host that runs **both** the web app's `tether-runner` and Tether's own runner moves only by the
+steps of [Moving a host to one runner](#moving-a-host-to-one-runner). Its page guides you through them. The steps that run on the host each run in a terminal there, with
+the script shown, only after you confirm the step on the page and press Enter in that terminal.
+Tether never runs them by itself.
+
+**Sign out.** With This Mac on the web app, it asks **Also take this Mac off the web app** (ticked).
+- Ticked: Tether removes the Mac's token first. Then it revokes the login in Foliation and deletes it
+  here.
+- Ticked or not, the next sign-in asks about This Mac again, unless it stayed on the web app.
+- Every host goes back to SSH with its own Always connect. A host you moved with its own token stays
+  on the web app, and the confirm names it. Its page then says **This host is still on the web app**,
+  with **Take off the web app** and **Sign in**. Take off works while signed out: Tether removes the
+  host's `cloud.json` over SSH, so the host leaves the web app. Revoking its token needs a sign-in, so
+  the token stays valid until your next sign-in revokes it, or until you revoke it in Foliation. The
+  page says so. **Remove** also takes the host off.
+- Runners you only see through the web app leave this window.
+- Unticked: the Mac stays on the web app, and the signed-out page offers **Take this Mac off the web
+  app**.
+- Signing out offline forgets the login here, but it stays in Foliation's CLI sessions until it runs
+  out. You can revoke it there.
+- If the login ends without Sign out (revoked in Foliation, or past its 90 days), the page says "Your sign-in ended"
+  and why. The Mac stays on the web app, and
+  hosts set to Foliation (SSH if Foliation is down) use SSH.
+
 ## Moving a host to one runner
 
 For a host that runs both the web app's runner (`tether-runner`, from `~/tether-prod`) and a runner
 the Mac app installed there (`tether-desktop-runner`, in `~/.tether`). These are your steps: Tether
-runs none of them for you, and the Mac app never updates or restarts `tether-runner`.
+runs none of them by itself. The host's page in the Mac app guides you through steps 1–6: step 1 is
+a check of what runs there, step 5 is its Switch button, and steps 2, 3, 4 and 6 (the dry run, then
+the merge) each run in a terminal on the host only after you confirm the step on the page and press
+Enter in that terminal. Step 7 stays by hand. Otherwise the Mac app never updates or restarts
+`tether-runner`.
 
 1. **Before.** Let the desktop runner's work finish: no running turns, nothing queued or scheduled
    there. End the agents' TUIs in its terminals (they are on its own tmux socket and don't move).
@@ -429,6 +540,7 @@ Runner (`runner.env` in production, or the shell in dev):
 | `TETHER_URL_FILE` | | instead of the two above (the desktop app): a JSON file read before every dial, `{"url": "http://127.0.0.1:<port>", "token": "…"}` or `{"socket": "/abs/path/app.sock", "token": "…"}`. Missing or broken: the runner keeps retrying, never exits |
 | `TETHER_DESKTOP_RUNNER` | | `1` (implied by `TETHER_URL_FILE`): a runner the desktop app starts. It refuses to start unless it has its own `TETHER_CONFIG_DIR` and `TETHER_DATA_DIR` (not `~/.config/tether`), its own `TETHER_TMUX_SOCKET` (not `tether`), a private `TMUX_TMPDIR` (owned by you, mode 0700, made when missing; not `/tmp`) and `TETHER_RUNNER_ID`. Codex's daemon (`CODEX_DAEMON_SOCKET`, by default `~/.codex`'s) stays shared with other runners on purpose |
 | `TETHER_RUNNER_ID` | | fixes the runner's id (written to `runner.json`), e.g. to match a `runner-<name>` token |
+| `TETHER_DEFAULT_NAME` | | a name an app wrote into `runner.json` itself (the desktop app's `Local`): not counted as typed, so a cloud upstream file's `name` shows on that server |
 | `TETHER_CONFIG_DIR` | `~/.config/tether` | where `runner.json` (mode 600), prefs, notices and module data live |
 | `TETHER_DATA_DIR` | `TETHER_CONFIG_DIR` | stored keys and private Codex hosts (keep the path short: it holds a Unix socket) |
 | `CLAUDE_BIN`, `CODEX_BIN`, `AGY_BIN` | `claude`, `codex`, `agy` | harness binaries, if not on `PATH` |
@@ -438,7 +550,7 @@ Runner (`runner.env` in production, or the shell in dev):
 | `TETHER_FAKE_HARNESS` | | `1`, with `TETHER_DEV=1` or as a desktop runner only (refused otherwise): a scripted harness under Claude Code's id instead of real ones (tests, the desktop app's smoke test); its sessions are kept under `TETHER_DATA_DIR`. A message saying "slow" works for `TETHER_FAKE_SLOW_MS` (60 s) |
 | `TETHER_HIDE_PROJECTS` | | folders to leave out of the session lists |
 | `TETHER_PEERS` | | `0` turns off session-to-session messaging |
-| `TETHER_UPSTREAMS_DIR` | | opt-in: also serve the servers named in this folder (absolute path; `1` for `TETHER_CONFIG_DIR/upstreams.d`; unset or `0`: none, the runner serves its one server as always). One `<name>.json` each (name of `a-z0-9-`), in `TETHER_URL_FILE`'s format plus optional `"kind"` (`cloud` or `desktop`) and `"label"`; mode 600, yours, not a link. Made with mode 700 when missing (and closed to 700 when it is yours and open to others; never your home folder itself), read again every 5 s: a new file connects, a removed one disconnects, no restart. A file for the same server as the runner's own or another file is refused. `stopAll`/`resumeAll` are only taken from the runner's own server. Every server here gets the same rights as the runner's own, its owners included, so only put files here for servers you trust. With it the runner also writes `~/.local/state/tether/runners/<runnerId>.json` (no secrets) so the desktop app can find it |
+| `TETHER_UPSTREAMS_DIR` | | opt-in: also serve the servers named in this folder (absolute path; `1` for `TETHER_CONFIG_DIR/upstreams.d`; unset or `0`: none, the runner serves its one server as always). One `<name>.json` each (name of `a-z0-9-`), in `TETHER_URL_FILE`'s format plus optional `"kind"` (`cloud` or `desktop`) and `"label"`, and for a `cloud` file with a `url`, optional `"runnerId"` (`runner-` and 1–40 of `a-z0-9-`, not `runner-local`; `runner-mac-*` only on the Mac app's own runner, whose id is `runner-local`; a bad one refuses the file) and `"name"`: what that server knows this runner by (hello, ping, push), a typed name still winning; mode 600, yours, not a link. Made with mode 700 when missing (and closed to 700 when it is yours and open to others; never your home folder itself), read again every 5 s: a new file connects, a removed one disconnects, no restart. A file for the same server as the runner's own or another file is refused. `stopAll`/`resumeAll` are only taken from the runner's own server. Every server here gets the same rights as the runner's own, its owners included, so only put files here for servers you trust. With it the runner also writes `~/.local/state/tether/runners/<runnerId>.json` (no secrets) so the desktop app can find it |
 | `TETHER_UPSTREAMS_MAX` | 8 | the most servers from that folder; more are refused with a log line |
 | `TETHER_DISCOVERY_DIR` | `~/.local/state/tether/runners` | where that discovery file goes (tests, dev runners) |
 | `TETHER_MAX_LIVE_SESSIONS` | no limit | the most sessions kept live at once; one more is refused with a clear error. Subagents and restart rejoins don't count. For shared hosts |
@@ -458,7 +570,8 @@ Server:
 | `TETHER_ALLOWED_ORIGINS` | comma-separated extra origins allowed to open browser sockets. By default only the app's own host can |
 | `TETHER_DEV_RUNNER_TOKEN` | dev mode: the runner token (default `dev`) |
 | `TETHER_DEV_PICTURE` | dev mode: a profile picture URL for the fake owner (default none), to try the account avatar |
-| `TETHER_LOCAL` | `1`: local mode, the desktop app's server (no Foliation, never dev mode). Needs `PORT` (fixed), `TETHER_LOCAL_KEY` (the per-launch browser key, sent as the `tether_local_key` cookie) and `TETHER_LOCAL_TOKENS` (`runner-tokens.json`, mode 600: `{"app": "…", "runner-<name>": "…"}`, read again when it changes; a runner token may be named after any runner id (letters, digits, `.`, `_`, `-`, starting with a letter or digit), e.g. an existing runner's `instance-…` id, except `app` and `runner`, and claims only that id or `<id>:<anything>`). Answers only `127.0.0.1:<port>`/`localhost:<port>` with exactly that Origin, and serves `TETHER_WEB_DIR` (default `web/dist`). `TETHER_LOCAL_SOCKET`: also a Unix socket for runners only (SSH tunnels) |
+| `TETHER_LOCAL` | `1`: local mode, the desktop app's server (no Foliation, never dev mode). Needs `PORT` (fixed), `TETHER_LOCAL_KEY` (the per-launch browser key, sent as the `tether_local_key` cookie) and `TETHER_LOCAL_TOKENS` (`runner-tokens.json`, mode 600: `{"app": "…", "runner-<name>": "…"}`, read again when it changes; a runner token may be named after any runner id (letters, digits, `.`, `_`, `-`, starting with a letter or digit), e.g. an existing runner's `instance-…` id, except `app` and `runner`, and claims only that id or `<id>:<anything>`). Answers only `127.0.0.1:<port>`/`localhost:<port>` with exactly that Origin, and serves `TETHER_WEB_DIR` (default `web/dist`). `TETHER_LOCAL_SOCKET`: also a Unix socket for runners only (SSH tunnels). `TETHER_LOCAL_CLOUD`: an absolute path to a Foliation sign-in file (`{"url": "https://<web app>", "token": "fol_uat_…", "expiresAt": …}`, mode 600), with which the window also shows the web app's runners (SPEC §3a, cloud bridge) |
+| `TETHER_PEER_LINKS` | the web app: `1` forwards peer frames between one person's runners (sessions reaching sessions on other computers, SPEC §9a). **Off by default** (opt in): unset or `0` forwards nothing. Any other value refuses to start. Local mode (the Mac app) always forwards them; each runner's own "Agents on other computers can" setting still applies |
 | `TETHER_RUNNER_OWNERS` | several tenants on one app: JSON `{"runner-<name>": ["email or user id", …]}`. Each person sees and drives only the runners of tokens listing them, and listed people may sign in with any app role. Unset: every app owner sees every runner. See [docs/multi-tenant-test-plan.md](docs/multi-tenant-test-plan.md) |
 
 ## Development (web app)

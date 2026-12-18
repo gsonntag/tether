@@ -59,6 +59,12 @@ export const CLOSE_RUNNER_ID = 4004;
  * GET /api/ws-ticket). Reconnecting goes through the edge's identity check again.
  */
 export const CLOSE_REAUTH = 4005;
+/**
+ * Close code Foliation's edge uses when the credential a socket was opened with stopped working: a
+ * revoked service token (`service_token_invalid`: a runner's upstream backs off long) or app user
+ * token (`user_token_invalid`: the desktop app's cloud bridge, server/src/cloudBridge.ts).
+ */
+export const CLOSE_TOKEN_REVOKED = 4401;
 
 /** Bumped when a change needs runner, server and web to move together. */
 export const PROTOCOL_VERSION = 2;
@@ -153,13 +159,34 @@ export interface RunnerInfo {
    * only to the server each came through, and the relay strips it for anyone but its owners.
    */
   peerStarts?: PeerStartRequest[];
+  /**
+   * Set by the desktop app's local server (server/src/cloudBridge.ts): this runner isn't connected
+   * here but reached through the web app on Foliation. Never sent by a runner (shared/wire.ts drops it).
+   */
+  via?: "cloud";
+  /**
+   * Set by the desktop app's local server for a runner connected here that the web app on Foliation
+   * lists too (it is shown from here). Never sent by a runner (shared/wire.ts drops it).
+   */
+  alsoVia?: "cloud";
 }
+
+/**
+ * The desktop app's link to the web app on Foliation (server/src/cloudBridge.ts), as its local server
+ * sees it: `off` no sign-in file, `idle` signed in but no window to pair, `connecting`, `connected`,
+ * `unreachable` (several tries failed), `expired` (the app token ran out; the app mints a new one),
+ * `signedOut` (Foliation refused the token), `forbidden` (the account may not open the web app),
+ * `revoked` (Foliation closed the link with 4401), `mismatch` (the web app speaks another protocol).
+ */
+export type CloudLinkState = "off" | "idle" | "connecting" | "connected" | "unreachable" | "expired" | "signedOut" | "forbidden" | "revoked" | "mismatch";
 
 /** Another server a runner also serves: what kind, its label, and whether the runner is connected to it now. */
 export interface RunnerUpstream {
   kind: "cloud" | "desktop";
   label: string;
   connected: boolean;
+  /** "token_revoked": that server closed it with CLOSE_TOKEN_REVOKED; it is retried rarely until its file has a new token. Absent: no known problem */
+  error?: "token_revoked";
 }
 
 /**
@@ -748,8 +775,14 @@ export type ServerToBrowser =
   | { t: "hello"; user: User; protocol: number; push?: { publicKey: string }; build?: RunnerBuild }
   /** every connected runner, sent on connect and whenever the set changes */
   | { t: "runners"; runners: RunnerInfo[] }
-  /** a runner's notification, for the desktop app (local mode only) */
+  /** a runner's notification: for the desktop app (local mode), or a cloud socket that asked (`/api/ws?notices=1`, owners and app user tokens) */
   | { t: "notify"; runnerId: string; n: AppNotice }
+  /**
+   * The desktop app only (local mode with a Foliation sign-in): the state of its link to the web app.
+   * `notice`: what the window should say, when there is something to say (a version mismatch, a
+   * revoked sign-in); absent, nothing to show. Never sent when the app isn't signed in to Foliation.
+   */
+  | { t: "cloud"; state: CloudLinkState; host?: string; notice?: string }
   | ResultMsg
   | { t: "event"; runnerId: string; sessionId: string; seq: number; event: SessionEvent }
   | { t: "summary"; runnerId: string; summary: SummaryUpdate }
@@ -773,8 +806,12 @@ export type ServerToRunner =
   | { t: "detach"; attachIds: string[] }
   /** no browser watches these sessions any more */
   | { t: "unwatched"; sessionIds: string[] }
-  /** the hello was accepted: the runner is connected from here on. `push`: the app's VAPID keys */
-  | { t: "welcome"; push?: PushKeys }
+  /**
+   * the hello was accepted: the runner is connected from here on. `push`: the app's VAPID keys.
+   * `cloud`: this is a cloud app's server, not the desktop app's local one (nor dev mode): its runners' ids are
+   * the names of service tokens only the app's owners mint (shared/peerLink.ts isMacPeer)
+   */
+  | { t: "welcome"; push?: PushKeys; cloud?: true }
   /**
    * Which devices look at which of this runner's sessions right now (presence), all of it, sent on
    * connect and whenever it changes.

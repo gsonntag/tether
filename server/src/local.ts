@@ -32,6 +32,8 @@ import { OWNER_RUNNER_TOKEN } from "./runnerIds";
 export const LOCAL_KEY_COOKIE = "tether_local_key";
 /** The token file's name for the app's main process. */
 export const APP_TOKEN_NAME = "app";
+/** The app client's viewer id (the desktop app's main process, token "app"). */
+export const LOCAL_APP_ID = "local:app";
 /**
  * A runner token's name in local mode: a runner id, no ":" (runnerIds.ts), starting with a letter or
  * digit (never ".", "..", a leading dot or dash); never `app` or `runner`.
@@ -191,7 +193,7 @@ export function localIdentify(auth: LocalAuth): (req: Request) => Promise<Viewer
       const name = m ? auth.tokens.nameOf(m[1]!) : undefined;
       if (!name) return null;
       const tokenKey = TokenFile.keyOf(name, m![1]!);
-      if (name === APP_TOKEN_NAME) return { ...owner, id: "local:app", name: "Tether app", tokenKey };
+      if (name === APP_TOKEN_NAME) return { ...owner, id: LOCAL_APP_ID, name: "Tether app", tokenKey };
       return { id: `svc:local:${name}`, email: "", name, role: "editor", service: true, picture: "", tokenKey, localRunner: true };
     }
     const key = cookieValue(req.headers.get("cookie"), LOCAL_KEY_COOKIE);
@@ -264,6 +266,8 @@ export interface LocalConfig {
   tokensFile: string;
   socket?: string;
   staticDir: string;
+  /** the Foliation sign-in file for the cloud bridge (cloudBridge.ts); absent, no bridge */
+  cloudFile?: string;
 }
 
 /**
@@ -271,7 +275,9 @@ export interface LocalConfig {
  * that stops it from starting (never a fallback to dev mode):
  * TETHER_LOCAL=1, PORT (fixed: the page's localStorage is per origin), TETHER_LOCAL_KEY (the
  * per-launch browser key), TETHER_LOCAL_TOKENS (runner-tokens.json), optional TETHER_LOCAL_SOCKET
- * and TETHER_WEB_DIR (the web build; web/dist beside the server by default).
+ * and TETHER_WEB_DIR (the web build; web/dist beside the server by default), and optional
+ * TETHER_LOCAL_CLOUD (an absolute path: the Foliation sign-in file the cloud bridge reads; the bridge
+ * is a client of the web app and never changes who may use this server).
  */
 export function localConfigFrom(env: Record<string, string | undefined>, serverDir: string): LocalConfig | { error: string } {
   if (env.FOLIATION_ISSUER) return { error: "TETHER_LOCAL=1 and FOLIATION_ISSUER are both set: local mode never uses Foliation. Unset one." };
@@ -281,12 +287,15 @@ export function localConfigFrom(env: Record<string, string | undefined>, serverD
   if (browserKey.length < MIN_SECRET_LENGTH || !/^[\x21-\x7e]+$/.test(browserKey) || browserKey.includes(";")) return { error: `Local mode needs TETHER_LOCAL_KEY: a random key of at least ${MIN_SECRET_LENGTH} printable characters (no ";").` };
   const tokensFile = env.TETHER_LOCAL_TOKENS ?? "";
   if (!tokensFile) return { error: "Local mode needs TETHER_LOCAL_TOKENS: the path of runner-tokens.json." };
+  const cloudFile = env.TETHER_LOCAL_CLOUD;
+  if (cloudFile !== undefined && !cloudFile.startsWith("/")) return { error: "TETHER_LOCAL_CLOUD must be an absolute path (the Foliation sign-in file), or unset." };
   return {
     port,
     browserKey,
     tokensFile,
     ...(env.TETHER_LOCAL_SOCKET ? { socket: env.TETHER_LOCAL_SOCKET } : {}),
     staticDir: env.TETHER_WEB_DIR || join(serverDir, "..", "web", "dist"),
+    ...(cloudFile ? { cloudFile } : {}),
   };
 }
 

@@ -68,8 +68,12 @@ async function endStaleServer(pidFile) {
   return true;
 }
 
-/** The server's environment: only what it needs (never a FOLIATION_ISSUER from the app's environment). */
-function serverEnv({ env = process.env, port, key, tokensFile, webDir, socket }) {
+/**
+ * The server's environment: only what it needs (never a FOLIATION_ISSUER from the app's environment).
+ * `cloudFile`: TETHER_LOCAL_CLOUD, the Foliation sign-in's web app token (foliation.cjs writes it; the
+ * server's cloud bridge is on only while it holds a valid one).
+ */
+function serverEnv({ env = process.env, port, key, tokensFile, webDir, socket, cloudFile }) {
   const out = {};
   for (const k of ['HOME', 'USER', 'LOGNAME', 'PATH', 'TMPDIR', 'LANG', 'LC_ALL']) if (env[k]) out[k] = env[k];
   // The owner's name the window shows (server/src/local.ts localOwner): Bun reads it from USER.
@@ -79,12 +83,12 @@ function serverEnv({ env = process.env, port, key, tokensFile, webDir, socket })
     } catch {}
   }
   // TETHER_LOCAL_SOCKET: the Unix socket SSH hosts' runners reach through `ssh -R` (runners only).
-  return { ...out, TETHER_LOCAL: '1', PORT: String(port), TETHER_LOCAL_KEY: key, TETHER_LOCAL_TOKENS: tokensFile, TETHER_WEB_DIR: webDir, ...(socket ? { TETHER_LOCAL_SOCKET: socket } : {}) };
+  return { ...out, TETHER_LOCAL: '1', PORT: String(port), TETHER_LOCAL_KEY: key, TETHER_LOCAL_TOKENS: tokensFile, TETHER_WEB_DIR: webDir, ...(socket ? { TETHER_LOCAL_SOCKET: socket } : {}), ...(cloudFile ? { TETHER_LOCAL_CLOUD: cloudFile } : {}) };
 }
 
 class LocalServer {
   /**
-   * @param {{ runtime: any, port: number, key: string, tokensFile: string, logFile: string, pidFile: string, socket?: string, env?: object, healthTimeoutMs?: number }} o
+   * @param {{ runtime: any, port: number, key: string, tokensFile: string, logFile: string, pidFile: string, socket?: string, cloudFile?: string, env?: object, healthTimeoutMs?: number }} o
    */
   constructor(o) {
     this.o = o;
@@ -102,7 +106,7 @@ class LocalServer {
     const fd = openLog(logFile);
     const child = spawn(runtime.bun, [runtime.serverHost, join(runtime.server, 'src', 'index.ts')], {
       cwd: runtime.server,
-      env: serverEnv({ env: this.o.env, port, key: this.o.key, tokensFile: this.o.tokensFile, webDir: runtime.web, socket: this.o.socket }),
+      env: serverEnv({ env: this.o.env, port, key: this.o.key, tokensFile: this.o.tokensFile, webDir: runtime.web, socket: this.o.socket, cloudFile: this.o.cloudFile }),
       stdio: ['pipe', fd, fd],
     });
     closeSync(fd);

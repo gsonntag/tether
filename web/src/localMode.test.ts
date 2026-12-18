@@ -31,7 +31,9 @@ test("settings: local mode hides Notifications (Web Push); the cloud's pages are
   expect(visibleSettingsPages(owned, "owner")).toEqual(visibleSettingsPages(owned, "owner", false));
   expect(visibleSettingsPages(owned, "owner")).toContain("notifications");
   expect(isPageVisible(owned, "notifications", "owner", true)).toBe(false);
-  expect(visibleSettingsPages(owned, "owner", true)).toEqual(SETTINGS_PAGES.filter((p) => p !== "notifications"));
+  expect(visibleSettingsPages(owned, "owner", true)).toEqual(SETTINGS_PAGES.filter((p) => p !== "notifications" && p !== "foliation"));
+  // Foliation sign-in: the desktop app's own page, only with its bridge.
+  expect(visibleSettingsPages(owned, "owner", true, true)).toEqual(SETTINGS_PAGES.filter((p) => p !== "notifications"));
   expect(resolveSettingsPage("notifications", owned, "owner", true)).toBe("credentials");
   expect(resolveSettingsPage("notifications", owned, "owner")).toBe("notifications");
   // No runner at all: the cloud lands on Notifications as before; local mode on Display.

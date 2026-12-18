@@ -73,7 +73,18 @@ export function FixTerminal({ hostId, fix, onClose }: { hostId: string; fix: str
         <Button label={ended ? "Close" : "Stop"} size="sm" variant="ghost" onClick={onClose} />
       </div>
       <div className="t-fix-terminal-box" ref={box} />
-      {ended && <div className="t-host-quiet">{ended.code === 0 ? "Done. Tether is checking the host again." : `It ended${ended.code === null ? "" : ` (exit ${ended.code})`}. Tether is checking the host again.`}</div>}
+      {ended && (
+        <div className="t-host-quiet">
+          {/* A step of the guided move to one runner: the page says what's next (the host is checked again only after the steps that start tether-runner). */}
+          {fix.startsWith("move_")
+            ? ended.code === 0
+              ? "Done."
+              : `It ended${ended.code === null ? " before it ran (or was stopped)" : ` (exit ${ended.code})`}.`
+            : ended.code === 0
+              ? "Done. Tether is checking the host again."
+              : `It ended${ended.code === null ? "" : ` (exit ${ended.code})`}. Tether is checking the host again.`}
+        </div>
+      )}
       {error && <div className="t-inline-status error">{error}</div>}
     </div>
   );

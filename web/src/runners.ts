@@ -64,11 +64,14 @@ export function loadKnown(email: string | undefined): KnownRunner[] {
   }
 }
 
-/** Keeps the owned runners for `email`; shared ones aren't kept. */
+/**
+ * Keeps the owned runners for `email`; shared ones aren't kept, nor the web app's in the desktop app
+ * (`via: "cloud"`: they come with the sign-in, and go with it).
+ */
 export function saveKnown(list: KnownRunner[], email: string | undefined) {
   if (!email) return;
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ email, runners: list.filter((r) => accessOf(r) === "manage") }));
+    localStorage.setItem(STORE_KEY, JSON.stringify({ email, runners: list.filter((r) => accessOf(r) === "manage" && r.via !== "cloud") }));
   } catch {
     // private mode or full storage: we just won't remember offline runners across reloads
   }

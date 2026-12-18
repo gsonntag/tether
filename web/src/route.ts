@@ -13,7 +13,7 @@ import { HARNESS_LABELS, type HarnessId } from "../../shared/transcript";
 import { useSyncExternalStore } from "react";
 import { linkCache, type LinkCache } from "./linkCache";
 
-export type Route = { page: "home" } | { page: "accounts" } | { page: "runners" } | { page: "credentials"; runnerId?: string; harness?: HarnessId } | { page: "azure" } | { page: "bedrock" } | { page: "notifications" } | { page: "display" } | { page: "agents" } | { page: "updates" } | { page: "usage" } | { page: "session"; runnerId: string; sessionId: string; code?: string } | { page: "link"; code: string } | { page: "host"; hostId: string } | { page: "new"; runnerId: string; path?: string };
+export type Route = { page: "home" } | { page: "accounts" } | { page: "runners" } | { page: "credentials"; runnerId?: string; harness?: HarnessId } | { page: "azure" } | { page: "bedrock" } | { page: "notifications" } | { page: "display" } | { page: "agents" } | { page: "updates" } | { page: "usage" } | { page: "foliation" } | { page: "session"; runnerId: string; sessionId: string; code?: string } | { page: "link"; code: string } | { page: "host"; hostId: string } | { page: "new"; runnerId: string; path?: string };
 
 export function parseRoute(hash: string): Route {
   const draft = /^#?\/?new\/([^?/]+)\/?(?:\?(.*))?$/.exec(hash);
@@ -35,6 +35,7 @@ export function parseRoute(hash: string): Route {
   if (parts[0] === "settings" && parts[1] === "agents") return { page: "agents" };
   if (parts[0] === "settings" && parts[1] === "updates") return { page: "updates" };
   if (parts[0] === "settings" && parts[1] === "usage") return { page: "usage" };
+  if (parts[0] === "settings" && parts[1] === "foliation") return { page: "foliation" };
   if (parts[0] === "display") return { page: "display" };
   if (parts[0] === "settings" && parts[1] === "credentials" && parts[2] && parts[3] && Object.hasOwn(HARNESS_LABELS, parts[3])) {
     try { return { page: "credentials", runnerId: decodeURIComponent(parts[2]), harness: parts[3] as HarnessId }; } catch {}
@@ -71,7 +72,7 @@ export function formatRoute(r: Route): string {
   if (r.page === "link" || (r.page === "session" && r.code)) return `#/l/${r.code}`;
   if (r.page === "host") return `#/host/${r.hostId}`;
   if (r.page === "new") return `#/new/${encodeURIComponent(r.runnerId)}${r.path ? `?path=${encodeURIComponent(r.path)}` : ""}`;
-  return r.page === "session" ? `#/s/${encodeURIComponent(r.runnerId)}/${encodeURIComponent(r.sessionId)}` : r.page === "accounts" ? "#/settings/accounts" : r.page === "runners" ? "#/settings/runners" : r.page === "credentials" ? "#/settings/credentials" : r.page === "azure" ? "#/settings/azure" : r.page === "bedrock" ? "#/settings/bedrock" : r.page === "notifications" ? "#/settings/notifications" : r.page === "display" ? "#/settings/display" : r.page === "agents" ? "#/settings/agents" : r.page === "updates" ? "#/settings/updates" : r.page === "usage" ? "#/settings/usage" : "#/";
+  return r.page === "session" ? `#/s/${encodeURIComponent(r.runnerId)}/${encodeURIComponent(r.sessionId)}` : r.page === "accounts" ? "#/settings/accounts" : r.page === "runners" ? "#/settings/runners" : r.page === "credentials" ? "#/settings/credentials" : r.page === "azure" ? "#/settings/azure" : r.page === "bedrock" ? "#/settings/bedrock" : r.page === "notifications" ? "#/settings/notifications" : r.page === "display" ? "#/settings/display" : r.page === "agents" ? "#/settings/agents" : r.page === "updates" ? "#/settings/updates" : r.page === "usage" ? "#/settings/usage" : r.page === "foliation" ? "#/settings/foliation" : "#/";
 }
 
 export function navigate(r: Route) {

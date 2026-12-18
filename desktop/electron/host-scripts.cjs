@@ -96,6 +96,9 @@ if [ -r "$d/state" ]; then
     case "$k" in runtime) echo "installedRuntime=$v";; bun) echo "installedBun=$v";; mode) echo "installedMode=$v";; runnerId) echo "installedRunnerId=$v";; instance) echo "installedInstance=$v";; esac
   done < "$d/state"
 fi
+# Whether this app's runner takes more than one app (TETHER_UPSTREAMS_DIR in its runner.env: a host
+# moved to Foliation, whose cloud file is in ~/.tether/config/upstreams.d). Read only.
+[ -f "$d/runner.env" ] && [ ! -L "$d/runner.env" ] && grep -q '^TETHER_UPSTREAMS_DIR=' "$d/runner.env" 2>/dev/null && echo "installedUpstreams=yes"
 for r in "$d"/runtime/*/.complete; do [ -f "$r" ] && echo "runtimeReady=$(basename "$(dirname "$r")")"; done
 # Runners already here that take more than one app (runner/src/discovery.ts): one line per file of
 # this account, "alive" when its pid runs a runner. Read only (kill -0 sends no signal).
@@ -303,8 +306,12 @@ echo "result=ok"
 `;
 }
 
-/** The runner's environment on the host (runner.env): the separation rule, and test knobs. No secret. */
-function runnerEnvFor({ home, runnerId, path, extra = {} }) {
+/**
+ * The runner's environment on the host (runner.env): the separation rule, and test knobs. No secret.
+ * `upstreams`: it takes more than one app (TETHER_UPSTREAMS_DIR=1, ~/.tether/config/upstreams.d),
+ * for a host moved to Foliation (its cloud.json there); kept once a host has it.
+ */
+function runnerEnvFor({ home, runnerId, path, upstreams = false, extra = {} }) {
   checkHome(home);
   checkRunnerId(runnerId);
   const T = `${home}/.tether`;
@@ -319,6 +326,7 @@ function runnerEnvFor({ home, runnerId, path, extra = {} }) {
     TETHER_DATA_DIR: `${T}/data`,
     TETHER_TMUX_SOCKET: TMUX_SOCKET,
     TMUX_TMPDIR: `${T}/tmux`,
+    ...(upstreams ? { TETHER_UPSTREAMS_DIR: '1' } : {}),
   };
   for (const [k, v] of Object.entries(extra)) {
     if (/^TETHER_(FAKE|TEST)_[A-Z0-9_]{1,40}$/u.test(k) && typeof v === 'string' && /^[A-Za-z0-9_.,:/=@+-]{0,200}$/u.test(v)) env[k] = v;
@@ -745,6 +753,69 @@ echo "result=ok"
 `;
 }
 
+// ---- own mode on Foliation: this app's runner also dials the web app ---------------------------
+
+/** The web app's file in this app's runner's upstreams folder on a host (beside the Mac's own name for it). */
+const CLOUD_FILE = 'cloud.json';
+/** That folder: TETHER_UPSTREAMS_DIR=1 under the runner's TETHER_CONFIG_DIR. */
+const ownUpstreamsDir = (home) => `${checkHome(home)}/.tether/config/upstreams.d`;
+
+/**
+ * `sh -s -- <runner id> <upstreams folder>`: puts the web app's file (a Foliation service token named
+ * after the runner's id) in THIS APP's runner's upstreams folder, for an own-mode host moved to
+ * Foliation. Only when this computer's Tether set the host up (ownerCheck, read only, first), and only
+ * once that runner says it takes more than one app (UPSTREAMS_CHECK: its discovery file names that
+ * folder, and every folder on the way is safe). Then, by relative names only: mktemp (O_EXCL; its name
+ * doesn't end in .json, so the runner skips it), chmod 600, the folder checked again, renamed into
+ * place. The token travels in this script on stdin only. Starts, stops and restarts nothing: the
+ * runner reads its folder every 5 s.
+ */
+function cloudUpstreamScript({ instance, endpoint }) {
+  const json = JSON.stringify(endpoint);
+  if (/[\0-\x1f\x7f']/u.test(json)) throw new Error('invalid endpoint');
+  const stem = CLOUD_FILE.replace(/\.json$/u, '');
+  return `${ownerCheck(instance)}
+[ -f "$T/state" ] || { echo "result=missing"; exit 0; }
+id=$1; U=$2
+${UPSTREAMS_CHECK}
+set -f
+${UPSTREAMS_ENTER}
+if [ -d "./${CLOUD_FILE}" ] && [ ! -L "./${CLOUD_FILE}" ]; then unsafe file; fi
+tmp=$(mktemp "./${stem}.tmp.XXXXXX") || { echo "result=failed"; exit 0; }
+cleanup='rm -f "$tmp"'
+printf '%s\\n' '${json}' > "$tmp" && chmod 600 "$tmp" || { rm -f "$tmp"; echo "result=failed"; exit 0; }
+here
+if [ -L "./${CLOUD_FILE}" ]; then rm -f "./${CLOUD_FILE}"; fi
+mv -f "$tmp" "./${CLOUD_FILE}" || { rm -f "$tmp"; echo "result=failed"; exit 0; }
+echo "result=ok"
+`;
+}
+
+/**
+ * `sh -s -- <upstreams folder>`: takes an own-mode host off the web app: the web app's file (and a
+ * temp file of its own a failed write may have left) goes from this app's runner's folder. Only when
+ * this computer's Tether set the host up. The runner leaves the web app at its next folder scan;
+ * nothing is started, stopped or restarted. result=ok (also when the file or folder is gone already),
+ * or result=failed with what's left.
+ */
+function cloudLeaveScript(instance) {
+  const stem = CLOUD_FILE.replace(/\.json$/u, '');
+  return `${ownerCheck(instance)}
+U=$1
+set -f
+if [ -e "$U" ] || [ -L "$U" ]; then
+  # Its file goes even from a folder others may read (taking the token away is the point).
+  any_mode=yes
+${UPSTREAMS_RESOLVE}
+${UPSTREAMS_ENTER}
+  set +f
+  rm -f "./${CLOUD_FILE}" "./${stem}".tmp.* 2>/dev/null
+  if [ -e "./${CLOUD_FILE}" ] || [ -L "./${CLOUD_FILE}" ]; then echo "left=$U/${CLOUD_FILE}"; echo "result=failed"; exit 0; fi
+fi
+echo "result=ok"
+`;
+}
+
 /** `sh -s`: the runner's log's end. */
 const LOG_SCRIPT = `tail -n 30 "$HOME/.tether/logs/runner.log" 2>/dev/null | sed 's/^/log=/'`;
 
@@ -839,6 +910,7 @@ function runtimeArchive(root) {
 
 module.exports = {
   joinScript, leaveScript, guestCheckScript, retireOwnScript, guestFileName, guestSocket, GUEST_PREPARE, UPSTREAMS_CHECK, prepareDirs,
+  cloudUpstreamScript, cloudLeaveScript, ownUpstreamsDir, CLOUD_FILE,
   hostRunnerId, checkHostRunnerId, checkGuestInstance, checkUpstreamsDir, checkService, HOST_RUNNER_ID_PATTERN, SERVICE_PATTERN, DISCOVERY_DIR, CLOUD_UNIT,
   UNIT, LABEL, TMUX_SOCKET, TETHER_DIRS, APP_ENTRIES, INSTANCE_PATTERN, checkInstance, PROBE_SCRIPT, PREPARE, ownerCheck, endpointScript, ensureScript, removeScript, LOG_SCRIPT, LINGER_SCRIPT,
   bunUploadCommand, bunFinalizeScript, runtimeUploadCommand, runtimeFinalizeScript, installServiceScript, runnerEnvFor, runnerPathFor,

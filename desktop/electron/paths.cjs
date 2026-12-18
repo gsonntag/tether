@@ -14,6 +14,11 @@ const { join } = require('node:path');
 
 /** The runner id This Mac's runner claims, which is also its token's name (server/src/local.ts). */
 const RUNNER_ID = 'runner-local';
+/**
+ * This Mac's runner's name at home, as the sidebar, Home and other computers' sessions show it. On the
+ * web app it has the Mac's own name (mac-web.cjs): the runner is told this one is the app's, not typed.
+ */
+const RUNNER_NAME = 'Local';
 /** This Mac's runner's tmux socket name: never "tether" (the cloud runner's default). */
 const TMUX_SOCKET = 'tether-desktop';
 
@@ -46,7 +51,18 @@ function desktopPaths({ userData, home, env = process.env }) {
     /** SSH hosts (hosts.cjs): the list, and the Bun downloads they get */
     hostsFile: join(userData, 'hosts.json'),
     downloadsDir: join(userData, 'downloads'),
+    /**
+     * Foliation sign-in (foliation.cjs): the bridge's web app token, mode 600, read by the local
+     * server (TETHER_LOCAL_CLOUD, server/src/cloudBridge.ts). The login itself is foliation.bin
+     * (encrypted), next to it.
+     */
+    cloudFile: join(userData, 'cloud.json'),
+    /**
+     * The runner's extra upstreams (TETHER_UPSTREAMS_DIR=1 means <config>/upstreams.d): This Mac on
+     * the web app is its cloud.json there (mac-web.cjs), read by the runner every 5 s.
+     */
+    runnerUpstreamsDir: join(runnerConfigDir, 'upstreams.d'),
   };
 }
 
-module.exports = { desktopPaths, RUNNER_ID, TMUX_SOCKET };
+module.exports = { desktopPaths, RUNNER_ID, RUNNER_NAME, TMUX_SOCKET };

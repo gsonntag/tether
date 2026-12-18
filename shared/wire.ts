@@ -70,7 +70,7 @@ function cleanUpstreams(v: unknown): RunnerUpstream[] {
     // whose label is then empty is left out.
     const label = [...u.label.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim()].slice(0, 80).join("").trim();
     if (!label) continue;
-    out.push({ kind: u.kind, label, connected: u.connected });
+    out.push({ kind: u.kind, label, connected: u.connected, ...(u.error === "token_revoked" ? { error: "token_revoked" as const } : {}) });
   }
   return out;
 }
@@ -90,6 +90,27 @@ function parseRunnerInfo(v: unknown): Omit<RunnerInfo, "connectedAt"> | null {
   // Starts agents on other computers asked for (the Mac app's approval dialog), checked field by field.
   const peerStarts = parsePeerStarts(v.peerStarts);
   return { id: v.id, name, hostname: v.hostname, version: v.version, protocol: v.protocol, harnesses, ...(homeFolder ? { homeFolder } : {}), ...(userHome ? { userHome } : {}), ...(v.git === true ? { git: true } : {}), ...(v.gitActions === true ? { gitActions: true } : {}), ...(v.agentDiff === true ? { agentDiff: true } : {}), ...(v.files === true ? { files: true } : {}), ...(v.localImages === true ? { localImages: true } : {}), ...(v.pinning === true ? { pinning: true } : {}), ...(v.spawnedFamily === true ? { spawnedFamily: true } : {}), ...(v.existingWorktrees === true ? { existingWorktrees: true } : {}), ...(v.archiveWorktree === true ? { archiveWorktree: true } : {}), ...(azureCopyKey ? { azureCopyKey } : {}), ...(shared.length ? { shared } : {}), ...(build ? { build } : {}), ...(v.stopAll === true ? { stopAll: true } : {}), ...(v.checkpointSteps === true ? { checkpointSteps: true } : {}), ...(v.folderCommands === true ? { folderCommands: true } : {}), ...(upstreams.length ? { upstreams } : {}), ...(v.paused === "stopped" ? { paused: "stopped" as const } : {}), ...(peerStarts.length ? { peerStarts } : {}) };
+}
+
+/** The most runners a cloud `runners` frame may list for the desktop app's bridge. */
+const MAX_CLOUD_RUNNERS = 500;
+
+/**
+ * The runners in a `runners` frame from the web app on Foliation, as the desktop app's local server
+ * shows them in its window (server/src/cloudBridge.ts): each rebuilt like a runner's hello, plus what
+ * the cloud server set (connectedAt, access), and marked `via: "cloud"`. Malformed entries are left out.
+ */
+export function parseCloudRunners(v: unknown): RunnerInfo[] {
+  if (!Array.isArray(v)) return [];
+  const out: RunnerInfo[] = [];
+  for (const r of v.slice(0, MAX_CLOUD_RUNNERS)) {
+    const info = parseRunnerInfo(r);
+    if (!info || !isObj(r)) continue;
+    const connectedAt = isNum(r.connectedAt) ? r.connectedAt : undefined;
+    const access = r.access === "drive" || r.access === "view" ? r.access : undefined;
+    out.push({ ...info, ...(connectedAt !== undefined ? { connectedAt } : {}), ...(access ? { access } : {}), via: "cloud" });
+  }
+  return out;
 }
 
 /** A runner frame, or null when it isn't one the server understands. Rebuilt like browser frames. */

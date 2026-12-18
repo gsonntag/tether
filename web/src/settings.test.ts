@@ -99,3 +99,16 @@ describe("settings access filtering", () => {
     expect(isSettingsPage("session")).toBe(false);
   });
 });
+
+describe("Settings → Foliation", () => {
+  test("only in the desktop app (local mode with its Foliation bridge)", () => {
+    expect(isPageVisible([], "foliation", "owner", true, true)).toBe(true);
+    expect(isPageVisible([], "foliation", "owner", true, false)).toBe(false);
+    expect(isPageVisible([], "foliation", "owner", false, true)).toBe(false);
+    expect(visibleSettingsPages([], "owner", false)).not.toContain("foliation");
+    expect(visibleSettingsPages([], "owner", true, true)).toContain("foliation");
+    expect(resolveSettingsPage("foliation", [], "owner", true, true)).toBe("foliation");
+    expect(resolveSettingsPage("foliation", [], "owner", false, false)).not.toBe("foliation");
+    expect(isSettingsPage("foliation")).toBe(true);
+  });
+});

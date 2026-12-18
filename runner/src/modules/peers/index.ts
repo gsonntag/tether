@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { markTitle, parseSessionMessage, peerHops, peerVia, sessionMessage } from "../../../../shared/fromTether";
 import { MESSAGE_TEXT_MAX } from "../../../../shared/limits";
 import { matching, NOTIFY_PERSON, PEER_SERVER, PEER_TOOLS, reachable, statusWord } from "../../../../shared/peers";
-import { hasHidden, isPeerOff, MAC_RUNNER_ID, oneLine, PEER_OFF, peerAccessOf, peerOffOn, remoteId, splitRemote, type PeerAccess, type PeerLinkOp, type PeerRunner, type PeerStartRequest } from "../../../../shared/peerLink";
+import { hasHidden, isMacPeer, isPeerOff, MAC_CLOUD_ID, MAC_RUNNER_ID, oneLine, PEER_OFF, peerAccessOf, peerOffOn, remoteId, splitRemote, type PeerAccess, type PeerLinkOp, type PeerRunner, type PeerStartRequest } from "../../../../shared/peerLink";
 import { isSubscriptionSource } from "../../../../shared/credentials";
 import { runnerSettings } from "../../core/runnerSettings";
 import { sessionInstructions } from "./instructions";
@@ -20,7 +20,6 @@ import { LEVELS, type Level } from "../../../../shared/move";
 import { worktreeArg } from "../../../../shared/worktree";
 import { LEVEL_WORDS, levelOf } from "../../core/permissionLevel";
 import type { Module, ModuleContext, SessionLook } from "..";
-import { INTERNAL } from "../../core/upstreams";
 import { BROADCAST_MAX, MAX_HOPS, PeerCaps } from "./caps";
 import { APPROVAL_MS, PROMPT_MAX, StartApprovals } from "./approvals";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -104,7 +103,7 @@ export class Peers {
   private awayFile?: string;
 
   constructor(
-    private ctx: Pick<ModuleContext, "sessions" | "session" | "log" | "hiddenFolder"> & Partial<Pick<ModuleContext, "peerLink" | "runnerId" | "notifyAppVia" | "runnerInfo">> & { notifyPerson?: (sessionId: string, message: string) => void } & { ops?: Pick<ModuleContext["ops"], "call">; dataDir?: string; peerAccess?: () => PeerAccess; approvalMs?: number } & Pick<ConstructorParameters<typeof Children>[0], "worktreeCleaned" | "worktreeKeeps">,
+    private ctx: Pick<ModuleContext, "sessions" | "session" | "log" | "hiddenFolder"> & Partial<Pick<ModuleContext, "peerLink" | "runnerId" | "notifyApp" | "notifyAppVia" | "runnerInfo" | "cloudApp" | "upstreamIdentity">> & { notifyPerson?: (sessionId: string, message: string) => void } & { ops?: Pick<ModuleContext["ops"], "call">; dataDir?: string; peerAccess?: () => PeerAccess; approvalMs?: number } & Pick<ConstructorParameters<typeof Children>[0], "worktreeCleaned" | "worktreeKeeps">,
     now: () => number = Date.now,
   ) {
     this.caps = new PeerCaps(now);
@@ -113,9 +112,9 @@ export class Peers {
     this.now = now;
     this.approvals = new StartApprovals({
       changed: () => ctx.runnerInfo?.changed(),
-      notify: (upstream, r) =>
-        ctx.notifyAppVia?.(upstream, {
-          kind: "request",
+      notify: (upstream, r) => {
+        const n = {
+          kind: "request" as const,
           title: r.relayed
             ? `An agent on ${r.fromRunner.name}, passing on a request from ${r.origin?.name ?? "another computer"}, asks to start a session`
             : `An agent on ${r.fromRunner.name} asks to start a session`,
@@ -123,9 +122,21 @@ export class Peers {
           tag: `peer-start-${r.id}`,
           // The window shows the request itself while it's in front: only a notification when it isn't.
           viewed: true,
-        }),
+        };
+        // Every server shows the request, so every one hears of it: one that came through the web app
+        // must still reach the Mac's window (whose bridge passes on no notice of the Mac's own). The
+        // desktop app shows one per runner and tag, and a server that shows no notices drops it.
+        if (ctx.notifyApp) ctx.notifyApp(n);
+        else ctx.notifyAppVia?.(upstream, n);
+      },
       now,
       ...(ctx.approvalMs ? { ms: ctx.approvalMs } : {}),
+    });
+    // Starts asked for from other computers, waiting for the person: all of them, in every server's
+    // hello (each shows them to the runner's owners only), whichever server each came through.
+    this.offInfo = ctx.runnerInfo?.add(() => {
+      const list = this.approvals.list();
+      return list.length ? { peerStarts: list } : {};
     });
     // A computer gone from the link takes back what it asked for: nobody would hear the answer.
     this.offRunners = ctx.peerLink?.onRunners(() => this.approvals.prune((runner, upstream) => !!ctx.peerLink?.reachableVia(runner, upstream)));
@@ -143,10 +154,17 @@ export class Peers {
   }
   private now: () => number;
   private offRunners?: () => void;
+  private offInfo?: () => void;
+
+  /** What server `upstream` knows this runner by (a cloud upstream's own id, core/upstreams.ts), for the names it sends there. */
+  private idVia(upstream: string): string {
+    return this.ctx.upstreamIdentity?.(upstream).runnerId ?? this.ctx.runnerId ?? "";
+  }
 
   /** Stops: what waits for the person is withdrawn. */
   stop() {
     this.offRunners?.();
+    this.offInfo?.();
     this.approvals.stop();
   }
 
@@ -401,7 +419,7 @@ export class Peers {
     const wait = Math.min(Math.max(minutes || ASK_DEFAULT_MIN, 1), ASK_MAX_MIN) * 60_000;
     // This computer at Nothing takes no tether_send back: the other side is told, so it doesn't try.
     const replies = this.access() !== "none";
-    const asked = this.ctx.peerLink!.request(runner.id, "deliver", { to: sessionId, text, ask, minutes: wait / 60_000, hops, from: { id: remoteId(from, this.ctx.runnerId), title: me.title, level: me.level }, ...(replies ? {} : { replies: false }) }, ask ? wait + 60_000 : SEND_MS);
+    const asked = this.ctx.peerLink!.request(runner.id, "deliver", (via) => ({ to: sessionId, text, ask, minutes: wait / 60_000, hops, from: { id: remoteId(from, this.idVia(via)), title: me.title, level: me.level }, ...(replies ? {} : { replies: false }) }), ask ? wait + 60_000 : SEND_MS);
     const stopped = new Promise<"stopped">((resolve) => signal?.addEventListener("abort", () => resolve("stopped")));
     try {
       const r = (await Promise.race([asked, stopped])) as "stopped" | { who?: string; where?: string; text?: string; isError?: boolean; refused?: boolean };
@@ -643,6 +661,8 @@ export class Peers {
     const hops = this.caps.hopsFrom(from);
     const undo = this.caps.count(from);
     const ticket = `t-${Math.random().toString(36).slice(2, 12)}`;
+    // Taken back the way it went: the other runner knows the asker by the id that server stamped.
+    let sentVia: string | undefined;
     try {
       // The caller's own level (a side chat's is read only); its session is the starter.
       const me = { ...(await this.sender(owner)), level: (await this.sender(from)).level };
@@ -665,20 +685,20 @@ export class Peers {
         id = c.parent;
       }
       const pick = (k: string) => (typeof a[k] === "string" ? { [k]: a[k] } : {});
-      const args = {
+      const args = (via: string) => ({
         ticket,
         hops,
         ...(relayed ? { relayed: true, ...(origin ? { origin } : {}) } : {}),
         depth: this.children.of(owner)?.depth ?? 0,
-        from: { id: remoteId(owner, this.ctx.runnerId), title: me.title, level: me.level },
+        from: { id: remoteId(owner, this.idVia(via)), title: me.title, level: me.level },
         ...pick("harness"), ...pick("prompt"), ...pick("source"), ...pick("model"), ...pick("effort"), ...pick("title"), ...pick("project"),
         ...(typeof a.worktree === "boolean" || typeof a.worktree === "string" ? { worktree: worktreeArg(a.worktree) } : {}),
-      };
-      const asked = this.ctx.peerLink!.request(runner.id, "start", args, START_MS);
+      });
+      const asked = this.ctx.peerLink!.request(runner.id, "start", (via) => ((sentVia = via), args(via)), START_MS);
       const stopped = new Promise<"stopped">((resolve) => signal?.addEventListener("abort", () => resolve("stopped")));
       const r = (await Promise.race([asked, stopped])) as "stopped" | { id?: string; text?: string; refused?: boolean };
       if (r === "stopped") {
-        void this.ctx.peerLink!.request(runner.id, "cancelStart", { ticket }, SEND_MS).catch(() => {});
+        void this.ctx.peerLink!.request(runner.id, "cancelStart", { ticket }, SEND_MS, sentVia).catch(() => {});
         undo();
         return { text: "Stopped waiting: the request was withdrawn, so nothing was started.", isError: true };
       }
@@ -695,7 +715,7 @@ export class Peers {
     } catch (e) {
       undo();
       // Not waiting any more (a timeout, a dropped link): it mustn't start later without anyone to hear from it.
-      void this.ctx.peerLink!.request(runner.id, "cancelStart", { ticket }, SEND_MS).catch(() => {});
+      void this.ctx.peerLink!.request(runner.id, "cancelStart", { ticket }, SEND_MS, sentVia).catch(() => {});
       if (isPeerOff((e as Error).message)) return this.refused(from, `${peerOffOn(runner.name)} Nothing was started.`, "a new session");
       return { text: `Nothing was started on ${runner.name}: ${(e as Error).message}`, isError: true };
     } finally {
@@ -713,10 +733,17 @@ export class Peers {
   private async startFrom(runner: PeerRunner, a: Record<string, unknown>, upstream: string, access: PeerAccess): Promise<unknown> {
     const str = (v: unknown) => (typeof v === "string" ? v : undefined);
     const refuse = (why: string) => ({ refused: true, text: why });
-    // The Mac, to one of its hosts: the server only lets the Mac's own token be runner-local (shared/peerLink.ts).
-    // Not for a chain that came from another computer through the Mac (`relayed`: the Mac says so, and only the Mac can).
-    const relayed = runner.id === MAC_RUNNER_ID && this.ctx.runnerId !== MAC_RUNNER_ID && a.relayed === true;
-    const fromMac = runner.id === MAC_RUNNER_ID && this.ctx.runnerId !== MAC_RUNNER_ID && !relayed;
+    // The Mac, to one of its hosts, by the id the server stamped on the frame (shared/peerLink.ts
+    // isMacPeer): `runner-local` through a local server, `runner-mac-*` through a cloud app's (one
+    // that said so; a desktop or unproven server never lends that rule).
+    // Never on a Mac itself (here, or the id this server knows this runner by): a Mac asks whoever
+    // asks it, another Mac of the person's included.
+    const iAmMac = this.ctx.runnerId === MAC_RUNNER_ID || MAC_CLOUD_ID.test(this.idVia(upstream));
+    const macPeer = isMacPeer(runner.id, !!this.ctx.cloudApp?.(upstream)) && !iAmMac;
+    // Not for a chain that came from another computer through the Mac (`relayed`: the Mac says so,
+    // and only the Mac can, under either of its names).
+    const relayed = macPeer && a.relayed === true;
+    const fromMac = macPeer && !relayed;
     // Where the relayed chain started, as the Mac says (it's the Mac's word, as the asker's session is).
     const o = relayed && typeof a.origin === "object" && a.origin ? (a.origin as Record<string, unknown>) : {};
     const originId = oneLine(o.id, 200);
@@ -806,7 +833,9 @@ export class Peers {
   private async reportAway(r: { runner: string; parent: string; child: string; title: string; body: string; last: boolean; hops: number }): Promise<boolean> {
     if (!this.ctx.peerLink) return true;
     const { sessionId } = splitRemote(r.parent);
-    const got = (await this.ctx.peerLink.request(r.runner, "report", { parent: sessionId, child: r.child, title: r.title, body: r.body, last: r.last }, SEND_MS)) as { gone?: boolean } | null;
+    // The follow-up name in the body (children.ts) is the child here as the starter's server knows this runner.
+    const self = `${r.child}@${this.ctx.runnerId}`;
+    const got = (await this.ctx.peerLink.request(r.runner, "report", (via) => ({ parent: sessionId, child: r.child, title: r.title, body: r.body.replaceAll(self, `${r.child}@${this.idVia(via)}`), last: r.last }), SEND_MS)) as { gone?: boolean } | null;
     return !got?.gone;
   }
 
@@ -922,14 +951,9 @@ export const peersModule: Module = {
     const peers = new Peers({ ...ctx, worktreeCleaned: (id) => cleaned.wait(id), notifyPerson: (sessionId, message) => ctx.bus.emit("personNotice", { sessionId, message }) });
     // Sessions on the person's other computers reach these through the server (shared/peerLink.ts).
     const offLink = ctx.peerLink?.onRequest((runner, op, args, upstream) => peers.fromRemote(runner, op, args, upstream));
-    // Starts asked for from other computers, waiting for the person: each server's own, in hello.
-    const offInfo = ctx.runnerInfo?.add((u) => {
-      const list = peers.approvals.list(u);
-      return list.length ? { peerStarts: list } : {};
-    });
-    // Owners only (shared/access.ts MANAGE_OPS), and only from the server the request came through.
-    ctx.ops.register("answerPeerStart", (a, c) => {
-      peers.approvals.answer(String(a?.id ?? ""), a?.approve === true, c.upstream, c.upstream === INTERNAL);
+    // Owners only (shared/access.ts MANAGE_OPS, each server's), from any server: the first answer wins.
+    ctx.ops.register("answerPeerStart", (a) => {
+      peers.approvals.answer(String(a?.id ?? ""), a?.approve === true);
       return { ok: true as const };
     });
     const secret = peerSecret(ctx.dataDir);
@@ -981,7 +1005,6 @@ export const peersModule: Module = {
       clearInterval(every);
       offs.forEach((off) => off());
       offLink?.();
-      offInfo?.();
       peers.stop();
       unset.forEach((u) => u?.());
       socket.stop();

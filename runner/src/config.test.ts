@@ -2,9 +2,21 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { displayName, isGeneratedHostname, loadConfig, niceName, saveConfig } from "./config";
+import { displayName, isGeneratedHostname, loadConfig, nameTyped, niceName, saveConfig } from "./config";
 
 const dir = () => mkdtempSync(join(tmpdir(), "tether-config-"));
+
+test("a typed name: runner.json's, unless it is the name the app gave it (TETHER_DEFAULT_NAME)", () => {
+  expect(nameTyped({ runnerId: "r", name: "Studio" })).toBe(true);
+  expect(nameTyped({ runnerId: "r", name: "  " })).toBe(false);
+  expect(nameTyped({ runnerId: "r" })).toBe(false);
+  // The desktop app writes "Local" itself: not typed, so the web app shows the Mac's own name.
+  expect(nameTyped({ runnerId: "runner-local", name: "Local" }, "Local")).toBe(false);
+  expect(nameTyped({ runnerId: "runner-local", name: " Local " }, "Local")).toBe(false);
+  expect(nameTyped({ runnerId: "runner-local", name: "Studio" }, "Local")).toBe(true);
+  expect(nameTyped({ runnerId: "runner-local", name: "local" }, "Local")).toBe(true);
+  expect(nameTyped({ runnerId: "runner-local", name: "Local" }, "")).toBe(true);
+});
 
 test("first start generates a unique id and keeps it", () => {
   const file = join(dir(), "runner.json");

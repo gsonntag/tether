@@ -25,14 +25,27 @@
 //   before its next dial. A connection already up stays up after its token changes: the server
 //   closes it if the token was revoked;
 // - at most TETHER_UPSTREAMS_MAX (8) besides the primary; more are refused, said once.
+//
+// A cloud upstream (`kind: "cloud"` with a `url`) may carry its own `runnerId` and `name`: what that
+// server calls this runner (a Mac's runner is `runner-local` at home and `runner-mac-<slug>` on the
+// web app, foliation-signin §3). The id must match RUNNER_ID (and is never MAC_RUNNER_ID, #250's
+// anchor); a file with a bad one is refused (a connected one disconnects). Its hello, ping and push use them; everything else
+// (peers, the runner's own files) keeps the runner's id. On other files the fields are ignored, said
+// once. A change of the id reconnects that upstream. Without the fields nothing changes.
+//
+// When a server closes an upstream with CLOSE_TOKEN_REVOKED (Foliation: `service_token_invalid`),
+// it is retried only every few minutes (connection.ts), the others' hellos say
+// `upstreams[].error = "token_revoked"`, and a new token in its file is dialed at the next scan.
 
 import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerSecret } from "../credentials";
+import { cleanRunnerName } from "../config";
+import { MAC_CLOUD_ID, MAC_RUNNER_ID } from "../../../shared/peerLink";
 import type { PeerLinkFrame, PeerRunner } from "../../../shared/peerLink";
 import type { AzureCopyRequest, PushKeys, ResultMsg, RunnerInfo, RunnerToServer, RunnerUpstream } from "../../../shared/protocol";
 import { Connection, type ConnectionOptions } from "./connection";
-import { parseUrlFile, type Endpoint } from "./endpoint";
+import { appUrlOf, parseUrlFile, type Endpoint } from "./endpoint";
 
 /** The runner's own upstream (TETHER_URL or TETHER_URL_FILE). */
 export const PRIMARY = "primary";
@@ -49,7 +62,16 @@ export type UpstreamKind = RunnerUpstream["kind"];
 export interface UpstreamMeta {
   kind: UpstreamKind;
   label: string;
+  /** a cloud upstream's own id for this runner (its file's `runnerId`); absent: the runner's */
+  runnerId?: string;
+  /** a cloud upstream's own name for this runner (its file's `name`); absent: the runner's */
+  name?: string;
+  /** with `runnerId`: where that server's links point (its file's `appUrl`, else its `url`) */
+  appUrl?: string;
 }
+
+/** A per-upstream runner id: what a Foliation service token for a runner may be named (runner-mac-<slug>). */
+export const RUNNER_ID = /^runner-[a-z0-9-]{1,40}$/;
 
 type RpcAnswer = { ok: true; data: unknown } | { ok: false; error: string };
 
@@ -82,6 +104,8 @@ export interface UpstreamsOptions {
   connection?: Partial<ConnectionOptions>;
   /** the uid files must belong to (tests); this process's by default */
   uid?: number;
+  /** the runner's own id: a cloud file may not make a runner other than the Mac app's `runner-mac-*` (readUpstreamFile) */
+  runnerId?: string;
 }
 
 interface Up {
@@ -99,7 +123,19 @@ class Refused extends Error {
  * An endpoint file of TETHER_UPSTREAMS_DIR, read without following a link, and only when it is this
  * user's regular file with mode 600. Throws, with a message safe to log, when it can't be used.
  */
-export function readUpstreamFile(path: string, uid: number | undefined = process.getuid?.()): { ep: Endpoint; meta: Partial<UpstreamMeta> } {
+export function readUpstreamFile(path: string, uid: number | undefined = process.getuid?.(), self?: string): { ep: Endpoint; meta: Partial<UpstreamMeta>; ignored?: string } {
+  const r = readUpstreamFields(path, uid);
+  // `runner-mac-*` on a cloud app is the person's Mac, which starts sessions on hosts without asking
+  // (shared/peerLink.ts isMacPeer): only the desktop app's own runner (runner-local) may be known by
+  // one there, and only by its file's runnerId. A host given one by mistake (an old desktop host id
+  // like runner-mac-mini, kept on a move to the web app) is refused, not passed off as the Mac.
+  const there = r.meta.runnerId ?? self;
+  if (self !== undefined && r.meta.kind === "cloud" && there && MAC_CLOUD_ID.test(there) && self !== MAC_RUNNER_ID)
+    throw new Refused(`${path}: ${there} is a name for the Mac app's own runner on the web app; this runner (${self}) needs another runnerId: refused`);
+  return r;
+}
+
+function readUpstreamFields(path: string, uid: number | undefined): { ep: Endpoint; meta: Partial<UpstreamMeta>; ignored?: string } {
   let fd: number;
   try {
     // O_NONBLOCK: a FIFO planted here must not hang the scan.
@@ -126,6 +162,18 @@ export function readUpstreamFile(path: string, uid: number | undefined = process
   if (o.kind === "cloud" || o.kind === "desktop") meta.kind = o.kind;
   const label = cleanLabel(o.label);
   if (label) meta.label = label;
+  const fields = (["runnerId", "name"] as const).filter((k) => o[k] !== undefined);
+  if (!fields.length) return { ep, meta };
+  // Only a server on the web (a Foliation app) knows this runner by another id and name.
+  if (o.kind !== "cloud" || !("url" in ep)) return { ep, meta, ignored: `${fields.join(" and ")} ignored: only a "cloud" upstream with a url may carry them` };
+  if (o.runnerId !== undefined) {
+    // Refused, not "unreadable": a connected upstream with it goes now, never kept under another id.
+    if (typeof o.runnerId !== "string" || !RUNNER_ID.test(o.runnerId) || o.runnerId === MAC_RUNNER_ID) throw new Refused(`${path}: runnerId must be runner- followed by 1 to 40 of a-z, 0-9 and - (not ${MAC_RUNNER_ID}): refused`);
+    meta.runnerId = o.runnerId;
+    meta.appUrl = appUrlOf(ep);
+  }
+  const name = cleanRunnerName(o.name);
+  if (name) meta.name = name;
   return { ep, meta };
 }
 
@@ -214,7 +262,28 @@ export class Upstreams {
 
   /** Every upstream but `except`, as hello's `upstreams` says them. */
   list(except?: string): RunnerUpstream[] {
-    return [...this.ups.values()].filter((u) => u.id !== except).map((u) => ({ kind: u.meta.kind, label: u.meta.label, connected: u.conn.connected }));
+    return [...this.ups.values()].filter((u) => u.id !== except).map((u) => ({ kind: u.meta.kind, label: u.meta.label, connected: u.conn.connected, ...(u.conn.revoked ? { error: "token_revoked" as const } : {}) }));
+  }
+
+  /** What upstream `id` is (its kind, label, and a cloud one's own runner id, name and app URL). */
+  meta(id: string): UpstreamMeta | undefined {
+    return this.ups.get(id)?.meta;
+  }
+
+  /**
+   * Whether upstream `id` is a cloud app's server: `kind: "cloud"` here (its file, or a TETHER_URL
+   * primary), and connected to a server that said so in its welcome. Both, because the kind alone is
+   * this runner's guess (a TETHER_URL primary is "cloud" whatever it points at) and a server's word
+   * covers only the connection it was said on (shared/peerLink.ts isMacPeer).
+   */
+  cloudApp(id: string): boolean {
+    const u = this.ups.get(id);
+    return !!u && u.meta.kind === "cloud" && u.conn.cloudApp;
+  }
+
+  /** Whether that upstream's server said its token was revoked (and no new one was read since). */
+  revoked(id: string): boolean {
+    return this.ups.get(id)?.conn.revoked ?? false;
   }
 
   /** How the startup line names them. */
@@ -226,7 +295,7 @@ export class Upstreams {
   scan() {
     const dir = this.o.dir;
     if (!dir) return;
-    const found = new Map<string, { meta: UpstreamMeta }>();
+    const found = new Map<string, { meta: UpstreamMeta; token?: string }>();
     /** connected ones whose file can't be read now (kept: their next dial reads it again) */
     const broken = new Set<string>();
     const problem = this.dirProblem(dir);
@@ -257,9 +326,10 @@ export class Upstreams {
         if (!st) continue;
         let meta: Partial<UpstreamMeta>;
         let ep: Endpoint;
+        let ignored: string | undefined;
         try {
           if (st.isSymbolicLink()) throw new Refused(`${path} is a link: refused`);
-          ({ meta, ep } = readUpstreamFile(path, this.uid));
+          ({ meta, ep, ignored } = readUpstreamFile(path, this.uid, this.o.runnerId));
         } catch (e: any) {
           const why = String(e?.message ?? e);
           // Unsafe now (a link, someone else's, readable by others): it goes. Unreadable or broken
@@ -277,10 +347,11 @@ export class Upstreams {
           continue;
         }
         if (k) dialed.set(k, name);
-        found.set(name, { meta: { kind: meta.kind ?? "desktop", label: meta.label ?? name } });
+        this.say(`${f}#fields`, ignored && `upstream ${name}: ${ignored}`);
+        found.set(name, { meta: { kind: meta.kind ?? "desktop", label: meta.label ?? name, ...(meta.runnerId ? { runnerId: meta.runnerId, appUrl: meta.appUrl } : {}), ...(meta.name ? { name: meta.name } : {}) }, token: ep.token });
       }
       // A file gone forgets what was said about it, so the next one by that name is said again.
-      for (const f of [...this.said.keys()]) if (f && !present.has(f)) this.said.delete(f);
+      for (const f of [...this.said.keys()]) if (f && !present.has(f.split("#")[0]!)) this.said.delete(f);
     }
     let changed = false;
     for (const id of [...this.ups.keys()]) {
@@ -290,10 +361,19 @@ export class Upstreams {
       changed = true;
     }
     const max = this.o.max ?? UPSTREAMS_MAX;
-    for (const [id, { meta }] of found) {
+    for (const [id, { meta, token }] of found) {
       const had = this.ups.get(id);
       if (had) {
-        if (had.meta.kind !== meta.kind || had.meta.label !== meta.label) (had.meta = meta), (changed = true);
+        const before = had.meta;
+        if (before.kind !== meta.kind || before.label !== meta.label || before.runnerId !== meta.runnerId || before.name !== meta.name || before.appUrl !== meta.appUrl) (had.meta = meta), (changed = true);
+        if (before.runnerId !== meta.runnerId && this.running) {
+          // That server knows this runner by the id of its first hello: a new id is a new connection.
+          this.o.log(`upstream ${id}: its runner id is now ${meta.runnerId ?? "the runner's own"}; reconnecting`);
+          had.conn.stop();
+          had.conn.start();
+        }
+        // A new token where the old one was revoked: dialed now, not after the long backoff.
+        if (token !== undefined) had.conn.tokenRead(token);
       } else if (this.ups.size - 1 >= max) {
         this.say(`${id}.json`, `upstream ${id}: refused, there are already ${max} extra upstreams (TETHER_UPSTREAMS_MAX)`);
         continue;
@@ -318,7 +398,7 @@ export class Upstreams {
   }
 
   private add(id: string, path: string, meta: UpstreamMeta) {
-    const conn = this.connection(id, { endpoint: () => readUpstreamFile(path, this.uid).ep }, true);
+    const conn = this.connection(id, { endpoint: () => readUpstreamFile(path, this.uid, this.o.runnerId).ep }, true);
     this.ups.set(id, { id, conn, meta });
     this.o.log(`upstream ${id}: ${meta.kind} (${meta.label}), from ${path}`);
     if (this.running) conn.start();
@@ -354,6 +434,8 @@ export class Upstreams {
       onViewers: (sessions) => ev.onViewers(id, sessions),
       onPeerRunners: (list) => ev.onPeerRunners(id, list),
       onPeer: (from, m) => ev.onPeer(id, from, m),
+      // Refused before a welcome, or a new token read: no onState says it.
+      onRevoked: () => this.helloOthers(id),
     });
   }
 

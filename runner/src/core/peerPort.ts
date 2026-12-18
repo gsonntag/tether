@@ -66,11 +66,17 @@ export class PeerPort {
     return runners.find((r) => r.id.toLowerCase() === n) ?? (runners.filter((r) => r.name.toLowerCase() === n).length === 1 ? runners.find((r) => r.name.toLowerCase() === n) : undefined);
   }
 
-  /** Asks runner `to`; rejects when it can't be sent, the other runner says no, or `ms` pass. */
-  request(to: string, op: PeerLinkOp, args: Record<string, unknown>, ms: number): Promise<unknown> {
+  /**
+   * Asks runner `to`; rejects when it can't be sent, the other runner says no, or `ms` pass. `args`
+   * may be made for the server it goes through (`via`): what this runner calls itself in it must be
+   * what that server stamps on the frame (a cloud upstream's own id, core/upstreams.ts). `through`:
+   * that server, whatever the lists say now (taking back what was asked through it).
+   */
+  request(to: string, op: PeerLinkOp, args: Record<string, unknown> | ((via: string) => Record<string, unknown>), ms: number, through?: string): Promise<unknown> {
     const rid = `p${++this.seq}-${Math.random().toString(36).slice(2, 8)}`;
     // Through a server that lists it; none does: the primary, as a runner with one server always did.
-    const via = [...this.lists].find(([, list]) => list.some((r) => r.id === to))?.[0] ?? PRIMARY;
+    const via = through ?? [...this.lists].find(([, list]) => list.some((r) => r.id === to))?.[0] ?? PRIMARY;
+    if (typeof args === "function") args = args(via);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.settle(rid, new Error("The other computer didn't answer in time.")), ms);
       this.pending.set(rid, { to, via, resolve, reject, timer });

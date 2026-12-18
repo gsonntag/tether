@@ -70,6 +70,7 @@ test("malformed runner and browser frames are dropped and the server keeps worki
   for (const j of ['{"t":"rpc","id":"1","runnerId":"u1","op":"ping","args":"x"}', '{"t":"rpc"}', "{"]) browser.ws.send(j);
   runner.ws.send(JSON.stringify(hello));
   await until(() => browser.frames.some((m) => m.t === "runners" && m.runners.length === 1));
+  // Dev mode proves nothing about who holds a runner id: it never says it is a cloud app's (shared/peerLink.ts isMacPeer).
   expect(runner.frames).toContainEqual({ t: "welcome" });
   // A malformed rpc whose id parses is answered at once instead of timing out.
   browser.ws.send('{"t":"rpc","id":"bad1","runnerId":"u1","op":7}');
@@ -181,6 +182,8 @@ describe("runner ids through the front door", () => {
     const ok = await open(`ws://${base}/api/runner`, as("alice"));
     ok.ws.send(JSON.stringify({ ...hello, runner: { ...hello.runner, id: "runner-alice:laptop" } }));
     await until(() => ok.frames.some((m) => m.t === "welcome"));
+    // A cloud app's server (not local, not dev): its welcome says so, as runner ids here are bound to their tokens.
+    expect(ok.frames.find((m) => m.t === "welcome")).toEqual({ t: "welcome", cloud: true });
   });
 
   test("a raw hello's upstreams over a runner socket: the owner's list has them, an editor's doesn't", async () => {

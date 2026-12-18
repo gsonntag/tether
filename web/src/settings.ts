@@ -2,10 +2,12 @@ import { accessAllows } from "../../shared/access";
 import type { OpName, RunnerInfo } from "../../shared/protocol";
 import { accessOf } from "./runners";
 
-export type SettingsPage = "runners" | "credentials" | "accounts" | "azure" | "bedrock" | "notifications" | "display" | "agents" | "updates" | "usage";
+export type SettingsPage = "runners" | "credentials" | "accounts" | "azure" | "bedrock" | "notifications" | "display" | "agents" | "updates" | "usage" | "foliation";
 
 /** Pages about this person and device, not a runner: everyone sees them. */
 const PERSONAL_PAGES = ["notifications", "display"] as const;
+/** Pages of the desktop app itself (its main process, through window.tetherDesktop), not a runner's. */
+const DESKTOP_PAGES = ["foliation"] as const;
 
 export const SETTINGS_PAGES: readonly SettingsPage[] = [
   "runners",
@@ -18,9 +20,10 @@ export const SETTINGS_PAGES: readonly SettingsPage[] = [
   "agents",
   "updates",
   "usage",
+  "foliation",
 ];
 
-export const PAGE_OPS: Record<Exclude<SettingsPage, (typeof PERSONAL_PAGES)[number]>, OpName> = {
+export const PAGE_OPS: Record<Exclude<SettingsPage, (typeof PERSONAL_PAGES)[number] | (typeof DESKTOP_PAGES)[number]>, OpName> = {
   runners: "setRunnerAccess",
   credentials: "credentials",
   accounts: "credentials",
@@ -42,6 +45,7 @@ export const PAGE_LABELS: Record<SettingsPage, string> = {
   agents: "Agents",
   updates: "Updates",
   usage: "Usage",
+  foliation: "Foliation",
 };
 
 /**
@@ -57,8 +61,13 @@ export function runnersForPage<T extends Pick<RunnerInfo, "access">>(runners: re
 /** Pages local mode (the desktop app) has no use for: this device's Web Push (no push there). */
 const CLOUD_ONLY_PAGES: readonly SettingsPage[] = ["notifications"];
 
-/** Whether this settings page has anything the signed-in person can use. `local`: the desktop app's own server (localMode.ts). */
-export function isPageVisible(runners: readonly Pick<RunnerInfo, "access">[], page: SettingsPage, role?: string, local = false): boolean {
+/**
+ * Whether this settings page has anything the signed-in person can use. `local`: the desktop app's own
+ * server (localMode.ts); `desktop`: the page runs in a desktop app that has Foliation sign-in
+ * (window.tetherDesktop.foliation), which Settings → Foliation needs as well.
+ */
+export function isPageVisible(runners: readonly Pick<RunnerInfo, "access">[], page: SettingsPage, role?: string, local = false, desktop = false): boolean {
+  if ((DESKTOP_PAGES as readonly string[]).includes(page)) return local && desktop;
   if (local && CLOUD_ONLY_PAGES.includes(page)) return false;
   if ((PERSONAL_PAGES as readonly string[]).includes(page)) return true;
   // App owners see Settings → Runners to see their runners or "No runners of yours have connected yet".
@@ -67,8 +76,8 @@ export function isPageVisible(runners: readonly Pick<RunnerInfo, "access">[], pa
 }
 
 /** The settings pages to show in the Settings menu. */
-export function visibleSettingsPages(runners: readonly Pick<RunnerInfo, "access">[], role?: string, local = false): SettingsPage[] {
-  return SETTINGS_PAGES.filter((p) => isPageVisible(runners, p, role, local));
+export function visibleSettingsPages(runners: readonly Pick<RunnerInfo, "access">[], role?: string, local = false, desktop = false): SettingsPage[] {
+  return SETTINGS_PAGES.filter((p) => isPageVisible(runners, p, role, local, desktop));
 }
 
 /** The first settings page to land on: credentials if available, else the first visible page. */
@@ -79,8 +88,8 @@ export function defaultSettingsPage(runners: readonly Pick<RunnerInfo, "access">
 }
 
 /** Resolves an asked page: if visible, use it; otherwise fall back to the default available page. */
-export function resolveSettingsPage(asked: SettingsPage, runners: readonly Pick<RunnerInfo, "access">[], role?: string, local = false): SettingsPage {
-  return isPageVisible(runners, asked, role, local) ? asked : defaultSettingsPage(runners, role, local);
+export function resolveSettingsPage(asked: SettingsPage, runners: readonly Pick<RunnerInfo, "access">[], role?: string, local = false, desktop = false): SettingsPage {
+  return isPageVisible(runners, asked, role, local, desktop) ? asked : defaultSettingsPage(runners, role, local);
 }
 
 /** Whether `page` is any Settings subpage. */

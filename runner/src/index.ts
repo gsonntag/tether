@@ -11,7 +11,7 @@ import { codexAdapter } from "./adapters/codex";
 import { antigravityAdapter } from "./adapters/antigravity";
 import { opencodeAdapter } from "./adapters/opencode";
 import { detectHarnesses } from "./adapters/detect";
-import { CONFIG_DIR, displayName, loadConfig } from "./config";
+import { CONFIG_DIR, displayName, loadConfig, nameTyped } from "./config";
 import { CredentialStore, DATA_DIR, registerSecret } from "./credentials";
 import { createRunner } from "./core/runner";
 import { MODULES, startModules } from "./modules";
@@ -99,6 +99,9 @@ const runner = createRunner({
   runnerId: config.runnerId,
   name: displayName(config),
   defaultName: displayName({ ...config, name: undefined }),
+  // The desktop app's own "Local" (TETHER_DEFAULT_NAME) isn't typed: the web app shows the Mac's name.
+  nameTyped: nameTyped(config, process.env.TETHER_DEFAULT_NAME),
+  ...(process.env.TETHER_DEFAULT_NAME ? { appName: process.env.TETHER_DEFAULT_NAME } : {}),
   version: pkg.version,
   build,
   detectBuild: () => readBuildInfo(runnerFolder, undefined, true),

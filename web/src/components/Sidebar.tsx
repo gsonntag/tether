@@ -523,8 +523,9 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
                       </div>
                     );
                   }
-                  return (
-                    <div className="t-tree-runner" key={runner.id}>
+                  // A runner of the web app's that this Mac never set up (desktop app, Foliation): right-click hides it here.
+                  const hide = desktopHosts && runner.via === "cloud" && !!hostsBridge()?.setCloudHidden;
+                  const line = (
                       <div className={`t-tree-line${runner.online ? " t-has-add" : ""}`}>
                         <button type="button" className="t-tree-row t-runner-row" aria-expanded={isOpen} title={st.label} onClick={() => setOpen(key, !isOpen)}>
                           <span className={`t-tree-chev${isOpen ? " open" : ""}`} aria-hidden="true">
@@ -537,6 +538,16 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
                         </button>
                         {runner.online && <AddButton label={`New session on ${runner.name || runner.id}`} onClick={() => newSessionDraft({ runnerId: runner.id })} />}
                       </div>
+                  );
+                  return (
+                    <div className="t-tree-runner" key={runner.id}>
+                      {hide ? (
+                        <ContextMenu label={`${runner.name || runner.id} menu`} menuWidth={200} size="sm" items={[{ label: "Hide from this Mac", onClick: () => void hostsBridge()?.setCloudHidden?.(runner.id, true).catch(() => {}) }]}>
+                          {line}
+                        </ContextMenu>
+                      ) : (
+                        line
+                      )}
                       {isOpen ? (
                         <div className="t-tree-children t-runner-children">{folders.length ? folders.map((f) => folder(runner.id, f, !!runner.online)) : <div className="t-empty-line">{runner.online ? "No sessions yet." : "Offline."}</div>}</div>
                       ) : (

@@ -15,7 +15,7 @@ import { CostLedger } from "../costs";
 import type { SessionCost } from "../../../shared/costs";
 import { testAzure } from "../adapters/codex/upstream";
 import { PROTOCOL_VERSION, type AzureCopyRequest, type HarnessInfo, type RunnerBuild, type RunnerInfo, type RunnerSettings } from "../../../shared/protocol";
-import { isPeerAccess, peerAccessOf, type StartedFrom } from "../../../shared/peerLink";
+import { isPeerAccess, MAC_CLOUD_ID, peerAccessOf, type StartedFrom } from "../../../shared/peerLink";
 import { parseSessionId, sessionId } from "../../../shared/ids";
 import type { ForkedFrom } from "../../../shared/fork";
 import type { SessionPrefs } from "../config";
@@ -71,6 +71,10 @@ export interface RunnerOptions {
   name: string;
   /** the name a blank rename goes back to (the hostname, or a friendly one); `name` when absent */
   defaultName?: string;
+  /** `name` was typed in Tether (runner.json `name`): it wins over a cloud upstream's own name. Absent: `name` differs from `defaultName` */
+  nameTyped?: boolean;
+  /** a name an app gave this runner (TETHER_DEFAULT_NAME, the desktop app's "Local"): renamed to it, it still isn't typed */
+  appName?: string;
   version: string;
   /** git build stamp read at startup; absent outside a git checkout or on fallback */
   build?: RunnerBuild;
@@ -104,6 +108,11 @@ export interface RunnerOptions {
 }
 
 export function createRunner(o: RunnerOptions) {
+  // `runner-mac-*` on a cloud app is the person's Mac, which starts sessions on hosts without asking
+  // (shared/peerLink.ts isMacPeer). Only the Mac app's own runner is known by one there, through its
+  // cloud file's runnerId (upstreams.ts); a runner whose own id is one stays off a "cloud" primary.
+  if ((o.primaryMeta?.kind ?? "cloud") === "cloud" && MAC_CLOUD_ID.test(o.runnerId))
+    throw new Error(`runner id ${o.runnerId} is a name for the Mac app's own runner on a web app; give this runner another id (TETHER_CONFIG_DIR/runner.json runnerId) and its server a token of that name`);
   const originalLog = o.log ?? ((line: string) => console.log(line));
   o = { ...o, log: (line) => originalLog(redact(line)) };
   const bus = new EventBus<CoreEvents>();
@@ -112,15 +121,24 @@ export function createRunner(o: RunnerOptions) {
   /** this process's summary epoch (protocol.ts SummaryUpdate): a restart starts browsers' lists over */
   const epoch = crypto.randomUUID();
 
-  ops.register("ping", () => ({ runnerId: o.runnerId, at: Date.now() }));
+  /**
+   * The id upstream `u` knows this runner by: a cloud upstream's own (its file's runnerId,
+   * upstreams.ts), else the runner's. A module's own call is the runner's.
+   */
+  const idFor = (u: string) => (u !== INTERNAL && up.meta(u)?.runnerId) || o.runnerId;
+  ops.register("ping", (_a, ctx) => ({ runnerId: idFor(ctx.upstream), at: Date.now() }));
 
   let harnesses = o.detectHarnesses();
   let name = o.name;
+  /** a name typed in Tether (runner.json `name`) is the runner's everywhere; the default gives way to an upstream's own name */
+  let typedName = o.nameTyped ?? (o.defaultName !== undefined && o.name !== o.defaultName);
+  /** The name upstream `u` shows: a cloud upstream's own (its file's `name`) unless one was typed. */
+  const nameFor = (u: string) => (!typedName && u !== INTERNAL && up.meta(u)?.name) || name;
   let currentBuild: RunnerBuild | undefined = o.build;
   /** What hello says to upstream `u`: the same for every server, but for who else this runner serves. */
   const helloInfo = async (u: string = PRIMARY): Promise<Omit<RunnerInfo, "connectedAt">> => ({
-    id: o.runnerId,
-    name,
+    id: idFor(u),
+    name: nameFor(u),
     hostname: hostname(),
     version: o.version,
     ...(currentBuild ? { build: currentBuild } : {}),
@@ -147,7 +165,7 @@ export function createRunner(o: RunnerOptions) {
     ...(prefs.shared().length ? { shared: prefs.shared() } : {}),
     // Owners only, as `shared` is (the relay strips it for anyone else).
     ...(up.multiHome && up.list(u).length ? { upstreams: up.list(u) } : {}),
-    // What modules add (the peers module's starts waiting for the person: that server's only).
+    // What modules add (the peers module's starts waiting for the person, the same for every server).
     ...Object.assign({}, ...[...helloExtras].map((f) => f(u))),
   });
   /** modules' parts of hello, per server (ModuleContext.runnerInfo) */
@@ -160,6 +178,7 @@ export function createRunner(o: RunnerOptions) {
     ...(o.upstreamsMax !== undefined ? { max: o.upstreamsMax } : {}),
     ...(o.upstreamsScanMs !== undefined ? { scanMs: o.upstreamsScanMs } : {}),
     log: o.log!,
+    runnerId: o.runnerId,
     hello: helloInfo,
     ...(o.connection ? { connection: o.connection } : {}),
     events: {
@@ -263,13 +282,15 @@ export function createRunner(o: RunnerOptions) {
   const withPeerAccess = (s: RunnerSettings): RunnerSettings => ({ ...s, peerAccess: peerAccessOf(s.peerAccess), peerOptIn: true });
   ops.register("runnerSettings", () => withPeerAccess(prefs.settings()));
   ops.register("setRunnerSettings", (a) => withPeerAccess(prefs.setSettings({ ...(typeof a?.backgroundSubagents === "boolean" ? { backgroundSubagents: a.backgroundSubagents } : {}), ...(typeof a?.conciseReplies === "boolean" ? { conciseReplies: a.conciseReplies } : {}), ...(isPeerAccess(a?.peerAccess) ? { peerAccess: a.peerAccess } : {}) })));
-  ops.register("setRunnerName", async (a) => {
+  ops.register("setRunnerName", async (a, ctx) => {
     const typed = cleanRunnerName(a?.name);
     prefs.setName(typed);
+    typedName = !!typed && typed !== cleanRunnerName(o.appName);
     name = typed || o.defaultName || o.name;
     // A repeated hello on the same connection just updates what the browsers see.
     await helloAll();
-    return { name };
+    // What the asking server now shows (a blank rename there goes back to that server's own name).
+    return { name: nameFor(ctx.upstream) };
   });
   // Owners only: the relay refuses it from anyone else (shared/access.ts MANAGE_OPS). Taken from
   // every upstream: each connected server has full owner rights (decision 11, README), so a joined
@@ -389,6 +410,12 @@ export function createRunner(o: RunnerOptions) {
       // Every server: only desktop apps' show it (the cloud's relay ignores it), each its own.
       notifyApp: (n: AppNotice) => void up.sendAll({ t: "notify", n }),
       notifyAppVia: (u: string, n: AppNotice) => void up.sendTo(u, { t: "notify", n }),
+      // What a server knows this runner by (its id, and with a cloud upstream's own id, its app URL).
+      upstreamIdentity: (u: string) => {
+        const m = u === INTERNAL ? undefined : up.meta(u);
+        return { runnerId: idFor(u), ...(m?.runnerId && m.appUrl ? { appUrl: m.appUrl } : {}) };
+      },
+      cloudApp: (u: string) => u !== INTERNAL && up.cloudApp(u),
       runnerInfo: {
         add: (f: (upstream: string) => Partial<RunnerInfo>) => {
           helloExtras.add(f);

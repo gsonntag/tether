@@ -65,6 +65,11 @@ test('aliases, names, ids and bridge arguments are checked', () => {
   assert.equal(runnerIdFor('devbox', new Set(['runner-devbox'])), 'runner-devbox-2');
   assert.equal(runnerIdFor('local', new Set()), 'runner-local-2', "never This computer's id");
   assert.equal(runnerIdFor('é!', new Set()), 'runner-host');
+  // Never the prefix a cloud web app reserves for the person's Mac (shared/peerLink.ts MAC_CLOUD_ID), suffixes included.
+  assert.equal(runnerIdFor('mac-mini.lan', new Set()), 'runner-host-mac-mini');
+  assert.equal(runnerIdFor('Mac', new Set()), 'runner-host-mac');
+  assert.equal(runnerIdFor('mac', new Set(['runner-host-mac'])), 'runner-host-mac-2');
+  assert.equal(runnerIdFor('macbox', new Set()), 'runner-macbox');
   assert.throws(() => validateHostId('../x'));
   assert.equal(validateHostId('h_0123456789abcdef'), 'h_0123456789abcdef');
   checkArgs(['a', undefined], ['string', 'string?']);

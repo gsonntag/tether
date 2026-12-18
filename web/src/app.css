@@ -4640,3 +4640,42 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
 .t-peer-access-levels li.on {
   color: var(--t-text, inherit);
 }
+
+/* Settings → Foliation (desktop app): the device code in large type, the sign-in's facts. */
+.t-foliation { display: flex; flex-direction: column; gap: 14px; }
+.t-foliation-code-value { font: 600 34px/1.2 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); letter-spacing: 0.12em; user-select: all; padding: 6px 0; }
+.t-foliation-code .t-credential-hint, .t-foliation .t-credential-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.t-foliation .t-credential-title .t-host-dot { flex: none; }
+.t-foliation-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; font-size: 13px; }
+.t-foliation-facts dt { color: var(--t-muted); }
+.t-foliation-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.t-foliation-facts a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.t-foliation-confirm, .t-foliation-choose { display: flex; flex-direction: column; gap: 10px; }
+/* Hosts through Foliation: Settings → Foliation "Your computers", the checklist after signing in, a host's Connect through. */
+.t-foliation-computers { display: flex; flex-direction: column; gap: 8px; }
+.t-computer-row { align-items: center; }
+.t-computer-row .t-share-email { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.t-computer-note { font-size: 12px; }
+.t-computer-hidden { opacity: 0.7; }
+.t-computers-sheet { display: flex; flex-direction: column; gap: 12px; }
+.t-computer-list { display: flex; flex-direction: column; gap: 10px; }
+.t-computer-pick { flex-wrap: wrap; }
+.t-computer-pick .t-host-quiet { flex-basis: 100%; padding-left: 22px; }
+.t-computer-pick .t-inline-status { flex-basis: 100%; padding-left: 22px; }
+.t-computer-off { cursor: default; color: var(--t-muted); }
+.t-connect-through { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.t-connect-through-head { font-size: 12.5px; font-weight: 600; color: var(--t-body); }
+/* Own-mode hosts on Foliation (Move to Foliation, Take off the web app) and the guided move to one runner. */
+.t-own-move, .t-leave-web { margin-top: 4px; }
+.t-fix-list { list-style: disc; margin: 0 0 4px 22px; padding: 0 0 0 14px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--t-body); }
+.t-one-runner .t-move-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.t-move-step { display: flex; flex-direction: column; gap: 6px; }
+.t-move-step-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; color: var(--t-body); }
+.t-move-step-n { width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--t-line); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; flex: none; }
+.t-move-step.is-done .t-move-step-n { background: var(--t-ok, #2f9e6a); border-color: transparent; color: #fff; }
+.t-move-step .t-fix-text, .t-move-step .t-check-row, .t-move-step .t-fix-actions, .t-move-step .t-host-quiet, .t-move-step .t-inline-status, .t-move-step .t-fix { margin-left: 28px; }
+.t-move-script { margin: 0 0 0 28px; padding: 8px 10px; max-height: 180px; overflow: auto; font-family: var(--t-mono); font-size: 11px; line-height: 1.45; color: var(--t-muted); background: var(--t-rail); border: 1px solid var(--t-line); border-radius: 7px; white-space: pre; }
+.t-move-back summary { cursor: pointer; font-size: 12.5px; color: var(--t-muted); }
+.t-foliation-mac { display: flex; flex-direction: column; gap: 10px; }
+.t-foliation-mac .t-notify { align-items: flex-start; }
+.t-foliation-mac .t-notify input { margin-top: 3px; }

@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { PROTOCOL_VERSION, type RunnerInfo } from "../../shared/protocol";
-import { Relay, type Socket } from "./relay";
+import { peerLinksFrom, Relay, type Socket } from "./relay";
 
 class FakeSocket implements Socket {
   sent: any[] = [];
@@ -97,7 +97,20 @@ describe("peer links", () => {
     expect(a.take("peerRunners")).toEqual([]);
     relay.onRunnerMessage(a, { t: "peer", to: "runner-b", m: req });
     expect(b.take("peer")).toEqual([]);
-    expect(a.take("peer")).toEqual([{ t: "peer", from: "runner-b", m: { k: "res", rid: "r1", ok: false, error: "Sessions on other computers can be reached only through Tether on your Mac." } }]);
+    expect(a.take("peer")).toEqual([{ t: "peer", from: "runner-b", m: { k: "res", rid: "r1", ok: false, error: "Sessions on other computers can be reached only through Tether on your Mac, or through the web app once its owner turns peer links on (TETHER_PEER_LINKS=1)." } }]);
+  });
+});
+
+describe("TETHER_PEER_LINKS (the web app)", () => {
+  test("off unless set to 1: cross-computer messaging is opt in", () => {
+    expect(peerLinksFrom({})).toBe(false);
+    expect(peerLinksFrom({ TETHER_PEER_LINKS: "" })).toBe(false);
+    expect(peerLinksFrom({ TETHER_PEER_LINKS: "0" })).toBe(false);
+    expect(peerLinksFrom({ TETHER_PEER_LINKS: "1" })).toBe(true);
+  });
+
+  test("anything else refuses to start", () => {
+    for (const v of ["true", "on", "yes", " 1", "2"]) expect(() => peerLinksFrom({ TETHER_PEER_LINKS: v })).toThrow(/TETHER_PEER_LINKS/);
   });
 });
 

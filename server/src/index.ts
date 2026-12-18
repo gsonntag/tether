@@ -2,6 +2,8 @@
 // With TETHER_LOCAL=1 it is the desktop app's local server instead (local.ts): no Foliation.
 
 import { startApp } from "./app";
+import { peerLinksFrom } from "./relay";
+import { CloudBridge } from "./cloudBridge";
 import { readBuildInfo } from "./build";
 import { DEV, PRODUCTION_CONFIG_ERROR } from "./identity";
 import { localConfigFrom, localIdentify, TokenFile } from "./local";
@@ -31,11 +33,11 @@ if (process.env.TETHER_LOCAL === "1") {
     hostname: "127.0.0.1",
     dev: false,
     identify: localIdentify({ browserKey: cfg.browserKey, tokens }),
-    local: { staticDir: cfg.staticDir, tokens, ...(cfg.socket ? { socket: cfg.socket } : {}) },
+    local: { staticDir: cfg.staticDir, tokens, ...(cfg.socket ? { socket: cfg.socket } : {}), ...(cfg.cloudFile ? { cloud: new CloudBridge({ file: cfg.cloudFile, log }) } : {}) },
     build,
     log,
   });
-  console.log(`Tether server (local mode) on ${server.hostname}:${server.port}${cfg.socket ? ` and ${cfg.socket}` : ""}, web from ${cfg.staticDir}`);
+  console.log(`Tether server (local mode) on ${server.hostname}:${server.port}${cfg.socket ? ` and ${cfg.socket}` : ""}, web from ${cfg.staticDir}${cfg.cloudFile ? `; the web app's computers too while ${cfg.cloudFile} holds a Foliation sign-in` : ""}`);
 } else {
   if (PRODUCTION_CONFIG_ERROR) {
     console.error(PRODUCTION_CONFIG_ERROR);
@@ -55,7 +57,17 @@ if (process.env.TETHER_LOCAL === "1") {
   const allowedOrigins = (process.env.TETHER_ALLOWED_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   // Dev mode treats every browser as the owner, so it never listens beyond loopback.
   const push = await loadPushKeys(process.env, DEV);
-  const { server } = startApp({ port, hostname: process.env.PORT && !DEV ? "0.0.0.0" : "127.0.0.1", allowedOrigins, push: push.keys, owners, build });
+  // Sessions on one person's runners may reach each other through the web app (relay.ts sameTenant)
+  // only when TETHER_PEER_LINKS=1: cross-computer messaging is always opt in.
+  let peerLinks: boolean;
+  try {
+    peerLinks = peerLinksFrom(process.env);
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
+  const { server } = startApp({ port, hostname: process.env.PORT && !DEV ? "0.0.0.0" : "127.0.0.1", allowedOrigins, push: push.keys, owners, build, peerLinks });
+  console.log(peerLinks ? "Peer links on (TETHER_PEER_LINKS=1): one person's runners may reach each other's sessions." : "Peer links off: sessions don't reach other computers through this web app (TETHER_PEER_LINKS=1 turns them on).");
   if (build) console.log(`Tether server build ${build.commit} (${build.date}${build.dirty ? ", local changes" : ""})`);
   console.log(push.note);
 
