@@ -96,3 +96,40 @@ test("Tether's line about stopped subagents shows quietly over your message, not
   expect(out).not.toContain("[Tether: subagents stopped]");
   expect(out).toContain(">fix it<");
 });
+
+test("a limit's reset shows in this computer's time zone: the box, a reply's text and notices", async () => {
+  const { localizeUsageLimitRetry } = await import("../usageLimitTime");
+  const ts = Date.UTC(2026, 11, 18, 21, 0);
+  const limit = "You've hit your 5-hour limit · resets 1:30am (UTC)";
+  // The time as this test process's zone shows it (the browser's own, in the app).
+  const local = localizeUsageLimitRetry(limit, undefined, ts).split("resets ")[1]!;
+  expect(local).not.toContain("(UTC)");
+  const text = (out: string) => out.replace(/&#x27;/g, "'");
+  // The failed turn's box (its text, the same words, hidden).
+  const failed = text(html({ id: "l1", role: "assistant", ts, parts: [{ type: "text", text: limit }], error: limit }));
+  expect(failed).toContain(`resets ${local}`);
+  expect(failed).not.toContain("1:30am (UTC)");
+  expect(failed.split("hit your 5-hour limit").length - 1).toBe(1);
+  // The error inside a longer reply: the reply's text.
+  const longer = text(html({ id: "l2", role: "assistant", ts, parts: [{ type: "text", text: `Stopped. ${limit}. Will pick up after.` }], error: limit }));
+  expect(longer).toContain(`resets ${local}. Will pick up after.`);
+  expect(longer).not.toContain('class="t-msg-error"');
+  // A notice that quotes it, at any level.
+  for (const level of ["error", "warning", "info"] as const) {
+    const notice = text(html({ id: `l3${level}`, role: "notice", level, ts, parts: [{ type: "text", text: `Plan limit reached. ${limit}` }] }));
+    expect(notice).toContain(`resets ${local}`);
+  }
+  // Text that doesn't parse stays as written.
+  const odd = "You've hit your 5-hour limit · resets 1:30am (Mars/Olympus)";
+  expect(text(html({ id: "l4", role: "assistant", ts, parts: [], error: odd }))).toContain(odd);
+});
+
+test("a move notice says its reset once: the ISO time in its words gives way to Plan resets", () => {
+  const resetsAt = Date.UTC(2026, 11, 19, 1, 30);
+  const out = html({
+    id: "m1", role: "notice", level: "info", ts: Date.UTC(2026, 11, 18, 21, 0), resetsAt,
+    parts: [{ type: "text", text: `Moved to this Codex session · Claude hit a usage limit, resets ${new Date(resetsAt).toISOString()}.` }],
+  });
+  expect(out).toContain("Claude hit a usage limit. Plan resets");
+  expect(out).not.toContain("2026-12-19T01:30");
+});

@@ -1683,8 +1683,8 @@ event (with the message's text) and the queued message's id from `SessionActions
   (Completed, Failed, Stopped); a running turn has none, and one line under the transcript says what
   it does ("Using Bash", else "Claude is working…"), the turn's only spinner. A failed reply says its
   error once: when its last text is the error itself (Claude Code's "You've hit your 5-hour limit ·
-  resets 7:30am" is both its reply and its error), only the red error box shows (its reset time in
-  your time zone, a sign-in link when that's the trouble), as with Codex, which reports just the
+  resets 7:30am (UTC)" is both its reply and its error), only the red error box shows (its reset time in
+  your time zone, "resets 6:30 PM", see API session dollars and retry times; a sign-in link when that's the trouble), as with Codex, which reports just the
   error; when the error is inside a longer last text, that text shows without the box. Other text
   shows beside the box. The reply that ends a
   finished turn has **Copy** (its answer: the text after its last tool call, parts cut for size
@@ -2672,6 +2672,19 @@ The usage-limit error's retry timestamp is interpreted as runner UTC and display
 browser's local timezone, including the date and timezone label. When the provider gives only a time (the retry is
 within a day), it means the next such UTC time after the message. Native error text stays unchanged
 in the store. Ordinary transcript dates and user messages are not rewritten.
+
+Claude Code's limit text gives the reset as a wall time in the zone in parentheses ("You've hit your
+5-hour limit · resets 1:30am (UTC)", "resets 11:30pm (America/Chicago)", "resets Dec 19, 3pm (UTC)",
+older versions' "Your limit will reset at 5pm (…)"). The web shows it in the browser's time zone, in
+the "Plan resets" style: "resets 6:30 PM" when that is today, else "resets Dec 19, 6:30 PM" (the year
+when it isn't this one). The zone's own offsets on that day count (DST via `Intl`). A time without a
+date is its next occurrence after the message was made, and a date without a year that date's next
+one, so an old message keeps its own reset. Text that doesn't parse (no zone, a zone the browser
+doesn't know, an impossible time) shows as written. This applies wherever the text shows: the failed
+turn's red box, a reply's text and notices of any level (`web/src/usageLimitTime.ts`). A move
+notice's older words ", resets <UTC ISO>" are dropped when its `resetsAt` (shown as "Plan resets …")
+is the same instant, else shown local. **Copy** copies the harness's own words, zone included:
+pasted elsewhere, a time without its zone would be ambiguous.
 
 ### Usage
 

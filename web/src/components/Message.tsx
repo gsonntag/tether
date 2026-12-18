@@ -273,7 +273,8 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
   const loginLink = harness && <HarnessLoginLink runnerId={runnerId} harness={harness} />;
   const { full, loading, error, load } = useFullParts(msg.id, msg.parts);
   if (msg.role === "notice") {
-    const text = msg.parts.map((p) => (p.type === "text" ? (msg.level === "error" ? localizeUsageLimitRetry(p.text, undefined, msg.ts) : p.text) : "")).join("\n");
+    // A limit's reset in this computer's time zone (an error's harness text, or a move notice's).
+    const text = msg.parts.map((p) => (p.type === "text" ? localizeUsageLimitRetry(p.text, undefined, msg.ts, { resetsAt: msg.resetsAt }) : "")).join("\n");
     return (
       <div className={`t-msg notice ${msg.level ?? "info"}`} role={msg.level === "error" ? "alert" : undefined}>
         <Icon icon={msg.level && msg.level !== "info" ? ExclamationTriangleIcon : InformationCircleIcon} size="sm" />
@@ -303,16 +304,15 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
     );
   }
   const omitted = msg.partsOmitted ?? 0;
-  const parts = msg.parts.map((p, i) => {
-    const part = full[i] ?? p;
-    return msg.role === "assistant" && part.type === "text"
-      ? { ...part, text: localizeUsageLimitRetry(part.text, undefined, msg.ts) }
-      : part;
-  });
+  // As the harness wrote them (Copy takes these); `parts` shows a limit's reset in this computer's time zone.
+  const original = msg.parts.map((p, i) => full[i] ?? p);
   for (let i = 0; i < omitted; i++) {
     const p = full[msg.parts.length + i];
-    if (p) parts.push(p);
+    if (p) original.push(p);
   }
+  const parts = original.map((part) =>
+    msg.role === "assistant" && part.type === "text" ? { ...part, text: localizeUsageLimitRetry(part.text, undefined, msg.ts) } : part,
+  );
   const missing = Array.from({ length: omitted }, (_, i) => msg.parts.length + i).filter((i) => !full[i]);
   const echo = msg.role === "assistant" && msg.error ? errorEcho(msg.parts, msg.error) : undefined;
   const cutFor = (i: number) => (isCut(parts[i]!) && !full[i] ? <CutNote loading={loading.includes(i)} error={error} onLoad={() => load([i])} /> : undefined);
@@ -457,7 +457,7 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
           : <div className="t-msg-error">{localizeUsageLimitRetry(msg.error, undefined, msg.ts)}{needsHarnessLogin(msg.error) && <>{" "}{loginLink}</>}</div>)}
         {((forkable && fork) || endsTurn) && (
           <div className="t-reply-actions">
-            {endsTurn && <CopyReply msgId={msg.id} parts={parts} full={full} />}
+            {endsTurn && <CopyReply msgId={msg.id} parts={original} full={full} />}
             {forkable && fork && (
               // A new session whose conversation ends here (SPEC §16); this one stays as it is.
               <ForkHere onFork={() => fork.from(msg.id)} />
