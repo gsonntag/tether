@@ -116,6 +116,8 @@ test("anything that doesn't parse stays as written", () => {
     "You've hit your 5-hour limit · resets 1:75am (UTC)",
     "You've hit your weekly limit · resets Feb 30, 3pm (UTC)",
     "The cache resets 1:30am (UTC) every night.", // not a limit
+    "The rate limit resets 3am (UTC) daily, see docs.", // prose about a limit, not Claude Code's words
+    "Hit the limit. resets 10am (EST)",
     "You've hit your 5-hour limit",
   ])
     expect(claude(text, "America/Los_Angeles", at)).toBe(text);
@@ -130,5 +132,7 @@ test("the move notice's UTC ISO reset: dropped when resetsAt says it, else local
   const text = `Moved to this Codex session · Claude hit a usage limit, resets ${new Date(resetsAt).toISOString()}.`;
   const opts = { now: DEC18_21Z, locale: "en-US" };
   expect(localizeUsageLimitRetry(text, "America/Los_Angeles", DEC18_21Z, { ...opts, resetsAt })).toBe("Moved to this Codex session · Claude hit a usage limit.");
-  expect(localizeUsageLimitRetry(text, "America/Los_Angeles", DEC18_21Z, opts).replace(/[\u202f\u00a0]/g, " ")).toBe("Moved to this Codex session · Claude hit a usage limit, resets 5:30 PM.");
+  expect(localizeUsageLimitRetry(text, "America/Los_Angeles", DEC18_21Z, { ...opts, resetsAt: resetsAt + 3_600_000 }).replace(/[\u202f\u00a0]/g, " ")).toBe("Moved to this Codex session · Claude hit a usage limit, resets 5:30 PM.");
+  // Only that notice, which always carries resetsAt: other text keeps an ISO time.
+  expect(localizeUsageLimitRetry(text, "America/Los_Angeles", DEC18_21Z, opts)).toBe(text);
 });

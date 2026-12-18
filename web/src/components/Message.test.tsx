@@ -119,6 +119,13 @@ test("a limit's reset shows in this computer's time zone: the box, a reply's tex
     const notice = text(html({ id: `l3${level}`, role: "notice", level, ts, parts: [{ type: "text", text: `Plan limit reached. ${limit}` }] }));
     expect(notice).toContain(`resets ${local}`);
   }
+  // A reply that only mentions the words (code, a quote) stays as written: no error, or not its error.
+  const code = `\`\`\`ts\nconst limit = "${limit}";\n\`\`\``;
+  for (const msg of [
+    { id: "l5", role: "assistant", ts, parts: [{ type: "text", text: code }] },
+    { id: "l6", role: "assistant", ts, parts: [{ type: "text", text: code }], error: "Overloaded" },
+  ] as Msg[])
+    expect(text(html(msg))).toContain("1:30am (UTC)");
   // Text that doesn't parse stays as written.
   const odd = "You've hit your 5-hour limit · resets 1:30am (Mars/Olympus)";
   expect(text(html({ id: "l4", role: "assistant", ts, parts: [], error: odd }))).toContain(odd);

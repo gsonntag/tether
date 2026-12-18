@@ -68,16 +68,21 @@ function localizeCodexRetry(text: string, timeZone?: string, at?: number): strin
  * with the year when it isn't this one), and older versions' "Your limit will reset at 5pm (…)".
  */
 const claudeReset =
-  /(\blimit\b[^\n]{0,80}?\b(?:resets|reset at) )(?:(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2})(?:, (\d{4}))?(?:,| at) )?(\d{1,2})(?::(\d{2}))?[ \u00a0\u202f]?([AaPp][Mm]) \(([A-Za-z][\w+\-/]*)\)/g;
+  /(You[’']ve hit your [^\n·∙•]{0,40}?limit ?[·∙•] ?resets |\blimit reached\. Your limit will reset at )(?:(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2})(?:, (\d{4}))?(?:,| at) )?(\d{1,2})(?::(\d{2}))?[ \u00a0\u202f]?([AaPp][Mm]) \(([A-Za-z][\w+\-/]*)\)/g;
 /** The written minute is cut, not rounded: a reset under a minute off can read just before the message, and is still that day's. */
 const SLACK_MS = 2 * 60_000;
 
 /** A time zone's wall clock at an instant. Throws on a zone Intl doesn't know. */
+const wallFormats = new Map<string, Intl.DateTimeFormat>();
 function wallAt(ms: number, timeZone: string) {
   const p: Record<string, number> = {};
-  const f = new Intl.DateTimeFormat("en-US", {
-    timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
-  });
+  let f = wallFormats.get(timeZone);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-US", {
+      timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
+    });
+    wallFormats.set(timeZone, f);
+  }
   for (const x of f.formatToParts(ms)) if (x.type !== "literal") p[x.type] = Number(x.value);
   return { year: p.year!, month: p.month! - 1, day: p.day!, hour: p.hour! % 24, minute: p.minute!, second: p.second! };
 }
@@ -148,13 +153,15 @@ function localizeClaudeReset(text: string, timeZone: string | undefined, at: num
 }
 
 /**
- * Tether's own move notice once wrote the reset as UTC ISO ("… hit a usage limit, resets
- * 2026-12-18T01:30:00.000Z."). Its `resetsAt` already shows as "Plan resets …", so the same
- * instant is dropped from the words; another one is shown as local time.
+ * Tether's own move notice writes the reset as UTC ISO ("… hit a usage limit, resets
+ * 2026-12-18T01:30:00.000Z.") and carries it as `resetsAt`, shown as "Plan resets …": the same
+ * instant is dropped from the words; another one is shown as local time. Text without `resetsAt`
+ * is left alone.
  */
 const isoReset = /, resets (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z)/g;
 function localizeIsoReset(text: string, timeZone: string | undefined, more: { now?: number; locale?: string; resetsAt?: number }): string {
-  if (!text.includes(", resets ")) return text;
+  // Only that notice wrote it, and always with resetsAt.
+  if (more.resetsAt === undefined || !text.includes(", resets ")) return text;
   return text.replace(isoReset, (whole, iso: string) => {
     const ms = Date.parse(iso);
     if (!Number.isFinite(ms)) return whole;

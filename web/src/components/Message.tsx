@@ -304,14 +304,16 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
     );
   }
   const omitted = msg.partsOmitted ?? 0;
-  // As the harness wrote them (Copy takes these); `parts` shows a limit's reset in this computer's time zone.
+  // As the harness wrote them (Copy takes these); `parts` shows a failed reply's limit reset in this
+  // computer's time zone, in the text that carries its error (never a reply that only mentions one).
   const original = msg.parts.map((p, i) => full[i] ?? p);
   for (let i = 0; i < omitted; i++) {
     const p = full[msg.parts.length + i];
     if (p) original.push(p);
   }
+  const failure = msg.role === "assistant" && msg.error ? flat(msg.error) : "";
   const parts = original.map((part) =>
-    msg.role === "assistant" && part.type === "text" ? { ...part, text: localizeUsageLimitRetry(part.text, undefined, msg.ts) } : part,
+    failure && part.type === "text" && flat(part.text).includes(failure) ? { ...part, text: localizeUsageLimitRetry(part.text, undefined, msg.ts) } : part,
   );
   const missing = Array.from({ length: omitted }, (_, i) => msg.parts.length + i).filter((i) => !full[i]);
   const echo = msg.role === "assistant" && msg.error ? errorEcho(msg.parts, msg.error) : undefined;
