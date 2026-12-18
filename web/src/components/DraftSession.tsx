@@ -21,7 +21,7 @@ import { useAccountLabel } from "../accountLabel";
 import { rpc } from "../connection";
 import { draftCommand, draftHasMenu, draftMenu, draftSend } from "../draftCommands";
 import { CHECK_DELAY_MS, folderBlocked } from "../folderCheck";
-import { agentChoices, draftSettings, HARNESS_KEY, isNoFolder, NO_FOLDER, pickHarness, remembered, rememberStart, runnerFolder, startableHarnesses, startSession, tildePath, type Picks, type StartChoice, type StartDeps, type Staged } from "../newSession";
+import { agentChoices, draftSettings, HARNESS_KEY, isNoFolder, NO_FOLDER, pickHarness, remembered, rememberStart, runnerFolder, runnerFolderKnown, startableHarnesses, startSession, tildePath, type Picks, type StartChoice, type StartDeps, type Staged } from "../newSession";
 import { navigate, openDraft, openSession, replaceSession } from "../route";
 import { SHELL_TAB } from "../terminal";
 import { ago } from "../runners";
@@ -75,14 +75,19 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
   const linkOpen = useStore((s) => s.link === "open");
   const up = linkOpen && !!runner?.online;
   const projects = useStore((s) => s.projects[runnerId] ?? NO_PROJECTS);
+  const listed = useStore((s) => s.projects[runnerId] !== undefined);
+  // The runners whose projects were asked for (a failure counts: the folder then stays what it is).
+  const [asked, setAsked] = useState<Record<string, true>>({});
   useEffect(() => {
-    if (up) void loadProjects(runnerId);
+    if (up) void loadProjects(runnerId).then(() => setAsked((a) => (a[runnerId] ? a : { ...a, [runnerId]: true })));
   }, [runnerId, up]);
   // The folder: the address's, else this runner's last or most recent (as its projects come in).
   const fallback = useMemo(() => runnerFolder(runnerId, { runners, projects: { [runnerId]: projects } }), [runnerId, runners, projects]);
   // No folder: the runner's home folder ("~"), with no folder check and no worktree.
   const noFolder = isNoFolder(routePath ?? fallback, runner?.userHome);
   const path = noFolder ? NO_FOLDER : (routePath ?? fallback);
+  // Not the address's and not yet the runner's last word: its projects are still to come, and one may become it.
+  const folderKnown = routePath !== undefined || !!asked[runnerId] || runnerFolderKnown(runnerId, { projects: { [runnerId]: listed ? projects : undefined } });
   const pathKey = `${runnerId}\u0000${path}`;
 
   // ---------- the agent and its settings ----------
@@ -131,16 +136,33 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
   const noTerminal = inWorktree && !!wsInfo.setup;
 
   // ---------- shells, before the first message (SPEC §8) ----------
-  // A folder's shells belong to the folder, so they're the session's once it starts there.
+  // A folder's shells belong to the folder, so they're the session's once it starts there. They open
+  // in the folder chosen, once it's known: not in the home folder a draft stands on until then.
   const [panel, setPanel] = useState<PanelState | null>(null);
+  const panelNow = useRef(panel);
+  panelNow.current = panel;
   const [row, setRow] = useState<HTMLDivElement | null>(null);
   const noRoom = useTermCover(row);
-  const shellPath = noFolder ? runner?.userHome : existing;
+  const shellPath = !folderKnown ? undefined : noFolder ? runner?.userHome : existing;
   const sh = useShells({ runnerId, projectPath: embedded ? undefined : shellPath, enabled: up && !!panel, panel, setPanel });
-  // Another folder or runner: its shells aren't these.
-  useEffect(() => setPanel(null), [runnerId, shellPath]);
   const canShell = !embedded && up && !!shellPath;
-  const toggleShell = () => (panel ? setPanel(panel.hidden ? { ...panel, hidden: false } : null) : sh.openShell());
+  // Another folder or runner: its shells aren't these. A panel in view follows the folder chosen (its
+  // first shell, or a new one, once it's checked); the last folder's shells keep running there.
+  const [follow, setFollow] = useState(false);
+  useEffect(() => {
+    if (panelNow.current && !panelNow.current.hidden) setFollow(true);
+    setPanel(null);
+  }, [runnerId, shellPath]);
+  useEffect(() => {
+    if (!follow || !canShell) return;
+    setFollow(false);
+    sh.openShell();
+  }, [follow, canShell]);
+  const toggleShell = () => {
+    setFollow(false);
+    if (panel) setPanel(panel.hidden ? { ...panel, hidden: false } : null);
+    else sh.openShell();
+  };
   useEffect(() => {
     if (!canShell) return;
     const key = (e: KeyboardEvent) => {
@@ -203,8 +225,9 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
         ...(inWorktree ? { worktree: { branch: branch.trim() || wsInfo.branch, ...(wsInfo.setupId !== undefined ? { expectSetup: wsInfo.setupId } : {}) } } : {}),
         ...(terminal && !noTerminal ? { terminal: true } : {}),
       };
-      // The shell in front comes along (not into a new worktree: another folder).
-      const keep = panel && !panel.hidden && !inWorktree && !noFolder && panel.tab !== SHELL_TAB ? panel.tab : undefined;
+      // The shell in front comes along (not into a new worktree: another folder). No folder's is the
+      // home folder's, where that session runs.
+      const keep = panel && !panel.hidden && !inWorktree && panel.tab !== SHELL_TAB ? panel.tab : undefined;
       await startSession(draftDeps(embedded, keep, o.type), choice, text, staged);
     } catch (e) {
       // The setup (or the branch) changed meanwhile: show what's there now.
@@ -483,6 +506,7 @@ export function DraftSession({ runnerId, path: routePath, embedded = false, onPl
       {panel && !noRoom && <PanelHandle />}
       {panel && shellPath && (
         <TerminalPanel
+          key={`${runnerId}\u0000${shellPath}`}
           variant="shells"
           runnerId={runnerId}
           projectPath={shellPath}

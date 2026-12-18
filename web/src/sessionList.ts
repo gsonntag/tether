@@ -301,6 +301,27 @@ export interface InboxRow extends Row {
   inbox: InboxKind;
 }
 
+/** Why a session is on Home's inbox, if it is: the one rule Home and a closed runner (foldedRows) share. */
+export const inboxKind = (r: Row): InboxKind | undefined =>
+  (r.requests ?? 0) > 0 || r.status === "waiting" || (r.queuePaused && r.status === "idle") ? "needs" : r.unread === "failed" ? "failed" : r.unread === "finished" && !r.backgroundSubagents && !r.watching ? "finished" : r.status === "running" ? "working" : r.watching && !r.archived ? "watching" : r.scheduledAt !== undefined && !r.archived ? "scheduled" : undefined;
+
+/** What a closed runner still lists: Home's inbox kinds that want a look (`watching` and `scheduled` wait quietly). */
+const FOLDED: ReadonlySet<InboxKind> = new Set(["needs", "failed", "finished", "working"]);
+
+/**
+ * The sessions a closed runner group still shows under its header (SPEC §10), in the order given:
+ * those that need the person, are working, or finished (or failed) unread. Read and idle: gone.
+ */
+export const foldedRows = (list: Row[]): Row[] =>
+  list.filter((r) => {
+    const k = !r.missing && inboxKind(r);
+    return !!k && FOLDED.has(k);
+  });
+
+/** Sessions in the sidebar's Recent section: the newest few of a list (newest first, pinned and archived already out). */
+export const RECENT_ROWS = 5;
+export const recentRows = (list: Row[], n = RECENT_ROWS): Row[] => list.filter((r) => !r.archived && !r.pinned).slice(0, n);
+
 /**
  * Home's inbox (SPEC §10), across runners: what needs you (open requests, a TUI asking), then
  * failed and finished turns nobody has looked at, then what is working, then sessions with a
@@ -312,8 +333,7 @@ export function inbox(summaries: Record<string, SummaryState>): InboxRow[] {
   for (const r of rows(summaries)) {
     // A pinned session its runner can't find is only a saved row: never on Home.
     if (!listed(r) || r.missing) continue;
-    const kind: InboxKind | undefined =
-      (r.requests ?? 0) > 0 || r.status === "waiting" || (r.queuePaused && r.status === "idle") ? "needs" : r.unread === "failed" ? "failed" : r.unread === "finished" && !r.backgroundSubagents && !r.watching ? "finished" : r.status === "running" ? "working" : r.watching && !r.archived ? "watching" : r.scheduledAt !== undefined && !r.archived ? "scheduled" : undefined;
+    const kind = inboxKind(r);
     if (kind) out.push({ ...r, inbox: kind });
   }
   const rank: Record<InboxKind, number> = { needs: 0, failed: 1, finished: 2, working: 3, watching: 4, scheduled: 5 };

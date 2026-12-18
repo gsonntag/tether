@@ -20,6 +20,8 @@ import { assistantPart, blockText, goalMet, messageId, commandOutput, mergePart,
 
 /** The limit messages Claude Code writes itself ("You've hit your session limit · resets 8:40am (UTC)"). */
 const PLAN_LIMIT_TEXT = /^You['’]ve (?:hit|reached) your\b.*\blimit\b/;
+/** A subagent's failure that was the plan limit: "Agent terminated early due to an API error: You've hit your 5-hour limit". */
+const SUBAGENT_LIMIT_TEXT = /\bYou['’]ve (?:hit|reached) your\b.*\blimit\b/;
 
 /** What the stream needs from the driver around it. */
 export interface StreamHost {
@@ -97,6 +99,11 @@ export class ClaudeStream {
   private lastWatching = "[]";
   /** subagents that ended, by task id: frames still arriving (a stop's interrupt, a last tool result) land here, never reopening them */
   private endedAgents = new Map<string, Thread>();
+  /**
+   * Background subagents that failed with no reason yet, by task id: the notification after may say
+   * it was the plan limit. Kept past the turn's end (the notification can come after it); a few.
+   */
+  private failedBackground = new Map<string, Sink>();
   /** the main agent is on a turn: session_state_changed also stays running for background tasks */
   mainTurn = false;
   /** onlyBackground, as last reported */
@@ -404,7 +411,8 @@ export class ClaudeStream {
         if (["completed", "failed", "killed"].includes(m.patch?.status)) this.taskEnded(m.task_id, m.patch.status === "killed" ? "stopped" : m.patch.status, m.patch.error);
         return;
       case "task_notification":
-        this.taskEnded(m.task_id, m.status);
+        // A failed one's summary says why (the error): the plan limit's is told to the main session.
+        this.taskEnded(m.task_id, m.status, undefined, m.status === "failed" && typeof m.summary === "string" ? m.summary : undefined);
         return;
       case "background_tasks_changed":
         // The level signal: a background task no longer listed has ended, even if its edge was
@@ -537,21 +545,37 @@ export class ClaudeStream {
     else this.user(t, m);
   }
 
-  private taskEnded(taskId: string | undefined, status?: string, error?: string) {
+  private taskEnded(taskId: string | undefined, status?: string, error?: string, summary?: string) {
     if (!taskId) return;
+    // A background subagent the plan limit stopped: its main agent can resume it by its id (SPEC §10).
+    const bg = this.background.has(taskId);
+    const limited = status === "failed" && bg && [error, summary].some((x) => !!x && SUBAGENT_LIMIT_TEXT.test(x));
     this.running.delete(taskId);
     this.background.delete(taskId);
     // Not from `listed`: a subagent's notification can come while its own watchers still run, and
     // only the level says when they end.
     this.monitors.delete(taskId);
     const t = this.agents.get(taskId);
-    if (!t) return;
+    // Its failure came without a reason (task_updated), the limit's text on the notification after it.
+    if (!t) {
+      // Its failed notification (the only end that passes a summary) settles it.
+      const pending = summary === undefined ? undefined : this.failedBackground.get(taskId);
+      if (pending) {
+        this.failedBackground.delete(taskId);
+        if (SUBAGENT_LIMIT_TEXT.test(summary!)) pending.ended?.({ planLimit: true, resumeId: taskId });
+      }
+      return;
+    }
+    if (status === "failed" && bg && !limited) {
+      this.failedBackground.set(taskId, t.sink);
+      if (this.failedBackground.size > 50) this.failedBackground.delete(this.failedBackground.keys().next().value!);
+    }
     this.agents.delete(taskId);
     this.endedAgents.set(taskId, t);
     if (status === "failed") t.sink.event({ type: "msg", msg: notice(`n-${taskId}-end`, Date.now(), error ? `The subagent failed: ${error}` : "The subagent failed.", "error") });
     if (status === "stopped") t.sink.event({ type: "msg", msg: notice(`n-${taskId}-end`, Date.now(), "Stopped") });
     // Its card in the parent can still say running for a background agent: its result came early.
-    t.sink.ended?.();
+    t.sink.ended?.(limited ? { planLimit: true, resumeId: taskId } : undefined);
   }
 
   /** Everything is done: what was kept about ended subagents goes (a long session has hundreds). */

@@ -39,6 +39,8 @@ describe("access control", () => {
     expect(accessAllows("view", "openTerminal")).toBe(false);
     expect(accessAllows("view", "gitDiff")).toBe(false);
     expect(accessAllows("view", "readFile")).toBe(false);
+    // Images a reply names by a path on the runner (SPEC §10 Images on the runner): part of reading it; only what replies name.
+    expect(accessAllows("view", "localImage")).toBe(true);
 
     for (const op of MANAGE_OPS) {
       expect(accessAllows("view", op)).toBe(false);

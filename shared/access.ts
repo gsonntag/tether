@@ -29,6 +29,9 @@ export const VIEW_OPS: ReadonlySet<OpName> = new Set<OpName>([
   "spawnedFamily",
   // A short link's session (making one, linkFor, stores a code: not a view op).
   "resolveLink",
+  // An image a reply shows by a path on the runner (SPEC §10 Images on the runner): only one the session's messages name,
+  // only an image by its bytes (runner/src/modules/images says so). Part of reading the reply.
+  "localImage",
   // Never the git or files modules' ops: they read the session's folder itself, secrets too
   // (runner/src/modules/git and files say so). Nor the worktrees module's: workspaceInfo and
   // listWorktrees read the repo (its setup, branches, folders); starting a session (newSession,

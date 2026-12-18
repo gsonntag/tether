@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
-import { capEvent, capInput, capMessage, capPart, capRequest, capToolPatch, cutBytes, fetchFullPart, utf8Length, FRAME_BYTES_MAX, guardFrame, IMAGE_DATA_MAX, INPUT_JSON_MAX, INPUT_STRING_MAX, MESSAGE_BYTES_MAX, newestPage, PAGE_BYTES_MAX, partChunk, PART_CHUNK_MAX, PART_TEXT_MAX } from "./limits";
+import { capEvent, capInput, capMessage, capPart, capRequest, capToolPatch, cutBytes, cutBytesEnd, fetchFullPart, utf8Length, FRAME_BYTES_MAX, guardFrame, IMAGE_DATA_MAX, INPUT_JSON_MAX, INPUT_STRING_MAX, MESSAGE_BYTES_MAX, newestPage, PAGE_BYTES_MAX, partChunk, PART_CHUNK_MAX, PART_TEXT_MAX } from "./limits";
 import { stripControls } from "./limits";
 import type { Msg, Part, ToolPart } from "./transcript";
 
 test("big text, tool output and images are cut short and marked with their full length", () => {
   const big = "x".repeat(PART_TEXT_MAX + 10);
-  expect(capPart({ type: "text", text: big })).toEqual({ type: "text", text: big.slice(0, PART_TEXT_MAX), truncated: big.length });
+  expect(capPart({ type: "text", text: big })).toEqual({ type: "text", text: big.slice(10), truncated: big.length, cutStart: true });
+  expect(capPart({ type: "thinking", text: big })).toEqual({ type: "thinking", text: big.slice(10), truncated: big.length, cutStart: true });
   const tool = capPart({ type: "tool", id: "t", name: "Bash", kind: "shell", input: {}, status: "done", output: big });
-  expect(tool).toMatchObject({ output: big.slice(0, PART_TEXT_MAX), truncated: big.length });
+  expect(tool).toMatchObject({ output: big.slice(10), truncated: big.length, cutStart: true });
   const img = "a".repeat(IMAGE_DATA_MAX + 1);
   expect(capPart({ type: "image", mimeType: "image/png", data: img })).toEqual({ type: "image", mimeType: "image/png", data: "", truncated: img.length });
   const small = { type: "text" as const, text: "hi" };
@@ -74,12 +75,18 @@ test("tool patch events are capped", () => {
   expect(e).toMatchObject({ patch: { truncated: 20 * MB, inputTruncated: true } });
 });
 
-test("a message with very many parts keeps the first ones up to the budget and marks the rest", () => {
+test("a message with very many parts keeps the newest ones up to the budget and marks the older", () => {
   const parts: Part[] = Array.from({ length: 400 }, (_, i) => ({ type: "text", text: `${i}`.padEnd(60 * 1024, "-") }));
   const msg = capMessage({ id: "m", role: "assistant", ts: 0, parts });
   expect(bytes(msg)).toBeLessThan(MESSAGE_BYTES_MAX + 70 * 1024);
-  expect(msg.parts.length + msg.partsOmitted!).toBe(400);
-  expect((msg.parts[0] as any).text.startsWith("0-")).toBe(true);
+  expect(msg.partsOmitted).toBeUndefined();
+  expect(msg.parts.length + msg.partsBefore!).toBe(400);
+  // The newest part is there, and parts[0] is the message's part `partsBefore`.
+  expect((msg.parts.at(-1) as any).text.startsWith("399-")).toBe(true);
+  expect((msg.parts[0] as any).text.startsWith(`${msg.partsBefore}-`)).toBe(true);
+  // Capped again (a message already capped), it counts on from its own partsBefore.
+  const again = capMessage({ ...msg, parts: [...msg.parts, ...msg.parts] });
+  expect(again.partsBefore! + again.parts.length).toBe(msg.partsBefore! + 2 * msg.parts.length);
   // A page of such messages stays within the page budget.
   const page = newestPage(Array.from({ length: 10 }, (_, i) => ({ id: `m${i}`, role: "assistant" as const, ts: 0, parts })), 50);
   expect(bytes(page.messages)).toBeLessThan(PAGE_BYTES_MAX + MESSAGE_BYTES_MAX);
@@ -123,6 +130,25 @@ test("the frame guard turns oversized results into errors and events into resync
 });
 
 // ---------- P1 carry-over fixes ----------
+
+test("the newest parts are what a message over the budget keeps", () => {
+  const img = (c: string): Part => ({ type: "image", mimeType: "image/png", data: c.repeat(600 * 1024) });
+  const msg = capMessage({ id: "m", role: "assistant", ts: 0, parts: [img("a"), img("b")] });
+  expect(msg.partsBefore).toBe(1);
+  expect(msg.parts).toEqual([img("b")]);
+});
+
+test("a cut keeps the end, from a line start near its front, never splitting a pair", () => {
+  expect(cutBytesEnd("😀😀", 5)).toBe("😀");
+  expect(cutBytesEnd("abc", 10)).toBe("abc");
+  expect(cutBytesEnd("aaaa\nbbbb", 7)).toBe("bbbb");
+  // No line start near the front: cut mid-line.
+  const long = "x".repeat(5000) + "\n" + "y".repeat(100);
+  expect(cutBytesEnd(long, 3000)).toBe(long.slice(-3000));
+  // A part's cut starts at the line after the cut, the newest text whole.
+  const text = "a".repeat(100) + "\n" + "z".repeat(PART_TEXT_MAX - 50);
+  expect(capPart({ type: "text", text })).toEqual({ type: "text", text: "z".repeat(PART_TEXT_MAX - 50), truncated: text.length, cutStart: true });
+});
 
 test("caps measure UTF-8 bytes, not characters", () => {
   // 30 K three-byte characters: 90 KB, over the 64 KB cap though only 30 K characters long.

@@ -7,14 +7,17 @@
 // NO_PIN=1 is a runner from before pinSession (no pin buttons);
 // NO_SPAWNED=1 one from before spawnedFamily (sessions an agent started don't show under it);
 // NO_STEPS=1 one from before checkpoint steps (turns only, no ⋯ on tool cards).
+// FAKE_LOCAL_IMAGE=/tmp/x.png adds an Antigravity session whose reply names that image by its path
+// (and a link to it, and one that isn't there): `localImage` reads it as a real runner does
+// (runner/src/modules/images); NO_LOCAL_IMAGES=1 is a runner from before it.
 // TETHER_TOKEN (default "dev") and RUNNER_HOME (default /home/me): for a local-mode server (the Mac
 // app's), whose tokens are per runner, with a second fake as the Local runner.
-// CONTEXT_USED=164000: every session's context in use (of 200k; from 70% the ring shows, and pressing
+// CONTEXT_USED=164000: every session's context in use (of 200k; the ring shows it, amber from 70%; pressing
 // it sends /compact, which compacts here: a notice, and the context drops).
 // FAKE_PEER_STARTS='[…]' (shared/peerLink.ts PeerStartRequest, or `1` for a canned one) puts hello's
 // `peerStarts`: starts agents on other computers asked for, for the Mac app's approval dialog;
-// answerPeerStart takes one off. runnerSettings answers peerAccess as a real runner does (runner-local:
-// "start", else "message", until set).
+// answerPeerStart takes one off. runnerSettings answers peerAccess as a real runner does ("none"
+// until set).
 // FAKE_UPSTREAMS='[{"kind":"cloud","label":"…","connected":true}]' puts hello's `upstreams` (the other
 // servers a runner also serves), FAKE_BUILD='{"commit":"…","date":"…","dirty":false,"behind":3}' its build.
 //
@@ -29,9 +32,13 @@
 // the Changes pane (git diff, status, checkpoints, PR), the Files tab, project shells (a terminal
 // with canned output), and every Settings page. Nothing here runs a harness, git or a shell.
 
+import { homedir } from "node:os";
 import { Connection } from "../runner/src/core/connection";
+import { readLocalImage } from "../runner/src/modules/images/read";
 import type { CheckpointInfo, CheckpointList, CheckpointStep, RestoreNote, ToolCheckpoint } from "../shared/checkpoints";
-import { restoreNoteLine, withRestoreNote } from "../shared/restoreNote";
+import { restoreNoteLine, withRestoreNote, withSubagentsNote } from "../shared/restoreNote";
+import { tetherOrigin } from "../shared/fromTether";
+import { fallbackContinueText, stoppedSubagentsLine } from "../runner/src/core/live";
 import { commandMenu, TETHER_NAMES, tetherRoute, type HarnessCommand } from "../shared/commands";
 import type { AccountSource, BillingSource, CredentialStatus, SourceChoices } from "../shared/credentials";
 import type { FallbackChain, FallbackPreset, FallbackSetup } from "../shared/fallbackChain";
@@ -45,7 +52,7 @@ import type { MoveOptions } from "../shared/move";
 import { PROTOCOL_VERSION, type RunnerSettings, type ShellInfo, type SummaryUpdate } from "../shared/protocol";
 import type { Billing, HarnessCapabilities, HarnessId, LiveState, ModelList, Msg, Part, PlanUsage, QueuedMessage, Request, SessionEvent, SessionSummary, ToolPart } from "../shared/transcript";
 import { addTotals, emptyTotals, USAGE_DAYS_MAX, type UsageReport, type UsageTotals } from "../shared/usage";
-import { defaultPeerAccess, type PeerStartRequest } from "../shared/peerLink";
+import { peerAccessOf, type PeerStartRequest } from "../shared/peerLink";
 
 const url = process.env.TETHER_URL ?? "http://127.0.0.1:8791";
 const runnerId = process.argv[2] ?? "fake";
@@ -475,6 +482,32 @@ add({ id: queueId, title: "Migrate the settings store to SQLite", projectPath: P
   ],
 });
 sessions.get(queueId)!.messages.at(-1)!.streaming = true;
+
+// The plan limit on a fallback chain (SPEC §10): Claude Code's limit reply is its text and its error,
+// shown once; background subagents the limit stopped are listed in Tether's continue (claude:limit-1),
+// or in a line in front of your resent message (claude:limit-2).
+const LIMIT = "You've hit your 5-hour limit · resets 7:30am (UTC)";
+const STOPPED = [
+  { childId: "claude:limit-1/a1", title: "Audit the auth middleware", agentType: "general-purpose", resumeId: "a4c1f09e2b7d35a18" },
+  { childId: "claude:limit-1/a2", title: "Write tests for token refresh", agentType: "general-purpose", resumeId: "a9e27b10c4f8d6e53" },
+];
+const hop = (text: string): Msg => ({ id: `n-${id("h")}`, role: "notice", level: "info", ts: now - 60_000, parts: [{ type: "text", text }] });
+add({ id: "claude:limit-1", title: "Harden the auth flow", projectPath: P, updatedAt: now - 60_000 }, [
+  user("Harden the auth flow: audit the middleware and add tests for token refresh, in parallel.", now - 400_000),
+  asst([tool("Agent", "agent", { description: "Audit the auth middleware", run_in_background: true }, "Async agent launched successfully."), tool("Agent", "agent", { description: "Write tests for token refresh", run_in_background: true }, "Async agent launched successfully."), { type: "text", text: "Both subagents are working in the background." }], now - 390_000),
+  { id: id("a"), role: "assistant", ts: now - 70_000, model: "claude-haiku-5-5", parts: [{ type: "text", text: LIMIT }], error: LIMIT },
+  hop("Step 1 hit its limit. Switched to step 2 · Claude (work). The turn already acted, so Tether asked it to continue where it stopped and resume the 2 background subagents the limit stopped."),
+  // As the store reads it (adapters/claude/content.ts): Tether's, its marker off.
+  { ...user(tetherOrigin(fallbackContinueText(STOPPED))!.text, now - 59_000), origin: { kind: "tether" } },
+  asst([{ type: "text", text: "Resuming both subagents with SendMessage; their work so far is saved." }], now - 58_000),
+]);
+add({ id: "claude:limit-2", title: "Status of the auth work", projectPath: P, updatedAt: now - 50_000 }, [
+  user("How are the two subagents doing?", now - 80_000),
+  { id: id("a"), role: "assistant", ts: now - 79_000, model: "claude-haiku-5-5", parts: [{ type: "text", text: LIMIT }], error: LIMIT },
+  hop("Step 1 hit its limit. Switched to step 2 · Claude (work). Resending your message, with a note on the 2 background subagents the limit stopped."),
+  user(withSubagentsNote(stoppedSubagentsLine(STOPPED), "How are the two subagents doing?"), now - 59_000),
+  asst([{ type: "text", text: "The plan limit stopped both; I'm resuming them now." }], now - 58_000),
+]);
 
 // Home's inbox: a finished turn and a failed one nobody has looked at, and one watching a build.
 add({ id: "claude:done-1", title: "Bump dependencies and fix the type errors", projectPath: "/home/me/code/api", updatedAt: now - 12 * 60_000, unread: "finished" }, [
@@ -1021,6 +1054,7 @@ const conn = new Connection({
     gitActions: true,
     agentDiff: true,
     files: true,
+    ...(process.env.NO_LOCAL_IMAGES ? {} : { localImages: true }),
     archiveWorktree: true,
     ...(process.env.NO_FOLDER_COMMANDS ? {} : { folderCommands: true }),
     // So Settings → Azure offers Copy (a well-formed key; nothing is ever sealed with it here).
@@ -1103,6 +1137,18 @@ const MODELS: ModelList = {
   ],
 };
 
+// Images a reply names by a path here (SPEC §10 "Images on the runner").
+const localImage = process.env.FAKE_LOCAL_IMAGE;
+if (localImage) {
+  const name = localImage.slice(localImage.lastIndexOf("/") + 1);
+  add({ id: "antigravity:images-1", harness: "antigravity", title: "Foliation logo concepts", projectPath: "/home/me/code/foliation", updatedAt: now - 30_000 }, [
+    user("Make four logo concepts for Foliation and show me them in a grid."),
+    asst([
+      { type: "text", text: `Here are the four concepts in one grid:\n\n![Foliation logo concepts 1–4](${localImage})\n\nThe full-size file: [${name}](${localImage})\n\nAn earlier draft I deleted: ![First draft](${localImage.replace(/(\.[a-z]+)$/i, "_old$1")})` },
+    ]),
+  ]);
+}
+
 async function handle(op: string, a: any): Promise<unknown> {
   switch (op) {
     case "ping":
@@ -1164,6 +1210,11 @@ async function handle(op: string, a: any): Promise<unknown> {
       if (i < 0) throw new Error("That message is gone.");
       await Bun.sleep(300);
       return newestPage(s.messages.slice(0, i), a.limit ?? 50);
+    }
+    case "localImage": {
+      if (process.env.NO_LOCAL_IMAGES) throw new Error("Unknown op: localImage");
+      const s = get(a.sessionId);
+      return readLocalImage({ src: a.src, folder: s.summary.projectPath, home: homedir(), messages: s.messages, offset: a.offset, version: a.version });
     }
     case "fullPart": {
       const m = get(a.sessionId).messages.find((x) => x.id === a.msgId);
@@ -1633,10 +1684,10 @@ async function handle(op: string, a: any): Promise<unknown> {
     case "renameHarnessAccount":
       return { ...LOGINS.claude, displayName: a.displayName };
     case "runnerSettings":
-      return { ...settings, peerAccess: settings.peerAccess ?? defaultPeerAccess(runnerId) };
+      return { ...settings, peerAccess: peerAccessOf(settings.peerAccess), peerOptIn: true };
     case "setRunnerSettings":
       settings = { ...settings, ...a };
-      return { ...settings, peerAccess: settings.peerAccess ?? defaultPeerAccess(runnerId) };
+      return { ...settings, peerAccess: peerAccessOf(settings.peerAccess), peerOptIn: true };
     case "answerPeerStart":
       peerStarts = peerStarts.filter((p) => p.id !== a.id);
       conn.send({ t: "hello", runner: await (conn as any).opts.hello() });

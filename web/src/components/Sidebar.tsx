@@ -7,7 +7,7 @@ import { useAppShellMobile } from "@astryxdesign/core/AppShell";
 import { BarsArrowDownIcon, CheckIcon, ChevronRightIcon, Cog6ToothIcon, FolderIcon, HomeIcon, MagnifyingGlassIcon, PlusIcon, ServerIcon, UserCircleIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { rpc } from "../connection";
 import { navigate, useRoute } from "../route";
-import { archivedSessions, folderChain, folderRows, folderTree, nodeOpen, projectOf, revealIn, foldWorktrees, folderName, inProject, isHomeChat, listed, mergeRows, recentSessions, splitPinned, waitingOn, type FolderNode, type Row, type TreeSort } from "../sessionList";
+import { archivedSessions, folderChain, folderRows, folderTree, foldedRows, nodeOpen, projectOf, recentRows, revealIn, foldWorktrees, folderName, inProject, isHomeChat, listed, mergeRows, recentSessions, splitPinned, waitingOn, type FolderNode, type Row, type TreeSort } from "../sessionList";
 import { activeRunnerFilter, aggregateProjects } from "../runnerFilter";
 import { avatarSrc } from "../avatar";
 import { canPin } from "../runners";
@@ -35,6 +35,7 @@ const PAGE = 40;
 const TREE_KEY = "tether.sidebar.tree";
 const SORT_KEY = "tether.sidebar.sort";
 const ARCHIVED_KEY = "tether.sidebar.archived";
+const RECENT_KEY = "tether.sidebar.recent";
 const readJson = <T,>(key: string, fallback: T): T => {
   try {
     const raw = localStorage.getItem(key);
@@ -96,6 +97,8 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
     });
   const [archivedOpen, setArchivedOpenState] = useState<boolean>(() => readJson(ARCHIVED_KEY, false));
   const setArchivedOpen = (on: boolean) => (setArchivedOpenState(on), writeJson(ARCHIVED_KEY, on));
+  const [recentOpen, setRecentOpenState] = useState<boolean>(() => readJson(RECENT_KEY, true));
+  const setRecentOpen = (on: boolean) => (setRecentOpenState(on), writeJson(RECENT_KEY, on));
   const close = () => useStore.setState({ sidebarOpen: false });
   const hidden = useStore((s) => s.sidebarHidden);
   const online = runners.filter((r) => r.online);
@@ -160,6 +163,8 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
   // Pinned sessions sit above the tree; a search or a folder lists everything as one list.
   const { pinned, rest } = useMemo(() => (q || filter ? { pinned: [], rest: rows } : splitPinned(rows)), [rows, q, filter]);
   const archived = useMemo(() => (q || filter ? [] : archivedSessions(summaries, activeRunner)), [summaries, q, filter, activeRunner]);
+  // Recent: the newest few across runners, above the tree (they're in the tree too).
+  const recent = useMemo(() => (q || filter ? [] : recentRows(rest)), [rest, q, filter]);
 
   // The tree: a runner level only when there's more than one runner to tell apart.
   const treeRunners = useMemo(() => {
@@ -175,6 +180,8 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
     const all = Object.values(summaries).flatMap((x) => Object.values(x.sessions));
     return treeRunners.map((r) => ({
       runner: r,
+      // Closed, a runner still lists what's working, needs the person, or finished unread.
+      folded: foldedRows(rowsBy.get(r.id) ?? []),
       // A worktree folder a session is in shows under its main checkout, as the lists group it.
       folders: folderTree(rowsBy.get(r.id) ?? [], foldWorktrees(aggregateProjects(projectsBy, r.id), all).slice(0, 30), sort, r.userHome),
     }));
@@ -264,13 +271,17 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
     );
   };
 
-  /** `grouped`: under its folder in the tree, so the row leaves the folder out. */
-  const sessionRow = (r: Row, grouped = false) => {
+  /**
+   * `grouped`: under its folder in the tree, so the row leaves the folder out. `underRunner`: under
+   * its closed runner, so the row leaves the runner out. `noChildren`: Recent's copy of a row, whose
+   * subagents show under the tree's.
+   */
+  const sessionRow = (r: Row, { grouped = false, underRunner = false, noChildren = false } = {}) => {
     const isExp = !!expanded && r.runnerId === expanded.runnerId && r.id === expanded.sessionId;
     return (
       <Fragment key={`${r.runnerId}:${r.id}`}>
-        <SessionRow row={r} now={now} selected={isExp && !selParent} runnerLabel={!grouped && showRunners ? runnerName(r.runnerId) : undefined} canPin={canPin(runners, r.runnerId)} hideProject={grouped} />
-        {isExp && childRows()}
+        <SessionRow row={r} now={now} selected={isExp && !selParent} runnerLabel={!grouped && !underRunner && showRunners ? runnerName(r.runnerId) : undefined} canPin={canPin(runners, r.runnerId)} hideProject={grouped} />
+        {isExp && !noChildren && childRows()}
       </Fragment>
     );
   };
@@ -314,7 +325,7 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
         </div>
         {isOpen && (
           <div className="t-tree-children">
-            {few.map((r) => sessionRow(r, true))}
+            {few.map((r) => sessionRow(r, { grouped: true }))}
             {total > few.length && (
               <button type="button" className="t-more t-tree-more" onClick={() => openFolder(f.path)}>
                 All {total} sessions
@@ -325,6 +336,14 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
         )}
       </div>
     );
+  };
+
+  /** Whether the tree below shows this row (its runner and folders open, or listed under its closed runner): its subagents show there, not in Recent. */
+  const inTree = (r: Row) => {
+    const t = tree.find((x) => x.runner.id === r.runnerId);
+    if (!t) return false;
+    if (showRunners && !nodeOpen(open[`runner:${r.runnerId}`])) return t.folded.includes(r);
+    return chainOf(r.runnerId, projectOf(r)).every((k) => nodeOpen(open[k]));
   };
 
   const needsYou = (id: string) => waitingOn(summaries, id).length;
@@ -425,6 +444,18 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
             </>
           )}
 
+          {recent.length > 0 && (
+            <div className="t-recent-section">
+              <button type="button" className="t-list-head t-list-toggle" aria-expanded={recentOpen} onClick={() => setRecentOpen(!recentOpen)}>
+                <span className={`t-tree-chev${recentOpen ? " open" : ""}`} aria-hidden="true">
+                  <Icon icon={ChevronRightIcon} size="sm" />
+                </span>
+                <span className="t-grow">Recent</span>
+              </button>
+              {recentOpen && <div className="t-rows">{recent.map((r) => sessionRow(r, { noChildren: inTree(r) }))}</div>}
+            </div>
+          )}
+
           {q || filter ? (
             <>
               <div className="t-list-head">
@@ -465,7 +496,7 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
               <div className="t-tree">
                 {!online.length && !rest.length && <div className="t-empty-line">No runner connected.</div>}
                 {online.length > 0 && (!showRunners || !desktopHosts) && !rest.length && !tree.some((t) => t.folders.length) && <div className="t-empty-line">{pinned.length ? "No other recent sessions." : "No sessions yet."}</div>}
-                {tree.map(({ runner, folders }) => {
+                {tree.map(({ runner, folders, folded }) => {
                   if (!showRunners) return <Fragment key={runner.id}>{folders.map((f) => folder(runner.id, f, !!runner.online))}</Fragment>;
                   const key = `runner:${runner.id}`;
                   const isOpen = nodeOpen(open[key]);
@@ -478,13 +509,15 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
                     // sessions this page still has from before are grayed until it's back.
                     const wait = hostWait(host, runner.online);
                     const waitLine = wait && (isOpen ? wait.kind !== "off" || !folders.length : wait.kind === "connecting" || wait.kind === "failed");
+                    const showFolded = !isOpen && folded.length > 0;
                     return (
                       <div className="t-tree-runner" key={runner.id}>
                         <HostRow host={host} open={isOpen} onToggle={() => setOpen(key, !isOpen)} needs={needs} selected={route.page === "host" && route.hostId === host.id} onOpen={() => (setOpen(key, true), close())} onNew={runner.online ? () => newSessionDraft({ runnerId: runner.id }) : undefined} />
-                        {(isOpen || waitLine) && (
+                        {(isOpen || waitLine || showFolded) && (
                           <div className={`t-tree-children t-runner-children${wait ? " t-host-waiting" : ""}`}>
                             {waitLine && <HostWaitLine host={host} wait={wait} stale={isOpen && folders.length > 0} onOpen={close} />}
                             {isOpen && (folders.length ? folders.map((f) => folder(runner.id, f, !!runner.online)) : !wait && <div className="t-empty-line">{runner.online ? "No sessions yet." : "Not connected."}</div>)}
+                            {showFolded && folded.map((r) => sessionRow(r, { underRunner: true }))}
                           </div>
                         )}
                       </div>
@@ -504,7 +537,11 @@ function SidebarBody({ drawer }: { drawer?: boolean }) {
                         </button>
                         {runner.online && <AddButton label={`New session on ${runner.name || runner.id}`} onClick={() => newSessionDraft({ runnerId: runner.id })} />}
                       </div>
-                      {isOpen && <div className="t-tree-children t-runner-children">{folders.length ? folders.map((f) => folder(runner.id, f, !!runner.online)) : <div className="t-empty-line">{runner.online ? "No sessions yet." : "Offline."}</div>}</div>}
+                      {isOpen ? (
+                        <div className="t-tree-children t-runner-children">{folders.length ? folders.map((f) => folder(runner.id, f, !!runner.online)) : <div className="t-empty-line">{runner.online ? "No sessions yet." : "Offline."}</div>}</div>
+                      ) : (
+                        folded.length > 0 && <div className="t-tree-children t-runner-children t-runner-folded">{folded.map((r) => sessionRow(r, { underRunner: true }))}</div>
+                      )}
                     </div>
                   );
                 })}

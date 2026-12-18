@@ -93,6 +93,9 @@ describe("wire", () => {
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner })) as any).runner.checkpointSteps).toBeUndefined();
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, files: true } })) as any).runner.files).toBe(true);
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, files: "yes" } })) as any).runner.files).toBeUndefined();
+    // Images a reply names by a path on the runner (SPEC §10 Images on the runner): an older runner can't read them.
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, localImages: true } })) as any).runner.localImages).toBe(true);
+    expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, localImages: "yes" } })) as any).runner.localImages).toBeUndefined();
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, pinning: true } })) as any).runner.pinning).toBe(true);
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, pinning: "yes" } })) as any).runner.pinning).toBeUndefined();
     expect((parseRunnerMessage(JSON.stringify({ t: "hello", runner: { ...runner, spawnedFamily: true } })) as any).runner.spawnedFamily).toBe(true);

@@ -29,6 +29,7 @@ import type { FallbackChain, FallbackPreset, FallbackPresetEdit, FallbackSetup, 
 import type { RunnerGrant } from "./access";
 import type { HarnessCommand } from "./commands";
 import type { DirList, FileChanges, FileRead, FindResult } from "./files";
+import type { LocalImageRead } from "./localImages";
 import type { DiffScope, GitDiff } from "./gitDiff";
 import type { CheckpointList, CheckpointSteps, RestoreResult, ToolCheckpoint } from "./checkpoints";
 import type { GitActionResult, GitDraft, GitStatus, PrLookup } from "./gitActions";
@@ -120,6 +121,8 @@ export interface RunnerInfo {
   checkpointSteps?: boolean;
   /** it has the files module (listDir, readFile, findFiles, fileChanges: the Changes pane's Files tab). Absent: an older runner */
   files?: boolean;
+  /** it takes `localImage` (SPEC §10 "Images on the runner": images a reply names by a path here). Absent: an older runner */
+  localImages?: boolean;
   /** it takes `pinSession` (SPEC §10 Pinning). Absent: a runner from before it, and no pin buttons */
   pinning?: boolean;
   /** it takes `spawnedFamily` (SPEC §6a: sessions an agent started show as its children). Absent: an older runner, or peers off */
@@ -189,6 +192,12 @@ export interface RunnerSettings {
    * app's Settings → Runners). Kept only when set; `runnerSettings` answers the level in force.
    */
   peerAccess?: PeerAccess;
+  /**
+   * In `runnerSettings`' answer only: this runner keeps cross-computer access off until the person
+   * picks a level. Absent: a runner from before, whose unset level was on (the Mac: start, a host:
+   * message), so the card warns.
+   */
+  peerOptIn?: true;
 }
 
 export interface User {
@@ -291,7 +300,8 @@ export interface Ops {
   subscribe: { args: { sessionId: string; limit?: number }; result: SessionSnapshot };
   /**
    * A part in full, when a snapshot or event cut it short (`truncated`, `inputTruncated`) or left
-   * it out (`partsOmitted`). It comes as a slice of its JSON from `offset`, at most about 1 MB per
+   * it out (`partsBefore`; `partsOmitted` from older runners). `part` counts the whole message. It
+   * comes as a slice of its JSON from `offset`, at most about 1 MB per
    * answer: ask again from `offset + chunk.length` until `done`, then parse the joined string
    * (shared/limits.ts `partChunk`).
    */
@@ -360,6 +370,8 @@ export interface Ops {
   listDir: { args: { sessionId: string; path: string; hidden?: boolean }; result: DirList };
   /** a file in the session's folder: text, an image (base64) or "binary"; over 1 MB `tooBig` unless `head` (a text file's first 1 MB). Read-only, only inside */
   readFile: { args: { sessionId: string; path: string; maxBytes?: number; head?: boolean }; result: FileRead };
+  /** an image the session's messages name by a path on the runner, LOCAL_IMAGE_CHUNK bytes from `offset` (later chunks: the first's `version`) */
+  localImage: { args: { sessionId: string; src: string; offset?: number; version?: string }; result: LocalImageRead };
   /** files in the session's folder whose path matches `query` (the Files tab's filter), best first. gitignored ones never. The folder's list is kept 5 s; `fresh` lists it again */
   findFiles: { args: { sessionId: string; query: string; hidden?: boolean; fresh?: boolean }; result: FindResult };
   /** the session folder's files that differ from HEAD (git status: modified, added, untracked, renamed, deleted), for the Files tab's marks. Read-only, only inside; outside a repo `repo: false` and none */
