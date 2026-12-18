@@ -555,13 +555,20 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   overflow: hidden;
 }
 .t-row-meta > * { flex: none; }
+/* A subagent's type, in the meta (it isn't where the session is): cut if the meta runs out of room. */
+.t-row-meta .t-proj {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* The row's end: the folder beside the time, as before; with no folder, the time alone. */
 .t-row-line > .t-row-meta { margin-left: auto; }
 .t-row-line > .t-row-where { margin-left: auto; }
 .t-row-line > .t-row-where:not(:empty) + .t-row-meta { margin-left: 0; }
 .t-row-line.t-editing > .t-row-title { flex: 1 1 auto; }
 .t-row-line.t-editing > .t-row-where { display: none; }
-/* Where the session is: its folder (and branch, or who started it). From nothing, it grows into what
+/* Where the session is: its folder (and a worktree's branch). From nothing, it grows into what
    the title leaves, up to its text: it truncates, then vanishes, before the title is cut. The computer
    is in the row's tooltip; on touch (no tooltip) it shows here too, after the folder, getting only
    what the folder leaves in turn. */

@@ -28,6 +28,10 @@ test("no pin button on a runner from before pinSession or a subagent; an archive
   expect(render(row(), false)).not.toContain("t-row-pin");
   expect(render(row({ archived: true }))).toContain("t-row-pin");
   expect(renderToStaticMarkup(<SessionRow row={row({ parentSessionId: "claude:b" })} now={2} selected={false} child canPin />)).not.toContain("t-row-pin");
+  // a subagent's type stays in the meta; it has no folder
+  const sub = renderToStaticMarkup(<SessionRow row={row({ parentSessionId: "claude:b", agentType: "Explore" })} now={2} selected={false} child />);
+  expect(sub).toContain('<span class="t-row-where"></span>');
+  expect(sub.slice(sub.indexOf('class="t-row-meta"'))).toContain('<span class="t-proj">Explore</span>');
 });
 
 test("a pinned session its runner can't find: dimmed, marked, no archive, still unpinnable", () => {
@@ -167,6 +171,8 @@ test("a row that failed and is watching says both", () => {
 test("a session an agent on another computer started says so in the sidebar", () => {
   const html = render(row({ startedFrom: { runnerId: "runner-dev", computer: "dev", sessionId: "claude:d1@runner-dev", title: "Fix", approved: true } }));
   expect(html).toContain('title="Started by an agent on dev">from dev</span>');
+  // in the meta, which never gives way to the title (unlike the folder)
+  expect(html.slice(html.indexOf('class="t-row-meta"'))).toContain("from dev");
   expect(render(row())).not.toContain("Started by an agent");
 });
 
