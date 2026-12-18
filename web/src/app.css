@@ -487,6 +487,14 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   box-sizing: border-box;
   pointer-events: none;
 }
+/* The row's one line: it never wraps (an error line below it does), so its items shrink instead. */
+.t-row-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 100%;
+  min-width: 0;
+}
 .t-row.selected { background: var(--t-accent-surface); }
 .t-row.selected .t-row-title { color: var(--t-text); font-weight: 610; }
 .t-row-lead {
@@ -506,8 +514,11 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   border-bottom: 1px solid var(--t-faint);
   border-bottom-left-radius: 3px;
 }
+/* Sized by its text, never grown: the folder (.t-row-where) only gets the room the title leaves, so
+   it is gone before the title loses a letter. (Shrink weights can't promise that: the title would
+   still take a fraction of a pixel and show an ellipsis.) While renaming, the input takes the line. */
 .t-row-title {
-  flex: 1 1 0;
+  flex: 0 1 auto;
   min-width: 0;
   display: block;
   font-size: 12px;
@@ -544,12 +555,44 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   overflow: hidden;
 }
 .t-row-meta > * { flex: none; }
+/* A subagent's type, a worktree's branch (what tells it from the main checkout under its folder): in
+   the meta, which keeps its room; cut only past the meta's max-width. */
 .t-row-meta .t-proj {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The row's end: the folder beside the time, as before; with no folder, the time alone. */
+.t-row-line > .t-row-meta { margin-left: auto; }
+.t-row-line > .t-row-where { margin-left: auto; }
+.t-row-line > .t-row-where:not(:empty) + .t-row-meta { margin-left: 0; }
+.t-row-line.t-editing > .t-row-title { flex: 1 1 auto; }
+.t-row-line.t-editing > .t-row-where { display: none; }
+/* Where the session is: its folder. From nothing, it grows into what
+   the title leaves, up to its text: it truncates, then vanishes, before the title is cut. The computer
+   is in the row's tooltip; on touch (no tooltip) it shows here too, after the folder, getting only
+   what the folder leaves in turn. */
+.t-row-where {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 0;
+  max-width: max-content;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 10px;
+  color: var(--t-quiet);
+  white-space: nowrap;
+}
+.t-row-where:empty { display: none; }
+.t-row-where > * {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.t-row-where > .t-row-host { flex: 1 1 0; max-width: max-content; }
 .t-row-meta .t-ago { font-variant-numeric: tabular-nums; min-width: 2.2em; text-align: right; }
 .t-row-meta .t-needs { color: var(--t-attention); font-weight: 600; }
 .t-row-meta .t-archived { color: var(--t-faint); }
@@ -618,7 +661,10 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   .t-row.t-pinned .t-row-pin { right: 3px; }
   .t-row.t-pinned .t-row-archive:not(.t-row-pin) { right: 27px; }
   .t-row.t-pinned .t-row-meta { margin-right: 26px; }
-  .t-row:hover .t-row-meta, .t-row:focus-within .t-row-meta { visibility: hidden; }
+  .t-row:hover .t-row-meta, .t-row:focus-within .t-row-meta,
+  .t-row:hover .t-row-where, .t-row:focus-within .t-row-where { visibility: hidden; }
+  /* A mouse: the computer is the row's tooltip, not on the row. */
+  .t-row-where > .t-row-host { display: none; }
 }
 /* busy: after the reveal rules, so they don't override it */
 .t-row .t-row-archive:disabled { cursor: default; opacity: 0.5; }
@@ -673,7 +719,7 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
 }
 /* a pinned session its runner can't find now: dimmed, not openable, still unpinnable */
 .t-row.t-missing, .t-row.t-missing .t-row-open { cursor: default; }
-.t-row.t-missing .t-row-title-text, .t-row.t-missing .t-row-meta, .t-row.t-missing .t-row-lead { opacity: 0.55; }
+.t-row.t-missing .t-row-title-text, .t-row.t-missing .t-row-where, .t-row.t-missing .t-row-meta, .t-row.t-missing .t-row-lead { opacity: 0.55; }
 .t-glyph {
   display: inline-flex;
   align-items: center;
