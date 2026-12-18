@@ -53,6 +53,14 @@ async function busyState({ client, status }) {
   return { known: false, why: "its runner is running but isn't connected to Tether" };
 }
 
+/**
+ * The quit dialog's line for a Mac on the web app (mac-web.cjs): stopping its runner takes it offline
+ * there too. Empty when it isn't on the web app.
+ */
+function webNote(onWeb, { stopLabel = 'Stop', computer = 'This Mac' } = {}) {
+  return onWeb ? `\n\n${stopLabel}: ${computer} goes offline in the web app until you open Tether again. Kept running, it stays there.` : '';
+}
+
 const CHOICES = ['stop', 'keep', 'cancel'];
 const BUTTONS = ['Stop sessions and quit', 'Keep running in background', 'Cancel'];
 /** When Tether can't tell what runs on This Mac (its runner isn't connected, or the list didn't come). */
@@ -140,4 +148,4 @@ async function quitFlow(d) {
   return 'quit';
 }
 
-module.exports = { isBusy, busySessions, busyState, describeBusy, quitFlow, CHOICES, BUTTONS, UNKNOWN_BUTTONS };
+module.exports = { isBusy, busySessions, busyState, describeBusy, quitFlow, webNote, CHOICES, BUTTONS, UNKNOWN_BUTTONS };

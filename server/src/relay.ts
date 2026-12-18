@@ -45,6 +45,12 @@ export interface RelayOptions {
   peerLinks?: boolean;
   /** runners' notifications go to the browsers that see them (the desktop app shows them). On in local mode. */
   appNotices?: boolean;
+  /**
+   * Runner ids never linked as peers: neither listed to others nor able to send or receive peer
+   * frames. The web app passes MAC_RUNNER_ID: only the Mac's own server guarantees which token holds
+   * that id, and runners trust it to start sessions without asking (shared/peerLink.ts).
+   */
+  unlinkedPeerIds?: readonly string[];
 }
 
 /** A browser socket's sign-in lasts this long from connecting, then as long as its latest ticket. */
@@ -84,6 +90,8 @@ interface BrowserConn {
   attaches: Set<string>;
   /** what this device looks at (presence) */
   presence?: { deviceId: string; runnerId?: string; sessionId?: string };
+  /** it asked for runners' notifications (`/api/ws?notices=1`: the desktop app's cloud bridge) */
+  notices?: boolean;
 }
 
 interface Pending {
@@ -113,6 +121,17 @@ export const logValue = (v: string, max = 80) =>
 
 const subKey = (runnerId: string, sessionId: string) => `${runnerId}\u0000${sessionId}`;
 const isTerminalOp = (op: string): op is (typeof TERMINAL_OPS)[number] => (TERMINAL_OPS as readonly string[]).includes(op);
+
+/**
+ * The web app's TETHER_PEER_LINKS: sessions on one person's runners reach each other through the web
+ * app only when it is "1" (opt in; unset or "0": off). Anything else throws (the server refuses to start).
+ */
+export function peerLinksFrom(env: Record<string, string | undefined>): boolean {
+  const v = env.TETHER_PEER_LINKS;
+  if (v === undefined || v === "" || v === "0") return false;
+  if (v === "1") return true;
+  throw new Error(`TETHER_PEER_LINKS must be "1" (on) or "0" (off; unset is off). Refusing to start.`);
+}
 
 export class Relay {
   private runners = new Map<string, RunnerConn>();
@@ -150,7 +169,10 @@ export class Relay {
     this.owners = opts.owners ?? null;
     this.peerLinks = !!opts.peerLinks;
     this.appNotices = !!opts.appNotices;
+    this.unlinked = new Set(opts.unlinkedPeerIds ?? []);
   }
+
+  private readonly unlinked: ReadonlySet<string>;
 
   private readonly peerLinks: boolean;
   private readonly appNotices: boolean;
@@ -161,7 +183,8 @@ export class Relay {
   private sendPeerRunners() {
     if (!this.peerLinks) return;
     for (const [id, r] of this.runners) {
-      const others = [...this.runners.values()].filter((o) => o.info.id !== id && this.sameTenant(r, o)).map((o) => ({ id: o.info.id, name: o.info.name }));
+      if (this.unlinked.has(id)) continue;
+      const others = [...this.runners.values()].filter((o) => o.info.id !== id && !this.unlinked.has(o.info.id) && this.sameTenant(r, o)).map((o) => ({ id: o.info.id, name: o.info.name }));
       const frame = JSON.stringify({ t: "peerRunners", runners: others } satisfies ServerToRunner);
       if (this.peersSent.get(id) === frame) continue;
       this.peersSent.set(id, frame);
@@ -242,9 +265,10 @@ export class Relay {
   /**
    * `viewerId`: the signed-in person's id (the identity token's sub), which renew tickets must match.
    * `role`: their Foliation role on the app; app owners manage every runner (without an owner map).
+   * `notices`: runners' notifications go to this socket even where appNotices is off (app.ts decides who may ask).
    */
-  addBrowser(sock: Socket, user: User, protocol: number, viewerId = "", role = "owner") {
-    const b: BrowserConn = { viewerId, email: user.email, role, deadline: this.now() + this.reauthMs, subs: new Map(), attaches: new Set() };
+  addBrowser(sock: Socket, user: User, protocol: number, viewerId = "", role = "owner", opts: { notices?: boolean } = {}) {
+    const b: BrowserConn = { viewerId, email: user.email, role, deadline: this.now() + this.reauthMs, subs: new Map(), attaches: new Set(), ...(opts.notices ? { notices: true } : {}) };
     this.browsers.set(sock, b);
     this.out(sock, { t: "hello", user, protocol, ...(this.push ? { push: { publicKey: this.push.publicKey } } : {}), ...(this.build ? { build: this.build } : {}) });
     this.out(sock, { t: "runners", runners: this.runnerList(b) });
@@ -418,6 +442,12 @@ export class Relay {
     return false;
   }
 
+  /** Whether this browser socket is connected and its sign-in hasn't run out (the cloud bridge asks before forwarding). */
+  signedIn(sock: Socket): boolean {
+    const b = this.browsers.get(sock);
+    return !!b && this.now() < b.deadline;
+  }
+
   /** Closes every browser socket whose sign-in wasn't renewed in time (app.ts calls this often). */
   sweep() {
     const now = this.now();
@@ -477,18 +507,19 @@ export class Relay {
         return;
       }
       case "notify": {
-        if (!this.appNotices) return;
         const r = this.runners.get(runnerId)!;
         const frame = JSON.stringify({ t: "notify", runnerId, n: m.n } satisfies ServerToBrowser);
-        for (const [s, b] of this.browsers) if (this.access(b, r)) this.raw(s, frame);
+        // Local mode: every browser that sees the runner. Otherwise only sockets that asked (?notices=1).
+        for (const [s, b] of [...this.browsers]) if ((this.appNotices || b.notices) && this.access(b, r)) this.raw(s, frame);
         return;
       }
       case "peer": {
         // Only between runners of one person, and only where peer links are on; anything else answers like an offline runner.
         const from = this.runners.get(runnerId)!;
         const to = this.runners.get(m.to);
-        if (this.peerLinks && to && to !== from && this.sameTenant(from, to)) return this.out(to.sock, { t: "peer", from: runnerId, m: m.m });
-        if (m.m.k === "req") this.out(sock, { t: "peer", from: m.to, m: { k: "res", rid: m.m.rid, ok: false, error: this.peerLinks ? "That computer isn't connected." : "Sessions on other computers can be reached only through Tether on your Mac." } });
+        const linked = this.peerLinks && !this.unlinked.has(runnerId) && !this.unlinked.has(m.to);
+        if (linked && to && to !== from && this.sameTenant(from, to)) return this.out(to.sock, { t: "peer", from: runnerId, m: m.m });
+        if (m.m.k === "req") this.out(sock, { t: "peer", from: m.to, m: { k: "res", rid: m.m.rid, ok: false, error: this.peerLinks ? "That computer isn't connected." : "Sessions on other computers can be reached only through Tether on your Mac, or through the web app once its owner turns peer links on (TETHER_PEER_LINKS=1)." } });
         return;
       }
     }

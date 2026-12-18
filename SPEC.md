@@ -108,6 +108,22 @@ signs afresh) every 2 minutes and sends it as `renew`. A socket without a valid 
 minutes is closed (`CLOSE_REAUTH`), so a revoked share loses access within minutes. A runner's
 service token named N may claim the runner id N or `N:*`; the original token `runner` may also
 claim any id not starting with `runner-` (`CLOSE_RUNNER_ID` otherwise; server/src/runnerIds.ts).
+An app user token (`tok`: `Authorization: Bearer fol_uat_…`, which Foliation's edge checks and turns
+into the person's identity) connects as that person, with their role and runner shares, and renews
+the same way; the Mac app's cloud bridge connects like this (§3a). A browser socket may ask for
+runners' `notify` frames with `/api/ws?notices=1`, which only owners and app user tokens get. The
+Mac app names each service token it makes after the runner it is for, so the rule above binds it:
+`runner-mac-<slug>` for a Mac on the web app, and an own-mode host's own runner id (a host whose id
+starts with `runner-mac-` becomes `runner-host-mac-…`, and one too long for a token name is cut, first). Only the app's owners and org admins
+can make service tokens in Foliation. With peer links on (`TETHER_PEER_LINKS`, §9a) the web
+app's relay forwards peer frames only between one person's runners, and never to or from `runner-local`: only
+the Mac's own server can say which token holds that id.
+
+**Who may connect to the Mac app** (local mode, §3a) doesn't change when it signs in with Foliation.
+The window proves itself with the per-launch key and runners with `runner-tokens.json`. The local
+server never checks a Foliation identity: `TETHER_LOCAL` with `FOLIATION_ISSUER` refuses to start.
+Signed in, the app's main process holds the Foliation login. The cloud bridge connects out to the web
+app as a client, and the web app's relay decides what that link may do.
 
 **One runner, several servers (opt-in).** A runner dials its one server (`TETHER_URL`, or
 `TETHER_URL_FILE`), and with `TETHER_UPSTREAMS_DIR` also every server named by an endpoint file in
@@ -122,7 +138,15 @@ links answer through the upstream they came on, and harness sign-in flows are ow
 it (a subscription records its upstream; older ones are the primary's). One upstream disconnecting
 drops only its own. Each server does its own
 access control; the runner trusts every upstream as fully as its primary. Hello's `upstreams` names
-the others (kind, label, connected), for owners only. Such a runner writes a non-secret discovery
+the others (kind, label, connected, and `error: "token_revoked"` for one whose server closed it with
+`4401`), for owners only. A `cloud` upstream with a `url` may carry its own `runnerId`
+(`runner-[a-z0-9-]{1,40}`, never `runner-local`) and `name`: that server knows the runner by them
+(hello, `ping`, and the id and app URL of pushes to devices that subscribed through it), so a Mac's
+runner is `runner-local` at home and `runner-mac-<slug>` on the web app. A name typed in Tether
+still wins everywhere (but not one an app wrote itself, `TETHER_DEFAULT_NAME`: the desktop app's
+"Local" gives way to the Mac's name on the web app); peers and the runner's own files keep the runner's id. A server that closes
+an upstream with `4401` (Foliation: `service_token_invalid`, a revoked service token) is redialed
+only every 5 minutes, and at once when its file holds a new token. Such a runner writes a non-secret discovery
 file, `~/.local/state/tether/runners/<runnerId>.json`, for desktop apps to find it. Without the
 folder nothing of this happens.
 
@@ -133,17 +157,22 @@ The connection's own events (`connected`, `disconnected`, `unwatched`, `viewers`
 
 ## 3a. The Mac app (`desktop/`)
 
-The same UI as the web app, with the Mac as the server and no Foliation. One repo: `desktop/` holds
-the Electron app; `server/`, `runner/` and `web/` are shared with the web app, which keeps working
-as it was. v1 covers this Mac and SSH hosts; no cloud runners or Foliation sign-in in the app.
+The same UI as the web app, with the Mac as the server; it needs no Foliation account. One repo:
+`desktop/` holds the Electron app; `server/`, `runner/` and `web/` are shared with the web app, which
+keeps working as it was. v1 covers this Mac and SSH hosts. Signing in with Foliation (optional,
+Settings → Foliation, below) adds the web app's computers through the cloud bridge. It can also put
+This Mac on the web app and move hosts there, with SSH as their fallback.
 
 ```
 Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1) on 127.0.0.1:<port>
                        ▲ ws (token)                     ▲ Unix socket (TETHER_LOCAL_SOCKET)
                  Local runner (~/.tether-desktop)       └── ssh -R ── SSH host's runner (~/.tether)
+Signed in with Foliation (optional):
+  local server ── cloud bridge (fol_uat_) ──► web app ◄── its runners, This Mac (runner-mac-…), moved hosts
 ```
 
-- **Local mode** (`server/src/local.ts`). No sign-in: the window holds a per-launch key as the
+- **Local mode** (`server/src/local.ts`). No sign-in, even with the app signed in with Foliation
+  ("Who may connect to the Mac app", §3): the window holds a per-launch key as the
   `tether_local_key` cookie, and the server answers only `127.0.0.1:<port>`/`localhost:<port>` with
   exactly that Origin. Runner tokens are in `runner-tokens.json` (mode 600: `app` and one token per
   runner, named after its id: `runner-<name>` for a runner the app installed, or an existing runner's
@@ -180,7 +209,8 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   runner's upstreams folder after checking it is a real folder of the user's with mode 700, the
   one the discovery file names, and that every folder above its real path is root's or the user's
   and writable by nobody else (it then works inside it by relative names and checks it again right
-  before the rename; a folder moved or replaced meanwhile gets nothing), and tunnels to its own `~/.tether/run/<instance>.sock`. It never
+  before the rename; a folder moved or replaced meanwhile gets nothing), and tunnels to its own `~/.tether/run/<instance>.sock`. Outside
+  the guided move to one runner (below, each step after a confirm and Enter) it never
   starts, stops, restarts, updates or removes that runner: its host page has no Update runner, its
   check before connecting only checks (a stopped runner is explained, with the command to run
   there), and Remove deletes only its own file and socket. The page says which other apps use the
@@ -218,6 +248,172 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
   with the system's notifications (`desktop/electron/notices.cjs`): when a session needs you,
   finishes or fails, and `notify_person` notes (§9a). Not shown while the window is in front on that
   session; clicking one opens it.
+- **The web app's computers in the window (cloud bridge, `server/src/cloudBridge.ts`).** Only while
+  `TETHER_LOCAL_CLOUD` names a valid Foliation sign-in file (`{url, token: "fol_uat_…", expiresAt,
+  macRunnerId?}`, mode 600, read again when it changes; the desktop app writes it after Settings →
+  Foliation's sign-in, below). For each window socket, and the app client's (the app's main process: it follows hosts
+  reached through Foliation and shows their notifications even with no window open), the local server opens one socket to the web
+  app, `/api/ws?notices=1` with `Authorization: Bearer fol_uat_…`, renewed through the web app's
+  `/api/ws-ticket` every 2 minutes. The bridge is a client: who may use the local server is still
+  local mode's alone, and the web app's relay does all access control. An rpc or presence for a runner
+  only the web app has goes there, everything else here. The web app's runners join the window's list
+  marked `via: "cloud"` (`RunnerInfo.via`, never from a runner); one on both shows once, from here,
+  marked `alsoVia: "cloud"` (the app's SSH fallback looks at it), and This Mac's own cloud entry (`runner-local`, `macRunnerId`) never shows. A runner that switches
+  sides is listed offline in one frame and online in the next (the window subscribes again); its
+  subscriptions and terminals on the old side end. The web app's hello is checked: another protocol
+  version hides its runners. The window and the app client get a `cloud` frame with the link's state
+  (`CloudLinkState`), and a `notice` the window shows as a banner when there is something to say: a
+  version mismatch (with the rebuild hint), a revoked sign-in (Foliation's 4401: nothing redials until
+  the file has another token), or a token Foliation refused (tried again after 5 minutes). A token past its `expiresAt` closes the
+  link until the app writes a fresh one. Without
+  the file nothing changes, not one frame.
+- **Sign in with Foliation (Settings → Foliation, `desktop/electron/foliation.cjs`).** Only in the
+  desktop app (local mode with `window.tetherDesktop.foliation`). Foliation's device flow: the page
+  shows the code in large type and **Open Foliation** (Foliation's own `/cli/verify`; a page on another
+  site is refused). With a web app address it asks for Foliation's **app-scoped grant** (shipped,
+  Foliation's contracts/cli-sessions.md "App-scoped device grants": `POST /cli/device`
+  `{grant: {kind: "app", org, app, client_name: "Tether"}}`, the Mac's name as `device_label` at
+  `/cli/token`). Foliation's page asks "Allow Tether on <app>?" and only an owner of the app or an
+  admin of its org can approve it (anyone else sees "Cannot approve sign-in"; the code runs out). The
+  login may then only read the app, change its `user_tokens` setting, mint app user tokens for it,
+  list/create/revoke/rotate its `runner-*` service tokens and revoke itself; anything else is
+  `403 token_scope`. Foliation says it honoured the grant by echoing `grant` in the `/cli/token`
+  answer: a login without it (a Foliation from before the grant ignores the field) is revoked at once
+  and not kept, and a `400` (`bad_request`, `invalid_slug`) is shown, never retried without the
+  grant. With no address the person asked for a full `fol`-style login, and the page says so; it finds
+  the web app through `/me` (apps named `tether`; several: the person picks; none: an address).
+  Checked against Foliation's shipped API (foliation PR #202, deployed on console.foliation.dev:
+  `/cli/device` answers a malformed grant with `400 bad_request` / `invalid_slug`).
+  - The login (`fol_pat_`, `fol_rt_`, expiries, the account, the web app) lives only in main, in
+    `userData/foliation.bin`, encrypted with Electron's `safeStorage` (key in the macOS Keychain). No
+    encryption, no sign-in (test-only `TETHER_TEST_PLAIN_SECRETS=1` allows a marked plain file, never
+    read without it). It is a login of its own, never `fol`'s config.
+  - Refresh once the access token is a day old (launch, every 6 h, after sleep) and once after a 401,
+    one at a time. "Refreshing" (the first try's time) is saved before the request and the new pair
+    (fsync, rename) before anything uses it, so a crash or a lost answer retries the old refresh token
+    inside Foliation's 60 s grace. Past the grace it is never presented blindly: the old access token is
+    tried first (a rotation stops it), and if it was rotated away the login ends (`refresh_lost`)
+    instead of being revoked as reused. A mint or refresh in flight at sign-out never carries over to
+    the next login. `refresh_expired` / `refresh_reused` / `refresh_invalid`: signed out with the reason, both
+    files removed, nothing retried.
+  - The bridge's token: `POST /orgs/{org}/apps/{app}/user-token` at the app's longest lifetime, into
+    `userData/cloud.json` (mode 600, `TETHER_LOCAL_CLOUD`; its `expiresAt` in this Mac's clock, corrected by Foliation's
+    `Date`; only for the host Foliation minted it for), minted again at 75 % of its life (never sooner
+    than 30 s) and once
+    when the bridge's `cloud` frame says `revoked`, `signedOut` or `expired` (twice in a row at most
+    before it connects). `user_tokens_disabled`: the page offers **Turn on for owners** (PATCH the app's
+    `user_tokens`, after a confirm). Foliation unreachable: tried again from 5 s up to every 10 min.
+  - **Sign out**, in order (main's `foliation:sign-out`): This Mac leaves the web app unless the person
+    unticks that (its file, then its token revoked: below); `cloud.json` (the bridge stops);
+    `DELETE /cli/token` (after any refresh in flight, so the newest token is revoked); `foliation.bin`;
+    then every host back on SSH (`hosts.signedOut`, below). Offline, the local copy goes anyway and the
+    page says the login stays in Foliation's CLI sessions until it runs out. A login that ends without
+    Sign out (revoked in Foliation, 90 days) stops the bridge and forgets the login here, nothing else: the Mac stays on the
+    web app, and hosts set to Foliation (SSH if Foliation is down) use SSH.
+  - The window gets only a status (state, account, web app, device code, link state), never a token.
+- **This Mac on the web app (`desktop/electron/mac-web.cjs`).** Opt-in, and nothing joins at sign-in.
+  The Mac joins when the person confirms the checklist after signing in with This Mac ticked (its
+  default), or turns the toggle on. Until then `foliation-state.json` `mac.want` is unset: the status
+  says `undecided`, the toggle shows off ("not picked yet"), and Settings offers **Pick computers for
+  Foliation…**. A pick is saved with its web app (`wantApp`); signed in to another web app, it asks
+  again. A lost request's `pending` entry never counts as on (it is only found and revoked); a token
+  and file held from an older build count as on for their own web app. Sign out that takes the Mac off
+  unsets the pick, so the next sign-in asks again. The toggle "Use this Mac from the web app and your phone" says "Anyone who owns <app> on Foliation can
+  run agents and shell commands on this Mac from the web."
+  - This Mac's runner always runs with `TETHER_UPSTREAMS_DIR=1` (its own
+    `~/.tether-desktop/config/upstreams.d`, empty unless this is on). A runner started without it gets it
+    at its next restart (an app update); `service.json` records it and the page says the Mac joins then.
+  - On: a Foliation service token named `runner-mac-<slug>` (`scutil --get LocalHostName`, lower case,
+    `a-z0-9-`, at most 29 characters; role editor, 365 days) in `upstreams.d/cloud.json`
+    `{url, token, kind: "cloud", label: "<app host>", runnerId, name: "<Mac name>"}`, mode 600. The runner
+    reads the folder every 5 s, so the Mac joins or leaves the web app without a restart. There it is
+    `runner-mac-<slug>` with the Mac's name; at home it stays `runner-local`, "Local". Its id goes into
+    the bridge's `cloud.json` (`macRunnerId`), so the window never lists the Mac twice. The token's id,
+    name and expiry (no secret) are in `userData/foliation-state.json`, saved before the file.
+  - Rotated 30 days before it runs out (`POST …/service-tokens/{id}/rotate`, else revoke and create).
+    This Mac's earlier tokens it holds the id of are revoked first (freeing their name); `409 name_taken`:
+    the next name (`-2` … `-9`), unless it is the token of a lost request of this Mac's (found by name
+    and creation time, revoked, the name kept).
+    `409 limit_service_tokens`: the page lists the web app's tokens. Not an owner, service tokens off
+    for the org: said, not retried on their own. Foliation unreachable: tried again from 5 s up to every 10 min.
+  - Off: the file goes first, then the token is revoked; one that can't be revoked yet is remembered and
+    revoked at the next chance (the page names it).
+  - The page's status comes from This Mac's hello at home (`upstreams`): connecting, connected, the
+    runner not running, or `token_revoked` ("This Mac's web token was revoked", **Reconnect** makes a new
+    one; never replaced without the person's click, and ignored for 2 minutes after a new token, while
+    the old one's connection closes).
+  - **Sign out** asks "Also take this Mac off the web app" (ticked): as Off, before the login is
+    revoked. Unticked, or when the login ends elsewhere, the Mac stays on
+    the web app (its token doesn't depend on the login); the signed-out page says so and offers **Take
+    this Mac off the web app** (the file now, the token at the next sign-in).
+  - Quitting with **Stop sessions** / **Stop the runner** says This Mac goes offline in the web app.
+- **Hosts through Foliation (`desktop/electron/hosts.cjs` `via`, Settings → Foliation "Your computers",
+  the host page's Connect through).** Signed in, a host can be reached through the web app instead of
+  its SSH tunnel. **Connect through:** Foliation (SSH if Foliation is down; the default for a moved
+  host) / Foliation only / SSH only (as before). A **guest** host's runner is the web app's already, so
+  nothing changes on the host. The app first checks that the web app lists its
+  runner now (through the cloud bridge) and that the host's runner, reached over SSH, says in its
+  hello's `upstreams` that it is connected to this web app's host (a matching id alone proves nothing:
+  another runner could carry it); then its tunnel ends, its Always connect is kept (and comes
+  back with SSH only), and this app's file in the runner's folder stays for the fallback.
+  - **Own mode, no other runner (`hosts.cjs` `moveOwn`, `host-web.cjs`):** Move to Foliation, after the
+    person's click on that host. Refused unless signed in with the bridge connected to the same web app,
+    the host's runner connected over SSH and on this app's runtime (else Update runner first), and no
+    other Tether runner there (a fresh probe). If its `runner.env` lacks `TETHER_UPSTREAMS_DIR` (the
+    probe's `installedUpstreams`), it is restarted with it by an Update-runner run (`h.upstreams`; the
+    setup's service step reinstalls only for that), and only when its `listSessions` has no busy session
+    (quit.cjs `isBusy`), checked again right before the restart (setup's `beforeRestart`). A runner id that can't name a Foliation token (`runner-mac-…`, the Mac's on the
+    web app; longer than 40) becomes `runner-host-<slug>` in the same restart, and its old local token
+    goes. Then a service token named exactly the runner id (editor, 365 days; `409 name_taken` is shown,
+    never worked around, unless it is a lost request of this Mac's found by name and time) and its id
+    saved (`h.web`, no secret), the file `~/.tether/config/upstreams.d/cloud.json`
+    `{url, token, kind: "cloud", label: "<app host>"}` written by `cloudUpstreamScript` on stdin (this
+    computer's install only; the runner's discovery file must name that folder; mktemp, chmod 600,
+    folder checked again, rename). Once the web app lists the id and the runner over SSH vouches for it
+    (within 60 s), the host moves as a guest does. Any failure after the token: the file is removed, the
+    token revoked (or remembered in `foliation-state.json` `hostTokens.orphans` and revoked at the next
+    sign-in), the tunnel stays. **Take off the web app** (its page) does the same later and puts it back
+    on SSH; Remove revokes its token. Signing out keeps it on the web app (back on SSH here); it moves
+    back later like a guest. Signed out, its page says "This host is still on the web app" with **Take
+    off the web app** and **Sign in** (the view's `signedIn`). Take off then removes the file over SSH
+    and keeps the token in `hostTokens.orphans` (valid until the next sign-in revokes it). If the file
+    can't be removed, the host stays as it was. The page then names the waiting token (`webTokenLeft`). Token rotation for hosts isn't done yet (365 days; the page shows the date).
+  - **Own mode plus `tether-runner` (two runners):** never moved by the app. The host page lists README
+    "Moving a host to one runner" as steps: let work finish (the app shows what runs), stop and back up,
+    update `~/tether-prod` and add `TETHER_UPSTREAMS_DIR=1`, start and check its log, Switch (existing),
+    the merge's dry run, the merge, then Foliation as a guest. Each terminal step (`host-assist.cjs`
+    `MOVE_SCRIPTS`) runs in an assisted terminal through a local `/bin/sh` wrapper that prints the exact
+    script and runs `ssh -t <alias> sh -c '<script>'` only after Enter; main opens it only right after the
+    person's confirm of that step (`confirmMoveStep`, used once, 2 minutes), in order (stop before
+    update, dry run exited 0 before the merge), and every step that stops a runner only while its
+    session list (asked over SSH; refused when it can't be) shows nothing running. Linux hosts with
+    systemd only. Any answer but a bare Enter runs nothing (exit 130, not recorded as the step's result). No other script of the app changes `tether-runner` or touches `~/tether-prod` (a test
+    checks every script's text).
+  - **Fallback:** a host set to Foliation that the web app hasn't listed for 30 s (Foliation down, or
+    its runner's link to it) connects its SSH tunnel; the same runner id comes back here and the bridge
+    shows it from here. It goes back to Foliation only once the web app has listed it for 2 minutes
+    without a break while its runner over SSH still says it is connected there (the tunnel then ends). Foliation only never uses SSH; after 30 s its page says why.
+  - **Wording:** "Connecting to <host> via Foliation…" while it waits for the web app (beside "…via
+    SSH…"); the host page's status says "Connected · Through Foliation" or "Over SSH while Foliation
+    is down". Through Foliation a host has no Connect, Disconnect or Always connect.
+  - **After signing in,** a checklist "Your computers on Foliation": This Mac (ticked by default when not
+    picked yet, else as picked; confirmed ticked, it joins then, and confirmed unticked turns the toggle off; **Not now** leaves it
+    not picked, and nothing joins), each host ticked
+    when it needs no change on the host and the web app lists it, unticked with why otherwise (an own
+    host can be ticked: "Needs changes on <host>: Tether restarts its runner there … and puts a web app
+    token there"; two runners: its page's steps; not listed, not set up). No host moves before **Use Foliation for
+    the ticked**; unpicked hosts stay on SSH, and each host moves later from its page or "Your computers".
+  - **The web app's other runners** (never set up from this Mac) show by themselves. **Hide from this
+    Mac** (Home's card menu, the sidebar row's right-click, Settings → Foliation) keeps them out of the
+    lists and quiets their notifications; Settings → Foliation shows them again. The window never
+    remembers the web app's runners across reloads.
+  - **Notifications:** runners reached through the web app notify with the system's notifications too
+    (the app client is paired with the web app).
+  - **Sign out** takes every host back to SSH, connected now, with its own Always connect (an own host
+    with a web app token keeps it, above); the web app's runners leave the window rather than staying
+    listed offline. The confirm says so: "Hosts you moved to Foliation go back to SSH. Runners you only
+    see through the web app leave this window until you sign in again.", and names moved hosts that
+    stay on the web app.
 - **Packaging.** `node desktop/scripts/package.mjs [darwin-arm64] [linux-arm64]` builds `web/`, a
   runtime with a pinned Bun (`desktop/scripts/bun-release.json`), then `electron-forge package` into
   `desktop/out/`. A Mac build made on a Mac is signed ad hoc; there's no Developer ID yet.
@@ -229,7 +425,8 @@ Electron window ──► local server (bundled Bun, server/ with TETHER_LOCAL=1
 where the person chose **Install a separate runner**, has two runners (`tether-desktop-runner` too);
 both read the same `~/.claude` sessions, so one session can be worked on from both apps at once.
 Guest mode (above) avoids that. Moving the old desktop runner's Tether data (queues, keys) into the
-runner a host switched to is a merge tool, not written yet. Several Macs joining a runner a Mac
+runner a host switched to is `runner/scripts/merge-runner-state.ts`, run by hand (README "Moving a
+host to one runner") or from the host page's guided steps (above). Several Macs joining a runner a Mac
 installed itself still means Take over. Moving a session to another runner isn't planned now.
 
 ## 4. Domain model
@@ -1465,8 +1662,10 @@ event (with the message's text) and the queued message's id from `SessionActions
 
 - **Other computers (the Mac app).** While Tether on the Mac is open, its local server relays peer
   frames between its runners (`shared/peerLink.ts`; only between one person's runners, only with
-  peer links on, which only local mode turns on: the cloud app refuses them). Opt-in, off by
-  default: only a computer the person opened to other computers' agents (below) takes part.
+  peer links on: always in local mode, and in the web app only when its owner opts in with
+  `TETHER_PEER_LINKS=1` (off by default; cross-computer messaging is never on by default); with an owner
+  map, runners of tokens listing the same people only). Opt-in, off by default on each computer too:
+  only a computer the person opened to other computers' agents (below) takes part.
   `tether_sessions` also lists those computers' sessions as `<id>@<runner>`, and `tether_send` and
   `tether_ask` reach them. The other runner checks what it would for one of its own (reach, permissions, caps); an ask
   waits there for that session's turn and its answer comes back over the link. The sender is named
@@ -1499,7 +1698,8 @@ event (with the message's text) and the queued message's id from `SessionActions
   (`peers/index.ts` fromRemote), never the sender: the server stamps each forwarded frame with the
   sending connection's runner id, which its token is bound to (`runnerIds.ts`), and only the Mac's
   own token may be `runner-local` (`shared/peerLink.ts` MAC_RUNNER_ID). The web app shows nothing
-  of this and nothing changes there (the cloud relays no peer frames). Threat model: the Mac
+  of this and nothing changes there (the cloud relays no peer frames unless its owner set
+  `TETHER_PEER_LINKS=1`). Threat model: the Mac
   installs and controls its hosts, so the Mac reaching a host adds no power; a host reaching the
   Mac is the escalation the setting guards (a prompt-injected or rogue agent on a less-trusted box),
   and host to host is no wider than before.

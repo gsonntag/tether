@@ -94,3 +94,18 @@ test("a deep link survives the first render before hello and the runner list arr
   const source = await Bun.file(new URL("./Credentials.tsx", import.meta.url)).text();
   expect(source).not.toMatch(/location\.(replace|assign)\(|location\.hash\s*=[^=]/);
 });
+
+test("Settings → Foliation: its route; never in the web app, even with a desktop bridge (settings.test.ts covers local mode)", async () => {
+  const { parseRoute, formatRoute } = await import("../route");
+  expect(parseRoute("#/settings/foliation")).toEqual({ page: "foliation" });
+  expect(formatRoute({ page: "foliation" })).toBe("#/settings/foliation");
+  const g = globalThis as { tetherDesktop?: unknown };
+  try {
+    g.tetherDesktop = { desktop: true, platform: "darwin", foliation: { status: () => new Promise(() => {}), onChanged: () => () => {} } };
+    const html = renderToStaticMarkup(<Settings page="foliation" runners={[]} role="owner" />);
+    expect(html).not.toContain('href="#/settings/foliation"');
+    expect(html).not.toContain("Sign in with Foliation");
+  } finally {
+    delete g.tetherDesktop;
+  }
+});

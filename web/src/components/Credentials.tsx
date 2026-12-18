@@ -17,6 +17,8 @@ import { DeviceNotifications } from "./DeviceNotifications";
 import { DisplaySettings } from "./DisplaySettings";
 import { HarnessUpdates } from "./HarnessUpdates";
 import { UsageSettings } from "./UsageSettings";
+import { FoliationSettings } from "./FoliationSettings";
+import { foliationBridge } from "../desktop";
 
 import type { KnownRunner } from "../runners";
 import { PAGE_LABELS, resolveSettingsPage, runnersForPage, visibleSettingsPages, type SettingsPage } from "../settings";
@@ -32,8 +34,10 @@ export function Settings({ page: asked, loginTarget, runners: propRunners, role:
   const local = useStore((s) => s.local);
   const allRunners = propRunners ?? storeRunners;
   const role = propRole ?? storeRole;
-  const visiblePages = visibleSettingsPages(allRunners, role, local);
-  const page = resolveSettingsPage(asked, allRunners, role, local);
+  // Settings → Foliation: the desktop app's own sign-in, when its bridge has one.
+  const desktop = !!foliationBridge();
+  const visiblePages = visibleSettingsPages(allRunners, role, local, desktop);
+  const page = resolveSettingsPage(asked, allRunners, role, local, desktop);
   // The URL keeps the asked page: before hello and the runner list arrive nothing looks usable, so
   // rewriting it to the fallback would stick and lose every reload or deep link.
   const pageRunners = runnersForPage(allRunners, page);
@@ -69,6 +73,9 @@ export function Settings({ page: asked, loginTarget, runners: propRunners, role:
       </> : page === "runners" ? <>
       <Heading level={2}>Runners</Heading>
       <RunnersSettings local={local} />
+      </> : page === "foliation" ? <>
+      <Heading level={2}>Foliation</Heading>
+      <FoliationSettings />
       </> : page === "updates" ? <HarnessUpdates /> : <>
       <Heading level={2}>{page === "bedrock" ? "Amazon Bedrock" : PAGE_LABELS[page]}</Heading>
       {!pageRunners.length ? (

@@ -463,6 +463,32 @@ class SshHost {
     return { none: r.none === 'yes' };
   }
 
+  // ---- own mode on Foliation (host-scripts.cjs cloudUpstreamScript) -------------------------
+
+  /**
+   * Puts the web app's file (`endpoint`: {url, token, kind: "cloud", label}; the token on stdin only)
+   * in this app's runner's upstreams folder, once that runner says it takes more than one app.
+   */
+  async writeCloudUpstream(runnerId, upstreamsDir, endpoint, instance) {
+    const r = await this.checkedScript(scripts.cloudUpstreamScript({ instance, endpoint }), [scripts.checkHostRunnerId(runnerId), scripts.checkUpstreamsDir(upstreamsDir)]);
+    if (r.result === 'missing') throw new HostError(`The runner isn't installed on ${this.alias} any more. Check again to set it up.`, 'not_installed');
+    if (r.result === 'nodiscovery' || r.result === 'notnamed') throw new HostError(`The runner on ${this.alias} doesn't say it takes more than one app in ${upstreamsDir} (its file in ~/.local/state/tether/runners): it didn't restart with TETHER_UPSTREAMS_DIR. Nothing was written. Check again, then move it again.`, 'web_not_ready');
+    const e = this.guestError(r, { upstreamsDir });
+    if (e) throw e;
+    if (r.result !== 'ok') throw new HostError(`${PRODUCT_NAME} could not write the web app's file in ${upstreamsDir} on ${this.alias}. Check that the folder is writable, then try again.`, 'web_write');
+  }
+
+  /** Takes an own-mode host off the web app: the web app's file goes from its runner's folder (nothing restarts). */
+  async removeCloudUpstream(upstreamsDir, instance) {
+    const r = await this.checkedScript(scripts.cloudLeaveScript(instance), [scripts.checkUpstreamsDir(upstreamsDir)]);
+    const e = this.guestError(r, { upstreamsDir });
+    if (e) throw e;
+    if (r.result !== 'ok') {
+      const left = lines(r._stdout, 'left', 2);
+      throw new HostError(`${PRODUCT_NAME} could not remove the web app's file from ${this.alias}${left.length ? ` (${left.join(', ')} is still there)` : ''}. Remove it there yourself, then try again.`, 'web_remove');
+    }
+  }
+
   async runnerLog() {
     const { stdout } = await this.run('sh -s', scripts.LOG_SCRIPT);
     return lines(stdout, 'log', 30);

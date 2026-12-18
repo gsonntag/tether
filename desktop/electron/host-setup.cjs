@@ -316,7 +316,10 @@ const STEPS = [
       if (!runtime) throw new HostError(`The runner isn't installed on ${ctx.alias}.`, 'not_installed');
       // The runner checked as it is when it's this computer's and unchanged; else (re)installed, which
       // stamps this computer's instance id, and only then given this computer's endpoint.
-      const same = v.installedInstance === ctx.instance && v.installedRuntime === runtime && v.installedMode === mode && v.installedBun === ctx.bun && v.installedRunnerId === ctx.host.runnerId;
+      // A host moved to Foliation (hosts.cjs moveOwn) wants its runner to take more than one app: one
+      // without TETHER_UPSTREAMS_DIR in its runner.env is installed again (and restarted) for it.
+      const upstreams = ctx.upstreams ? ctx.upstreams(v) : false;
+      const same = v.installedInstance === ctx.instance && v.installedRuntime === runtime && v.installedMode === mode && v.installedBun === ctx.bun && v.installedRunnerId === ctx.host.runnerId && (v.installedUpstreams === 'yes') === upstreams;
       if (same) {
         await ctx.ssh.writeEndpoint(ctx.endpoint(), ctx.instance);
         const { running } = await ctx.ssh.ensureRunning(ctx.instance);
@@ -325,6 +328,8 @@ const STEPS = [
           return { note: describeMode(mode) };
         }
       }
+      // A move to Foliation asked for this restart: nothing may have started there since its idle check.
+      if (ctx.beforeRestart) await ctx.beforeRestart();
       ctx.note('Starting the runner…');
       await ctx.ssh.installService({ home: ctx.host.home, runtimeId: runtime, bun: ctx.bun, mode, runnerId: ctx.host.runnerId, name: ctx.host.name, env: ctx.runnerEnv(v), instance: ctx.instance, takeOver: !!ctx.takeOver });
       await ctx.ssh.writeEndpoint(ctx.endpoint(), ctx.instance);

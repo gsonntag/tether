@@ -14,8 +14,99 @@
 const { isAbsolute } = require('node:path');
 const { CONNECTION_OPTIONS, HOST_KEY_OPTIONS, HostError, PRODUCT_NAME, SSH_OPTIONS, validateAlias } = require('./host-common.cjs');
 
+// ---- the guided move to one runner (README "Moving a host to one runner") ---------------------
+//
+// A host running both the web app's runner (tether-runner, from ~/tether-prod) and this app's own
+// (tether-desktop-runner) moves to one runner in steps the person runs, each in an assisted terminal:
+// the terminal first prints the exact script it would run on the host and waits for Enter (closing it
+// runs nothing). These are the ONLY places this app has a command that stops, starts or changes
+// tether-runner or ~/tether-prod, and none of them runs without the person's Enter (and, on the host
+// page, an explicit confirm first: hosts.cjs confirmMoveStep). The scripts are constants: nothing a
+// host or a person typed goes in them.
+
+/** What the env file of tether-runner is: the unit's EnvironmentFile, else ~/.config/tether/runner.env. */
+const ENV_FILE = `f=$(systemctl --user show tether-runner -p EnvironmentFiles --value 2>/dev/null | awk '{print $1}' | sed 's/^-//')
+[ -n "$f" ] || f="$HOME/.config/tether/runner.env"`;
+const BUN_PATH = `command -v bun >/dev/null 2>&1 || PATH="$HOME/.bun/bin:$PATH"`;
+
+const MOVE_SCRIPTS = {
+  // README step 2: stop the cloud runner first, then back up both runners' folders while it is stopped.
+  move_stop: `set -e
+${ENV_FILE}
+echo "== Stopping tether-runner (the web app shows this host offline until it starts again)"
+systemctl --user stop tether-runner
+echo "== ~/tether-prod is at this commit (the one to go back to):"
+git -C "$HOME/tether-prod" rev-parse HEAD
+t=$(date +%s)
+echo "== Backing up ~/.tether and ~/.config/tether (copies ending in .bak-$t)"
+cp -a "$HOME/.tether" "$HOME/.tether.bak-$t"
+[ ! -d "$HOME/.config/tether" ] || cp -a "$HOME/.config/tether" "$HOME/.config/tether.bak-$t"
+for v in TETHER_CONFIG_DIR TETHER_DATA_DIR; do
+  d=$(sed -n "s/^$v=//p" "$f" 2>/dev/null | head -n 1 | tr -d "\\"'")
+  case "$d" in "~/"*) d="$HOME/\${d#\\~/}";; esac
+  if [ -n "$d" ] && [ -d "$d" ] && [ ! -e "$d.bak-$t" ]; then echo "   and $d"; cp -a "$d" "$d.bak-$t"; fi
+done
+echo "== Done: tether-runner is stopped, the backups end in .bak-$t"`,
+  // README step 3: update tether-prod (stopped) and let it take more than one app.
+  move_update: `set -e
+${ENV_FILE}
+${BUN_PATH}
+if systemctl --user is-active --quiet tether-runner; then echo "tether-runner is running: stop it first (the step before)."; exit 1; fi
+echo "== Updating ~/tether-prod to origin/main"
+git -C "$HOME/tether-prod" fetch origin
+git -C "$HOME/tether-prod" checkout --detach origin/main
+(cd "$HOME/tether-prod/runner" && bun install)
+if grep -q '^TETHER_UPSTREAMS_DIR=' "$f" 2>/dev/null; then
+  grep '^TETHER_UPSTREAMS_DIR=' "$f"
+  grep -q '^TETHER_UPSTREAMS_DIR=1$' "$f" || { echo "$f sets TETHER_UPSTREAMS_DIR to something else: set it to 1 there yourself."; exit 1; }
+else
+  echo "== Adding TETHER_UPSTREAMS_DIR=1 to $f"
+  [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ] && echo >> "$f"
+  printf 'TETHER_UPSTREAMS_DIR=1\\n' >> "$f"
+fi
+echo "== Done: start it in the next step"`,
+  // README step 4: start it and check its log (also the way back to a running tether-runner).
+  move_start: `systemctl --user start tether-runner
+sleep 5
+journalctl --user -u tether-runner -n 30 --no-pager
+echo "== Runners here that take more than one app:"
+ls "$HOME/.local/state/tether/runners/" 2>/dev/null
+systemctl --user is-active tether-runner`,
+  // README step 6, first half: with tether-runner stopped, the merge's dry run (changes nothing).
+  move_dry_run: `set -e
+${BUN_PATH}
+echo "== Stopping tether-runner for the merge (the next step starts it again; or: systemctl --user start tether-runner)"
+systemctl --user stop tether-runner
+bun "$HOME/tether-prod/runner/scripts/merge-runner-state.ts" --dry-run`,
+  // README step 6, second half: the merge (it backs up tether-runner's folders first), then started again.
+  move_merge: `${BUN_PATH}
+systemctl --user stop tether-runner
+bun "$HOME/tether-prod/runner/scripts/merge-runner-state.ts" --apply
+s=$?
+echo "== Starting tether-runner again"
+systemctl --user start tether-runner
+systemctl --user is-active tether-runner
+exit $s`,
+};
+/** The guided move's steps that stop, start or change tether-runner or ~/tether-prod: each needs a confirm first. */
+const MOVE_FIXES = new Set(Object.keys(MOVE_SCRIPTS));
+
+/**
+ * The local wrapper: prints what it will run on the host ($1, $2), waits for Enter, then runs the rest
+ * of its arguments (ssh). Its arguments are never interpreted by a shell here.
+ */
+const ENTER_WRAPPER = `printf '\n%s\n\n%s\n\n' "$1" "$2"
+shift 2
+printf 'Press Enter (nothing else) to run this on the host. Anything else, Stop or closing this terminal runs nothing. '
+read -r answer || exit 130
+[ -z "$answer" ] || { echo "Nothing was run."; exit 130; }
+exec "$@"`;
+
+/** A script as one word for the host's shell: in single quotes. */
+const quoted = (text) => `'${text.replace(/'/gu, "'\\''")}'`;
+
 /** The fixes a window can ask for, by id. Each is one command below. */
-const ASSIST_FIXES = new Set(['copy_ssh_key', 'add_ssh_key', 'create_ssh_key', 'remove_host_key', 'sudo_linger', 'install_git']);
+const ASSIST_FIXES = new Set(['copy_ssh_key', 'add_ssh_key', 'create_ssh_key', 'remove_host_key', 'sudo_linger', 'install_git', ...MOVE_FIXES]);
 // A word a shell shows without quotes. Also the only words sent to the host's shell.
 const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/u;
 const USER_OR_ID = /^(?:[A-Za-z_][A-Za-z0-9_.-]{0,31}|\d{1,10})$/u;
@@ -119,8 +210,18 @@ function assistedCommand(fix, values) {
       args = onHost(values, words);
       break;
     }
-    default:
-      throw new Error('Invalid fix.');
+    default: {
+      // A step of the guided move: on the host, `sh -c '<the step's script>'`, after Enter here.
+      const script = MOVE_SCRIPTS[fix];
+      if (!script) throw new Error('Invalid fix.');
+      const alias = validateAlias(values.alias);
+      file = '/bin/sh';
+      args = ['-c', ENTER_WRAPPER, 'tether-move', `On ${alias}, this runs:`, script, 'ssh', ...onHost(values, ['sh', '-c', quoted(script)])];
+      for (const word of args) {
+        if (typeof word !== 'string' || !word || word.length > 8192 || /[\0\x7f]/u.test(word)) throw new Error('Invalid command.');
+      }
+      return { fix, file, args, display: `ssh -t ${alias} sh -c '…' (the script above, after Enter)`, script };
+    }
   }
   for (const word of [file, ...args]) {
     if (typeof word !== 'string' || !word || word.length > 4096 || /[\0-\x1f\x7f]/u.test(word)) throw new Error('Invalid command.');
@@ -158,4 +259,4 @@ function signInPlan({ methods, keys, agent }) {
   return { primary: 'copy_ssh_key', secondary: agent === 'empty' ? 'add_ssh_key' : null, explain: null };
 }
 
-module.exports = { ASSIST_FIXES, validateFix, shellWord, displayCommand, assistedCommand, installGitWords, authMethods, identityFiles, signInPlan, TERMINAL_SSH_OPTIONS };
+module.exports = { ASSIST_FIXES, MOVE_FIXES, MOVE_SCRIPTS, ENTER_WRAPPER, validateFix, shellWord, displayCommand, assistedCommand, installGitWords, authMethods, identityFiles, signInPlan, TERMINAL_SSH_OPTIONS };

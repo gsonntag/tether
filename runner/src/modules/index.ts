@@ -177,6 +177,13 @@ export interface ModuleContext {
   notifyAppVia?: (upstream: string, n: AppNotice) => void;
   /** parts of the runner's hello a module adds, per server (`add` returns its removal), and `changed()` to say hello again */
   runnerInfo?: { add(f: (upstream: string) => Partial<RunnerInfo>): () => void; changed(): void };
+  /**
+   * What upstream `u` (core/upstreams.ts) knows this runner by: its id there, and that server's app
+   * URL when it isn't the primary's (a cloud upstream with its own runnerId). For what is sent
+   * through or for one server only (push to a device that subscribed through it). Absent: `runnerId`
+   * and `appUrl` for every server.
+   */
+  upstreamIdentity?(u: string): { runnerId: string; appUrl?: string };
   /** the app's URL (TETHER_URL, or TETHER_URL_FILE's now: index.ts makes it a getter, so read it when used) */
   readonly appUrl: string;
   /** where attachments are kept (CONFIG_DIR/attachments) */

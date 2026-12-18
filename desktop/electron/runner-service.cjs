@@ -10,13 +10,17 @@
 // The separation rule: it has its own TETHER_CONFIG_DIR and TETHER_DATA_DIR, its own tmux socket
 // (TETHER_TMUX_SOCKET, never "tether") in a private TMUX_TMPDIR, its own service name (never the
 // cloud runner's `tether-runner`), and a fixed runner id matching its token's name (runner-local).
+//
+// It always serves extra upstreams from its own config folder (TETHER_UPSTREAMS_DIR=1, i.e.
+// ~/.tether-desktop/config/upstreams.d), empty unless This Mac is on the web app (mac-web.cjs). A
+// runner started before that setting gets it at its next restart (an app update restarts it).
 
 const { execFile, spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { closeSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } = require('node:fs');
 const { join } = require('node:path');
 const { promisify } = require('node:util');
-const { RUNNER_ID, TMUX_SOCKET } = require('./paths.cjs');
+const { RUNNER_ID, RUNNER_NAME, TMUX_SOCKET } = require('./paths.cjs');
 const { privateDir, readJson, writePrivateJson } = require('./secrets.cjs');
 const { alive, commandOf, openLog, waitGone } = require('./local-server.cjs');
 
@@ -50,6 +54,10 @@ function runnerEnv({ paths, path, env = process.env, home, user, shell, lang }) 
     TETHER_DATA_DIR: paths.runnerDataDir,
     TETHER_TMUX_SOCKET: TMUX_SOCKET,
     TMUX_TMPDIR: paths.runnerTmuxDir,
+    // Its own upstreams.d (TETHER_CONFIG_DIR/upstreams.d): This Mac on the web app (mac-web.cjs).
+    TETHER_UPSTREAMS_DIR: '1',
+    // runner.json's "Local" is the app's name for it, not one typed: the web app shows the Mac's own.
+    TETHER_DEFAULT_NAME: RUNNER_NAME,
   };
   for (const [k, v] of Object.entries(env)) if (PASS_THROUGH.test(k) && typeof v === 'string') out[k] = v;
   return out;
@@ -190,9 +198,14 @@ class RunnerService {
     return join(this.home, '.config', 'systemd', 'user', this.unit);
   }
 
-  /** What the app last started: { mode, runtimeId, pid? }. */
+  /** What the app last started: { mode, runtimeId, pid?, upstreams? }. */
   saved() {
     return readJson(this.paths.serviceFile) ?? {};
+  }
+
+  /** Whether the runner the app last started serves extra upstreams (it was started with TETHER_UPSTREAMS_DIR). */
+  servesUpstreams() {
+    return this.saved().upstreams === true;
   }
 
   /**
@@ -257,7 +270,7 @@ class RunnerService {
       closeSync(fd);
       child.once('error', (e) => this.log(`the runner didn't start: ${e.message}`));
       child.unref();
-      writePrivateJson(this.paths.serviceFile, { mode: 'detached', runtimeId: runtime.id, pid: child.pid, entry: entryOf(runtime) });
+      writePrivateJson(this.paths.serviceFile, { mode: 'detached', runtimeId: runtime.id, pid: child.pid, entry: entryOf(runtime), ...upstreamsOf(env) });
       return;
     }
     if (this.mode === 'launchd') {
@@ -265,14 +278,14 @@ class RunnerService {
       writeFileSync(this.plistPath, launchdPlist({ label: this.label, runtime, env, log }), { mode: 0o644 });
       await this.exec('launchctl', ['bootout', `gui/${this.uid}/${this.label}`]).catch(() => {});
       await this.exec('launchctl', ['bootstrap', `gui/${this.uid}`, this.plistPath]);
-      writePrivateJson(this.paths.serviceFile, { mode: 'launchd', runtimeId: runtime.id, label: this.label });
+      writePrivateJson(this.paths.serviceFile, { mode: 'launchd', runtimeId: runtime.id, label: this.label, ...upstreamsOf(env) });
       return;
     }
     mkdirSync(join(this.unitPath, '..'), { recursive: true });
     writeFileSync(this.unitPath, systemdUnit({ runtime, env, log }), { mode: 0o600 });
     await this.exec('systemctl', ['--user', 'daemon-reload']);
     await this.exec('systemctl', ['--user', 'restart', this.unit]);
-    writePrivateJson(this.paths.serviceFile, { mode: 'systemd', runtimeId: runtime.id, unit: this.unit });
+    writePrivateJson(this.paths.serviceFile, { mode: 'systemd', runtimeId: runtime.id, unit: this.unit, ...upstreamsOf(env) });
   }
 
   /**
@@ -384,6 +397,9 @@ class RunnerService {
     rmSync(this.paths.serviceFile, { force: true });
   }
 }
+
+/** service.json's note that the runner serves extra upstreams (the page says when it doesn't yet). */
+const upstreamsOf = (env) => (env?.TETHER_UPSTREAMS_DIR && env.TETHER_UPSTREAMS_DIR !== '0' ? { upstreams: true } : {});
 
 /** The log moved to <log>.1 once it passes `max` bytes. */
 function rotateLog(path, max = 10 * 1024 * 1024) {

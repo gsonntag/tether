@@ -195,6 +195,17 @@ export function loadConfig(file = CONFIG_FILE, fixedId = process.env.TETHER_RUNN
 export const displayName = (cfg: RunnerConfig, host = hostname()) =>
   (typeof cfg.name === "string" && cfg.name.trim()) || (isGeneratedHostname(host) ? niceName(cfg.runnerId) : host);
 
+/**
+ * Whether runner.json's `name` was typed by a person, so it is this runner's name on every server
+ * (a cloud upstream's own name gives way to it, core/runner.ts). `appName` (TETHER_DEFAULT_NAME) is a
+ * name an app wrote there itself: the desktop app calls its runner "Local" at home, which mustn't
+ * hide the Mac's own name on the web app.
+ */
+export function nameTyped(cfg: RunnerConfig, appName?: string): boolean {
+  const typed = cleanRunnerName(cfg.name);
+  return !!typed && typed !== cleanRunnerName(appName);
+}
+
 /** A runner name as typed: trimmed, one line, at most 60 characters. Blank: none. */
 export function cleanRunnerName(v: unknown): string {
   return typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60).trim() : "";

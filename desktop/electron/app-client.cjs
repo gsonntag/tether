@@ -140,6 +140,9 @@ class AppClient extends EventEmitter {
       this.emit('runners', this.runners);
       return;
     }
+    // The cloud bridge's link to the web app on Foliation (server/src/cloudBridge.ts): foliation.cjs
+    // mints a new web app token when it says the token was refused or ran out.
+    if (m.t === 'cloud' && typeof m.state === 'string') return void this.emit('cloud', m.state, typeof m.host === 'string' ? m.host : undefined);
     // A runner's notification (the desktop app shows it: notices.cjs).
     if (m.t === 'notify' && typeof m.runnerId === 'string' && m.n) return void this.emit('notify', m.runnerId, m.n);
     if (m.t === 'summary' && m.runnerId === this.o.runnerId && m.summary) {
