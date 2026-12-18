@@ -764,6 +764,7 @@ class Foliation extends EventEmitter {
     const t = this.tokens(j);
     if (!t || !j.user || typeof j.user.email !== 'string') return this.flowEnded(flow, 'error', 'Foliation answered with something that is not a login.');
     const grant = j.grant && j.grant.kind === 'app' && SLUG.test(j.grant.org ?? '') && SLUG.test(j.grant.app ?? '') ? { org: j.grant.org, app: j.grant.app, client_name: String(j.grant.client_name ?? '') } : null;
+    if (flow.target && grant && (grant.org !== flow.target.org || grant.app !== flow.target.slug)) this.log(`foliation: asked for ${flow.target.org}/${flow.target.slug}, Foliation bound the grant to ${grant.org}/${grant.app} (renamed?)`);
     if (flow.target && !grant) {
       // Asked for one web app, given a full login (a Foliation from before app grants ignores the
       // field): never kept. Revoked at once; the person can sign in without an address on purpose.

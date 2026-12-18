@@ -293,9 +293,11 @@ function startFakeFoliation(opts = {}) {
       if (!SVC_NAME.test(body.name ?? '')) return err(res, 400, 'invalid_name');
       if (scoped && !body.name.startsWith('runner-')) return err(res, 403, 'token_scope');
       if (body.role !== 'viewer' && body.role !== 'editor') return err(res, 400, 'invalid_role', 'role must be viewer or editor');
-      // name_taken and the limit count live tokens only (a revoked or expired name is free again).
-      const mine = [...svc.values()].filter((s) => s.app === `${a.org}/${a.slug}` && svcLive(s));
-      if (mine.some((s) => s.name === body.name)) return err(res, 409, 'name_taken');
+      // name_taken: any token not revoked, expired too (Foliation's unique index is revoked_at is null);
+      // the limit of 20 counts live tokens only.
+      const kept = [...svc.values()].filter((s) => s.app === `${a.org}/${a.slug}`);
+      if (kept.some((s) => s.name === body.name)) return err(res, 409, 'name_taken');
+      const mine = kept.filter(svcLive);
       if (mine.length >= 20) return err(res, 409, 'limit_service_tokens');
       const id = randomUUID();
       const token = rand('fol_svc_');
