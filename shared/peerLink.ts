@@ -54,6 +54,13 @@ export interface PeerStartRequest {
   fromRunner: { id: string; name: string };
   /** the session asking, as that computer named it */
   fromSession: { id: string; title: string };
+  /**
+   * The Mac passing on a chain that came from another computer (SPEC §9a `relayed`): asked like any
+   * computer's start, though it's from the Mac. Only the Mac sends it; the runner keeps it only then.
+   */
+  relayed?: true;
+  /** where that chain started, when the Mac knows: the Mac's word for it */
+  origin?: { id: string; name: string };
   /** where it would run on this runner */
   folder: string;
   /** "new" or an existing worktree's path, when asked for */
@@ -95,6 +102,12 @@ export const oneLine = (v: unknown, max: number): string | undefined => {
   return t || undefined;
 };
 
+const relayedOrigin = (v: unknown): { origin?: { id: string; name: string } } => {
+  if (!isObj(v)) return {};
+  const id = isId(v.id) ? oneLine(v.id, 200) : undefined;
+  return id ? { origin: { id, name: oneLine(v.name, 200) ?? id } } : {};
+};
+
 /** hello's `peerStarts`, rebuilt from the fields that count; a malformed entry is left out. */
 export function parsePeerStarts(v: unknown): PeerStartRequest[] {
   if (!Array.isArray(v)) return [];
@@ -122,6 +135,8 @@ export function parsePeerStarts(v: unknown): PeerStartRequest[] {
       id,
       fromRunner: { id: runnerId, name: oneLine(r.fromRunner.name, 200) ?? runnerId },
       fromSession: { id: sessionId, title: oneLine(r.fromSession.title, 200) ?? "" },
+      // Only the Mac passes requests on: `relayed` on anyone else's would name the Mac falsely.
+      ...(r.relayed === true && runnerId === MAC_RUNNER_ID ? { relayed: true as const, ...relayedOrigin(r.origin) } : {}),
       folder,
       ...opt("worktree", 4096),
       harness,

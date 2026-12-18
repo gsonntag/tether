@@ -116,7 +116,9 @@ export class Peers {
       notify: (upstream, r) =>
         ctx.notifyAppVia?.(upstream, {
           kind: "request",
-          title: `An agent on ${r.fromRunner.name} asks to start a session`,
+          title: r.relayed
+            ? `An agent on ${r.fromRunner.name}, passing on a request from ${r.origin?.name ?? "another computer"}, asks to start a session`
+            : `An agent on ${r.fromRunner.name} asks to start a session`,
           body: `${HARNESS_LABELS[r.harness as HarnessId] ?? r.harness} in ${r.folder}: ${r.prompt.replace(/\s+/g, " ").slice(0, 140)}`,
           tag: `peer-start-${r.id}`,
           // The window shows the request itself while it's in front: only a notification when it isn't.
@@ -177,7 +179,7 @@ export class Peers {
     if (how === "sent") this.children.queueGone(sessionId, text);
     const peer = parseSessionMessage(text);
     // A chain that came from another computer stays marked as one (its sender is <id>@<runner>, or its hint says so).
-    if (peer && how === "sent") this.caps.turnFrom(sessionId, { hops: peerHops(text) ?? 1, ...(peer.all ? { broadcast: true } : {}), ...(peerVia(text) || peer.sessionId.includes("@") ? { via: true } : {}) });
+    if (peer && how === "sent") this.caps.turnFrom(sessionId, { hops: peerHops(text) ?? 1, ...(peer.all ? { broadcast: true } : {}), ...(peer.sessionId.includes("@") ? { via: true, viaRunner: splitRemote(peer.sessionId).runner } : peerVia(text) ? { via: true } : {}) });
     const ask = this.asks.find((a) => a.msgId === msgId);
     if (!ask) return;
     if (how === "sent") ask.delivered = true;
@@ -613,7 +615,7 @@ export class Peers {
     if (why) return this.refused(from, why, "a new session");
     const hops = this.caps.hopsFrom(from);
     const undo = this.caps.count(from);
-    return this.children.start(from, { harness: str(a.harness), prompt: str(a.prompt), source: str(a.source), model: str(a.model), effort: str(a.effort), title: str(a.title), project: str(a.project), worktree: worktreeArg(a.worktree) }, hops, undo, this.caps.viaFrom(from));
+    return this.children.start(from, { harness: str(a.harness), prompt: str(a.prompt), source: str(a.source), model: str(a.model), effort: str(a.effort), title: str(a.title), project: str(a.project), worktree: worktreeArg(a.worktree) }, hops, undo, this.caps.viaFrom(from), this.caps.viaRunnerFrom(from));
   }
 
   /**
@@ -636,19 +638,27 @@ export class Peers {
       const me = { ...(await this.sender(owner)), level: (await this.sender(from)).level };
       // A chain that came from another computer (this turn, or a starter above it started from one):
       // the host asks, as for any computer but the Mac.
-      let relayed = this.caps.viaFrom(from) || this.caps.viaFrom(owner);
+      // Where it started, when this runner knows (the person's dialog names it): the computer whose
+      // session sent this turn, or the one that started this session or a starter above it (or sent
+      // the turn that starter was started from).
+      const turn = this.caps.viaFrom(from) ? from : this.caps.viaFrom(owner) ? owner : undefined;
+      let relayed = !!turn;
+      const viaId = turn ? this.caps.viaRunnerFrom(turn) : undefined;
+      let origin = viaId ? { id: viaId, name: this.ctx.peerLink!.find(viaId)?.name || viaId } : undefined;
       // A session the person took over is theirs: what started it no longer counts.
       for (let id: string | undefined = owner, i = 0; id && i < 4 && !relayed; i++) {
         const c = this.children.of(id);
         if (!c || c.released === "person") break;
         relayed = !!(c.remote || c.via);
+        if (c.remote) origin = { id: c.remote.runner, name: this.ctx.peerLink!.find(c.remote.runner)?.name || c.remote.computer };
+        else if (c.viaRunner) origin = { id: c.viaRunner, name: this.ctx.peerLink!.find(c.viaRunner)?.name || c.viaRunner };
         id = c.parent;
       }
       const pick = (k: string) => (typeof a[k] === "string" ? { [k]: a[k] } : {});
       const args = {
         ticket,
         hops,
-        ...(relayed ? { relayed: true } : {}),
+        ...(relayed ? { relayed: true, ...(origin ? { origin } : {}) } : {}),
         depth: this.children.of(owner)?.depth ?? 0,
         from: { id: remoteId(owner, this.ctx.runnerId), title: me.title, level: me.level },
         ...pick("harness"), ...pick("prompt"), ...pick("source"), ...pick("model"), ...pick("effort"), ...pick("title"), ...pick("project"),
@@ -693,7 +703,12 @@ export class Peers {
     const refuse = (why: string) => ({ refused: true, text: why });
     // The Mac, to one of its hosts: the server only lets the Mac's own token be runner-local (shared/peerLink.ts).
     // Not for a chain that came from another computer through the Mac (`relayed`: the Mac says so, and only the Mac can).
-    const fromMac = runner.id === MAC_RUNNER_ID && this.ctx.runnerId !== MAC_RUNNER_ID && a.relayed !== true;
+    const relayed = runner.id === MAC_RUNNER_ID && this.ctx.runnerId !== MAC_RUNNER_ID && a.relayed === true;
+    const fromMac = runner.id === MAC_RUNNER_ID && this.ctx.runnerId !== MAC_RUNNER_ID && !relayed;
+    // Where the relayed chain started, as the Mac says (it's the Mac's word, as the asker's session is).
+    const o = relayed && typeof a.origin === "object" && a.origin ? (a.origin as Record<string, unknown>) : {};
+    const originId = oneLine(o.id, 200);
+    const origin = originId ? { id: originId, name: oneLine(o.name, 200) ?? originId } : undefined;
     const computer = oneLine(runner.name, 80) ?? runner.id;
     if (!fromMac && access !== "start") return refuse("The person doesn't let agents on other computers start sessions on this one (Settings → Runners). Ask the person, or message one of its sessions instead.");
     const f = typeof a.from === "object" && a.from ? (a.from as Record<string, unknown>) : {};
@@ -735,6 +750,7 @@ export class Peers {
       const req: Omit<PeerStartRequest, "id" | "at" | "expiresAt"> = {
         fromRunner: { id: runner.id, name: runner.name },
         fromSession: { id: fromId, title: askerTitle },
+        ...(relayed ? { relayed: true, ...(origin ? { origin } : {}) } : {}),
         folder: plan.folder,
         ...(plan.newWorktree ? { worktree: "new" } : plan.existing ? { worktree: plan.existing } : {}),
         harness: plan.harness,

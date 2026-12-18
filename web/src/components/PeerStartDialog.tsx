@@ -33,13 +33,17 @@ export const SHOWN_MS = 12 * 60_000;
  */
 export const usePeerStartUi = create<{ seen: Map<string, number>; later: Set<string>; muted: Set<string> }>(() => ({ seen: new Map(), later: new Set(), muted: new Set() }));
 
+/** The Mac passing on a chain from another computer: only the Mac's requests can be (the server's parse keeps it only then too). */
+export const relayedByMac = (req: PeerStartRequest) => req.relayed === true && req.fromRunner.id === LOCAL_RUNNER_ID;
+
 const keyOf = (runnerId: string, id: string) => `${runnerId}\u0000${id}`;
 
 /**
  * Every start waiting for the person, oldest first by when this window first saw it (`seen`; unseen:
  * `now`). Left out: a runner that's offline (its list is stale) or muted; a request no runner could
- * really have (from itself, or from the Mac shown by any runner but the Mac's own: the Mac never asks
- * its hosts); past SHOWN_MS; more than SHOWN_PER_RUNNER from one runner. A rogue host's hello can say
+ * really have (from itself, or from the Mac shown by any runner but the Mac's own: the Mac starts on
+ * its hosts without asking, except a `relayed` chain that came from another computer, which is
+ * shown); past SHOWN_MS; more than SHOWN_PER_RUNNER from one runner. A rogue host's hello can say
  * anything: this keeps what it can put in front of the person small and easy to dismiss.
  */
 export function waitingStarts(runners: KnownRunner[], seen: ReadonlyMap<string, number> = new Map(), now = Date.now(), muted: ReadonlySet<string> = new Set()): WaitingStart[] {
@@ -47,7 +51,7 @@ export function waitingStarts(runners: KnownRunner[], seen: ReadonlyMap<string, 
     .filter((r) => r.online && !muted.has(r.id))
     .flatMap((r) =>
       (r.peerStarts ?? [])
-        .filter((req) => req.fromRunner.id !== r.id && !(req.fromRunner.id === LOCAL_RUNNER_ID && r.id !== LOCAL_RUNNER_ID))
+        .filter((req) => req.fromRunner.id !== r.id && (req.fromRunner.id !== LOCAL_RUNNER_ID || r.id === LOCAL_RUNNER_ID || relayedByMac(req)))
         .map((req) => ({ runner: { id: r.id, name: r.name || r.id }, req, key: keyOf(r.id, req.id), at: seen.get(keyOf(r.id, req.id)) ?? now }))
         .filter((w) => now - w.at < SHOWN_MS)
         .sort((a, b) => a.at - b.at)
@@ -65,13 +69,23 @@ const minutes = (ms: number) => Math.max(1, Math.ceil(ms / 60_000));
 /** What the person is asked to approve: who asks, where it would run, on what, with what permissions and billing, and the first message. */
 export function PeerStartRequestView({ start, expanded = false, onExpand }: { start: Pick<WaitingStart, "runner" | "req">; expanded?: boolean; onExpand?: () => void }) {
   const { req, runner } = start;
+  const relayed = relayedByMac(req);
   const long = req.prompt.length > PROMPT_PREVIEW;
   const shown = long && !expanded ? `${req.prompt.slice(0, PROMPT_PREVIEW).trimEnd()}…` : req.prompt;
   const agent = [HARNESS_LABELS[req.harness as HarnessId] ?? req.harness, req.model, req.effort && `${req.effort} effort`].filter(Boolean).join(" · ");
   return (
     <div className="t-peer-start">
       <p className="t-dialog-text">
-        An agent on <strong>{computerName(req.fromRunner)}</strong>, not you, asks to start a new session on <strong>{computerName(runner)}</strong>. Nothing runs unless you approve.
+        {relayed ? (
+          <>
+            An agent on <strong>your Mac</strong>, passing on a request that started {req.origin ? <>on <strong>{computerName(req.origin)}</strong></> : "on another computer"}, asks to start a new session on{" "}
+            <strong>{computerName(runner)}</strong>. Not you: nothing runs unless you approve.
+          </>
+        ) : (
+          <>
+            An agent on <strong>{computerName(req.fromRunner)}</strong>, not you, asks to start a new session on <strong>{computerName(runner)}</strong>. Nothing runs unless you approve.
+          </>
+        )}
       </p>
       <dl className="t-peer-start-facts">
         <dt>Asked by</dt>
@@ -79,6 +93,18 @@ export function PeerStartRequestView({ start, expanded = false, onExpand }: { st
           “{req.fromSession.title || "Untitled"}” <code>{req.fromSession.id}</code>
           <div className="t-form-note">As {req.fromRunner.name || req.fromRunner.id} says: Tether can check which computer asks, not which of its sessions.</div>
         </dd>
+        {relayed && (
+          <>
+            <dt>Started on</dt>
+            <dd>
+              {req.origin ? computerName(req.origin) : "Another computer"}
+              {/* All of it comes in this runner's hello: a rogue host could make it up, but approving only starts a session on that host. */}
+              <div className="t-form-note">
+                Your Mac asks for a chain of agents that began on another computer, as for any other computer's. As {runner.name || runner.id} reports it: Tether can't check where a chain began.
+              </div>
+            </dd>
+          </>
+        )}
         <dt>Folder</dt>
         <dd>
           <code>{req.folder}</code>
