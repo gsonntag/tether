@@ -37,6 +37,7 @@ import { doneLabel, useActionResult } from "../noticeActions";
 import type { NoticeAction } from "../../../shared/commands";
 import { resetTime } from "../../../shared/labels";
 import { localizeUsageLimitRetry } from "../usageLimitTime";
+import { mayNameImages } from "../../../shared/localImages";
 
 const isCut = (p: Part) => (p.type === "tool" ? !!p.truncated || !!p.inputTruncated : !!p.truncated);
 /** A part cut to its end (its start left out), and nothing else of it cut: its note goes over it. */
@@ -77,7 +78,7 @@ function Thinking({ text, streaming, cut, cutFirst }: { text: string; streaming:
 const emptyInput = (input: unknown) => input == null || (typeof input === "object" && Object.keys(input as object).length === 0);
 
 /** One part, inside its own error boundary: a part that can't render shows a note, not a blank app. */
-function PartView(props: { part: Part; streaming: boolean; cut?: React.ReactNode; root?: string; rowKey: string }) {
+function PartView(props: { part: Part; streaming: boolean; cut?: React.ReactNode; root?: string; rowKey: string; local?: boolean | "later" }) {
   const part = checked(props.part);
   if (!part) return null;
   return (
@@ -87,7 +88,7 @@ function PartView(props: { part: Part; streaming: boolean; cut?: React.ReactNode
   );
 }
 
-function PartBody({ part, streaming, cut, root, rowKey }: { part: Part; streaming: boolean; cut?: React.ReactNode; root?: string; rowKey: string }) {
+function PartBody({ part, streaming, cut, root, rowKey, local }: { part: Part; streaming: boolean; cut?: React.ReactNode; root?: string; rowKey: string; local?: boolean | "later" }) {
   const cutFirst = !!cut && cutAtStart(part);
   switch (part.type) {
     case "text":
@@ -95,7 +96,7 @@ function PartBody({ part, streaming, cut, root, rowKey }: { part: Part; streamin
       return (
         <div className="t-text">
           {cutFirst && cut}
-          <Markdown density="compact" isStreaming={streaming} contentWidth="100%">
+          <Markdown density="compact" isStreaming={streaming} contentWidth="100%" local={local}>
             {hardBreaks(part.text)}
           </Markdown>
           {!cutFirst && cut}
@@ -457,7 +458,8 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
       <div className="t-parts" data-testid="reply">
         {earlierNote}
         {parts.map((p, k) => (
-          <PartView key={at[k]} rowKey={`${msg.id}:${at[k]}`} part={p} streaming={!!msg.streaming && k === parts.length - 1} cut={cutFor(k)} root={projectPath} />
+          // Images the reply names by a path on the runner show (SPEC §10 Images on the runner): only a reply's (the runner reads only what replies name).
+          <PartView key={at[k]} rowKey={`${msg.id}:${at[k]}`} part={p} streaming={!!msg.streaming && k === parts.length - 1} cut={cutFor(k)} root={projectPath} local={mayNameImages(msg) && (msg.streaming ? "later" : true)} />
         ))}
         {missing.length > 0 && <CutNote loading={missing.some((i) => loading.includes(i))} error={error} onLoad={() => load(missing)} />}
         {msg.error && <div className="t-msg-error">{localizeUsageLimitRetry(msg.error, undefined, msg.ts)}{needsHarnessLogin(msg.error) && <>{" "}{loginLink}</>}</div>}
