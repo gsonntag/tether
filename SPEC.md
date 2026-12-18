@@ -1448,17 +1448,35 @@ event (with the message's text) and the queued message's id from `SessionActions
 
 - **Other computers (the Mac app).** While Tether on the Mac is open, its local server relays peer
   frames between its runners (`shared/peerLink.ts`; only between one person's runners, only with
-  peer links on, which only local mode turns on: the cloud app refuses them). `tether_sessions` also
-  lists the other computers' sessions as `<id>@<runner>`, and `tether_send` and `tether_ask` reach
-  them. The other runner checks what it would for one of its own (reach, permissions, caps); an ask
+  peer links on, which only local mode turns on: the cloud app refuses them). Opt-in, off by
+  default: only a computer the person opened to other computers' agents (below) takes part.
+  `tether_sessions` also lists those computers' sessions as `<id>@<runner>`, and `tether_send` and
+  `tether_ask` reach them. The other runner checks what it would for one of its own (reach, permissions, caps); an ask
   waits there for that session's turn and its answer comes back over the link. The sender is named
-  `<id>@<runner>`, so a reply finds its way back.
+  `<id>@<runner>`, so a reply finds its way back, when the sender's computer takes messages too:
+  one at Nothing says so in `deliver` (`replies: false`), the receiving agent's hint then says
+  `tether_send` can't answer it instead of pointing back, and the sender's result says to use
+  `tether_ask` for an answer (an ask's answer rides the ask's own request).
 
 - **What other computers' agents may do (the Mac app's Settings → Runners).** Each runner's card has
   "Agents on other computers can:" **Nothing** (its sessions aren't listed to or reachable from
   other computers), **Message existing sessions** (list, `tether_send`, `tether_ask`), or **Start
   sessions here, ask me first** (also `tether_start` with `computer`, each start approved by the
-  person). The Mac (`runner-local`) defaults to asking first; an SSH host to messages only. It's
+  person). **Off by default:** every runner, the Mac and its SSH hosts alike, is at Nothing until
+  the person picks another level (`shared/peerLink.ts` DEFAULT_PEER_ACCESS). A saved level is kept as
+  set: only the card's select writes one (`setRunnerSettings` with `peerAccess`; reading the
+  setting writes nothing; the real-Mac check `desktop/smoke/mac-peers.mjs` opens a host only when
+  run with `TETHER_SMOKE_OPEN_HOST=1`, and sets it back), so a saved level is always the person's pick, even one equal to the
+  defaults before (#250: the Mac asking first, a host taking messages). The card says it's off by
+  default and what each level allows on that runner, the one in force marked. A runner from
+  before this (its `runnerSettings` answer has no `peerOptIn: true`) still treats an unset level as
+  on (the Mac: Start, a host: Message), so the card warns at any level but Nothing that it may be
+  on without the person's choosing: update it, or pick Nothing. At Nothing the
+  runner answers every `list`, `deliver` and `start` with one refusal (`PEER_OFF`); the asking
+  runner says it again naming that computer: `tether_sessions` shows "On <computer> (@<id>):
+  cross-computer access is off there…", and `tether_send`, `tether_ask` and `tether_start` answer
+  that it's off on that computer and the person can turn it on in Tether on their Mac, Settings →
+  Runners (the sender's transcript shows it as a held-back notice). It's
   the runner's own setting (`RunnerSettings.peerAccess`, `runnerSettings` answers the level in
   force, `setRunnerSettings` is owners only) and the runner that receives a request enforces it
   (`peers/index.ts` fromRemote), never the sender: the server stamps each forwarded frame with the
@@ -1472,7 +1490,8 @@ event (with the message's text) and the queued message's id from `SessionActions
   `@` in `tether_sessions`, or the computer's name; `project` is required and must be one of that
   computer's projects). The receiving runner decides: at **Nothing** or **Message existing sessions**
   it refuses, except that a session on the Mac may start one on its own SSH host without asking
-  (anything but Nothing there). Not a chain that came from another computer, though: a session
+  (Message existing sessions or Start sessions there; at Nothing, the default, the Mac can't reach
+  the host either). Not a chain that came from another computer, though: a session
   whose turn a host's message started (or a message passed on from one: its hint's `hop N, via
   another computer.`), or one a host started (or that one's children), unless the person took it
   over, sends `relayed`, and the host treats the start as any other computer's (asks, at Start).

@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { markTitle, parseSessionMessage, peerHops, peerVia, sessionMessage } from "../../../../shared/fromTether";
 import { MESSAGE_TEXT_MAX } from "../../../../shared/limits";
 import { matching, NOTIFY_PERSON, PEER_SERVER, PEER_TOOLS, reachable, statusWord } from "../../../../shared/peers";
-import { hasHidden, MAC_RUNNER_ID, oneLine, peerAccessOf, remoteId, splitRemote, type PeerAccess, type PeerLinkOp, type PeerRunner, type PeerStartRequest } from "../../../../shared/peerLink";
+import { hasHidden, isPeerOff, MAC_RUNNER_ID, oneLine, PEER_OFF, peerAccessOf, peerOffOn, remoteId, splitRemote, type PeerAccess, type PeerLinkOp, type PeerRunner, type PeerStartRequest } from "../../../../shared/peerLink";
 import { isSubscriptionSource } from "../../../../shared/credentials";
 import { runnerSettings } from "../../core/runnerSettings";
 import { sessionInstructions } from "./instructions";
@@ -150,9 +150,9 @@ export class Peers {
     this.approvals.stop();
   }
 
-  /** What agents on other computers may do here (Settings → Runners): its setting, else its default. */
+  /** What agents on other computers may do here (Settings → Runners): its setting, else nothing. */
   access(): PeerAccess {
-    return this.ctx.peerAccess?.() ?? peerAccessOf(runnerSettings().peerAccess, this.ctx.runnerId ?? "");
+    return this.ctx.peerAccess?.() ?? peerAccessOf(runnerSettings().peerAccess);
   }
 
   private saveAway() {
@@ -309,6 +309,8 @@ export class Peers {
           const list = Array.isArray(got?.rows) ? got.rows : [];
           return [`On ${r.name} (@${r.id}):`, ...(list.length ? list.map((x) => line(x, remoteId(x.id, r.id))) : ["  (no session matches)"]), ...more(got?.more ?? 0)];
         } catch (e) {
+          // Off there (the default): said plainly, with where the person turns it on.
+          if (isPeerOff((e as Error).message)) return [`On ${r.name} (@${r.id}): cross-computer access is off there, so its sessions aren't listed. The person can turn it on in Tether on their Mac: Settings → Runners → ${r.name}.`];
           return [`On ${r.name} (@${r.id}): couldn't list its sessions (${(e as Error).message})`];
         }
       }),
@@ -397,7 +399,9 @@ export class Peers {
     const close = ask ? this.caps.open(from, target) : () => {};
     const me = await this.sender(from);
     const wait = Math.min(Math.max(minutes || ASK_DEFAULT_MIN, 1), ASK_MAX_MIN) * 60_000;
-    const asked = this.ctx.peerLink!.request(runner.id, "deliver", { to: sessionId, text, ask, minutes: wait / 60_000, hops, from: { id: remoteId(from, this.ctx.runnerId), title: me.title, level: me.level } }, ask ? wait + 60_000 : SEND_MS);
+    // This computer at Nothing takes no tether_send back: the other side is told, so it doesn't try.
+    const replies = this.access() !== "none";
+    const asked = this.ctx.peerLink!.request(runner.id, "deliver", { to: sessionId, text, ask, minutes: wait / 60_000, hops, from: { id: remoteId(from, this.ctx.runnerId), title: me.title, level: me.level }, ...(replies ? {} : { replies: false }) }, ask ? wait + 60_000 : SEND_MS);
     const stopped = new Promise<"stopped">((resolve) => signal?.addEventListener("abort", () => resolve("stopped")));
     try {
       const r = (await Promise.race([asked, stopped])) as "stopped" | { who?: string; where?: string; text?: string; isError?: boolean; refused?: boolean };
@@ -408,10 +412,12 @@ export class Peers {
         undo();
         return this.refused(from, here(r.text) ?? "The other computer refused it.");
       }
-      if (!ask) return { text: `Sent to ${here(r.who) ?? target} on ${runner.name}. ${r.where ?? ""}`.trim() };
+      const noReplies = replies ? "" : ` It can't answer with tether_send: cross-computer access is off on this computer (the person can turn it on in Tether on their Mac: Settings → Runners). For an answer, use tether_ask.`;
+      if (!ask) return { text: `Sent to ${here(r.who) ?? target} on ${runner.name}. ${r.where ?? ""}`.trim() + noReplies };
       return { text: here(r.text) ?? "No answer.", ...(r.isError ? { isError: true } : {}) };
     } catch (e) {
       undo();
+      if (isPeerOff((e as Error).message)) return this.refused(from, `${peerOffOn(runner.name)} Nothing was sent.`);
       return { text: `${ask ? "The question" : "The message"} didn't reach ${target}: ${(e as Error).message}`, isError: true };
     } finally {
       close();
@@ -429,8 +435,9 @@ export class Peers {
     if (op === "report") return this.reportFrom(runner, a);
     if (op === "cancelStart") return this.approvals.cancel(runner.id, str(a.ticket)), null;
     // The rest is what this runner's setting allows (Settings → Runners), decided here, whatever the other runner says.
+    // Off (the default, for the Mac's own hosts too): nothing is listed, delivered or started.
     const access = this.access();
-    if (access === "none") throw new Error("The person doesn't let agents on other computers reach sessions on this one (Settings → Runners).");
+    if (access === "none") throw new Error(PEER_OFF);
     if (op === "start") return this.startFrom(runner, a, upstream, access);
     if (op === "list") {
       const rows = this.rows("", str(a.project), str(a.query));
@@ -453,14 +460,17 @@ export class Peers {
     if (why) return refuse(why);
     this.caps.count(fromId);
     const hops = Number(a.hops) > 0 ? Math.floor(Number(a.hops)) : 1;
+    // Its computer at Nothing takes no tether_send back (it says so): don't point the agent at one.
+    const replies = a.replies !== false;
+    const noReply = `${runner.name} takes nothing from other computers, so tether_send can't answer it.`;
     if (!ask) {
-      const d = await this.deliver(t, sessionMessage(me, text, this.hint(me, `from a session on ${runner.name}, another of the person's computers, not the person. To answer, use tether_send with to "${fromId}"; only if an answer is needed.`), false, hops, true));
+      const d = await this.deliver(t, sessionMessage(me, text, this.hint(me, `from a session on ${runner.name}, another of the person's computers, not the person. ${replies ? `To answer, use tether_send with to "${fromId}"; only if an answer is needed.` : noReply}`), false, hops, true));
       return { who: this.who(t.id, t.title), where: d.where };
     }
     const close = this.caps.open(fromId, t.id);
     const terminal = this.ctx.session(t.id)?.state.mode === "terminal";
     const hint = terminal
-      ? `a question from a session on ${runner.name}, another of the person's computers, not the person. Answer it with tether_send to "${fromId}".`
+      ? `a question from a session on ${runner.name}, another of the person's computers, not the person. ${replies ? `Answer it with tether_send to "${fromId}".` : `${noReply} Its asker isn't waiting.`}`
       : `a question from a session on ${runner.name}, another of the person's computers, not the person. Your final reply this turn goes back to it automatically.`;
     let d: Awaited<ReturnType<Peers["deliver"]>>;
     try {
@@ -471,7 +481,7 @@ export class Peers {
     }
     if (d.terminal) {
       close();
-      return { text: `Queued for ${this.who(t.id, t.title)}, not waiting for the answer: ${d.where} It was asked to answer with tether_send.` };
+      return { text: `Queued for ${this.who(t.id, t.title)}, not waiting for the answer: ${d.where} ${replies ? "It was asked to answer with tether_send." : "Its answer can't come back: cross-computer access is off on your computer."}` };
     }
     const wait = Math.min(Math.max(Number(a.minutes) || ASK_DEFAULT_MIN, 1), ASK_MAX_MIN) * 60_000;
     return new Promise<PeerAnswer>((resolve) => {
@@ -686,6 +696,7 @@ export class Peers {
       undo();
       // Not waiting any more (a timeout, a dropped link): it mustn't start later without anyone to hear from it.
       void this.ctx.peerLink!.request(runner.id, "cancelStart", { ticket }, SEND_MS).catch(() => {});
+      if (isPeerOff((e as Error).message)) return this.refused(from, `${peerOffOn(runner.name)} Nothing was started.`, "a new session");
       return { text: `Nothing was started on ${runner.name}: ${(e as Error).message}`, isError: true };
     } finally {
       this.children.unreserve(owner);
@@ -694,7 +705,8 @@ export class Peers {
 
   /**
    * A start an agent on another computer asks for (`start`). The Mac starts sessions on its own
-   * SSH hosts without asking (it controls them already); anyone else needs this runner set to
+   * SSH hosts without asking (it controls them already), unless the host is set to Nothing
+   * (fromRemote refuses before this); anyone else needs this runner set to
    * "Start sessions here, ask me first" and the person's yes. Its mode is never looser than the
    * asker's nor this runner's default for that harness, and the person sees what they approve.
    */
