@@ -192,6 +192,12 @@ export interface RunnerSettings {
    * app's Settings → Runners). Kept only when set; `runnerSettings` answers the level in force.
    */
   peerAccess?: PeerAccess;
+  /**
+   * In `runnerSettings`' answer only: this runner keeps cross-computer access off until the person
+   * picks a level. Absent: a runner from before, whose unset level was on (the Mac: start, a host:
+   * message), so the card warns.
+   */
+  peerOptIn?: true;
 }
 
 export interface User {
@@ -294,7 +300,8 @@ export interface Ops {
   subscribe: { args: { sessionId: string; limit?: number }; result: SessionSnapshot };
   /**
    * A part in full, when a snapshot or event cut it short (`truncated`, `inputTruncated`) or left
-   * it out (`partsOmitted`). It comes as a slice of its JSON from `offset`, at most about 1 MB per
+   * it out (`partsBefore`; `partsOmitted` from older runners). `part` counts the whole message. It
+   * comes as a slice of its JSON from `offset`, at most about 1 MB per
    * answer: ask again from `offset + chunk.length` until `done`, then parse the joined string
    * (shared/limits.ts `partChunk`).
    */

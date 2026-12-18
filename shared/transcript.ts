@@ -134,6 +134,8 @@ export interface ToolPart {
    * patches) means whole.
    */
   truncated?: number;
+  /** with `truncated`: the output kept is its end (the newest), its start left out */
+  cutStart?: boolean;
   /** `input` was cut short (long strings trimmed, or replaced by a preview); `fullPart` has it whole */
   inputTruncated?: boolean;
 }
@@ -141,11 +143,12 @@ export interface ToolPart {
 /**
  * `truncated` on any part: its content was cut short to keep frames small (shared/limits.ts),
  * and this is the full length (characters; for an image, the base64 length, with `data` empty).
- * The `fullPart` op returns the whole part.
+ * `cutStart`: what's kept is the end (the newest text), the start left out; without it (runners
+ * before it), the start is kept. The `fullPart` op returns the whole part.
  */
 export type Part =
-  | { type: "text"; text: string; truncated?: number }
-  | { type: "thinking"; text: string; truncated?: number }
+  | { type: "text"; text: string; truncated?: number; cutStart?: boolean }
+  | { type: "thinking"; text: string; truncated?: number; cutStart?: boolean }
   | { type: "image"; mimeType: string; data: string; truncated?: number }
   | ToolPart;
 
@@ -198,8 +201,14 @@ export interface Msg {
    */
   shell?: ShellRun;
   /**
-   * Parts at the end left out to keep the message small (shared/limits.ts): `parts` holds the
-   * first ones, and parts[parts.length …] can be fetched one by one with `fullPart`.
+   * Parts at the start left out to keep the message small (shared/limits.ts): `parts` holds the
+   * newest ones, `parts[0]` being the message's part `partsBefore`. Events (`delta`) and `fullPart`
+   * count parts in the whole message; the ones left out can be fetched one by one with `fullPart`.
+   */
+  partsBefore?: number;
+  /**
+   * Runners before `partsBefore`: parts at the end left out, `parts` holding the first ones, and
+   * parts[parts.length …] fetched with `fullPart`. Still read, no longer sent.
    */
   partsOmitted?: number;
   /** notice, on a session being exported (shared/move.ts): the summary a compaction left */

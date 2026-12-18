@@ -2,7 +2,9 @@ import { needsHarnessLogin } from "../../../shared/harnessLogin";
 import { parseSessionId } from "../../../shared/ids";
 import { HarnessLoginLink } from "./HarnessLogin";
 // One transcript message: a user prompt, an assistant reply (markdown, thinking, tool cards), or a
-// quiet notice. Parts cut short to travel get "Show all", which loads them whole (fullPart).
+// quiet notice. Parts cut short to travel get "Show all", which loads them whole (fullPart). What's
+// cut is the oldest (shared/limits.ts): a long text keeps its end, a long reply its newest parts,
+// and "Show earlier" over them loads the rest.
 
 import { clock, whenLabel } from "../schedule";
 import { memo, useEffect, useMemo, useState } from "react";
@@ -27,7 +29,7 @@ import { ToolCard } from "./ToolCard";
 import { openPeer, openSession } from "../route";
 import { useForking } from "../fork";
 import { copyText } from "../clipboard";
-import { replyText, replyTextParts } from "../copyReply";
+import { copyReplyText } from "../copyReply";
 import { fetchFullPart } from "../../../shared/limits";
 import { rpc } from "../connection";
 import { failedSend } from "../store";
@@ -38,14 +40,19 @@ import { localizeUsageLimitRetry } from "../usageLimitTime";
 import { mayNameImages } from "../../../shared/localImages";
 
 const isCut = (p: Part) => (p.type === "tool" ? !!p.truncated || !!p.inputTruncated : !!p.truncated);
+/** A part cut to its end (its start left out), and nothing else of it cut: its note goes over it. */
+const cutAtStart = (p: Part) => p.type !== "image" && !!p.truncated && !!p.cutStart && !(p.type === "tool" && p.inputTruncated);
+/** How many of a reply's left-out earlier parts one "Show earlier" loads, the nearest first. */
+const EARLIER_PAGE = 40;
 
-function CutNote({ loading, onLoad, error }: { loading: boolean; onLoad: () => void; error?: string }) {
+/** A note on what was left out to load faster. `earlier`: what's missing is older, over what's shown. */
+function CutNote({ loading, onLoad, error, earlier }: { loading: boolean; onLoad: () => void; error?: string; earlier?: string }) {
   return (
     <span className="t-cut">
-      {loading ? "Loading…" : error ? error : "Cut short to load faster."}
+      {loading ? "Loading…" : error ? error : (earlier ?? "Cut short to load faster.")}
       {!loading && (
         <button type="button" className="t-link" onClick={onLoad}>
-          Show all
+          {earlier ? "Show earlier" : "Show all"}
         </button>
       )}
     </span>
@@ -57,12 +64,13 @@ function CutNote({ loading, onLoad, error }: { loading: boolean; onLoad: () => v
  * Thinking, shown open as plain gray text: a model sometimes answers there, and folded the person
  * never saw it. Before any text arrives it reads "Thinking".
  */
-function Thinking({ text, streaming, cut }: { text: string; streaming: boolean; cut?: React.ReactNode; rowKey: string }) {
+function Thinking({ text, streaming, cut, cutFirst }: { text: string; streaming: boolean; cut?: React.ReactNode; cutFirst?: boolean; rowKey: string }) {
   // Not folded: it's part of the chat like the rest (and a model sometimes answers there).
   return (
     <div className="t-think">
+      {cutFirst && cut}
       {text ? <div className="t-think-body">{text}</div> : streaming ? <div className="t-think-body t-think-wait">Thinking</div> : null}
-      {cut}
+      {!cutFirst && cut}
     </div>
   );
 }
@@ -81,27 +89,29 @@ function PartView(props: { part: Part; streaming: boolean; cut?: React.ReactNode
 }
 
 function PartBody({ part, streaming, cut, root, rowKey, local }: { part: Part; streaming: boolean; cut?: React.ReactNode; root?: string; rowKey: string; local?: boolean | "later" }) {
+  const cutFirst = !!cut && cutAtStart(part);
   switch (part.type) {
     case "text":
       if (!part.text && !streaming) return null;
       return (
         <div className="t-text">
+          {cutFirst && cut}
           <Markdown density="compact" isStreaming={streaming} contentWidth="100%" local={local}>
             {hardBreaks(part.text)}
           </Markdown>
-          {cut}
+          {!cutFirst && cut}
         </div>
       );
     case "thinking":
       // Stored thinking is empty (Claude doesn't keep it): nothing to show then.
       if (!part.text && !streaming) return null;
-      return <Thinking text={part.text} streaming={streaming} cut={cut} rowKey={rowKey} />;
+      return <Thinking text={part.text} streaming={streaming} cut={cut} cutFirst={cutFirst} rowKey={rowKey} />;
     case "image":
       return part.data ? <Attached mimeType={part.mimeType} data={part.data} /> : <span className="t-cut">An image too large to show here. {cut}</span>;
     case "tool":
       // A call still being written (its input streams in): nothing until it has one, so no empty "Bash" card.
       if (streaming && part.status === "running" && emptyInput(part.input)) return null;
-      return <ToolCard part={part} root={root} extra={cut} />;
+      return <ToolCard part={part} root={root} extra={cut} extraFirst={cutFirst} />;
   }
 }
 
@@ -143,7 +153,7 @@ function ForkHere({ onFork }: { onFork: () => void }) {
  * Copy on the reply that ends a turn: its answer's text (copyReply.ts), parts cut for size fetched
  * whole first. "Copied" for a moment after; "Couldn't copy" when the browser refused.
  */
-function CopyReply({ msgId, parts, full }: { msgId: string; parts: Part[]; full: Record<number, Part> }) {
+function CopyReply({ msgId, parts, at, full, later }: { msgId: string; parts: Part[]; /** each part's index in the whole message */ at: number[]; full: Record<number, Part>; /** an older runner's parts left out at the end, not loaded */ later: number[] }) {
   const { runnerId, sessionId } = useSessionCtx();
   const [state, setState] = useState<"idle" | "busy" | "copied" | "failed">("idle");
   useEffect(() => {
@@ -154,13 +164,8 @@ function CopyReply({ msgId, parts, full }: { msgId: string; parts: Part[]; full:
   const copy = async () => {
     setState("busy");
     try {
-      const indexes = replyTextParts(parts);
-      const whole = [...parts];
-      for (const i of indexes) {
-        if (full[i] || !isCut(parts[i]!)) continue;
-        whole[i] = await fetchFullPart((offset) => rpc(runnerId, "fullPart", { sessionId, msgId, part: i, offset }));
-      }
-      setState((await copyText(replyText(whole, indexes))) ? "copied" : "failed");
+      const get = (i: number) => fetchFullPart((offset) => rpc(runnerId, "fullPart", { sessionId, msgId, part: i, offset }));
+      setState((await copyText(await copyReplyText(parts, at, full, isCut, get, later))) ? "copied" : "failed");
     } catch {
       setState("failed");
     }
@@ -253,14 +258,23 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
   const { projectPath, runnerId, sessionId, fork } = useSessionCtx();
   const harness = parseSessionId(sessionId)?.harness;
   const loginLink = harness && <HarnessLoginLink runnerId={runnerId} harness={harness} />;
-  const { full, loading, error, load } = useFullParts(msg.id, msg.parts);
+  // The newest parts, when the message's oldest were left out: indexes count the whole message.
+  const before = msg.partsBefore ?? 0;
+  const { full, loading, error, load } = useFullParts(msg.id, (i) => msg.parts[i - before]);
   if (msg.role === "notice") {
-    const text = msg.parts.map((p) => (p.type === "text" ? (msg.level === "error" ? localizeUsageLimitRetry(p.text, undefined, msg.ts) : p.text) : "")).join("\n");
+    // A notice too long to send whole (a command's long output) loads the rest as a reply does: any
+    // parts left out and any cut short, all at once (a notice has a few at most).
+    const shownNotice = [...Array.from({ length: before }, (_, i) => full[i]).filter((p): p is Part => !!p), ...msg.parts.map((p, j) => full[before + j] ?? p)];
+    const text = shownNotice.map((p) => (p.type === "text" ? (msg.level === "error" ? localizeUsageLimitRetry(p.text, undefined, msg.ts) : p.text) : "")).join("\n");
+    const cut = [...Array.from({ length: before }, (_, i) => i), ...msg.parts.flatMap((p, j) => (isCut(p) ? [before + j] : []))].filter((i) => !full[i]);
+    const earlierOnly = cut.every((i) => i < before || cutAtStart(msg.parts[i - before]!));
+    const cutNote = cut.length > 0 && <CutNote loading={cut.some((i) => loading.includes(i))} error={error} earlier={earlierOnly ? "The start is left out to load faster." : undefined} onLoad={() => load(cut)} />;
     return (
       <div className={`t-msg notice ${msg.level ?? "info"}`} role={msg.level === "error" ? "alert" : undefined}>
         <Icon icon={msg.level && msg.level !== "info" ? ExclamationTriangleIcon : InformationCircleIcon} size="sm" />
         <span className="t-notice-text">
           {/* A command's output (/context): often more than a line, in Markdown. */}
+          {cutNote}
           {text.includes("\n") ? (
             <Markdown density="compact" contentWidth="100%">
               {text}
@@ -284,19 +298,37 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
       </div>
     );
   }
+  // Every part shown, with its index in the whole message (what fullPart and events count): the
+  // earlier ones left out and since loaded, the ones sent, then (runners before `partsBefore`) the
+  // later ones left out and loaded.
   const omitted = msg.partsOmitted ?? 0;
-  const parts = msg.parts.map((p, i) => {
-    const part = full[i] ?? p;
-    return msg.role === "assistant" && part.type === "text"
-      ? { ...part, text: localizeUsageLimitRetry(part.text, undefined, msg.ts) }
-      : part;
-  });
-  for (let i = 0; i < omitted; i++) {
-    const p = full[msg.parts.length + i];
-    if (p) parts.push(p);
+  const shown: { i: number; part: Part }[] = [];
+  for (let i = 0; i < before; i++) if (full[i]) shown.push({ i, part: full[i] });
+  msg.parts.forEach((p, j) => shown.push({ i: before + j, part: full[before + j] ?? p }));
+  for (let k = 0; k < omitted; k++) {
+    const p = full[msg.parts.length + k];
+    if (p) shown.push({ i: msg.parts.length + k, part: p });
   }
+  const at = shown.map((x) => x.i);
+  const parts = shown.map(({ part }) =>
+    msg.role === "assistant" && part.type === "text" ? { ...part, text: localizeUsageLimitRetry(part.text, undefined, msg.ts) } : part,
+  );
   const missing = Array.from({ length: omitted }, (_, i) => msg.parts.length + i).filter((i) => !full[i]);
-  const cutFor = (i: number) => (isCut(parts[i]!) && !full[i] ? <CutNote loading={loading.includes(i)} error={error} onLoad={() => load([i])} /> : undefined);
+  // Earlier parts still left out: "Show earlier" loads the nearest of them, newest first.
+  const earlier = Array.from({ length: before }, (_, i) => i).filter((i) => !full[i]);
+  const nextEarlier = earlier.slice(-EARLIER_PAGE).reverse();
+  const earlierNote = earlier.length > 0 && (
+    <CutNote
+      earlier={`${earlier.length === 1 ? "An earlier step" : `${earlier.length} earlier steps`} left out to load faster.`}
+      loading={nextEarlier.some((i) => loading.includes(i))}
+      error={error}
+      onLoad={() => load(nextEarlier)}
+    />
+  );
+  const cutFor = (k: number) => {
+    const i = at[k]!;
+    return isCut(parts[k]!) && !full[i] ? <CutNote loading={loading.includes(i)} error={error} earlier={cutAtStart(parts[k]!) ? "The start is left out to load faster." : undefined} onLoad={() => load([i])} /> : undefined;
+  };
 
   // A `!` command you ran, and the message that carried its output to the agent.
   if (msg.shell) return <ShellCard msg={msg} />;
@@ -321,8 +353,9 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
             )}
           </div>
           <div className="t-parts">
-            {parts.map((p, i) => (
-              <PartView key={i} rowKey={`${msg.id}:${i}`} part={p} streaming={false} cut={cutFor(i)} root={projectPath} />
+            {earlierNote}
+            {parts.map((p, k) => (
+              <PartView key={at[k]} rowKey={`${msg.id}:${at[k]}`} part={p} streaming={false} cut={cutFor(k)} root={projectPath} />
             ))}
           </div>
         </div>
@@ -336,8 +369,9 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
           {msg.origin.name ? ` · ${msg.origin.name}` : ""}
         </div>
         <div className="t-parts">
-          {parts.map((p, i) => (
-            <PartView key={i} rowKey={`${msg.id}:${i}`} part={p} streaming={false} cut={cutFor(i)} root={projectPath} />
+          {earlierNote}
+          {parts.map((p, k) => (
+            <PartView key={at[k]} rowKey={`${msg.id}:${at[k]}`} part={p} streaming={false} cut={cutFor(k)} root={projectPath} />
           ))}
         </div>
       </div>
@@ -383,16 +417,18 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
             <span>{restoreNote}</span>
           </div>
         )}
-        {shownParts.map((p, i) =>
+        {earlierNote}
+        {shownParts.map((p, k) =>
           p.type === "text" ? (
             p.text ? (
-              <div key={i} className="t-bubble">
+              <div key={at[k]} className="t-bubble">
+                {cutAtStart(p) && cutFor(k)}
                 {p.text}
-                {cutFor(i)}
+                {!cutAtStart(p) && cutFor(k)}
               </div>
             ) : null
           ) : (
-            <PartView key={i} rowKey={`${msg.id}:${i}`} part={p} streaming={false} cut={cutFor(i)} />
+            <PartView key={at[k]} rowKey={`${msg.id}:${at[k]}`} part={p} streaming={false} cut={cutFor(k)} />
           ),
         )}
         {chips.length > 0 && (
@@ -420,15 +456,16 @@ export const Message = memo(function Message({ msg, failed, forkable, endsTurn, 
       {turn && <TurnHeadRow status={turn} state={turnState ?? "done"} model={turnModel} />}
       {/* The reply itself, without its turn head (the e2e scripts read it). */}
       <div className="t-parts" data-testid="reply">
-        {parts.map((p, i) => (
+        {earlierNote}
+        {parts.map((p, k) => (
           // Images the reply names by a path on the runner show (SPEC §10 Images on the runner): only a reply's (the runner reads only what replies name).
-          <PartView key={i} rowKey={`${msg.id}:${i}`} part={p} streaming={!!msg.streaming && i === parts.length - 1} cut={cutFor(i)} root={projectPath} local={mayNameImages(msg) && (msg.streaming ? "later" : true)} />
+          <PartView key={at[k]} rowKey={`${msg.id}:${at[k]}`} part={p} streaming={!!msg.streaming && k === parts.length - 1} cut={cutFor(k)} root={projectPath} local={mayNameImages(msg) && (msg.streaming ? "later" : true)} />
         ))}
         {missing.length > 0 && <CutNote loading={missing.some((i) => loading.includes(i))} error={error} onLoad={() => load(missing)} />}
         {msg.error && <div className="t-msg-error">{localizeUsageLimitRetry(msg.error, undefined, msg.ts)}{needsHarnessLogin(msg.error) && <>{" "}{loginLink}</>}</div>}
         {((forkable && fork) || endsTurn) && (
           <div className="t-reply-actions">
-            {endsTurn && <CopyReply msgId={msg.id} parts={parts} full={full} />}
+            {endsTurn && <CopyReply msgId={msg.id} parts={parts} at={at} full={full} later={missing} />}
             {forkable && fork && (
               // A new session whose conversation ends here (SPEC §16); this one stays as it is.
               <ForkHere onFork={() => fork.from(msg.id)} />
