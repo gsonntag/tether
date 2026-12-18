@@ -1,12 +1,16 @@
 // Words for checkpoint steps (SPEC §10 Checkpoints), shared by the runner and the web, and the one
 // line that tells the agent about a restore (decision 8). After a restore, the next message the
 // person sends goes to the agent with that line in front, tagged; the transcript (live and stored
-// alike) shows the line quietly over the message, not as part of what the person typed.
+// alike) shows the line quietly over the message, not as part of what the person typed. The fallback
+// chain's line about background subagents the plan limit stopped (SPEC §10) goes the same way.
 
 import { stepWanted, type CheckpointStep, type RestoreNote } from "./checkpoints";
 
 /** The tag the line starts with: readers split it off the message (splitRestoreNote). */
 export const RESTORE_NOTE_TAG = "[Tether: files restored]";
+/** The tag of the line about background subagents the plan limit stopped (SPEC §10). */
+export const SUBAGENTS_NOTE_TAG = "[Tether: subagents stopped]";
+const TAGS = [RESTORE_NOTE_TAG, SUBAGENTS_NOTE_TAG];
 /** Paths the line names, at most (the rest are counted) */
 export const RESTORE_NOTE_SHOWN = 10;
 /** and characters, at most */
@@ -70,14 +74,29 @@ export function restoreNoteLine(n: RestoreNote): string {
 /** A message with the line in front (the line alone when the message has no text: files only). */
 export const withRestoreNote = (line: string, text: string): string => (text.trim() ? `${line}\n\n${text}` : line);
 
-/** Whether a text starts with the tag (a person's own text that does is defanged: shared/fromTether.ts). */
-export const isRestoreNote = (text: string): boolean => text.startsWith(`${RESTORE_NOTE_TAG} `);
+/** Whether a text starts with one of the tags (a person's own text that does is defanged: shared/fromTether.ts). */
+export const isRestoreNote = (text: string): boolean => TAGS.some((t) => text.startsWith(`${t} `));
 
-/** A message's text without the line, and the line (without its tag) when it had one. */
-export function splitRestoreNote(text: string): { note?: string; text: string } {
-  if (!isRestoreNote(text)) return { text };
-  const end = text.indexOf("\n");
-  const line = end < 0 ? text : text.slice(0, end);
-  const rest = end < 0 ? "" : text.slice(end).replace(/^\n\n?/, "");
-  return { note: line.slice(RESTORE_NOTE_TAG.length + 1), text: rest };
+/**
+ * A message's text without Tether's lines in front, and each line (without its tag) it had: `note`
+ * the restore's, `subagents` the stopped subagents'. Either order; one of each at most.
+ */
+export function splitRestoreNote(text: string): { note?: string; subagents?: string; text: string } {
+  const out: { note?: string; subagents?: string } = {};
+  let rest = text;
+  for (;;) {
+    const tag = TAGS.find((t) => rest.startsWith(`${t} `));
+    const key = tag === RESTORE_NOTE_TAG ? "note" : "subagents";
+    if (!tag || out[key] !== undefined) break;
+    const end = rest.indexOf("\n");
+    out[key] = (end < 0 ? rest : rest.slice(0, end)).slice(tag.length + 1);
+    rest = end < 0 ? "" : rest.slice(end).replace(/^\n\n?/, "");
+  }
+  return { ...out, text: rest };
+}
+
+/** A message with the stopped subagents' line in front (after a restore's line; replacing an older one of its own). */
+export function withSubagentsNote(line: string, text: string): string {
+  const n = splitRestoreNote(text);
+  return withRestoreNote([n.note !== undefined ? `${RESTORE_NOTE_TAG} ${n.note}` : undefined, line].filter(Boolean).join("\n"), n.text);
 }

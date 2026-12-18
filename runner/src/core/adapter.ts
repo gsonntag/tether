@@ -87,6 +87,15 @@ export class SendCancelled extends Error {
 }
 
 /** A subagent the driver saw start: it becomes a child session (SPEC §6a). */
+/**
+ * How a subagent ended, when the main session needs to know: the plan limit stopped it (a background
+ * one) before it finished, and the id its main agent resumes it by (Claude Code: SendMessage `to`).
+ */
+export interface SubagentEnd {
+  planLimit: true;
+  resumeId: string;
+}
+
 export interface SubagentStart {
   /** the child's native id, unique within the harness */
   nativeId: string;
@@ -130,8 +139,8 @@ export interface Sink {
   nativeId?(id: string): void;
   /** a subagent started under this session: its sink */
   subagent(s: SubagentStart): Sink;
-  /** a subagent of this sink's session ended */
-  ended?(): void;
+  /** a subagent of this sink's session ended; `how` when the plan limit stopped a background one (SPEC §10) */
+  ended?(how?: SubagentEnd): void;
   /** the harness reports the main agent sent this subagent a message (subagents.steer "via-parent") */
   relayed?(nativeId: string): void;
   /** the main agent's turn ended, and only background work keeps the session running: Driver.onlyBackground */

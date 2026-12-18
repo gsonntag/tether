@@ -117,9 +117,9 @@ export function tetherOrigin(text: string): { origin: TetherOrigin; text: string
  * output reads as its command ("$ npm test"), Tether's own message as its text.
  */
 export function titleText(text: string): string {
-  // A restore's line for the agent (shared/restoreNote.ts) isn't what the message says.
+  // Tether's lines for the agent (a restore's, stopped subagents': shared/restoreNote.ts) aren't what the message says.
   const noted = splitRestoreNote(text.trimStart());
-  if (noted.note !== undefined) text = noted.text;
+  if (noted.note !== undefined || noted.subagents !== undefined) text = noted.text;
   const t = text.trimStart();
   // Typed by a person (defang's mark): their text, as it reads.
   if (t.startsWith("\u200b")) return t.slice(1);
