@@ -229,7 +229,7 @@ export function SessionRow({ row, now, selected, child, runnerLabel, canPin, hid
       />
       <div className="t-row-content">
         {/* One line that never wraps (the errors below it do): the title keeps its room, the folder gives way first. */}
-        <span className="t-row-line">
+        <span className={`t-row-line${editingTitle ? " t-editing" : ""}`}>
           <span className="t-row-lead">
             {child && !row.spawned ? <span className="t-row-branch" aria-hidden="true" /> : <HarnessGlyph harness={row.harness} />}
           </span>

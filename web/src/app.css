@@ -514,9 +514,11 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   border-bottom: 1px solid var(--t-faint);
   border-bottom-left-radius: 3px;
 }
-/* Sized by its text: past the room there is, the folder (.t-row-where) gives way first, then the title. */
+/* Sized by its text, never grown: the folder (.t-row-where) only gets the room the title leaves, so
+   it is gone before the title loses a letter. (Shrink weights can't promise that: the title would
+   still take a fraction of a pixel and show an ellipsis.) While renaming, the input takes the line. */
 .t-row-title {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   display: block;
   font-size: 12px;
@@ -553,14 +555,19 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   overflow: hidden;
 }
 .t-row-meta > * { flex: none; }
-/* Where the session is: its folder (and branch, or who started it). Its shrink weight dwarfs the
-   title's, so it shrinks to nothing before the title loses a letter. The computer is in the row's
-   tooltip; on touch (no tooltip) it shows here too, the first to give way. */
+.t-row-line > .t-row-meta { margin-left: auto; }
+.t-row-line.t-editing > .t-row-title { flex: 1 1 auto; }
+.t-row-line.t-editing > .t-row-where { display: none; }
+/* Where the session is: its folder (and branch, or who started it). From nothing, it grows into what
+   the title leaves, up to its text: it truncates, then vanishes, before the title is cut. The computer
+   is in the row's tooltip; on touch (no tooltip) it shows here too, after the folder, getting only
+   what the folder leaves in turn. */
 .t-row-where {
   display: flex;
   align-items: center;
   gap: 5px;
-  flex: 0 10000 auto;
+  flex: 1 1 0;
+  max-width: max-content;
   min-width: 0;
   overflow: hidden;
   font-size: 10px;
@@ -574,7 +581,7 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.t-row-where > .t-row-host { flex-shrink: 10000; }
+.t-row-where > .t-row-host { flex: 1 1 0; max-width: max-content; }
 .t-row-meta .t-ago { font-variant-numeric: tabular-nums; min-width: 2.2em; text-align: right; }
 .t-row-meta .t-needs { color: var(--t-attention); font-weight: 600; }
 .t-row-meta .t-archived { color: var(--t-faint); }

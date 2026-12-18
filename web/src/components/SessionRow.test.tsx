@@ -85,15 +85,23 @@ test("CSS: the title keeps its room; the folder gives way first, the computer be
   expect(rule(".t-row-line")).toContain("display: flex");
   expect(rule(".t-row-line")).not.toContain("wrap");
   expect(rule(".t-row-line")).toContain("min-width: 0");
-  // the title is sized by its text and shrinks at weight 1; the folder at 10000, down to nothing
-  expect(rule(".t-row-title")).toContain("flex: 1 1 auto");
+  // the title is sized by its text and never grown; the folder starts from nothing and grows into
+  // what's left, up to its text (no shrink race the title could lose a pixel in)
+  expect(rule(".t-row-title")).toContain("flex: 0 1 auto");
   expect(rule(".t-row-title")).toContain("min-width: 0");
   expect(rule(".t-row-title")).toContain("text-overflow: ellipsis");
-  expect(rule(".t-row-where")).toContain("flex: 0 10000 auto");
+  expect(rule(".t-row-where")).toContain("flex: 1 1 0");
+  expect(rule(".t-row-where")).toContain("max-width: max-content");
   expect(rule(".t-row-where")).toContain("min-width: 0");
   expect(rule(".t-row-where")).toContain("overflow: hidden");
   expect(rule(".t-row-where > *")).toContain("text-overflow: ellipsis");
-  expect(rule(".t-row-where > .t-row-host")).toContain("flex-shrink: 10000");
+  // the computer (touch) gets what the folder leaves, the same way
+  expect(rule(".t-row-where > .t-row-host")).toContain("flex: 1 1 0");
+  expect(rule(".t-row-where > .t-row-host")).toContain("max-width: max-content");
+  // the meta keeps the row's end; renaming gives the input the line
+  expect(rule(".t-row-line > .t-row-meta")).toContain("margin-left: auto");
+  expect(rule(".t-row-line.t-editing > .t-row-title")).toContain("flex: 1 1 auto");
+  expect(rule(".t-row-line.t-editing > .t-row-where")).toContain("display: none");
   expect(rule(".t-row-where:empty")).toContain("display: none");
   // status and time don't shrink
   expect(rule(".t-row-meta")).toContain("flex: none");
