@@ -164,7 +164,9 @@ export class UsageScanner {
         if (!d.isDirectory() && !d.isFile() && !d.isSymbolicLink()) {
           try { kind = await lstat(path); } catch { error(); continue; }
         }
-        if (kind.isDirectory()) await walk(root, path, false);
+        // Dot-folders hold no store files: a private Codex home's .tmp (its plugin cache) alone was
+        // thousands of entries per home.
+        if (kind.isDirectory()) { if (!d.name.startsWith(".")) await walk(root, path, false); }
         else if (kind.isFile() && d.name.endsWith(".jsonl") && (root.harness !== "codex" || d.name.startsWith("rollout-"))) {
           try {
             const s = await stat(path);

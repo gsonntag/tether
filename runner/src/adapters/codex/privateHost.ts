@@ -111,6 +111,24 @@ export function deploymentPricing(pricing: AzurePricing | undefined, deployment:
 // idle timeout decides when a silent stream has failed.
 export const PROXY_SERVE = { hostname: "127.0.0.1", port: 0, idleTimeout: 0 } as const;
 
+/**
+ * The private home's config.toml, rewritten at every host start. No plugins: Codex's curated-plugin
+ * sync would otherwise clone a 120 MB catalog into the home's .tmp at every start (homes.ts), and
+ * Tether's threads use none.
+ */
+export function privateHostConfig(source: ApiSource, config: Record<string, unknown>, model?: string, bedrock = false): string {
+  const provider = sourceProvider(source);
+  const excluded = ["TETHER_*", "OPENAI_*", "AZURE_*", "CODEX_*", "ANTHROPIC_*", ...(bedrock ? ["AWS_*"] : [])];
+  const lines = [
+    `model_provider=${JSON.stringify(provider)}`, `model=${JSON.stringify(model ?? "gpt-6-luna")}`, 'model_reasoning_effort="low"', 'check_for_update_on_startup=false',
+    '[history]', 'persistence="none"', '[features]', 'shell_snapshot=false', 'plugins=false',
+    '[shell_environment_policy]', 'inherit="core"', `exclude=${JSON.stringify(excluded)}`,
+    `[model_providers.${provider}]`,
+    ...Object.entries(config).filter(([k]) => k.startsWith(`model_providers.${provider}.`)).map(([k,v]) => `${k.split(".").at(-1)}=${typeof v === "string" ? JSON.stringify(v) : String(v)}`),
+  ];
+  return lines.join("\n") + "\n";
+}
+
 export async function servePrivateHost(args = process.argv.slice(2)) {
   const [home, projectPath, sourceArg, endpoint, id, bin, file, revision, model] = args;
   if (!home || !projectPath || !endpoint || !id || !bin || !isApiSource(sourceArg)) throw new Error("Invalid private Codex launch.");
@@ -251,15 +269,7 @@ export async function servePrivateHost(args = process.argv.slice(2)) {
   const config = providerConfig(source, proxyBase);
   // OpenAI's upstream is fixed; the host, not this config, owns the actual remote endpoint.
   config[`model_providers.${provider}.base_url`] = proxyBase;
-  const excluded = ["TETHER_*", "OPENAI_*", "AZURE_*", "CODEX_*", "ANTHROPIC_*", ...(bedrock ? ["AWS_*"] : [])];
-  const lines = [
-    `model_provider=${JSON.stringify(provider)}`, `model=${JSON.stringify(model ?? "gpt-6-luna")}`, 'model_reasoning_effort="low"', 'check_for_update_on_startup=false',
-    '[history]', 'persistence="none"', '[features]', 'shell_snapshot=false',
-    '[shell_environment_policy]', 'inherit="core"', `exclude=${JSON.stringify(excluded)}`,
-    `[model_providers.${provider}]`,
-    ...Object.entries(config).filter(([k]) => k.startsWith(`model_providers.${provider}.`)).map(([k,v]) => `${k.split(".").at(-1)}=${typeof v === "string" ? JSON.stringify(v) : String(v)}`),
-  ];
-  writeFileSync(join(home, "config.toml"), lines.join("\n") + "\n", { mode: 0o600 });
+  writeFileSync(join(home, "config.toml"), privateHostConfig(source, config, model, !!bedrock), { mode: 0o600 });
   chmodSync(join(home, "config.toml"), 0o600);
   writeFileSync(join(home, "source.json"), JSON.stringify({ endpoint, proxyBase, ...(pricing ? { pricing } : {}) }), { mode: 0o600 });
   const env = privateEnvironment(home, bearer, source);

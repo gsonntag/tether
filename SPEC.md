@@ -540,6 +540,20 @@ relay directly.
   each sees every event (confirmed by probe, 2026-10-29). Threads live in the daemon, so they
   survive a runner restart. If the daemon isn't running, start it (`codex app-server daemon`).
   A thread with no turns yet can't be resumed ("no rollout found").
+- **Private homes (`<data>/codex-keys/<id>/`):** each private host's `config.toml` turns Codex's
+  `plugins` feature off: otherwise every host start clones OpenAI's curated-plugin catalog (about
+  120 MB) into the home's `.tmp`, and Tether's threads use no plugins. Housekeeping
+  (`Adapter.housekeeping`, `codex/homes.ts`), once sessions are rejoined at runner start: a private
+  host an earlier runner left running, with no driver, starting driver or TUI on its thread, is
+  stopped once its thread and subagents are idle with no background terminal (idle eviction's
+  checks). Then, and daily, every stopped home (its recorded process gone and its socket silent;
+  only 32-hex folders, never through a link) loses `.tmp`; one with no file written for 7 days is
+  compacted: `tmp`, `logs_*`, `goals_*`, `memories_*`, `queue_*`, `skills` and the dead host's
+  `bearer`, `daemon.json` and `s` go. What a thread needs after its host stops stays (`sessions/`,
+  `thread_history_*`, which `thread/turns/list` serves after a resume, `costs.json`, `source.json`,
+  `config.toml`), and so does anything not on that list. A home is never deleted whole. Each tidy
+  holds the source's lock, so a start or connection waits for it, and a host that stops (idle
+  retirement, Discard) has its home tidied too.
 - **Permissions:** native approval policy and sandbox. `item/commandExecution/requestApproval`,
   `item/fileChange/requestApproval` and `item/tool/requestUserInput` go to the request broker.
   **Plan** mode is Codex's own (experimental) collaboration mode `plan`, set with
@@ -2823,7 +2837,7 @@ limits only (no usage) marks only the record just before it.
 
 The `usage` module scans each adapter's
 `usageStores()` (Claude's `projects/`, subagents included; Codex's `sessions/`, `archived_sessions/`
-and the private homes of Tether's key threads, `codex-keys/`; Antigravity's runner-local
+and the private homes of Tether's key threads, `codex-keys/`, no dot-folder walked; Antigravity's runner-local
 `antigravity-usage/`). Antigravity records one aggregate entry per live Tether prompt with usage in
 its ACP result. It uses the selected model at prompt submission, includes thought tokens in output,
 and leaves the entry unpriced. The page labels this scope. OpenCode's come from its database,

@@ -14,6 +14,7 @@ import { CodexRpc } from "./rpc";
 import { bedrockEndpoint } from "../../bedrock";
 import { childEnv } from "../../childEnv";
 import { processStart, survivorStart } from "../../procStart";
+import { hostMayRun, homeNames, HOME_NAME, tidyStoppedHome, type Tidied } from "./homes";
 
 export type ApiSource = "openai" | "azure" | "bedrock";
 export const isApiSource = (source: unknown): source is ApiSource => source === "openai" || source === "azure" || source === "bedrock";
@@ -25,7 +26,8 @@ interface ProcessRecord { pid: number; birth: string; revision: string; unit?: s
  */
 export const PRIVATE_HOST_VERSION = 2;
 export const currentHost = (source: PrivateSource, record?: ProcessRecord) => source.source !== "azure" || record?.host === PRIVATE_HOST_VERSION;
-const inFlight = new Map<string, Promise<CodexRpc>>();
+/** Per private source: its connection or start under way, or a tidy of its home (withSourceLock). One at a time. */
+const inFlight = new Map<string, Promise<unknown>>();
 export const sourceProvider = (source: ApiSource) => `tether_${source}`;
 export const sourceBilling = (source: ApiSource): Billing => source === "bedrock" ? { kind: "provider", label: BEDROCK_LABEL } : source === "azure" ? { kind: "provider", label: "Azure" } : { kind: "apiKey", label: "OpenAI API key" };
 const sourceName = (source: BillingSource) => isApiSource(source) ? sourceBilling(source).label : "ChatGPT plan";
@@ -178,7 +180,86 @@ export function privateConnection(source: PrivateSource, credential?: Credential
   inFlight.set(key, p);
   return p.finally(() => { if (inFlight.get(key) === p) inFlight.delete(key); });
 }
-export async function stopPrivateSource(source: PrivateSource) { const record = processRecord(source); if (record) await stopPrivate(source, record); }
+export async function stopPrivateSource(source: PrivateSource) {
+  const record = processRecord(source);
+  if (!record) return;
+  await stopPrivate(source, record);
+  void tidyPrivateHome(source.id).catch(() => {});
+}
+
+/**
+ * Runs `fn` with the source to itself: a connection or start (privateConnection) waits for it, and
+ * it waits for one under way. It never fails the waiting connection.
+ */
+export async function withSourceLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+  for (let had = inFlight.get(id); had; had = inFlight.get(id)) await had.catch(() => {});
+  const p = fn();
+  const held = p.catch(() => {});
+  inFlight.set(id, held);
+  try { return await p; } finally { if (inFlight.get(id) === held) inFlight.delete(id); }
+}
+
+/** The private homes' folder (tests: a temporary one). */
+export const homesRoot = () => join(DATA_DIR, "codex-keys");
+
+/**
+ * Tidies a private home whose host isn't running (homes.ts): under its source's lock, so no start
+ * or connection overlaps; a running or starting host's home is left as it is.
+ */
+export function tidyPrivateHome(id: string, root = homesRoot(), now = Date.now()): Promise<Tidied | undefined> {
+  if (!HOME_NAME.test(id)) return Promise.resolve(undefined);
+  return withSourceLock(id, async () => {
+    const home = join(root, id);
+    if (await hostMayRun(home)) return undefined;
+    return tidyStoppedHome(home, now);
+  });
+}
+
+/** Every private home, one at a time (runner start, then daily). What was tidied, by home. */
+export async function sweepPrivateHomes(root = homesRoot(), now = Date.now(), stopped = () => false): Promise<Record<string, Tidied>> {
+  const out: Record<string, Tidied> = {};
+  for (const id of await homeNames(root)) {
+    if (stopped()) break;
+    try {
+      const t = await tidyPrivateHome(id, root, now);
+      if (t && (t.tmp || t.compacted.length)) out[id] = t;
+    } catch {}
+  }
+  return out;
+}
+
+/**
+ * At runner start: private hosts left running by an earlier runner with nothing of Tether's on
+ * them (`attached`: a driver, one starting, or its TUI) are stopped once idle, as idle eviction
+ * would have (retireIdle's checks). Their homes are then tidied. The native ids retired.
+ */
+export async function reapOrphanedHosts(attached: (nativeId: string) => boolean): Promise<string[]> {
+  const bySource = new Map<string, { source: PrivateSource; top: string[]; all: string[] }>();
+  for (const [id, r] of Object.entries(rememberedThreads())) {
+    if (!r.source) continue;
+    const g = bySource.get(r.source.id) ?? { source: r.source, top: [], all: [] };
+    g.all.push(id);
+    if (!r.parentSource) g.top.push(id);
+    bySource.set(r.source.id, g);
+  }
+  const retired: string[] = [];
+  for (const { source, top, all } of bySource.values()) {
+    // One top-level thread per host (newConnection): anything else isn't judged from one thread.
+    if (top.length !== 1 || !HOME_NAME.test(source.id) || !isApiSource(source.source)) continue;
+    const unused = () => !all.some(attached);
+    if (!unused() || !processRecord(source)) continue;
+    try {
+      const stopped = await withSourceLock(source.id, async () => {
+        if (!(await retireIdle(top[0]!, source, unused))) return false;
+        const home = sourceHome(source);
+        if (!(await hostMayRun(home))) await tidyStoppedHome(home);
+        return true;
+      });
+      if (stopped) retired.push(top[0]!);
+    } catch {}
+  }
+  return retired;
+}
 
 /**
  * Retires an idle API session's private host. This only connects to an existing socket and only
@@ -188,9 +269,17 @@ export async function retirePrivateSource(nativeId: string): Promise<void> {
   const source = remembered(nativeId)?.source;
   if (!source) return; // subscription daemon, or no known private source
   if (!/^[a-f0-9]{32}$/.test(source.id) || !isApiSource(source.source)) return;
-  if (inFlight.has(source.id)) return; // a connect/start is still being established
+  if (inFlight.has(source.id)) return; // a connect/start (or a tidy) is under way
+  if (await retireIdle(nativeId, source)) void tidyPrivateHome(source.id).catch(() => {});
+}
+
+/**
+ * Stops the source's host if `nativeId` and every thread under it are idle with no background
+ * terminal, and `stillUnused` still holds after those checks. Whether it stopped it.
+ */
+async function retireIdle(nativeId: string, source: PrivateSource, stillUnused = () => true): Promise<boolean> {
   const record = processRecord(source);
-  if (!record) return;
+  if (!record) return false;
 
   let rpc: CodexRpc;
   try { rpc = await existingPrivateConnection(source); }
@@ -206,19 +295,19 @@ export async function retirePrivateSource(nativeId: string): Promise<void> {
     } catch {
       throw new Error("Couldn't confirm this session's private Codex process is idle; it was left running.");
     }
-    if (privateThreadBusy(nativeId, thread, terminals)) return;
+    if (privateThreadBusy(nativeId, thread, terminals)) return false;
     // Child threads share this host. A parent can be idle while a child still works; confirm the
     // whole descendant tree independently of notifications already delivered to Tether.
     const parents = [nativeId];
     const seen = new Set(parents);
     while (parents.length) {
-      if (seen.size > 200) return;
+      if (seen.size > 200) return false;
       const children: any = await rpc.call("thread/list", { parentThreadId: parents.shift(), sourceKinds: ["subAgent", "subAgentThreadSpawn", "subAgentOther"], limit: 100 });
-      if (!Array.isArray(children?.data) || children.nextCursor) return;
+      if (!Array.isArray(children?.data) || children.nextCursor) return false;
       for (const child of children.data) {
-        if (!child?.id || (child.status?.type !== "idle" && child.status?.type !== "notLoaded")) return;
+        if (!child?.id || (child.status?.type !== "idle" && child.status?.type !== "notLoaded")) return false;
         const running: any = await rpc.call("thread/backgroundTerminals/list", { threadId: child.id, limit: 1 });
-        if (!Array.isArray(running?.data) || running.data.length || running.nextCursor) return;
+        if (!Array.isArray(running?.data) || running.data.length || running.nextCursor) return false;
         if (!seen.has(child.id)) { seen.add(child.id); parents.push(child.id); }
       }
     }
@@ -226,8 +315,10 @@ export async function retirePrivateSource(nativeId: string): Promise<void> {
 
   // Re-read the durable ownership record after the RPCs so a replaced process is never stopped.
   const current = processRecord(source);
-  if (!current || current.pid !== record.pid || current.birth !== record.birth || current.unit !== record.unit) return;
+  if (!current || current.pid !== record.pid || current.birth !== record.birth || current.unit !== record.unit) return false;
+  if (!stillUnused()) return false;
   await stopPrivate(source, current);
+  return true;
 }
 
 export async function newConnection(projectPath: string, credential?: CredentialSnapshot): Promise<{ rpc: CodexRpc; source?: PrivateSource }> {

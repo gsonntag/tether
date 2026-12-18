@@ -278,6 +278,18 @@ describe("scanner", () => {
     expect(again.files.get(f)!.project).toBe("/w/b");
   });
 
+  test("dot-folders aren't walked: a private Codex home's plugin cache (.tmp) is skipped, its sessions aren't", async () => {
+    const home = join(dir, "codex", "0123456789abcdef0123456789abcdef");
+    const rollout = [meta("t1", "/w/c"), turn("gpt-6-luna"), tokenCount(T, 10, usage(9, 0, 1))].join("\n") + "\n";
+    mkdirSync(join(home, "sessions", "2026", "11", "17"), { recursive: true });
+    writeFileSync(join(home, "sessions", "2026", "11", "17", "rollout-1.jsonl"), rollout);
+    mkdirSync(join(home, ".tmp", "plugins", "deep"), { recursive: true });
+    writeFileSync(join(home, ".tmp", "plugins", "deep", "rollout-2.jsonl"), rollout);
+    const s = new UsageScanner({ roots });
+    await s.scan();
+    expect([...s.files.keys()].map((k) => k.slice(dir.length))).toEqual(["/codex/0123456789abcdef0123456789abcdef/sessions/2026/11/17/rollout-1.jsonl"]);
+  });
+
   test("subagent files and Codex rollouts are found; other files and old ones aren't read; a deleted file drops out", async () => {
     const p = join(dir, "projects", "-w-a", "s1", "subagents");
     mkdirSync(p, { recursive: true });

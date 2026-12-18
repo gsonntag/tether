@@ -324,6 +324,21 @@ export function createRunner(o: RunnerOptions) {
     background: !!s.driver?.busy(),
   });
 
+  // Adapters' upkeep (Adapter.housekeeping): started once the restart's sessions are back.
+  let stopped = false;
+  const housekeepingStops: (() => void)[] = [];
+  const startHousekeeping = () => {
+    for (const a of core.o.adapters) {
+      if (!a.housekeeping) continue;
+      // Tether is on it: a driver, one starting, or its TUI (a handed-off session has no driver).
+      const attached = (nativeId: string) => [...core.sessions.values()].some((s) => s.summary.harness === a.id && s.summary.nativeId === nativeId && (!!s.driver || !!s.starting || s.summary.mode !== "stored"));
+      try {
+        const stop = a.housekeeping(attached);
+        if (stop) housekeepingStops.push(stop);
+      } catch (e) { core.log(`${a.id} housekeeping: ${(e as Error).message}`); }
+    }
+  };
+
   const timer = setInterval(async () => {
     const before = JSON.stringify(await harnesses);
     harnesses = o.detectHarnesses();
@@ -541,12 +556,19 @@ export function createRunner(o: RunnerOptions) {
       // readopted (a queue held for a terminal that is gone must not wait for it).
       // A worktree setup a restart cut off: failed, so what's sent waits for Re-run setup or Send anyway.
       for (const id of live.queue.setupsCutOff()) live.read.set(id, { failure: "The worktree's setup was cut off by a runner restart. What you send waits: re-run the setup, or send anyway." });
-      void rejoined.finally(async () => { await live.restoreRetries(); await live.queue.restore(); live.restoreFallbackTimers(); });
+      void rejoined.finally(async () => {
+        await live.restoreRetries();
+        await live.queue.restore();
+        live.restoreFallbackTimers();
+        if (!stopped) startHousekeeping();
+      });
       up.start();
     },
     /** Closes live sessions (their harnesses flush), then the connection. */
     stop: async () => {
       clearInterval(timer);
+      stopped = true;
+      for (const stop of housekeepingStops.splice(0)) stop();
       // Before the notices are written for the last time: their cards end as not sent (and their
       // process groups get SIGKILL 2 s on, waited for at the end).
       const shells = shellRuns.stopAll();

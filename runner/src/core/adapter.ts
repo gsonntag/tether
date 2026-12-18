@@ -364,6 +364,13 @@ export interface Adapter {
   storedPlans?(): Record<string, { identity: PlanIdentity; plan: PlanUsage }>;
   /** Where the harness keeps its session logs, for Settings → Usage (`private`: a home only Tether's API-key threads use). Read-only. */
   usageStores?(): { dir: string; private?: boolean }[];
+  /**
+   * The harness's own upkeep, once at runner start after sessions are rejoined, terminals readopted
+   * and queues restored (Codex: private hosts nothing uses, and its homes' disposable files).
+   * `attached`: whether Tether is on that native session now (a driver, one starting, or its TUI).
+   * Returns its stop, called when the runner stops.
+   */
+  housekeeping?(attached: (nativeId: string) => boolean): (() => void) | void;
   /** What a stored session drew from on its latest start and when (ms), as Tether recorded it; undefined if it didn't. */
   latestStart?(nativeId: string): { kind: Billing["kind"]; label?: string; at: number } | undefined;
   /** calls onChange with the whole transcript whenever the store changes; returns the stop function */
