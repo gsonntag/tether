@@ -52,18 +52,18 @@ test("Agents on other computers: off on a fresh runner, the Mac and a host alike
     saveConfig({ runnerId }, file);
     const r = createRunner({ url: "http://x", token: "t", runnerId, name: runnerId, version: "0", detectHarnesses: async () => [], adapters: [], prefsFile: file, core: { evictMs: 60_000 } });
     try {
-      expect(await r.ops.handle("runnerSettings", {})).toEqual({ ok: true, data: { peerAccess: "none" } });
+      expect(await r.ops.handle("runnerSettings", {})).toEqual({ ok: true, data: { peerAccess: "none", peerOptIn: true } });
       // Reading it writes nothing: an unset level stays unset.
       expect(new Prefs(file).settings()).toEqual({});
-      expect(await r.ops.handle("setRunnerSettings", { peerAccess: "bogus" })).toEqual({ ok: true, data: { peerAccess: "none" } });
+      expect(await r.ops.handle("setRunnerSettings", { peerAccess: "bogus" })).toEqual({ ok: true, data: { peerAccess: "none", peerOptIn: true } });
       expect(new Prefs(file).settings()).toEqual({});
       for (const level of ["start", "message", "none"] as const) {
-        expect(await r.ops.handle("setRunnerSettings", { peerAccess: level })).toEqual({ ok: true, data: { peerAccess: level } });
+        expect(await r.ops.handle("setRunnerSettings", { peerAccess: level })).toEqual({ ok: true, data: { peerAccess: level, peerOptIn: true } });
         expect(new Prefs(file).settings()).toEqual({ peerAccess: level });
       }
       // Another setting leaves it alone.
       await r.ops.handle("setRunnerSettings", { peerAccess: "message" });
-      expect(await r.ops.handle("setRunnerSettings", { conciseReplies: false })).toEqual({ ok: true, data: { conciseReplies: false, peerAccess: "message" } });
+      expect(await r.ops.handle("setRunnerSettings", { conciseReplies: false })).toEqual({ ok: true, data: { conciseReplies: false, peerAccess: "message", peerOptIn: true } });
     } finally {
       r.core.stop();
     }
@@ -77,7 +77,7 @@ test("Agents on other computers: a level saved before the default changed (only 
     saveConfig({ runnerId, settings: { peerAccess: level } } as any, file);
     const r = createRunner({ url: "http://x", token: "t", runnerId, name: runnerId, version: "0", detectHarnesses: async () => [], adapters: [], prefsFile: file, core: { evictMs: 60_000 } });
     try {
-      expect(await r.ops.handle("runnerSettings", {})).toEqual({ ok: true, data: { peerAccess: level } });
+      expect(await r.ops.handle("runnerSettings", {})).toEqual({ ok: true, data: { peerAccess: level, peerOptIn: true } });
     } finally {
       r.core.stop();
     }

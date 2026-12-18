@@ -397,7 +397,9 @@ export class Peers {
     const close = ask ? this.caps.open(from, target) : () => {};
     const me = await this.sender(from);
     const wait = Math.min(Math.max(minutes || ASK_DEFAULT_MIN, 1), ASK_MAX_MIN) * 60_000;
-    const asked = this.ctx.peerLink!.request(runner.id, "deliver", { to: sessionId, text, ask, minutes: wait / 60_000, hops, from: { id: remoteId(from, this.ctx.runnerId), title: me.title, level: me.level } }, ask ? wait + 60_000 : SEND_MS);
+    // This computer at Nothing takes no tether_send back: the other side is told, so it doesn't try.
+    const replies = this.access() !== "none";
+    const asked = this.ctx.peerLink!.request(runner.id, "deliver", { to: sessionId, text, ask, minutes: wait / 60_000, hops, from: { id: remoteId(from, this.ctx.runnerId), title: me.title, level: me.level }, ...(replies ? {} : { replies: false }) }, ask ? wait + 60_000 : SEND_MS);
     const stopped = new Promise<"stopped">((resolve) => signal?.addEventListener("abort", () => resolve("stopped")));
     try {
       const r = (await Promise.race([asked, stopped])) as "stopped" | { who?: string; where?: string; text?: string; isError?: boolean; refused?: boolean };
@@ -408,7 +410,8 @@ export class Peers {
         undo();
         return this.refused(from, here(r.text) ?? "The other computer refused it.");
       }
-      if (!ask) return { text: `Sent to ${here(r.who) ?? target} on ${runner.name}. ${r.where ?? ""}`.trim() };
+      const noReplies = replies ? "" : ` It can't answer with tether_send: cross-computer access is off on this computer (the person can turn it on in Tether on their Mac: Settings → Runners). For an answer, use tether_ask.`;
+      if (!ask) return { text: `Sent to ${here(r.who) ?? target} on ${runner.name}. ${r.where ?? ""}`.trim() + noReplies };
       return { text: here(r.text) ?? "No answer.", ...(r.isError ? { isError: true } : {}) };
     } catch (e) {
       undo();
@@ -455,14 +458,17 @@ export class Peers {
     if (why) return refuse(why);
     this.caps.count(fromId);
     const hops = Number(a.hops) > 0 ? Math.floor(Number(a.hops)) : 1;
+    // Its computer at Nothing takes no tether_send back (it says so): don't point the agent at one.
+    const replies = a.replies !== false;
+    const noReply = `${runner.name} takes nothing from other computers, so tether_send can't answer it.`;
     if (!ask) {
-      const d = await this.deliver(t, sessionMessage(me, text, this.hint(me, `from a session on ${runner.name}, another of the person's computers, not the person. To answer, use tether_send with to "${fromId}"; only if an answer is needed.`), false, hops, true));
+      const d = await this.deliver(t, sessionMessage(me, text, this.hint(me, `from a session on ${runner.name}, another of the person's computers, not the person. ${replies ? `To answer, use tether_send with to "${fromId}"; only if an answer is needed.` : noReply}`), false, hops, true));
       return { who: this.who(t.id, t.title), where: d.where };
     }
     const close = this.caps.open(fromId, t.id);
     const terminal = this.ctx.session(t.id)?.state.mode === "terminal";
     const hint = terminal
-      ? `a question from a session on ${runner.name}, another of the person's computers, not the person. Answer it with tether_send to "${fromId}".`
+      ? `a question from a session on ${runner.name}, another of the person's computers, not the person. ${replies ? `Answer it with tether_send to "${fromId}".` : `${noReply} Its asker isn't waiting.`}`
       : `a question from a session on ${runner.name}, another of the person's computers, not the person. Your final reply this turn goes back to it automatically.`;
     let d: Awaited<ReturnType<Peers["deliver"]>>;
     try {
@@ -473,7 +479,7 @@ export class Peers {
     }
     if (d.terminal) {
       close();
-      return { text: `Queued for ${this.who(t.id, t.title)}, not waiting for the answer: ${d.where} It was asked to answer with tether_send.` };
+      return { text: `Queued for ${this.who(t.id, t.title)}, not waiting for the answer: ${d.where} ${replies ? "It was asked to answer with tether_send." : "Its answer can't come back: cross-computer access is off on your computer."}` };
     }
     const wait = Math.min(Math.max(Number(a.minutes) || ASK_DEFAULT_MIN, 1), ASK_MAX_MIN) * 60_000;
     return new Promise<PeerAnswer>((resolve) => {

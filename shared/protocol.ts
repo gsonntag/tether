@@ -189,6 +189,12 @@ export interface RunnerSettings {
    * app's Settings → Runners). Kept only when set; `runnerSettings` answers the level in force.
    */
   peerAccess?: PeerAccess;
+  /**
+   * In `runnerSettings`' answer only: this runner keeps cross-computer access off until the person
+   * picks a level. Absent: a runner from before, whose unset level was on (the Mac: start, a host:
+   * message), so the card warns.
+   */
+  peerOptIn?: true;
 }
 
 export interface User {

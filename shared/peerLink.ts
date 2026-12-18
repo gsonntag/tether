@@ -54,7 +54,7 @@ export const peerAccessOf = (setting: unknown): PeerAccess => (isPeerAccess(sett
  * says it again naming that computer (peerOffOn).
  */
 export const PEER_OFF =
-  'Cross-computer access is off on this computer: agents on the person\'s other computers can\'t list, message or start sessions here. It\'s off unless the person turns it on, in Tether on their Mac: Settings → Runners, "Agents on other computers can".';
+  'Cross-computer access is off on the computer you tried to reach: agents on the person\'s other computers can\'t list, message or start sessions there. It\'s off unless the person turns it on, in Tether on their Mac: Settings → Runners, "Agents on other computers can".';
 /** What a runner at `none` said before PEER_OFF (#250). */
 const PEER_OFF_BEFORE = "The person doesn't let agents on other computers reach sessions on this one";
 /** Whether another runner's refusal says its cross-computer access is off. */

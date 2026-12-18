@@ -1445,7 +1445,10 @@ event (with the message's text) and the queued message's id from `SessionActions
   `tether_sessions` also lists those computers' sessions as `<id>@<runner>`, and `tether_send` and
   `tether_ask` reach them. The other runner checks what it would for one of its own (reach, permissions, caps); an ask
   waits there for that session's turn and its answer comes back over the link. The sender is named
-  `<id>@<runner>`, so a reply finds its way back.
+  `<id>@<runner>`, so a reply finds its way back, when the sender's computer takes messages too:
+  one at Nothing says so in `deliver` (`replies: false`), the receiving agent's hint then says
+  `tether_send` can't answer it instead of pointing back, and the sender's result says to use
+  `tether_ask` for an answer (an ask's answer rides the ask's own request).
 
 - **What other computers' agents may do (the Mac app's Settings → Runners).** Each runner's card has
   "Agents on other computers can:" **Nothing** (its sessions aren't listed to or reachable from
@@ -1454,9 +1457,13 @@ event (with the message's text) and the queued message's id from `SessionActions
   person). **Off by default:** every runner, the Mac and its SSH hosts alike, is at Nothing until
   the person picks another level (`shared/peerLink.ts` DEFAULT_PEER_ACCESS). A saved level is kept as
   set: only the card's select writes one (`setRunnerSettings` with `peerAccess`; reading the
-  setting writes nothing), so a saved level is always the person's pick, even one equal to the
+  setting writes nothing; the real-Mac check `desktop/smoke/mac-peers.mjs` opens a host only when
+  run with `TETHER_SMOKE_OPEN_HOST=1`, and sets it back), so a saved level is always the person's pick, even one equal to the
   defaults before (#250: the Mac asking first, a host taking messages). The card says it's off by
-  default and what each level allows on that runner, the one in force marked. At Nothing the
+  default and what each level allows on that runner, the one in force marked. A runner from
+  before this (its `runnerSettings` answer has no `peerOptIn: true`) still treats an unset level as
+  on (the Mac: Start, a host: Message), so the card warns at any level but Nothing that it may be
+  on without the person's choosing: update it, or pick Nothing. At Nothing the
   runner answers every `list`, `deliver` and `start` with one refusal (`PEER_OFF`); the asking
   runner says it again naming that computer: `tether_sessions` shows "On <computer> (@<id>):
   cross-computer access is off there…", and `tether_send`, `tether_ask` and `tether_start` answer

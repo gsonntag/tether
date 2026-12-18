@@ -3,6 +3,9 @@
 //
 //   node smoke/mac-peers.mjs <alias> [stored session id]   e.g. node smoke/mac-peers.mjs dev claude:6c19…
 //
+// The host must take messages from other computers (opt-in, off by default): set it in Settings →
+// Runners first, or pass TETHER_SMOKE_OPEN_HOST=1 to open it for the check and set it back after.
+//
 // The host is added when it isn't there yet (as in mac-host.mjs) and left added. A real Claude
 // session on each computer: the Mac one asks the host one a question with tether_ask, and the
 // answer must come back into the Mac session. Notifications are caught as the app shows them.
@@ -130,11 +133,15 @@ try {
   await until('the host session ready', async () => texts(await client.rpc(hostId, 'subscribe', { sessionId: dev.sessionId })).some((t) => /^assistant: .*ready/is.test(t)), 240_000, 1000);
   step(`a Claude session on ${alias}: ${dev.sessionId}`);
 
-  // Cross-computer access is opt-in, off by default: the host takes messages for this check, then goes back to what it was.
+  // Cross-computer access is opt-in, off by default: the host must take messages. Only the person opens it:
+  // in Settings → Runners, or by running this with TETHER_SMOKE_OPEN_HOST=1 (opened for the check, then set back).
   const level = (await client.rpc(hostId, 'runnerSettings', {}, 30_000)).peerAccess;
   if (level === 'none') {
-    await client.rpc(hostId, 'setRunnerSettings', { peerAccess: 'message' }, 30_000);
+    assert.equal(process.env.TETHER_SMOKE_OPEN_HOST, '1', `${alias} is at Nothing: set it to "Message existing sessions" in Settings → Runners, or run with TETHER_SMOKE_OPEN_HOST=1 to open it for this check only`);
     restoreLevel = async () => client.rpc(hostId, 'setRunnerSettings', { peerAccess: level }, 30_000);
+    // Interrupted: set back before going.
+    for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => void restoreLevel().finally(() => process.exit(130)));
+    await client.rpc(hostId, 'setRunnerSettings', { peerAccess: 'message' }, 30_000);
     step(`${alias} set to take messages from other computers for the check (it was off)`);
   }
 

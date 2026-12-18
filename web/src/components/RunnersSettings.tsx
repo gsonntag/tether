@@ -146,16 +146,18 @@ const PEER_LABELS: Record<PeerAccess, string> = { none: "Nothing", message: "Mes
  * card says so and what each level allows. The runner keeps it and enforces it (runnerSettings
  * answers the level in force).
  */
-export function PeerAccessField({ runner, disabled, initial }: { runner: KnownRunner; disabled: boolean; initial?: PeerAccess }) {
+export function PeerAccessField({ runner, disabled, initial, before = false }: { runner: KnownRunner; disabled: boolean; initial?: PeerAccess; before?: boolean }) {
   const link = useStore((s) => s.link);
   const [level, setLevel] = useState<PeerAccess | undefined>(initial);
+  // A runner from before opt-in (no peerOptIn in its answer): its unset level was on, not off.
+  const [old, setOld] = useState(before);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (initial || link !== "open" || !runner.online) return;
     let gone = false;
     rpc(runner.id, "runnerSettings", {})
-      .then((s) => !gone && (setLevel(s.peerAccess), setError(undefined)))
+      .then((s) => !gone && (setLevel(s.peerAccess), setOld(s.peerOptIn !== true), setError(undefined)))
       .catch(() => !gone && setError("Couldn't load this setting. Update and restart the runner."));
     return () => {
       gone = true;
@@ -167,6 +169,7 @@ export function PeerAccessField({ runner, disabled, initial }: { runner: KnownRu
     try {
       const s = await rpc(runner.id, "setRunnerSettings", { peerAccess: next });
       setLevel(s.peerAccess);
+      setOld(s.peerOptIn !== true);
       if (s.peerAccess !== next) setError("This runner didn't take the setting. Update and restart it.");
     } catch (e) {
       setError((e as Error)?.message || "Couldn't change the setting.");
@@ -187,6 +190,11 @@ export function PeerAccessField({ runner, disabled, initial }: { runner: KnownRu
         ))}
       </select>
       <div className="t-peer-access-note">Off by default: until you choose otherwise, agents on your other computers can't see or reach anything here. Turn it on only if you trust what runs on your other computers.</div>
+      {old && level && level !== "none" && (
+        <div className="t-inline-status error" role="alert">
+          This runner is from before cross-computer access was off by default, so it may be on without your choosing. Update it, or pick Nothing.
+        </div>
+      )}
       <ul className="t-peer-access-levels">
         {PEER_ACCESS.map((l) => (
           <li key={l} className={l === level ? "on" : undefined} aria-current={l === level ? "true" : undefined}>

@@ -109,6 +109,10 @@ test("the Mac app's card says what agents on other computers can do there; the w
   expect(off).toContain("<b>Message existing sessions</b>: Agents on your other computers can list and message sessions here.");
   expect(off).toContain("<b>Start sessions here, ask me first</b>: Agents on your other computers can also ask to start a new session here");
   expect(peerAccessNote("none", true)).toContain("can't see or reach sessions here");
+  // A runner from before opt-in, on at its old default: the card warns; a new one at that level doesn't.
+  expect(renderToStaticMarkup(<PeerAccessField runner={runner({ id: "runner-dev", name: "dev" })} disabled={false} initial="message" before />)).toContain("from before cross-computer access was off by default");
+  expect(host).not.toContain("from before cross-computer access");
+  expect(renderToStaticMarkup(<PeerAccessField runner={runner({ id: "runner-dev", name: "dev" })} disabled={false} initial="none" before />)).not.toContain("from before cross-computer access");
   // Not known yet (offline): nothing picked, nothing to change.
   const offline = renderToStaticMarkup(<PeerAccessField runner={runner({ online: false })} disabled />);
   expect(offline).toContain("Unknown while offline");

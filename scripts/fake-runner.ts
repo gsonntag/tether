@@ -1633,10 +1633,10 @@ async function handle(op: string, a: any): Promise<unknown> {
     case "renameHarnessAccount":
       return { ...LOGINS.claude, displayName: a.displayName };
     case "runnerSettings":
-      return { ...settings, peerAccess: peerAccessOf(settings.peerAccess) };
+      return { ...settings, peerAccess: peerAccessOf(settings.peerAccess), peerOptIn: true };
     case "setRunnerSettings":
       settings = { ...settings, ...a };
-      return { ...settings, peerAccess: peerAccessOf(settings.peerAccess) };
+      return { ...settings, peerAccess: peerAccessOf(settings.peerAccess), peerOptIn: true };
     case "answerPeerStart":
       peerStarts = peerStarts.filter((p) => p.id !== a.id);
       conn.send({ t: "hello", runner: await (conn as any).opts.hello() });

@@ -173,6 +173,41 @@ describe("the setting", () => {
     expect((await call(dev.peers, "claude:d1", "tether_send", { to: "claude:m1@runner-local", text: "hi" })).isError).toBeFalsy();
   });
 
+  test("the sender's computer at Nothing: the message goes, but nobody is told to answer with tether_send", async () => {
+    const mac = runner("runner-local", [row("claude:m1", "Mac work")], { access: undefined });
+    const dev = runner("runner-dev", [row("claude:d1", "Dev work")], { access: "message" });
+    net([mac, dev], { "runner-dev": "dev" });
+    const r = await call(mac.peers, "claude:m1", "tether_send", { to: "claude:d1@runner-dev", text: "hi" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("It can't answer with tether_send: cross-computer access is off on this computer");
+    expect(dev.queued[0]!.text).toContain("Local takes nothing from other computers, so tether_send can't answer it.");
+    expect(dev.queued[0]!.text).not.toContain('tether_send with to "claude:m1@runner-local"');
+    // Opened: the hint points back, as before.
+    mac.state.access = "message";
+    const r2 = await call(mac.peers, "claude:m1", "tether_send", { to: "claude:d1@runner-dev", text: "hi again" });
+    expect(r2.text).not.toContain("can't answer");
+    expect(dev.queued[1]!.text).toContain('tether_send with to "claude:m1@runner-local"');
+  });
+
+  test("the runner's own setting, as a real runner reads it (nothing injected): never set is off, the Mac and a host alike", async () => {
+    const { readRunnerSettingsFrom } = await import("../../core/runnerSettings");
+    const { PeerPort } = await import("../../core/peerPort");
+    let saved: { peerAccess?: PeerAccess } = {};
+    readRunnerSettingsFrom(() => saved);
+    try {
+      for (const runnerId of ["runner-local", "runner-dev"]) {
+        const peers = new Peers({ runnerId, peerLink: new PeerPort(() => false), log: () => {}, session: () => undefined, sessions: { list: () => [row("claude:x1", "X")], open: async () => undefined, adapters: () => [] } } as any);
+        saved = {};
+        await expect(peers.fromRemote({ id: "runner-other", name: "other" }, "list", {})).rejects.toThrow(PEER_OFF);
+        saved = { peerAccess: "message" };
+        expect(((await peers.fromRemote({ id: "runner-other", name: "other" }, "list", {})) as any).rows).toHaveLength(1);
+        peers.stop();
+      }
+    } finally {
+      readRunnerSettingsFrom(() => ({}));
+    }
+  });
+
   test("a runner from before (#250) at Nothing: its refusal reads as off too", () => {
     expect(isPeerOff(PEER_OFF)).toBe(true);
     expect(isPeerOff("The person doesn't let agents on other computers reach sessions on this one (Settings → Runners).")).toBe(true);
