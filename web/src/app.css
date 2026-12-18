@@ -4549,3 +4549,17 @@ button.t-list-row.t-host-session:focus-visible { outline: 2px solid var(--t-acce
   color: var(--t-muted);
   font-size: 12px;
 }
+.t-peer-access-levels {
+  flex-basis: 100%;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--t-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.t-peer-access-levels b {
+  font-weight: 600;
+}
+.t-peer-access-levels li.on {
+  color: var(--t-text, inherit);
+}

@@ -104,7 +104,8 @@ export function shellTabs({
       ...(mac ? { icon: ComputerDesktopIcon } : {}),
       selected: front(tab),
       onPick: () => pick(tab),
-      title: mac ? `On this computer (${local.name})${sh.command ? `: ${sh.command}` : ""}` : sh.command,
+      // Where it runs: a host's in the folder it opened in, this Mac's in its home folder.
+      title: `${mac ? `On this computer (${local.name}), in ${sh.projectPath}` : `In ${sh.projectPath}`}${sh.command ? `: ${sh.command}` : ""}`,
       className: mac ? "t-term-tab t-term-local" : "t-term-tab",
       extra: plainShell(sh.command) ? undefined : <span className="t-term-cmd">{sh.command}</span>,
       onClose: () => closeShell(where, sh.id),

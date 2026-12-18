@@ -244,9 +244,13 @@ app set up itself offers **Switch to the runner already on this host** once a jo
 there: the app's own runner stops and its service is removed; its files in `~/.tether` (settings,
 keys, data) stay. The whole move, step by step: [Moving a host to one runner](#moving-a-host-to-one-runner).
 
-**Sessions on different computers can message each other** while the app is open: `tether_sessions`
-lists the Mac's and its hosts' sessions as `<id>@<runner>`, and `tether_send`/`tether_ask` reach
-them.
+**Sessions on different computers can message each other** while the app is open, once you turn
+it on: it's opt-in and off by default, per computer. In Settings → Runners, each runner's "Agents on
+other computers can" is **Nothing** until you pick **Message existing sessions** (`tether_sessions`
+lists its sessions as `<id>@<runner>`, and `tether_send`/`tether_ask` reach them) or **Start sessions
+here, ask me first** (also `tether_start` with `computer`, each start approved by you; the Mac starts
+sessions on its own hosts without asking, unless that host is at Nothing). An agent that tries to
+reach a computer where it's off is told so, and where to turn it on.
 
 **Build and test:**
 
