@@ -44,7 +44,63 @@ test("under a project's subheader the row leaves the project out", () => {
   expect(render(row())).toContain('<span class="t-proj">web</span>');
   const grouped = renderToStaticMarkup(<SessionRow row={row()} now={2} selected={false} canPin hideProject runnerLabel="box" />);
   expect(grouped).not.toContain('<span class="t-proj">web</span>');
-  expect(grouped).toContain('<span class="t-proj">box</span>');
+  expect(grouped).toContain('<span class="t-proj t-row-host">box</span>');
+});
+
+test("the row shows the folder's name; the computer is in its tooltip (and in the row only for touch)", () => {
+  const html = renderToStaticMarkup(<SessionRow row={row({ projectPath: "/home/me/lahacks3", title: "Ship it" })} now={2} selected={false} canPin runnerLabel="dev" />);
+  // the folder, in the part of the line that gives way first
+  expect(html).toMatch(/<span class="t-row-where"><span class="t-proj">lahacks3<\/span><span class="t-proj t-row-host">dev<\/span><\/span>/);
+  // the meta (status, time) keeps neither
+  expect(html.slice(html.indexOf('class="t-row-meta"'))).not.toContain("lahacks3");
+  expect(html.slice(html.indexOf('class="t-row-meta"'))).not.toContain(">dev<");
+  // the open button, which takes the pointer, carries the tooltip
+  expect(html).toMatch(/class="t-row-open"[^>]*title="Ship it\n\/home\/me\/lahacks3 on dev"/);
+  // one runner listed: no computer anywhere on the row
+  const one = render(row({ projectPath: "/home/me/lahacks3" }));
+  expect(one).not.toContain("t-row-host");
+  expect(one).toMatch(/class="t-row-open"[^>]*title="Fix login\n\/home\/me\/lahacks3"/);
+  // nothing to show: the where is empty, which the CSS hides (no stray gap)
+  expect(renderToStaticMarkup(<SessionRow row={row()} now={2} selected={false} hideProject />)).toContain('<span class="t-row-where"></span>');
+});
+
+test("rowTooltip: the title, then the folder (~/… under the runner's home) on the computer", async () => {
+  const { rowTooltip } = await import("./SessionRow");
+  const r = row({ projectPath: "/home/me/lahacks3/", title: "Ship it" });
+  expect(rowTooltip(r, { runnerLabel: "dev", userHome: "/home/me" })).toBe("Ship it\n~/lahacks3 on dev");
+  expect(rowTooltip(r, { userHome: "/home/me" })).toBe("Ship it\n~/lahacks3");
+  expect(rowTooltip(r, { runnerLabel: "dev" })).toBe("Ship it\n/home/me/lahacks3 on dev");
+  expect(rowTooltip(row({ title: "" }), { runnerLabel: "dev" })).toBe("Untitled\n/p/web on dev");
+  expect(rowTooltip(row({ projectPath: "" }), { runnerLabel: "dev" })).toBe("Fix login\non dev");
+  // a worktree: the folder it runs in, not only its main checkout
+  expect(rowTooltip(row({ projectPath: "/p/web-worktrees/fix", worktreeOf: "/p/web" }))).toBe("Fix login\n/p/web-worktrees/fix");
+  // a subagent: its title only
+  expect(rowTooltip(r, { runnerLabel: "dev", child: true })).toBe("Ship it");
+});
+
+test("CSS: the title keeps its room; the folder gives way first, the computer before it, and a mouse sees the computer only in the tooltip", async () => {
+  const css = (await Bun.file(new URL("../app.css", import.meta.url)).text()).replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = (sel: string) => css.match(new RegExp(`(^|\\n)${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*{([^}]*)}`))?.[2] ?? "";
+  // one line that doesn't wrap: its items shrink instead of dropping to a second line
+  expect(rule(".t-row-line")).toContain("display: flex");
+  expect(rule(".t-row-line")).not.toContain("wrap");
+  expect(rule(".t-row-line")).toContain("min-width: 0");
+  // the title is sized by its text and shrinks at weight 1; the folder at 10000, down to nothing
+  expect(rule(".t-row-title")).toContain("flex: 1 1 auto");
+  expect(rule(".t-row-title")).toContain("min-width: 0");
+  expect(rule(".t-row-title")).toContain("text-overflow: ellipsis");
+  expect(rule(".t-row-where")).toContain("flex: 0 10000 auto");
+  expect(rule(".t-row-where")).toContain("min-width: 0");
+  expect(rule(".t-row-where")).toContain("overflow: hidden");
+  expect(rule(".t-row-where > *")).toContain("text-overflow: ellipsis");
+  expect(rule(".t-row-where > .t-row-host")).toContain("flex-shrink: 10000");
+  expect(rule(".t-row-where:empty")).toContain("display: none");
+  // status and time don't shrink
+  expect(rule(".t-row-meta")).toContain("flex: none");
+  // with a mouse: the computer is hidden (tooltip), and the where hides with the meta on hover
+  const mouse = css.slice(css.indexOf("@media (hover: hover) and (pointer: fine)"));
+  expect(mouse).toMatch(/\.t-row-where > \.t-row-host\s*{\s*display: none;/);
+  expect(mouse).toMatch(/\.t-row:hover \.t-row-where[^{]*{\s*visibility: hidden;/);
 });
 
 test("a worktree session shows its branch: beside its main checkout's name, or alone under the group", () => {

@@ -1656,7 +1656,11 @@ event (with the message's text) and the queued message's id from `SessionActions
 - **Sidebar:** recent sessions grouped by project (title, harness glyph, how long ago, status dot,
   under the project's folder name, which opens that project's list; groups ordered by their newest
   session; same-named folders show parent folders until they differ; paging counts sessions, and older
-  sessions from "Show more" join their groups), with projects below; pinned sessions flat above it. A
+  sessions from "Show more" join their groups), with projects below; pinned sessions flat above it.
+  A row outside its folder's group ends in the folder's name, not the computer's: with several
+  computers listed, the row's tooltip says where ("<title>", then "~/folder on <computer>"); on touch
+  screens, which have no tooltip, the computer follows the folder. The title keeps its room: the
+  computer, then the folder, truncate (and vanish) before the title is cut. A
   session in a worktree (`worktreeOf`, §4) is grouped, listed and counted under the repo's main
   checkout, not its worktree folder, and its row shows "⑂ <branch>" (the worktree folder's name from a
   runner that doesn't send `worktreeBranch`); Projects folds a worktree folder a session is known to be

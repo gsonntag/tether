@@ -5,6 +5,7 @@ import { HARNESS_LABELS, type Billing, type HarnessId, type RunStatus } from "..
 import { rpc } from "../connection";
 import { openSession } from "../route";
 import { folderName, projectOf, type Row } from "../sessionList";
+import { tildePath } from "../newSession";
 import { asksWorktree } from "../runners";
 import { watchingChip, watchingTitle } from "../watching";
 import { setArchived as saveArchived, setPinned as savePinned, useStore } from "../store";
@@ -88,8 +89,21 @@ export function UnknownBillingMarker({ billing }: { billing?: Billing }) {
   return null;
 }
 
+/** The row's tooltip, on its open button (the row's content takes no pointer, so a title on it never
+ * shows): the title, then where the session is: its folder (~/… under the runner's home) and, given
+ * `runnerLabel`, the computer. The row itself shows only the folder's name. */
+export function rowTooltip(row: Row, opts: { runnerLabel?: string; userHome?: string; child?: boolean } = {}): string {
+  const title = row.title || "Untitled";
+  if (opts.child) return title;
+  const folder = row.projectPath ? tildePath(row.projectPath.replace(/(.)\/+$/, "$1"), opts.userHome) : "";
+  const where = folder && opts.runnerLabel ? `${folder} on ${opts.runnerLabel}` : folder || (opts.runnerLabel ? `on ${opts.runnerLabel}` : "");
+  return where ? `${title}\n${where}` : title;
+}
+
 /** `canPin`: its runner takes pinSession (runners.ts canPin). */
 /** `hideProject`: shown under its project's subheader (Recent), so the meta line leaves it out. */
+/** `runnerLabel`: the session's computer, when the list mixes several: in the tooltip; in the row on
+ * touch screens only (no tooltip there), the first thing to give way. */
 export function SessionRow({ row, now, selected, child, runnerLabel, canPin, hideProject }: { row: Row; now: number; selected: boolean; child?: boolean; runnerLabel?: string; canPin?: boolean; hideProject?: boolean }) {
   const close = () => useStore.setState({ sidebarOpen: false });
   const [editingTitle, setEditingTitle] = useState(false);
@@ -101,6 +115,7 @@ export function SessionRow({ row, now, selected, child, runnerLabel, canPin, hid
   const [pinned, setPinned] = useState(!!row.pinned);
   const [pinBusy, setPinBusy] = useState(false);
   const pinnable = !!canPin && !child;
+  const userHome = useStore((s) => s.runners.find((r) => r.id === row.runnerId)?.userHome);
   const titleInput = useRef<HTMLInputElement>(null);
   const editing = useRef(false);
   // Listed under its main checkout (sessionList.ts projectOf): the worktree's branch tells it apart.
@@ -198,6 +213,7 @@ export function SessionRow({ row, now, selected, child, runnerLabel, canPin, hid
         className="t-row-open"
         aria-label={`Open session: ${row.title || "Untitled"}`}
         aria-current={selected ? "page" : undefined}
+        title={rowTooltip(row, { runnerLabel, userHome, child })}
         disabled={row.missing}
         onKeyDown={(e) => {
           if (e.key === "F2" && !child) {
@@ -212,54 +228,59 @@ export function SessionRow({ row, now, selected, child, runnerLabel, canPin, hid
         }}
       />
       <div className="t-row-content">
-        <span className="t-row-lead">
-          {child && !row.spawned ? <span className="t-row-branch" aria-hidden="true" /> : <HarnessGlyph harness={row.harness} />}
-        </span>
-        <span className="t-row-title t-row-title-editor">
-          <UnknownBillingMarker billing={row.billing} />
-          {editingTitle ? (
-            <input
-              ref={titleInput}
-              className="t-title-input t-row-title-input"
-              aria-label="Session title"
-              defaultValue={row.title}
-              maxLength={200}
-              onBlur={() => finishTitle(true)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === "Escape") {
-                  e.preventDefault();
-                  finishTitle(e.key === "Enter");
-                }
-              }}
-            />
-          ) : (
-            <span className="t-row-title-text" title={row.title}>
-              {row.title || "Untitled"}
-            </span>
-          )}
-        </span>
-        <span className="t-row-meta">
-          {child && row.spawned ? (
-            // A session another session's agent started (SPEC §6a): who made it.
-            <span className="t-spawned">started by agent</span>
-          ) : child ? <span className="t-proj">{row.agentType ?? "subagent"}</span> : row.startedFrom ? (
-            // An agent on another of the person's computers started it (SPEC §9a).
-            <span className="t-spawned" title={`Started by an agent on ${row.startedFrom.computer}`}>from {row.startedFrom.computer}</span>
-          ) : null}
-          {!child && !hideProject && <span className="t-proj">{folderName(projectOf(row))}</span>}
-          {wt && <span className="t-proj t-wt" title={`In the worktree ${row.projectPath}`}>⑂ {wt}</span>}
-          {runnerLabel && <span className="t-proj">{runnerLabel}</span>}
-          {archived && <span className="t-archived">Archived</span>}
-          {row.missing && <span className="t-archived">Not found on this computer</span>}
-          {needsYou && <span className="t-needs">Needs you</span>}
-          {unreadMark && (
-            <span className={`t-unread ${row.unread}`} title={row.unread === "failed" ? "Failed" : "Finished"}>
-              <span className="t-sr">{row.unread === "failed" ? "Failed" : "Finished"}</span>
-            </span>
-          )}
-          {watchingNow && <span className="t-watching" title={watchingTitle(row.watching!)}>{watchingChip(row.watching!, now)}</span>}
-          {!needsYou && !unreadMark && !watchingNow && row.status !== "running" && <span className="t-ago">{shortAgo(row.updatedAt, now)}</span>}
-          <StatusDot status={row.status} requests={row.requests} />
+        {/* One line that never wraps (the errors below it do): the title keeps its room, the folder gives way first. */}
+        <span className="t-row-line">
+          <span className="t-row-lead">
+            {child && !row.spawned ? <span className="t-row-branch" aria-hidden="true" /> : <HarnessGlyph harness={row.harness} />}
+          </span>
+          <span className="t-row-title t-row-title-editor">
+            <UnknownBillingMarker billing={row.billing} />
+            {editingTitle ? (
+              <input
+                ref={titleInput}
+                className="t-title-input t-row-title-input"
+                aria-label="Session title"
+                defaultValue={row.title}
+                maxLength={200}
+                onBlur={() => finishTitle(true)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === "Escape") {
+                    e.preventDefault();
+                    finishTitle(e.key === "Enter");
+                  }
+                }}
+              />
+            ) : (
+              <span className="t-row-title-text" title={row.title}>
+                {row.title || "Untitled"}
+              </span>
+            )}
+          </span>
+          <span className="t-row-where">
+            {child && row.spawned ? (
+              // A session another session's agent started (SPEC §6a): who made it.
+              <span className="t-spawned">started by agent</span>
+            ) : child ? <span className="t-proj">{row.agentType ?? "subagent"}</span> : row.startedFrom ? (
+              // An agent on another of the person's computers started it (SPEC §9a).
+              <span className="t-spawned" title={`Started by an agent on ${row.startedFrom.computer}`}>from {row.startedFrom.computer}</span>
+            ) : null}
+            {!child && !hideProject && <span className="t-proj">{folderName(projectOf(row))}</span>}
+            {wt && <span className="t-proj t-wt" title={`In the worktree ${row.projectPath}`}>⑂ {wt}</span>}
+            {runnerLabel && !child && <span className="t-proj t-row-host">{runnerLabel}</span>}
+          </span>
+          <span className="t-row-meta">
+            {archived && <span className="t-archived">Archived</span>}
+            {row.missing && <span className="t-archived">Not found on this computer</span>}
+            {needsYou && <span className="t-needs">Needs you</span>}
+            {unreadMark && (
+              <span className={`t-unread ${row.unread}`} title={row.unread === "failed" ? "Failed" : "Finished"}>
+                <span className="t-sr">{row.unread === "failed" ? "Failed" : "Finished"}</span>
+              </span>
+            )}
+            {watchingNow && <span className="t-watching" title={watchingTitle(row.watching!)}>{watchingChip(row.watching!, now)}</span>}
+            {!needsYou && !unreadMark && !watchingNow && row.status !== "running" && <span className="t-ago">{shortAgo(row.updatedAt, now)}</span>}
+            <StatusDot status={row.status} requests={row.requests} />
+          </span>
         </span>
         {pinnable && (
           <button
