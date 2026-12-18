@@ -555,7 +555,10 @@ button.t-list-head.t-list-toggle:focus-visible { outline: 2px solid var(--t-acce
   overflow: hidden;
 }
 .t-row-meta > * { flex: none; }
+/* The row's end: the folder beside the time, as before; with no folder, the time alone. */
 .t-row-line > .t-row-meta { margin-left: auto; }
+.t-row-line > .t-row-where { margin-left: auto; }
+.t-row-line > .t-row-where:not(:empty) + .t-row-meta { margin-left: 0; }
 .t-row-line.t-editing > .t-row-title { flex: 1 1 auto; }
 .t-row-line.t-editing > .t-row-where { display: none; }
 /* Where the session is: its folder (and branch, or who started it). From nothing, it grows into what

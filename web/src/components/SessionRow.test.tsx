@@ -100,6 +100,9 @@ test("CSS: the title keeps its room; the folder gives way first, the computer be
   expect(rule(".t-row-where > .t-row-host")).toContain("max-width: max-content");
   // the meta keeps the row's end; renaming gives the input the line
   expect(rule(".t-row-line > .t-row-meta")).toContain("margin-left: auto");
+  // the folder sits beside the time (it takes the spare room's margin, the time none)
+  expect(rule(".t-row-line > .t-row-where")).toContain("margin-left: auto");
+  expect(rule(".t-row-line > .t-row-where:not(:empty) + .t-row-meta")).toContain("margin-left: 0");
   expect(rule(".t-row-line.t-editing > .t-row-title")).toContain("flex: 1 1 auto");
   expect(rule(".t-row-line.t-editing > .t-row-where")).toContain("display: none");
   expect(rule(".t-row-where:empty")).toContain("display: none");
